@@ -1,0 +1,102 @@
+/// `bw analyze`: everything the tool finds in one program, as one JSON document. Addresses are strings like "0x1000".
+namespace bw
+
+/// Raised when a field changes its meaning or goes away.
+const PROJECT_VERSION: u64 = 1
+
+pub fn push_json(mut out: std.bytes.Bytes, text: str) {
+    out.push_byte('"')
+    for c in std.bytes.of_str(text) {
+        if c == '"' { out.push_str("\\\"") }
+        else if c == 0x5C { out.push_str("\\\\") }
+        else if c == '\n' { out.push_str("\\n") }
+        else if c < 0x20 { out.push_str("\\u00"); out.push_hex(c.to_u64(), 2, std.enc.Case.Lower) }
+        else { out.push_byte(c) }
+    }
+    out.push_byte('"')
+}
+
+/// Writes `"key":` with a comma in front unless it is the first one.
+priv fn key(mut out: std.bytes.Bytes, name: str, first: bool) { if !first { out.push_byte(',') }; push_json(mut out, name); out.push_byte(':') }
+priv fn put_addr(mut out: std.bytes.Bytes, addr: u64) { out.push_str("\"0x"); push_hex_min(mut out, addr); out.push_byte('"') }
+priv fn put_flag(mut out: std.bytes.Bytes, v: bool) { out.push_str(if v { "true" } else { "false" }) }
+
+priv fn arch_name(a: Arch) -> str { match a { Arch.A64 => "aarch64", Arch.X64 => "x86-64", Arch.Other => "other" } }
+priv fn ret_name(g: Sig) -> str { if g.pair { return "two integers" }; match g.ret { Ret.Nothing => "nothing", Ret.Int => "integer", Ret.F32 => "float", Ret.F64 => "double" } }
+
+priv fn put_function(mut out: std.bytes.Bytes, p: Program, bytes: [u8], sigs: Vec<Sig>, i: u64) {
+    let f = p.funcs[i]
+    let g = sigs[i].clone()
+    out.push_byte('{')
+    key(mut out, "address", true); put_addr(mut out, f.addr)
+    key(mut out, "end", false); put_addr(mut out, f.end)
+    let name = p.name_of(f.addr)
+    key(mut out, "name", false); push_json(mut out, name)
+    if f.sym is .Some(_) && demangle(name) is .Some(t) { key(mut out, "readable", false); push_json(mut out, t) }
+    key(mut out, "named_by_file", false); put_flag(mut out, f.sym is .Some(_))
+    key(mut out, "import", false); put_flag(mut out, g.stub)
+    key(mut out, "returns_to_caller", false); put_flag(mut out, p.returns(f.addr))
+    if g.stub { out.push_byte('}'); return }
+    key(mut out, "arguments", false)
+    out.push_str("{\"integer\":"); out.push_u64(g.ints); out.push_str(",\"float\":"); out.push_u64(g.floats.len())
+    out.push_str(",\"stack_bytes\":"); if g.over == NO_LIMIT { out.push_str("null") } else { out.push_u64(g.over) }; out.push_byte('}')
+    key(mut out, "result", false); push_json(mut out, ret_name(g))
+    let (text, why) = decompile(p, bytes, sigs, i)
+    key(mut out, "complete", false); put_flag(mut out, why.len == 0)
+    if why.len > 0 { key(mut out, "why_not", false); push_json(mut out, why) }
+    let work = analyse(p, bytes, f)
+    key(mut out, "instructions", false); out.push_u64(work.flow.count)
+    key(mut out, "blocks", false); out.push_byte('[')
+    let some = false
+    for b in work.flow.blocks {
+        if some { out.push_byte(',') }
+        some = true
+        out.push_str("{\"start\":"); put_addr(mut out, b.start); out.push_str(",\"end\":"); put_addr(mut out, b.end); out.push_str(",\"next\":[")
+        for k in 0u64..b.next.len() { if k > 0 { out.push_byte(',') }; put_addr(mut out, work.flow.blocks[b.next[k]].start) }
+        out.push_str("]}")
+    }
+    out.push_byte(']')
+    key(mut out, "references", false); out.push_byte('[')
+    some = false
+    for r in references(p, bytes, i) {
+        if some { out.push_byte(',') }
+        some = true
+        out.push_str("{\"at\":"); put_addr(mut out, r.at); out.push_str(",\"kind\":"); push_json(mut out, kind_name(r.kind)); out.push_str(",\"to\":"); put_addr(mut out, r.to); out.push_byte('}')
+    }
+    out.push_byte(']')
+    key(mut out, "c", false); push_json(mut out, text)
+    out.push_byte('}')
+}
+
+/// The whole document. One function per line, so two versions of it can be compared with `diff`.
+pub fn project(im: Image, bytes: [u8]) -> std.bytes.Bytes {
+    let p = Program.new(im, bytes)
+    let sigs = signatures(p, bytes)
+    let out = std.bytes.Bytes.with_capacity(1 << 20)
+    out.push_byte('{')
+    key(mut out, "bloodwork_project", true); out.push_u64(PROJECT_VERSION)
+    key(mut out, "format", false); push_json(mut out, im.kind)
+    key(mut out, "processor", false); push_json(mut out, arch_name(im.arch))
+    key(mut out, "entry", false); match im.entry { .Some(a) => put_addr(mut out, a), .None => out.push_str("null") }
+    out.push_str(",\n\"regions\":[")
+    for i in 0u64..im.regions.len() {
+        let r = im.regions[i]
+        if i > 0 { out.push_byte(',') }
+        out.push_str("\n{\"name\":"); push_json(mut out, r.name); out.push_str(",\"address\":"); put_addr(mut out, r.addr)
+        out.push_str(",\"file_offset\":"); out.push_u64(r.off); out.push_str(",\"size\":"); out.push_u64(r.len)
+        out.push_str(",\"code\":"); put_flag(mut out, r.exec); out.push_str(",\"writable\":"); put_flag(mut out, r.write); out.push_byte('}')
+    }
+    out.push_str("],\n\"functions\":[")
+    for i in 0u64..p.funcs.len() { out.push_str(if i > 0 { ",\n" } else { "\n" }); put_function(mut out, p, bytes, sigs, i) }
+    out.push_str("],\n\"strings\":[")
+    let found = binfmt.find_strings(bytes, 4)
+    found.sort_by(|a: binfmt.FoundString, b: binfmt.FoundString| -> std.Ordering { a.offset.cmp(b.offset) })
+    for i in 0u64..found.len() {
+        out.push_str(if i > 0 { ",\n" } else { "\n" })
+        out.push_str("{\"file_offset\":"); out.push_u64(found[i].offset)
+        for r in im.regions { if found[i].offset >= r.off && found[i].offset - r.off < r.len { out.push_str(",\"address\":"); put_addr(mut out, r.addr + (found[i].offset - r.off)); break } }
+        out.push_str(",\"utf16\":"); put_flag(mut out, found[i].utf16); out.push_str(",\"text\":"); push_json(mut out, found[i].text); out.push_byte('}')
+    }
+    out.push_str("]}\n")
+    out
+}

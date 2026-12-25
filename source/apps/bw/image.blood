@@ -84,9 +84,21 @@ pub fn load(bytes: [u8], want: Arch) -> Option<Image> {
     // A damaged file can claim a range that runs off the end of the address space.
     im.regions.retain(|r: Region| -> bool { r.len <= std.u64.MAX - r.addr })
     im.syms.sort_by(|a: Sym, b: Sym| -> Ordering { a.addr.cmp(b.addr) })
+    for i in 0u64..im.syms.len() { if !is_plain(im.syms[i].name) || im.syms[i].name.ends_with("\\") { im.syms[i].name = plain_name(im.syms[i].name) } }
     im.starts.sort_unstable()
     im.starts.dedup()
     .Some(im)
+}
+
+priv fn is_plain(name: str) -> bool { for c in std.bytes.of_str(name) { if c < 32 || c == 0x7F { return false } }; true }
+
+/// A name with `?` for every control character: names go into listings and into comments in C, one per line.
+pub fn plain_name(name: str) -> str {
+    let out = std.bytes.of_str(name)
+    for i in 0u64..out.len() { if out[i] < 32 || out[i] == 0x7F { out[i] = '?' } }
+    // A backslash at the end would join the next line of C to the comment.
+    if out.len() > 0 && out[out.len() - 1] == 0x5C { out[out.len() - 1] = '?' }
+    out.to_str() ?? "?"
 }
 
 @overflow(wrap)

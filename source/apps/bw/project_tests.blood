@@ -1,0 +1,25 @@
+/// Checks for the JSON project document.
+namespace bw
+
+test "text is escaped for JSON" {
+    let out = std.bytes.Bytes.with_capacity(32)
+    push_json(mut out, "a\"b\\c\n\td")
+    assert (out.to_str() ?? "") == "\"a\\\"b\\\\c\\n\\u0009d\""
+}
+
+test "a small program becomes one JSON document" {
+    // xor eax, eax; ret
+    let bytes: Vec<u8> = [0x31, 0xC0, 0xC3]
+    let im = Image { kind: "raw", arch: Arch.X64, entry: .Some(0x1000), base: 0x1000, syms: [Sym { addr: 0x1000, name: "_Z4zerov" }], starts: [], listed: false,
+        regions: [Region { name: "text", addr: 0x1000, off: 0, len: 3, exec: true, write: false }] }
+    let text = project(im, bytes.view_of()).to_str() ?? ""
+    assert text.starts_with("{\"bloodwork_project\":1,\"format\":\"raw\",\"processor\":\"x86-64\",\"entry\":\"0x1000\",")
+    assert text.contains("{\"address\":\"0x1000\",\"end\":\"0x1003\",\"name\":\"_Z4zerov\",\"readable\":\"zero()\",\"named_by_file\":true,\"import\":false,\"returns_to_caller\":true,")
+    assert text.contains("\"complete\":true,\"instructions\":2,\"blocks\":[{\"start\":\"0x1000\",\"end\":\"0x1003\",\"next\":[]}],\"references\":[],\"c\":\"")
+}
+
+test "a symbol name cannot break out of the line it is printed on" {
+    assert plain_name("evil\nint main(void) {") == "evil?int main(void) {"
+    assert plain_name("join\\") == "join?"
+    assert plain_name("caf\u{e9} x") == "caf\u{e9} x"
+}

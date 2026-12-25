@@ -1,6 +1,6 @@
 # Bloodwork status
 
-Updated: 2026-12-25, 08:15 PST
+Updated: 2026-12-25, 08:57 PST
 
 The decompiler works. Recompiled with clang, its C behaves like the original function in 1,069 of 1,072 cases. See "Decompiler checks" for what that does and does not show.
 
@@ -13,9 +13,9 @@ The decompiler works. Recompiled with clang, its C behaves like the original fun
 | 2. x86-64 decoder | Done for everything up to AVX2, FMA and BMI. Text is identical to LLVM (Intel syntax) on 23,982 of 23,982 freshly compiled instructions and 1,364,768 instructions of system tools. |
 | 2. `bw disasm` | ELF, Mach-O and PE, whole program or one function by name or address. Checked on Mach-O, ELF and one small PE file. |
 | 3. Intermediate language, both lifters | Done for integer, memory, control flow and scalar floating point. `bw lift FILE [PLACE]`. See the checks below. |
-| 4. Analysis | Done: function starts, basic blocks, jump tables, functions that never return, stack slots, signatures (integer, float, two-register results, printf-style calls, stack arguments). Cross-references agree with Ghidra on nearly every call. Commands `functions`, `cfg`, `ssa`, `sigs`, `xrefs`. In stripped files with no function list, `sweep.blood` finds 99% of the functions on two unseen Blood builds and 95% on two small C ones (`VERSUS-GHIDRA.md`). ELF import stubs get their names. Missing: pointers stored in data, demangling. |
+| 4. Analysis | Done: function starts, basic blocks, jump tables, functions that never return, stack slots, signatures (integer, float, two-register results, printf-style calls, stack arguments). Cross-references agree with Ghidra on nearly every call. Commands `functions`, `cfg`, `ssa`, `sigs`, `xrefs`. In stripped files with no function list, `sweep.blood` finds 99% of the functions on two unseen Blood builds and 95% on two small C ones (`VERSUS-GHIDRA.md`). ELF import stubs get their names. C++ and Rust symbol names are read (see "Symbol names"). Missing: pointers stored in data, Swift names. |
 | 5. Decompiler | Works: `bw decomp FILE [NAME or ADDRESS]`. Prints C that compiles. A function it cannot vouch for is marked `not complete` with the reason. x86-64 Windows functions are always marked, because their argument registers are not supported yet. |
-| 6. The tool | `info`, `symbols`, `strings`, `functions`, `disasm`, `lift`, `cfg`, `ssa`, `sigs`, `xrefs`, `decomp`. Missing: a project file, JSON for the analysis commands. |
+| 6. The tool | `info`, `symbols`, `strings`, `functions`, `disasm`, `lift`, `cfg`, `ssa`, `sigs`, `xrefs`, `decomp`, `names`, and `analyze`, which writes everything about one file as a single JSON document (see "Project file"). Missing: JSON for the single commands, a text interface, reading a project file back in. |
 
 The x86-64 check in full. On the system tools 39 instructions differ and 6,954 do not line up; the ones looked at are jump-table bytes read as code. On random bytes no length differs in 400,000 tries, but the text differs or is missing in about 0.7% of them: AMD-only FMA4, APX, AVX-VNNI, `movdiri` and similar are not supported, nor are AVX-512 and gathers. About 0.2% are near branches with a `66` prefix, where Intel and AMD disagree and we follow Intel.
 
@@ -66,9 +66,33 @@ On whole programs nothing was run. "Complete" only means the tool found no reaso
 
 Import stubs are left out. In `bw` the main reasons are Blood functions that return three or more registers (77), which C cannot express, two results (26), and vector instructions with no translation (23). In `bash`: arguments not found (32) and the caller's stack (30).
 
+## Symbol names
+
+`demangle_cpp.blood` reads C++ names (`_Z`), `demangle_rust.blood` Rust v0 names (`_R`). `functions` and `decomp` show them. The judge is `llvm-cxxfilt` 23.1.8, compared character by character (`harness/names_diff.py`).
+
+| Names | LLVM reads | Same | We gave up | Different | Only we read |
+|---|---:|---:|---:|---:|---:|
+| C++, LLVM's own libraries (used while writing) | 297,640 | 297,640 | 0 | 0 | 44 |
+| C++, 196 other libraries, first contact | 1,668,432 | 1,667,505 | 905 | 22 | 328 |
+| C++, the same 196, after fixes | 1,668,432 | 1,668,091 | 334 | 7 | 328 |
+| Rust v0, compiler library 1.100 | 81,174 | 81,174 | 0 | 0 | 0 |
+| Rust compiler library 1.89 (v0 and C++), first contact | 127,420 | 127,420 | 0 | 0 | 19 |
+
+- Of the 7 that differ, the 4 looked at are cases where LLVM prints a type with unbalanced brackets, `(*>`, and we print the whole type.
+- Given up on: `requires` clauses, Objective-C protocol types, lambdas with written-out template parameters, module names.
+- 1,100,000 names with random damage: no crash.
+- "Only we read" is not checked by anyone else; the ones looked at made sense.
+- The Rust reader follows LLVM's rules, so a mistake shared with LLVM would not show.
+
+## Project file
+
+`bw analyze FILE` prints one JSON document: format, processor, entry point, memory regions, every function (address, end, name, readable name, arguments, result, blocks, references, C code, and the reason when the C is not complete) and the strings. The field `bloodwork_project` is the format version, now 1. `harness/project_check.py` checks that the document is valid JSON and says the same as the separate commands. On six files (`ls` for both processors, `bash`, `bw` itself, a stripped ELF library and a small PE) there was no difference; `bash` gives 9.0 MB in 1.4 seconds, with other work running on the machine. Import stubs are listed without their one jump.
+
+A name taken from a damaged or hostile file cannot break out of its comment in the printed C: control characters and a trailing backslash become `?`.
+
 ## Damaged files
 
-`harness/mutate.py` flips bytes in ELF, Mach-O and PE files and runs the tool on them: 4,800 runs of `info`, `symbols` and `functions`, 2,500 of `disasm`, `xrefs` and `decomp`. It found five overflow traps, all in `apps/bw` and none in Blood's library. After the fixes, no crash in either set. That was before the function sweep was added.
+`harness/mutate.py` flips bytes in ELF, Mach-O and PE files and runs the tool on them: 4,800 runs of `info`, `symbols` and `functions`, 2,500 of `disasm`, `xrefs` and `decomp`. It found five overflow traps, all in `apps/bw` and none in Blood's library. Repeated after the function sweep was added, with fresh damage, in 2,500 and 1,500 runs. That found one more fault, in `decomp`: a damaged stack offset was read as billions of arguments and used up memory. It is fixed and has a test; a further 7,800 runs of `disasm`, `xrefs` and `decomp` were clean.
 
 ## Findings about Blood
 
@@ -80,7 +104,7 @@ Import stubs are left out. In `bw` the main reasons are Blood functions that ret
 - `source/apps/bw/`: the tool. `a64*.blood` is the AArch64 decoder, `x86*.blood` the x86-64 one, `main.blood` the commands.
 - `source/apps/bw/image.blood` (one view of all three formats), `listing.blood`, `functions.blood`.
 - `il.blood` (the language and its evaluator), `a64_lift.blood`, `x86_lift.blood`, `lift.blood` (`bw lift`), `il_run.blood` (interpreter and checker).
-- `flow.blood` (blocks), `tables.blood` (jump tables, no-return), `ssa.blood` (single assignment, simplification), `sig.blood` (signatures, call arguments), `cexpr.blood` and `decomp.blood` (C output), `cfg.blood` (listings), `lift_tests.blood` (tests for all of these), `xrefs.blood`, `sweep.blood` (functions in stripped files).
+- `flow.blood` (blocks), `tables.blood` (jump tables, no-return), `ssa.blood` (single assignment, simplification), `sig.blood` (signatures, call arguments), `cexpr.blood` and `decomp.blood` (C output), `cfg.blood` (listings), `lift_tests.blood` (tests for all of these), `xrefs.blood`, `sweep.blood` (functions in stripped files), `demangle.blood`, `demangle_cpp.blood`, `demangle_rust.blood` (symbol names), `project.blood` (the JSON document).
 - `source/pkg/binfmt/`: the loader changes.
 - `harness/lift.sh SEEDS COUNT [WORDS]` with `a64_exec.c`: AArch64 lifter against the processor. `harness/xlift.sh SEEDS COUNT [RAW]` with `x86_exec.py`: x86-64 lifter against Unicorn. `harness/lift_plant.py` corrupts records.
 - `harness/a64_diff.py BW SEED COUNT [--plant N] [--file PATH OFFSET]`: AArch64 against LLVM. `--plant` corrupts N lines, and the script must report exactly N.
@@ -90,7 +114,7 @@ Import stubs are left out. In `bw` the main reasons are Blood functions that ret
 - `harness/isa_len.py BW SEED COUNT`: the lengths from the library's own x86 scanner against LLVM.
 - `harness/ghidra/ListWords.java` and `harness/ghidra_diff.py`: the AArch64 comparison with Ghidra.
 - `harness/rtp.sh TRIALS NAME...`: the round trip on eight builds each; `X=--plant` plants a fault in every function. Sources in `harness/samples/`.
-- `harness/whole.sh`: completeness on whole programs. `harness/blocks_diff.py`, `harness/tables_diff.py`, `harness/ghidra_blocks.sh`: blocks and jump tables against Ghidra. `harness/refs_diff.py`, `harness/ghidra_refs.sh`: cross-references. `harness/starts_truth.py`, `harness/starts_diff.py`: function starts in stripped files. `harness/mutate.py`: damaged files.
+- `harness/whole.sh`: completeness on whole programs. `harness/blocks_diff.py`, `harness/tables_diff.py`, `harness/ghidra_blocks.sh`: blocks and jump tables against Ghidra. `harness/refs_diff.py`, `harness/ghidra_refs.sh`: cross-references. `harness/starts_truth.py`, `harness/starts_diff.py`: function starts in stripped files. `harness/mutate.py`: damaged files. `harness/names_diff.py`, `harness/names_mutate.py`: symbol names against LLVM, whole and damaged. `harness/project_check.py`: the JSON document against the text commands.
 - `harness/mirror.sh`: copies the working checkout into this folder.
 
 ## Reproduction
@@ -103,12 +127,12 @@ From a Blood checkout at `49c5ff1` with `source/` copied over it:
 python3 harness/a64_diff.py /tmp/bw 1 800000
 ```
 
-Last package runs: `apps/bw` 14 of 14, `pkg/binfmt` 179 of 179, both with the verdict cache off.
+Last package runs: `apps/bw` 21 of 21, `pkg/binfmt` 179 of 179, both with the verdict cache off.
 
 ## Next
 
-1. Demangling. Arguments in x86-64 Windows functions.
-2. The project file and typed JSON.
+1. Arguments in x86-64 Windows functions.
+2. JSON for the single commands, and reading a project file back in.
 3. Decompiler: vector instructions, clearer names and loops, pointer and struct types, and a fair comparison with Ghidra's decompiler.
 
 Left over from stage 1: arm64e chained fixups, typed JSON, Mach-O export addresses, loader cross-check scripts, a larger PE test.
