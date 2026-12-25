@@ -1,0 +1,174 @@
+/// Jump tables, functions that never return, and the finished analysis of one function.
+namespace bw
+
+/// Little-endian bytes of the program at `addr`, or none where the file has no such bytes.
+pub fn Image.read(im: Image, bytes: [u8], addr: u64, n: u8) -> Option<u64> {
+    for i in 0u64..im.regions.len() {
+        let r = im.regions[i]
+        if addr < r.addr || addr - r.addr >= r.len { continue }
+        let code = im.code(bytes, i)
+        let at = addr - r.addr
+        if at + n.to_u64() > code.len { return .None }
+        let x: u64 = 0
+        for k in 0u64..n.to_u64() { x = x | (code[at + k].to_u64() << (k * 8)) }
+        return .Some(x)
+    }
+    .None
+}
+
+/// The immediate dominator of every block; the entry is its own.
+pub fn dominators(s: Ssa) -> Vec<u64> {
+    let dom: Vec<u64> = std.Vec.filled(s.blocks.len(), NO_BLOCK)
+    if dom.len() == 0 { return dom }
+    dom[0] = 0
+    let again = true
+    while again {
+        again = false
+        for b in 1u64..s.blocks.len() {
+            let best = NO_BLOCK
+            for i in 0u64..s.blocks[b].preds.len() {
+                let p = s.blocks[b].preds[i]
+                if dom[p] == NO_BLOCK { continue }
+                if best == NO_BLOCK { best = p; continue }
+                let x = p
+                while x != best { if x > best { x = dom[x] } else { best = dom[best] } }
+            }
+            if dom[b] != best { dom[b] = best; again = true }
+        }
+    }
+    dom
+}
+
+/// The value of `id` when node `v` holds `x`, reading the file for loads.
+priv fn value_when(s: Ssa, im: Image, bytes: [u8], id0: u32, v: u32, x: u64, depth: u64) -> Option<u64> {
+    if id0 == NIL { return .Some(0) }
+    let id = s.real(id0)
+    if id == v { return .Some(x) }
+    if depth == 0 { return .None }
+    let n = s.nodes[id.to_u64()]
+    if n.tag == Tag.Const { return .Some(n.x) }
+    if n.tag != Tag.Op || n.k == Il.Unknown { return .None }
+    let a = value_when(s, im, bytes, n.a, v, x, depth - 1)?
+    if n.k == Il.Load { return im.read(bytes, a, n.w) }
+    let b = value_when(s, im, bytes, n.b, v, x, depth - 1)?
+    let c = value_when(s, im, bytes, n.c, v, x, depth - 1)?
+    eval(n.k, n.w, a, b, c)
+}
+
+/// Limits that hold when `cond` is `yes`: a value, and the highest number it can be.
+priv fn limits(s: Ssa, cond: u32, yes: bool, mut out: Vec<(u32, u64)>) {
+    let n = s.nodes[s.real(cond).to_u64()]
+    if n.tag != Tag.Op || n.b == NIL { return }
+    let a = s.real(n.a); let b = s.real(n.b)
+    let ca = s.value(a); let cb = s.value(b)
+    match n.k {
+        Il.Xor => if cb == .Some(1) { limits(s, a, !yes, mut out) },
+        Il.And => if yes { limits(s, a, true, mut out); limits(s, b, true, mut out) },
+        Il.Or => if !yes { limits(s, a, false, mut out); limits(s, b, false, mut out) },
+        Il.LeU => { if yes && cb is .Some(m) { out.push((a, m)) }; if !yes && ca is .Some(m) && m > 0 { out.push((b, m - 1)) } },
+        Il.LtU => { if yes && cb is .Some(m) && m > 0 { out.push((a, m - 1)) }; if !yes && ca is .Some(m) { out.push((b, m)) } },
+        _ => {},
+    }
+}
+
+/// The targets of the indirect jump that ends block `b`.
+priv fn table_targets(s: Ssa, im: Image, bytes: [u8], dom: Vec<u64>, b: u64, f: Func) -> Vec<u64> {
+    let jump = s.nodes[s.blocks[b].last.to_u64()]
+    let found: Vec<u64> = []
+    let known: Vec<(u32, u64)> = []
+    let at = b
+    let steps: u64 = 0
+    while at != 0 && at != NO_BLOCK && steps < 64 {
+        if s.blocks[at].preds.len() == 1 {
+            let p = s.blocks[at].preds[0]
+            let last = s.blocks[p].last
+            if last != NIL && s.blocks[p].next.len() == 2 && s.blocks[p].next[0] != s.blocks[p].next[1] && s.nodes[last.to_u64()].k == Il.CJump {
+                limits(s, s.nodes[last.to_u64()].b, s.blocks[p].next[0] == at, mut known)
+            }
+        }
+        at = dom[at]; steps += 1
+    }
+    for (v0, top) in known {
+        if top > 4095 { continue }
+        let v = v0
+        // The compared value, then whatever it is a narrower copy of.
+        while true {
+            let ok = value_when(s, im, bytes, jump.a, v, 0, 24) is .Some(_)
+            if ok {
+                found.clear()
+                for i in 0u64..top + 1 {
+                    let .Some(to) = value_when(s, im, bytes, jump.a, v, i, 24) else { found.clear(); break }
+                    if to < f.addr || to >= f.end || im.arch == Arch.A64 && (to & 3) != 0 { found.clear(); break }
+                    found.push(to)
+                }
+                if found.len() > 0 { return found }
+            }
+            let n = s.nodes[v.to_u64()]
+            if n.tag != Tag.Op || n.k != Il.Copy { break }
+            v = s.real(n.a)
+        }
+    }
+    found
+}
+
+pub struct Work {
+    pub flow: Flow
+    pub ssa: Ssa
+    pub tables: Vec<Table>
+    /// Indirect jumps whose targets were not recovered.
+    pub open: u64
+}
+
+/// Blocks, values and jump tables of `f`. New blocks can hold more tables, so it repeats until none is new.
+pub fn analyse(p: Program, bytes: [u8], f: Func) -> Work {
+    let tables: Vec<Table> = []
+    loop {
+        let flow = build_flow(p, bytes, f, tables)
+        let s = build_ssa(p.im.arch, flow)
+        let dom = dominators(s)
+        let more = false
+        let open: u64 = 0
+        for b in 0u64..s.blocks.len() {
+            let last = s.blocks[b].last
+            if last == NIL || s.nodes[last.to_u64()].k != Il.Jump || s.value(s.nodes[last.to_u64()].a) is .Some(_) { continue }
+            let at = s.nodes[last.to_u64()].at
+            let have = false
+            for t in tables { if t.at == at { have = true } }
+            if have { continue }
+            let to = table_targets(s, p.im, bytes, dom, b, f)
+            if to.len() > 0 { tables.push(Table { at: at, targets: move to }); more = true } else { open += 1 }
+        }
+        if !more { return Work { flow: move flow, ssa: move s, tables: move tables, open: open } }
+    }
+}
+
+/// Whether control can leave `flow` to its caller, or to somewhere unknown.
+priv fn can_return(p: Program, flow: Flow) -> bool {
+    if flow.blocks.len() == 0 { return true }
+    for b in flow.blocks {
+        if b.to == b.from { return true }
+        let op = flow.ops[b.to - 1]
+        match op.k {
+            Il.Return => return true,
+            Il.Trap => {},
+            Il.Jump => if b.next.len() == 0 { match op.a { Arg.Const(to) => if p.returns(to) { return true }, _ => return true } },
+            Il.Call => if b.next.len() == 0 { match op.a { Arg.Const(to) => if p.returns(to) { return true }, _ => return true } },
+            _ => if b.next.len() == 0 { return true },
+        }
+    }
+    false
+}
+
+/// Adds functions that end only in calls that never return, until nothing changes.
+pub fn Program.find_quiet(mut p: Program, bytes: [u8]) {
+    let again = true
+    while again {
+        again = false
+        let fresh: Vec<u64> = []
+        for i in 0u64..p.funcs.len() {
+            if p.returns(p.funcs[i].addr) && !can_return(p, build_flow(p, bytes, p.funcs[i], [])) { fresh.push(p.funcs[i].addr) }
+        }
+        for a in fresh { p.quiet.push(a); again = true }
+        p.quiet.sort_unstable()
+    }
+}

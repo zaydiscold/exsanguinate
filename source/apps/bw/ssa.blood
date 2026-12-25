@@ -56,7 +56,8 @@ pub fn Ssa.add(mut s: Ssa, move n: Node) -> u32 { let id = s.nodes.len().to_u32(
 priv fn blank(tag: Tag, k: Il, w: u8, block: u64) -> Node { Node { tag: tag, k: k, w: w, x: 0, a: NIL, b: NIL, c: NIL, args: [], block: block.to_u32(), to: NIL, at: 0 } }
 
 pub fn Ssa.constant(mut s: Ssa, x: u64) -> u32 {
-    if s.consts.get(x) is .Some(id) { return id }
+    let have = s.consts.get(x) ?? NIL
+    if have != NIL { return have }
     let n = blank(Tag.Const, Il.Copy, 8, 0)
     n.x = x
     let id = s.add(move n)
@@ -179,7 +180,7 @@ priv fn postorder(flow: Flow, first: u64) -> Vec<u64> {
             stack[top] = (b, i + 1)
             let n = flow.blocks[b].next[i]
             if !seen[n] { seen[n] = true; stack.push((n, 0)) }
-        } else { out.push(b); let _ = stack.pop() }
+        } else { out.push(b); stack.truncate(top) }
     }
     out.reverse()
     out
@@ -318,6 +319,10 @@ priv fn Ssa.simplify(mut s: Ssa, k: Il, w: u8, a0: u32, b0: u32, c: u32, block: 
     }
     if ca is .Some(_) && cb is .None && b != NIL && commutes(k) { return s.op(k, w, b, a, NIL, block, at) }
     let m = mask_of(w)
+    if cb is .Some(y) && y > m && !is_float(k) && k != Il.Shl && k != Il.Shr && k != Il.Sar && k != Il.Select && k != Il.Unknown {
+        let low = s.constant(y & m)
+        return s.op(k, w, a, low, c, block, at)
+    }
     let n = s.nodes[a.to_u64()].clone()
     let aop = n.tag == Tag.Op
     // Bits an operand gets rid of itself do not matter when it is used at a smaller width.
@@ -346,6 +351,7 @@ priv fn Ssa.simplify(mut s: Ssa, k: Il, w: u8, a0: u32, b0: u32, c: u32, block: 
         Il.Mul => { if cb == .Some(1) { return s.op(Il.Copy, w, a, NIL, NIL, block, at) }; if cb == .Some(0) { return b } },
         Il.And => {
             if a == b { return s.op(Il.Copy, w, a, NIL, NIL, block, at) }
+            if s.is_flag(a) && s.is_flag(b) { let r = s.meet_flags(a, b, block, at); if r != NIL { return r } }
             if cb is .Some(y) {
                 if (y & m) == 0 { return s.constant(0) }
                 if (y & m) == m { return s.op(Il.Copy, w, a, NIL, NIL, block, at) }
@@ -474,6 +480,30 @@ priv fn Ssa.join_flags(mut s: Ssa, a: u32, b: u32, block: u64, at: u64) -> u32 {
     if y.k != Il.Eq { return if x.k == Il.Eq && (y.k == Il.LtU || y.k == Il.LtS) { s.join_flags(b, a, block, at) } else { NIL } }
     if x.k != Il.LtU && x.k != Il.LtS { return NIL }
     let p = s.real(x.a); let q = s.real(x.b); let u = s.real(y.a); let v = s.real(y.b)
-    if p == u && q == v || p == v && q == u { return s.op(if x.k == Il.LtU { Il.LeU } else { Il.LeS }, x.w, p, q, NIL, block, at) }
+    if s.same_pair(p, q, u, v, x.w) { return s.op(if x.k == Il.LtU { Il.LeU } else { Il.LeS }, x.w, p, q, NIL, block, at) }
     NIL
+}
+
+/// `x <= y && x != y`.
+priv fn Ssa.meet_flags(mut s: Ssa, a: u32, b: u32, block: u64, at: u64) -> u32 {
+    let x = s.nodes[a.to_u64()].clone(); let y = s.nodes[b.to_u64()].clone()
+    if x.tag != Tag.Op || y.tag != Tag.Op || x.w != y.w { return NIL }
+    if x.k == Il.Ne && (y.k == Il.LeU || y.k == Il.LeS) { return s.meet_flags(b, a, block, at) }
+    if y.k != Il.Ne || x.k != Il.LeU && x.k != Il.LeS { return NIL }
+    let p = s.real(x.a); let q = s.real(x.b); let u = s.real(y.a); let v = s.real(y.b)
+    if s.same_pair(p, q, u, v, x.w) { return s.op(if x.k == Il.LeU { Il.LtU } else { Il.LtS }, x.w, p, q, NIL, block, at) }
+    NIL
+}
+
+/// Whether `u == v` asks the same as `p == q`, also when a constant was moved to the other side.
+@overflow(wrap)
+priv fn Ssa.same_pair(s: Ssa, p: u32, q: u32, u: u32, v: u32, w: u8) -> bool {
+    if p == u && q == v || p == v && q == u { return true }
+    let .Some(want) = s.value(v) else { return false }
+    let left = if s.value(q) is .Some(_) { p } else { q }
+    let .Some(edge) = s.value(if left == p { q } else { p }) else { return false }
+    let n = s.nodes[left.to_u64()]
+    if n.tag != Tag.Op || n.k != Il.Add || n.w != w || s.real(n.a) != u { return false }
+    let .Some(k) = s.value(n.b) else { return false }
+    ((want + k) & mask_of(w)) == (edge & mask_of(w))
 }

@@ -1,0 +1,76 @@
+/// `bw cfg`: the blocks of one function, or a check of every function.
+namespace bw
+
+pub fn cfg_listing(im: Image, bytes: [u8], place: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if im.arch == Arch.Other { std.sys.Stdio.eprintln("bw: this processor is not supported"); return 2 }
+    let p = Program.new(im, bytes)
+    let out = std.bytes.Bytes.with_capacity(1 << 16)
+    let which: Option<u64> = .None
+    let open: u64 = 0; let tables: u64 = 0
+    if place.len > 0 {
+        let .Some(addr) = im.find(place) else { std.sys.Stdio.eprintln("bw: no such symbol or address: $place"); return 2 }
+        let .Some(i) = p.function_at(addr) else { std.sys.Stdio.eprintln("bw: no function starts at $place"); return 2 }
+        which = .Some(i)
+    }
+    for i in 0u64..p.funcs.len() {
+        if which is .Some(j) && j != i { continue }
+        let work = analyse(p, bytes, p.funcs[i])
+        let f = work.flow
+        open += work.open; tables += work.tables.len()
+        out.push_str("function 0x"); push_hex_min(mut out, f.entry)
+        out.push_str(" blocks "); out.push_u64(f.blocks.len()); out.push_str(" instructions "); out.push_u64(f.count); out.push_byte('\n')
+        for b in f.blocks {
+            out.push_str("  0x"); push_hex_min(mut out, b.start); out.push_str(" 0x"); push_hex_min(mut out, b.end)
+            for n in b.next { out.push_str(" 0x"); push_hex_min(mut out, f.blocks[n].start) }
+            out.push_byte('\n')
+        }
+    }
+    std.sys.Stdio.write_out(out)?
+    std.sys.Stdio.eprintln("jump tables ${tables}, other indirect jumps ${open}")
+    0
+}
+
+/// `bw ssa`: the simplified values of one function, or totals for every function.
+pub fn ssa_listing(im: Image, bytes: [u8], place: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if im.arch == Arch.Other { std.sys.Stdio.eprintln("bw: this processor is not supported"); return 2 }
+    let p = Program.new(im, bytes)
+    let out = std.bytes.Bytes.with_capacity(1 << 16)
+    if place.len == 0 {
+        let nodes: u64 = 0; let blocks: u64 = 0
+        for f in p.funcs { let s = analyse(p, bytes, f).ssa; nodes += s.nodes.len(); blocks += s.blocks.len() }
+        out.push_str("functions "); out.push_u64(p.funcs.len()); out.push_str(" blocks "); out.push_u64(blocks); out.push_str(" values "); out.push_u64(nodes); out.push_byte('\n')
+        std.sys.Stdio.write_out(out)?
+        return 0
+    }
+    let .Some(addr) = im.find(place) else { std.sys.Stdio.eprintln("bw: no such symbol or address: $place"); return 2 }
+    let .Some(i) = p.function_at(addr) else { std.sys.Stdio.eprintln("bw: no function starts at $place"); return 2 }
+    let s = analyse(p, bytes, p.funcs[i]).ssa
+    for b in 0u64..s.blocks.len() {
+        out.push_str("block "); out.push_u64(b); out.push_str(" at 0x"); push_hex_min(mut out, s.blocks[b].start); out.push_str(" next")
+        for n in s.blocks[b].next { out.push_byte(' '); out.push_u64(n) }
+        out.push_byte('\n')
+        for id in 0u64..s.nodes.len() {
+            let n = s.nodes[id]
+            if n.block.to_u64() != b || n.to != NIL || n.tag == Tag.Const || n.tag == Tag.Param || n.tag == Tag.Undef || n.tag == Tag.Result { continue }
+            out.push_str("  %"); out.push_u64(id); out.push_str(" = "); out.push_str(if n.tag == Tag.Phi { "phi" } else { il_name(n.k) }); out.push_byte('.'); out.push_u64(n.w.to_u64())
+            push_node(mut out, s, n.a); push_node(mut out, s, n.b); push_node(mut out, s, n.c)
+            if n.tag == Tag.Phi { for a in n.args { push_node(mut out, s, a) } }
+            out.push_byte('\n')
+        }
+    }
+    std.sys.Stdio.write_out(out)?
+    0
+}
+
+priv fn push_node(mut o: std.bytes.Bytes, s: Ssa, id: u32) {
+    if id == NIL { return }
+    let r = s.real(id)
+    let n = s.nodes[r.to_u64()]
+    match n.tag {
+        Tag.Const => { o.push_str(" 0x"); push_hex_min(mut o, n.x) },
+        Tag.Param => { o.push_byte(' '); o.push_str(slot_name(n.x.to_u32())) },
+        Tag.Result => { o.push_str(" %"); o.push_u64(n.a.to_u64()); o.push_byte(':'); o.push_str(slot_name(n.x.to_u32())) },
+        Tag.Undef => o.push_str(" undef"),
+        _ => { o.push_str(" %"); o.push_u64(r.to_u64()) },
+    }
+}

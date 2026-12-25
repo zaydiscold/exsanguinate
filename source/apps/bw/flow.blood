@@ -42,7 +42,9 @@ pub fn Program.new(im: Image, bytes: [u8]) -> Program {
     let quiet: Vec<u64> = []
     for s in im.syms { if never_returns(s.name) { quiet.push(s.addr) } }
     quiet.sort_unstable()
-    Program { im: im.clone(), funcs: move funcs, quiet: move quiet }
+    let p = Program { im: im.clone(), funcs: move funcs, quiet: move quiet }
+    p.find_quiet(bytes)
+    p
 }
 
 priv fn never_returns(name: str) -> bool {
@@ -87,13 +89,13 @@ pub fn build_flow(p: Program, bytes: [u8], f: Func, tables: Vec<Table>) -> Flow 
     if lo >= hi { return flow }
     let size = hi - lo
     // Per byte: 1 starts an instruction, 2 starts a block.
-    let marks = std.buf.zeroed<u8>(size)
+    let marks: Vec<u8> = std.Vec.filled(size, 0u8)
     let todo: Vec<u64> = [lo]
     let t = Lifter.new()
     let l = Lifted.new()
     marks[0] = 2
-    while todo.pop() is .Some(start) {
-        let at = start
+    while todo.len() > 0 {
+        let at = todo.pop() ?? lo
         while at < hi {
             if (marks[at - lo] & 1) != 0 { break }
             l.ops.clear()
@@ -178,7 +180,7 @@ priv fn ending(p: Program, l: Lifted) -> (Stop, Option<u64>) {
     }
 }
 
-priv fn leader(mut marks: buf<u8>, mut todo: Vec<u64>, at: u64, lo: u64) {
+priv fn leader(mut marks: Vec<u8>, mut todo: Vec<u64>, at: u64, lo: u64) {
     if (marks[at - lo] & 2) != 0 { return }
     marks[at - lo] = marks[at - lo] | 2
     todo.push(at)
