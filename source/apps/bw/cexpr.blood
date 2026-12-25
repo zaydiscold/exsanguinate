@@ -226,7 +226,10 @@ pub fn body_expr(p: Program, s: Ssa, mut cx: Cx, id: u32) -> Ex {
     if n.tag == Tag.Const { return constant_ex(p, n.x, s.is_address(id)) }
     if s.stack_offset(id) is .Some(o) {
         cx.frame_used = true
-        if o >= 0 { cx.bad = "reads or writes its caller's stack"; return ex("0", uint(8), 16) }
+        if o >= 0 {
+            if cx.own.over == NO_LIMIT || cx.own.over == 0 { cx.bad = "reads or writes its caller's stack"; return ex("0", uint(8), 16) }
+            return ex("(uint64_t)(frame_end + $o)", uint(8), 14)
+        }
         let m = -o
         return ex("(uint64_t)(frame_end - $m)", uint(8), 14)
     }

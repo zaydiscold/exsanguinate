@@ -4,6 +4,8 @@ namespace bw
 @derive(Eq, Copy)
 pub enum Ret { Nothing, Int, F32, F64 }
 
+pub const NO_LIMIT: u64 = 0xFFFF_FFFF
+
 /// A function's register arguments. `floats` holds 4 or 8 for each floating-point one.
 pub struct Sig {
     pub ints: u64
@@ -14,15 +16,17 @@ pub struct Sig {
     pub known: bool
     /// Argument registers other than the first that it sets for its caller, one bit each.
     pub extra: u32
+    /// Which of the 32 integer registers it can change, one bit each.
+    pub writes: u32
     /// Returns two integers, the second in x1 or rdx.
     pub pair: bool
     /// Only a jump to an import.
     pub stub: bool
-    /// Reads arguments its caller left on the stack.
-    pub stack: bool
+    /// Bytes of arguments it reads from its caller's stack, or `NO_LIMIT` when that is not known.
+    pub over: u64
 }
 
-priv fn sig(ints: u64, ret: Ret, more: u8) -> Sig { Sig { ints: ints, floats: [], ret: ret, more: more, known: true, extra: 0, pair: false, stub: false, stack: false } }
+priv fn sig(ints: u64, ret: Ret, more: u8) -> Sig { Sig { ints: ints, floats: [], ret: ret, more: more, known: true, extra: 0, writes: std.u32.MAX, pair: false, stub: false, over: 0 } }
 
 priv fn fsig(n: u64, w: u8) -> Sig { let g = sig(0, if w == 4 { Ret.F32 } else { Ret.F64 }, 0); g.floats = std.Vec.filled(n, w); g }
 
@@ -71,6 +75,18 @@ priv fn library_sig(name0: str) -> Option<Sig> {
 /// Whether each argument after the format is a float, or `.None` if the format is not a plain constant.
 priv fn format_args(p: Program, bytes: [u8], s: Ssa, id: u32) -> Option<Vec<bool>> {
     if id == NIL { return .None }
+    let x = s.nodes[s.real(id).to_u64()].clone()
+    let ways: Vec<u32> = if x.tag == Tag.Phi { x.args.clone() } else if x.tag == Tag.Op && x.k == Il.Select { [x.b, x.c] } else { [] }
+    if ways.len() > 0 {
+        // One of several formats: enough for the longest, if they agree on what they share.
+        let most: Vec<bool> = []
+        for y in ways {
+            if s.nodes[s.real(y).to_u64()].tag != Tag.Const { return .None }
+            let one = format_args(p, bytes, s, y)?
+            for k in 0u64..one.len() { if k < most.len() { if most[k] != one[k] { return .None } } else { most.push(one[k]) } }
+        }
+        return .Some(most)
+    }
     let at = s.value(id)?
     let out: Vec<bool> = []
     let c = p.im.read(bytes, at, 1)?
@@ -111,6 +127,15 @@ priv fn left_over(p: Program, s: Ssa, sigs: Vec<Sig>, id0: u32, depth: u64) -> b
     if s.value(s.nodes[n.a.to_u64()].a) is .Some(a) && p.function_at(a) is .Some(f) && !sigs[f].stub {
         for k in 0u64..arg_count(s.arch) { if arg_slot(s.arch, k).to_u64() == n.x { return (sigs[f].extra >> k.to_u32()) & 1 == 0 } }
     }
+    true
+}
+
+/// Whether register `r.x` after the call `r.a` can hold something meant for the caller, or something the callee never touched.
+priv fn keeps_result(p: Program, s: Ssa, sigs: Vec<Sig>, r: Node) -> bool {
+    let .Some(a) = s.value(s.nodes[r.a.to_u64()].a) else { return false }
+    let .Some(f) = p.function_at(a) else { return false }
+    if sigs[f].stub || (sigs[f].writes >> r.x.to_u32()) & 1 == 0 { return !sigs[f].stub }
+    for k in 0u64..arg_count(s.arch) { if arg_slot(s.arch, k).to_u64() == r.x { return (sigs[f].extra >> k.to_u32()) & 1 != 0 } }
     true
 }
 
@@ -164,6 +189,7 @@ pub fn trim(p: Program, bytes: [u8], mut s: Ssa, sigs: Vec<Sig>, own: Ret, pair:
             for j in 0u64..8 { float_at.push(if tag == Tag.Call { all[n + j] } else { all[32 + j] }) }
             let kept: Vec<u32> = []
             let how: Vec<Pass> = []
+            let all_regs: u64 = if sigs.len() > 0 && g.over == NO_LIMIT { passed(p, s, sigs, i).0 } else { 0 }
             // An argument nobody set holds nothing the callee can rely on.
             if sigs.len() > 0 {
                 let zero = s.constant(0)
@@ -189,7 +215,21 @@ pub fn trim(p: Program, bytes: [u8], mut s: Ssa, sigs: Vec<Sig>, own: Ret, pair:
                 } else { how.push(Pass.Lost); above = 64 }
                 if sp is .Some(v) && above > 0 { s.outgoing.push((v, v + above)) }
             }
-            if sigs.len() > 0 && g.stack { how.push(Pass.Lost) }
+            if sigs.len() > 0 && g.over > 0 {
+                let sp: Option<i64> = if tag == Tag.Call { s.stack_offset(s.nodes[i].x.to_u32()) } else { .None }
+                if s.arch == Arch.X64 && sp is .Some(v) { sp = .Some(v + 8) }
+                if g.over == NO_LIMIT {
+                    // A function with its own variable arguments.
+                    if s.arch == Arch.A64 && p.im.kind.starts_with("Mach") {
+                        let above: i64 = 0
+                        if sp is .Some(v) && g.ints > 0 && format_args(p, bytes, s, int_at[g.ints - 1]) is .Some(list) { for fl in list { how.push(Pass.Stack(fl, v + above)); above += 8 } } else { how.push(Pass.Lost); above = 64 }
+                        if sp is .Some(v) && above > 0 { s.outgoing.push((v, v + above)) }
+                    } else if all_regs == n { how.push(Pass.Lost) }
+                } else if sp is .Some(v) {
+                    for k in 0u64..g.over / 8 { how.push(Pass.Stack(false, v + (k * 8).to_i64())) }
+                    s.outgoing.push((v, v + g.over.to_i64()))
+                } else { how.push(Pass.Lost) }
+            }
             s.nodes[i].args = move kept
             s.passes.insert(i.to_u32(), move how)
         } else if k == Il.Jump && tag == Tag.Op { s.nodes[i].args = [] }
@@ -197,7 +237,11 @@ pub fn trim(p: Program, bytes: [u8], mut s: Ssa, sigs: Vec<Sig>, own: Ret, pair:
     // What a function that returns nothing leaves behind has no meaning.
     if sigs.len() == 0 { return }
     for r in 0u64..count {
-        if s.nodes[r].tag != Tag.Result || s.nodes[r].x != 0 && s.nodes[r].x != SLOT_VEC.to_u64() { continue }
+        if s.nodes[r].tag != Tag.Result { continue }
+        if s.nodes[r].x != 0 && s.nodes[r].x != SLOT_VEC.to_u64() {
+            if s.nodes[r].x < 32 && !keeps_result(p, s, sigs, s.nodes[r]) { s.nodes[r].tag = Tag.Undef }
+            continue
+        }
         if s.value(s.nodes[s.nodes[r].a.to_u64()].a) is .Some(a) && p.function_at(a) is .Some(f) && sigs[f].ret == Ret.Nothing { s.nodes[r].tag = Tag.Undef }
     }
 }
@@ -356,10 +400,15 @@ priv fn read_sig(p: Program, bytes: [u8], s0: Ssa, sigs: Vec<Sig>, float_used: b
     for i in 0u64..s.nodes.len() {
         let x = s.nodes[i]
         if !live[i] || x.tag != Tag.Op && x.tag != Tag.Call && x.tag != Tag.Phi || x.tag == Tag.Op && x.k == Il.Return || s.stack_offset(i.to_u32()) is .Some(_) { continue }
+        let touch = x.tag == Tag.Op && (x.k == Il.Load || x.k == Il.Store)
+        if touch && s.stack_offset(x.a) is .Some(o) && o >= first { let top = ((o - first).to_u64() + x.w.to_u64() + 7) / 8 * 8; if top > g.over && g.over != NO_LIMIT { g.over = top } }
         let all: Vec<u32> = x.args.clone()
-        all.push(x.a); all.push(x.b); all.push(x.c)
-        for y in all { if y != NIL && s.stack_offset(y) is .Some(o) && o >= first { g.stack = true } }
+        if !touch { all.push(x.a) }
+        all.push(x.b); all.push(x.c)
+        for y in all { if y != NIL && s.stack_offset(y) is .Some(o) && o >= first { g.over = NO_LIMIT } }
     }
+    // They come after every register argument.
+    if g.over > 0 && g.over != NO_LIMIT { g.ints = arg_count(s.arch) }
     g
 }
 
@@ -381,6 +430,9 @@ pub fn signatures(p: Program, bytes: [u8]) -> Vec<Sig> {
         let extra: u32 = 0
         for k in 0u64..arg_count(p.im.arch) { if arg_slot(p.im.arch, k) != 0 && left_for_caller(work.flow, arg_slot(p.im.arch, k), args) > 0 { extra = extra | (1u32 << k.to_u32()) } }
         sigs[sigs.len() - 1].extra = extra
+        let writes: u32 = 0
+        for o in work.flow.ops { if o.k == Il.Call || o.k == Il.Jump { if o.a is Arg.Const(to) && to >= f.addr && to < f.end && o.k == Il.Jump { continue }; writes = std.u32.MAX }; if o.out < 32 { writes = writes | (1u32 << o.out) } }
+        if !fixed[fixed.len() - 1] { sigs[sigs.len() - 1].writes = writes }
         left.push((left_for_caller(work.flow, 0, args), left_for_caller(work.flow, SLOT_VEC, args)))
         all.push(move work.ssa)
     }
@@ -400,6 +452,8 @@ pub fn signatures(p: Program, bytes: [u8]) -> Vec<Sig> {
         for i in 0u64..s.nodes.len() {
             let x = s.nodes[i]
             if x.to != NIL || x.tag != Tag.Op || x.k == Il.Return || x.k == Il.Jump { continue }
+            // Keeping the upper part of a register is not using it.
+            if x.k == Il.And && s.value(x.b) is .Some(m) && (m & 0xFF) == 0 { continue }
             for y in [x.a, x.b, x.c] {
                 if y == NIL { continue }
                 let r = s.nodes[s.real(y).to_u64()]
@@ -441,8 +495,8 @@ pub fn signatures(p: Program, bytes: [u8]) -> Vec<Sig> {
         for i in 0u64..all.len() {
             if fixed[i] { continue }
             let g = read_sig(p, bytes, all[i], sigs, float_used[i], int_used[i], left[i], sigs[i].pair)
-            g.extra = sigs[i].extra
-            if g.ints != sigs[i].ints || g.stack != sigs[i].stack || g.ret != sigs[i].ret || g.floats != sigs[i].floats { changed = true; sigs[i] = move g }
+            g.extra = sigs[i].extra; g.writes = sigs[i].writes
+            if g.ints != sigs[i].ints || g.over != sigs[i].over || g.ret != sigs[i].ret || g.floats != sigs[i].floats { changed = true; sigs[i] = move g }
         }
         if !changed { break }
     }

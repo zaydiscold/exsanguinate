@@ -26,8 +26,8 @@ sig={}
 addr={l.split()[2].lstrip('_') if l.split()[2]!='___stack_chk_fail' else '__stack_chk_fail':l.split()[0] for l in subprocess.run([bw,'functions',lib],capture_output=True,text=True).stdout.splitlines()}
 addr={re.sub(r'^_','',l.split()[2]):l.split()[0] for l in subprocess.run([bw,'functions',lib],capture_output=True,text=True).stdout.splitlines()}
 for l in subprocess.run([bw,'sigs',lib],capture_output=True,text=True).stdout.splitlines():
-    t=l.split(); n=re.sub(r'^_','',t[0]); i=t.index('floats'); fl=[x for x in t[i+1:] if x in '48']; ret=[x for x in t[i+1:] if x in('void','int','f32','f64')][0]
-    sig[n]='((%s(*)(%s))(image+%s))'%('pair' if 'pair' in t else {'void':'void','int':'uint64_t','f32':'float','f64':'double'}[ret],(','.join(['uint64_t']*int(t[2])+['float' if x=='4' else 'double' for x in fl]) or 'void')+(',...' if '...' in t else ''),addr[n])
+    t=l.split(); n=re.sub(r'^_','',t[0]); i=t.index('floats'); fl=[x for x in re.search(r'floats([ 48]*) (?:void|int|f32|f64)',l)[1].split()]; ret=[x for x in t[i+1:] if x in('void','int','f32','f64')][0]
+    sig[n]='((%s(*)(%s))(image+%s))'%('pair' if 'pair' in t else {'void':'void','int':'uint64_t','f32':'float','f64':'double'}[ret],(','.join(['uint64_t']*int(t[2])+['float' if x=='4' else 'double' for x in fl]) or 'void')+(',uint64_t'*(int(t[t.index('stack')+1])//8) if 'stack' in t and int(t[t.index('stack')+1])<4096 else '')+(',...' if '...' in t else ''),addr[n])
 d=tempfile.mkdtemp(prefix='rt'); base=[CL,'-isysroot',sdk,'-arch',arch,'-w','-fwrapv','-fno-strict-aliasing','-fno-builtin','-ffp-contract=off','-std=gnu11']
 def build(n):
     t=funcs[n]; body=t.split('\n',1)[1]

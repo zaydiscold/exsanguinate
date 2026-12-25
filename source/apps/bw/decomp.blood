@@ -212,11 +212,10 @@ priv fn call_text(p: Program, s: Ssa, mut cx: Cx, id: u32) -> str {
                 args.push_str(cast(e, t, true).t); types.push_str(type_name(t))
             },
             Pass.Stack(fl, at) => {
-                if at >= 0 { cx.bad = "passes on its caller's stack"; continue }
-                let t = if fl { real(8) } else { uint(8) }
+                                let t = if fl { real(8) } else { uint(8) }
                 cx.frame_used = true
                 if at < cx.frame { cx.frame = at }
-                args.push_str("*("); args.push_str(type_name(t)); args.push_str(" *)(frame_end - "); args.push_u64((-at).to_u64()); args.push_byte(')'); types.push_str(type_name(t))
+                args.push_str("*("); args.push_str(type_name(t)); args.push_str(" *)(frame_end "); if at < 0 { args.push_str("- "); args.push_u64((-at).to_u64()) } else { args.push_str("+ "); args.push_u64(at.to_u64()) }; args.push_byte(')'); types.push_str(type_name(t))
             },
             _ => {},
         }
@@ -497,6 +496,21 @@ priv fn write_list(h: Shape, list: Vec<u32>, depth: u64, mut o: std.bytes.Bytes)
     }
 }
 
+/// Whether the indirect jump `id` leaves the function: its target is a pointer as loaded or passed in, not one
+/// worked out from a table of distances, and the table it may come from does not lead back into `f`.
+priv fn tail_call(p: Program, bytes: [u8], s: Ssa, id: u32, f: Func) -> bool {
+    let t = s.nodes[s.real(s.nodes[id.to_u64()].a).to_u64()]
+    if t.tag == Tag.Param || t.tag == Tag.Result || t.tag == Tag.Phi { return true }
+    if t.tag != Tag.Op { return false }
+    if t.k == Il.Select { return true }
+    if t.k != Il.Load || t.w != 8 { return false }
+    let a = s.nodes[s.real(t.a).to_u64()]
+    if a.tag == Tag.Op && a.k == Il.Add {
+        for y in [a.a, a.b] { if s.value(y) is .Some(base) && p.im.read(bytes, base, 8) is .Some(to) && to >= f.addr && to < f.end { return false } }
+    }
+    true
+}
+
 /// `f` as C. The second result says why the text cannot be trusted, or is empty.
 pub fn decompile(p: Program, bytes: [u8], sigs: Vec<Sig>, i: u64) -> (str, str) {
     let work = analyse(p, bytes, p.funcs[i])
@@ -532,20 +546,33 @@ pub fn decompile(p: Program, bytes: [u8], sigs: Vec<Sig>, i: u64) -> (str, str) 
         if x.to != NIL || !cx.live[k] || x.tag == Tag.Phi || x.tag == Tag.Param || x.tag == Tag.Result { continue }
         if cx.named[k] || x.tag == Tag.Call || x.tag == Tag.Op && (x.k == Il.Store || x.k == Il.Unknown) { h.list[x.block.to_u64()].push(k.to_u32()) }
     }
-    if work.open > 0 && s.blocks.len() > 1 { cx.bad = "has an indirect jump that was not followed" }
+    if work.open > 0 && s.blocks.len() > 1 {
+        for b in 0u64..s.blocks.len() {
+            let last = s.blocks[b].last
+            if last == NIL || s.nodes[last.to_u64()].k != Il.Jump || s.blocks[b].next.len() > 0 || s.value(s.nodes[last.to_u64()].a) is .Some(_) { continue }
+            if !tail_call(p, bytes, s, last, p.funcs[i]) { cx.bad = "has an indirect jump that was not followed" }
+        }
+    }
     if work.flow.missed > 0 { cx.bad = "has an instruction with no translation" }
     let list = print_from(p, s, mut cx, mut h, 0, NO_BLOCK, 0)
     for b in 0u64..s.blocks.len() { if !h.done[b] && cx.bad.len == 0 { cx.bad = "has code that was not printed" } }
     let neat = tidy(mut h, list)
     let o = std.bytes.Bytes.with_capacity(4096)
     o.push_str(header(p, s, cx, i)); o.push_str(" {\n")
-    if cx.frame_used { o.push_str("    _Alignas(16) uint8_t frame["); o.push_u64(((-cx.frame).to_u64() + 15) / 16 * 16); o.push_str("];\n    uint8_t *frame_end = frame + sizeof frame;\n") }
+    // Arguments from the caller's stack go where the code looks for them.
+    let words: u64 = if cx.own.over == NO_LIMIT { 0 } else { cx.own.over / 8 }
+    let first: u64 = if s.arch == Arch.X64 { 8 } else { 0 }
+    let over: u64 = if words == 0 { 0 } else { (words * 8 + first + 15) / 16 * 16 }
+    if cx.frame_used { o.push_str("    _Alignas(16) uint8_t frame["); o.push_u64(((-cx.frame).to_u64() + 15) / 16 * 16 + over)
+        o.push_str("];\n    uint8_t *frame_end = frame + sizeof frame"); if over > 0 { o.push_str(" - "); o.push_u64(over) }; o.push_str(";\n")
+    }
     if cx.pairs { o.push_str("    pair both;\n") }
     for k in 0u64..n {
         if !cx.live[k] || !cx.named[k] || s.nodes[k].tag == Tag.Param || s.nodes[k].to != NIL { continue }
         if s.nodes[k].tag == Tag.Result && cx.uses[k] == 0 { continue }
         o.push_str("    "); o.push_str(type_name(cx.ty[k])); o.push_byte(' '); o.push_str(var_name(s, k.to_u32())); o.push_str(";\n")
     }
+    if cx.frame_used { for k in 0u64..words { o.push_str("    *(uint64_t *)(frame_end + "); o.push_u64(first + k * 8); o.push_str(") = s"); o.push_u64(k + 1); o.push_str(";\n") } }
     write_list(h, neat, 1, mut o)
     o.push_str("}\n")
     (o.to_str() ?? "", cx.bad.clone())
@@ -563,6 +590,7 @@ pub fn header(p: Program, s: Ssa, cx: Cx, i: u64) -> str {
         o.push_str(type_name(t)); o.push_str(" a"); o.push_u64(k + 1)
     }
     for k in 0u64..g.floats.len() { if k > 0 || g.ints > 0 { o.push_str(", ") }; o.push_str(type_name(real(g.floats[k]))); o.push_str(" d"); o.push_u64(k + 1) }
+    if g.over != NO_LIMIT { for k in 0u64..g.over / 8 { o.push_str(", uint64_t s"); o.push_u64(k + 1) } }
     if g.ints == 0 && g.floats.len() == 0 { o.push_str("void") }
     o.push_byte(')')
     o.to_str() ?? ""

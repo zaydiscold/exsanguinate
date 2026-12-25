@@ -82,11 +82,12 @@ pub fn sig_listing(im: Image, bytes: [u8]) -> u8 needs { std.sys.Stdio } fails {
     let out = std.bytes.Bytes.with_capacity(1 << 16)
     let sigs = signatures(p, bytes)
     for i in 0u64..sigs.len() {
-        out.push_str(p.name_of(p.funcs[i].addr)); out.push_str(" ints "); out.push_u64(sigs[i].ints); out.push_str(" floats")
+        out.push_str(p.name_of(p.funcs[i].addr)); out.push_str(" ints "); out.push_u64(if sigs[i].over == NO_LIMIT && im.arch == Arch.X64 && sigs[i].ints > 0 { 1 } else { sigs[i].ints }); out.push_str(" floats")
         for w in sigs[i].floats { out.push_byte(' '); out.push_u64(w.to_u64()) }
         out.push_str(match sigs[i].ret { Ret.Nothing => " void", Ret.Int => " int", Ret.F32 => " f32", Ret.F64 => " f64" })
+        if sigs[i].over > 0 { out.push_str(" stack "); out.push_u64(sigs[i].over) }
         if sigs[i].pair { out.push_str(" pair") }
-        if sigs[i].more > 0 { out.push_str(" ...") }
+        if sigs[i].more > 0 || sigs[i].over == NO_LIMIT { out.push_str(" ...") }
         out.push_str(if sigs[i].known { "\n" } else { " guessed\n" })
     }
     std.sys.Stdio.write_out(out)?
