@@ -1,0 +1,800 @@
+/// AArch64 to the intermediate language. Integer, scalar floating point, loads, stores and atomics are
+/// exact; most vector instructions become `Unknown` with the right registers written.
+namespace bw
+
+
+priv fn k(x: u64) -> Arg { Arg.Const(x) }
+priv fn zr(n: u32) -> Arg { if n == 31 { Arg.Const(0) } else { Arg.Slot(n) } }
+priv fn sp(n: u32) -> Arg { Arg.Slot(n) }
+priv fn lo(n: u32) -> u32 { SLOT_VEC + n * 2 }
+priv fn hi(n: u32) -> u32 { SLOT_VEC + n * 2 + 1 }
+
+/// Writes a general register, dropping writes to the zero register.
+priv fn put(mut l: Lifted, n: u32, op: Il, w: u8, a: Arg, b: Arg) { if n != 31 { l.set(n, op, w, a, b) } }
+
+priv fn put_vec(mut l: Lifted, n: u32, op: Il, w: u8, a: Arg, b: Arg) { l.set(lo(n), op, w, a, b); l.set(hi(n), Il.Copy, 8, k(0), Arg.None) }
+
+/// Appends the operations of `w` at `pc`. False means it was translated as `Unknown`.
+pub fn lift_a64(w: u32, pc: u64, mut l: Lifted) -> bool {
+    let d = A64.new(w, pc)
+    let start = l.ops.len()
+    let ok = match d.f(25, 4) {
+        8 | 9 => imm_ops(d, mut l),
+        10 | 11 => branches(d, mut l),
+        4 | 6 | 12 | 14 => memory(d, mut l),
+        5 | 13 => reg_ops(d, mut l),
+        7 | 15 => if d.f(24, 5) >= 30 && d.f(29, 2) == 0 { fp_ops(d, mut l) } else { vector(d, mut l) },
+        _ => { l.act(Il.Trap, 0, k((d.w & 0xFFFF).to_u64()), Arg.None); true },
+    }
+    if !ok { l.ops.truncate(start); unknown(d, mut l) }
+    ok
+}
+
+/// An instruction we do not model: its outputs become unknown values that depend on its inputs.
+priv fn unknown(d: A64, mut l: Lifted) {
+    let rd = d.f(0, 5)
+    let rn = d.f(5, 5)
+    let rm = d.f(16, 5)
+    match d.f(25, 4) {
+        7 | 15 => {
+            // UMOV and SMOV write a general register; everything else writes a vector register.
+            if (d.w & 0x9FE0_D400) == 0x0E00_0400 && !d.bit(29) && d.f(11, 1) == 1 && d.bit(13) { if rd != 31 { l.set(rd, Il.Unknown, 8, Arg.Slot(lo(rn)), Arg.Slot(hi(rn))) }; return }
+            l.set3(lo(rd), Il.Unknown, 8, Arg.Slot(lo(rn)), Arg.Slot(lo(rm)), Arg.Slot(lo(rd)))
+            l.set3(hi(rd), Il.Unknown, 8, Arg.Slot(hi(rn)), Arg.Slot(hi(rm)), Arg.Slot(hi(rd)))
+        },
+        4 | 6 | 12 | 14 => {
+            if d.bit(26) && !(d.f(28, 2) == 0 && !d.bit(22)) {
+                l.set(lo(rd), Il.Unknown, 8, sp(rn), Arg.None); l.set(hi(rd), Il.Unknown, 8, sp(rn), Arg.None)
+                // LD1 to LD4 of several registers.
+                if d.f(28, 2) == 0 && !d.bit(24) {
+                    let many: u32 = match d.f(12, 4) { 7 => 1, 8 | 10 => 2, 4 | 6 => 3, _ => 4 }
+                    for i in 1u32..many { l.set(lo((rd + i) & 31), Il.Unknown, 8, sp(rn), Arg.None); l.set(hi((rd + i) & 31), Il.Unknown, 8, sp(rn), Arg.None) }
+                }
+            } else { l.act(Il.Unknown, 8, sp(rn), if d.bit(26) { Arg.Slot(lo(rd)) } else { zr(rd) }) }
+            if d.bit(26) && d.f(28, 2) == 0 && d.bit(23) { l.set(rn, Il.Unknown, 8, sp(rn), if rm == 31 { Arg.None } else { sp(rm) }) }
+        },
+        10 | 11 => {
+            if d.f(22, 10) == 0x354 && d.bit(21) && rd != 31 { l.set(rd, Il.Unknown, 8, Arg.None, Arg.None) } else { l.act(Il.Unknown, 8, zr(rd), Arg.None) }
+        },
+        _ => if rd != 31 { l.set3(rd, Il.Unknown, 8, zr(rn), zr(rm), Arg.None) },
+    }
+}
+
+/// `n + m + carry` with `flags`; subtraction is `sub`.
+priv fn add_sub(mut l: Lifted, w: u8, sub: bool, flags: bool, rd: u32, a: Arg, b: Arg) {
+    if !flags { if sub { l.set(rd, Il.Sub, w, a, b) } else { l.set(rd, Il.Add, w, a, b) }; return }
+    let r = l.get(if sub { Il.Sub } else { Il.Add }, w, a, b)
+    l.set(SLOT_N, Il.LtS, w, r, k(0))
+    l.set(SLOT_Z, Il.Eq, w, if sub { a } else { r }, if sub { b } else { k(0) })
+    if sub { l.set(SLOT_C, Il.LeU, w, b, a); l.set(SLOT_V, Il.OverSub, w, a, b) } else { l.set(SLOT_C, Il.Carry, w, a, b); l.set(SLOT_V, Il.OverAdd, w, a, b) }
+    put(mut l, rd, Il.Copy, w, r, Arg.None)
+}
+
+priv fn logic_flags(mut l: Lifted, w: u8, r: Arg) {
+    l.set(SLOT_N, Il.LtS, w, r, k(0)); l.set(SLOT_Z, Il.Eq, w, r, k(0))
+    l.set(SLOT_C, Il.Copy, 1, k(0), Arg.None); l.set(SLOT_V, Il.Copy, 1, k(0), Arg.None)
+}
+
+/// 0 or 1 for a condition code, from the flags.
+priv fn cond(mut l: Lifted, cc: u32) -> Arg {
+    let n = Arg.Slot(SLOT_N); let z = Arg.Slot(SLOT_Z); let c = Arg.Slot(SLOT_C); let v = Arg.Slot(SLOT_V)
+    match cc {
+        0 => z, 1 => l.get(Il.Xor, 1, z, k(1)), 2 => c, 3 => l.get(Il.Xor, 1, c, k(1)),
+        4 => n, 5 => l.get(Il.Xor, 1, n, k(1)), 6 => v, 7 => l.get(Il.Xor, 1, v, k(1)),
+        8 => { let nz = l.get(Il.Xor, 1, z, k(1)); l.get(Il.And, 1, c, nz) },
+        9 => { let nc = l.get(Il.Xor, 1, c, k(1)); l.get(Il.Or, 1, nc, z) },
+        10 => l.get(Il.Eq, 1, n, v), 11 => l.get(Il.Ne, 1, n, v),
+        12 => { let ge = l.get(Il.Eq, 1, n, v); let nz = l.get(Il.Xor, 1, z, k(1)); l.get(Il.And, 1, ge, nz) },
+        13 => { let lt = l.get(Il.Ne, 1, n, v); l.get(Il.Or, 1, lt, z) },
+        _ => k(1),
+    }
+}
+
+priv fn imm_ops(d: A64, mut l: Lifted) -> bool {
+    let x = d.bit(31)
+    let w: u8 = if x { 8 } else { 4 }
+    let rd = d.f(0, 5)
+    let rn = d.f(5, 5)
+    match d.f(23, 3) {
+        0 | 1 => {
+            let imm = sext((d.f(5, 19) << 2) | d.f(29, 2), 21)
+            let at = if x { (d.pc & 0xffff_ffff_ffff_f000).wrapping_add((imm << 12).to_u64()) } else { d.pc.wrapping_add(imm.to_u64()) }
+            put(mut l, rd, Il.Copy, 8, k(at), Arg.None)
+            true
+        },
+        2 => {
+            let imm: u64 = d.f(10, 12).to_u64() << (if d.bit(22) { 12 } else { 0 })
+            if imm == 0 && !d.bit(29) { l.set(rd, Il.Copy, w, sp(rn), Arg.None); return true }
+            add_sub(mut l, w, d.bit(30), d.bit(29), rd, sp(rn), k(imm))
+            true
+        },
+        4 => {
+            let .Some(v) = bitmask(d.f(22, 1), d.f(16, 6), d.f(10, 6), x) else { return false }
+            let opc = d.f(29, 2)
+            if opc == 3 { let r = l.get(Il.And, w, zr(rn), k(v)); logic_flags(mut l, w, r); put(mut l, rd, Il.Copy, w, r, Arg.None); return true }
+            if opc == 1 && rn == 31 { l.set(rd, Il.Copy, w, k(v), Arg.None); return true }
+            l.set(rd, match opc { 0 => Il.And, 1 => Il.Or, _ => Il.Xor }, w, zr(rn), k(v))
+            true
+        },
+        5 => {
+            let sh: u64 = d.f(21, 2).to_u64() * 16
+            if !x && sh > 16 { return false }
+            let v: u64 = d.f(5, 16).to_u64() << sh
+            match d.f(29, 2) {
+                0 => put(mut l, rd, Il.Copy, w, k((v ^ std.u64.MAX) & mask_of(w)), Arg.None),
+                2 => put(mut l, rd, Il.Copy, w, k(v), Arg.None),
+                3 => { let t = l.get(Il.And, w, zr(rd), k(((0xFFFFu64 << sh) ^ std.u64.MAX) & mask_of(w))); put(mut l, rd, Il.Or, w, t, k(v)) },
+                _ => return false,
+            }
+            true
+        },
+        6 => bitfield(d, mut l, rd, rn, w),
+        7 => {
+            let rm = d.f(16, 5)
+            let s = d.f(10, 6).to_u64()
+            if d.f(29, 2) != 0 || d.bit(21) || d.bit(22) != x || !x && s > 31 { return false }
+            if s == 0 { put(mut l, rd, Il.Copy, w, zr(rm), Arg.None); return true }
+            let a = l.get(Il.Shr, w, zr(rm), k(s))
+            let b = l.get(Il.Shl, w, zr(rn), k(w.to_u64() * 8 - s))
+            put(mut l, rd, Il.Or, w, a, b)
+            true
+        },
+        _ => false,
+    }
+}
+
+priv fn bitfield(d: A64, mut l: Lifted, rd: u32, rn: u32, w: u8) -> bool {
+    let r = d.f(16, 6).to_u64()
+    let s = d.f(10, 6).to_u64()
+    let opc = d.f(29, 2)
+    let width = w.to_u64() * 8
+    if opc == 3 || d.bit(22) != d.bit(31) || r >= width || s >= width { return false }
+    let top = width - 1
+    if opc == 0 {
+        if r == 0 && (s == 7 || s == 15 || s == 31) && s != top {
+            let t = l.get(Il.Sext, ((s + 1) / 8).to_u8(), zr(rn), Arg.None)
+            put(mut l, rd, Il.Copy, w, t, Arg.None)
+            return true
+        }
+        if s == top { put(mut l, rd, Il.Sar, w, zr(rn), k(r)); return true }
+        let t = l.get(Il.Shl, w, zr(rn), k(top - s))
+        put(mut l, rd, Il.Sar, w, t, k(if s >= r { top - s + r } else { r - s - 1 }))
+        return true
+    }
+    let n = if s >= r { s - r + 1 } else { s + 1 }
+    let ones: u64 = if n == 64 { std.u64.MAX } else { (1u64 << n) - 1 }
+    let up: u64 = if s >= r { 0 } else { width - r }
+    if opc == 2 {
+        if s >= r {
+            if r == 0 && (n == 8 || n == 16 || n == 32) { put(mut l, rd, Il.Copy, (n / 8).to_u8(), zr(rn), Arg.None); return true }
+            if s == top { put(mut l, rd, Il.Shr, w, zr(rn), k(r)); return true }
+            let t = l.get(Il.Shr, w, zr(rn), k(r))
+            put(mut l, rd, Il.And, w, t, k(ones))
+            return true
+        }
+        if s + 1 == r { put(mut l, rd, Il.Shl, w, zr(rn), k(up)); return true }
+        let t = l.get(Il.And, w, zr(rn), k(ones))
+        put(mut l, rd, Il.Shl, w, t, k(up))
+        return true
+    }
+    let field = if s >= r { l.get(Il.Shr, w, zr(rn), k(r)) } else { l.get(Il.Shl, w, zr(rn), k(up)) }
+    let m = (ones << up) & mask_of(w)
+    let new = l.get(Il.And, w, field, k(m))
+    let old = l.get(Il.And, w, zr(rd), k((m ^ std.u64.MAX) & mask_of(w)))
+    put(mut l, rd, Il.Or, w, old, new)
+    true
+}
+
+priv fn branches(d: A64, mut l: Lifted) -> bool {
+    let top = d.f(29, 3)
+    if top == 0 || top == 4 {
+        let to = d.pc.wrapping_add((sext(d.f(0, 26), 26) * 4).to_u64())
+        if top == 4 { l.set(30, Il.Copy, 8, k(d.pc + 4), Arg.None); l.act(Il.Call, 8, k(to), Arg.None) } else { l.act(Il.Jump, 8, k(to), Arg.None) }
+        return true
+    }
+    if top == 1 || top == 5 {
+        let rt = d.f(0, 5)
+        let ne = d.bit(24)
+        if d.bit(25) {
+            let at = ((d.f(31, 1) << 5) | d.f(19, 5)).to_u64()
+            let t = l.get(Il.And, 8, zr(rt), k(1u64 << at))
+            let c = l.get(if ne { Il.Ne } else { Il.Eq }, 8, t, k(0))
+            l.act(Il.CJump, 8, k(d.pc.wrapping_add((sext(d.f(5, 14), 14) * 4).to_u64())), c)
+        } else {
+            let c = l.get(if ne { Il.Ne } else { Il.Eq }, if d.bit(31) { 8 } else { 4 }, zr(rt), k(0))
+            l.act(Il.CJump, 8, k(d.pc.wrapping_add((sext(d.f(5, 19), 19) * 4).to_u64())), c)
+        }
+        return true
+    }
+    if top == 2 {
+        if d.f(24, 2) != 0 || d.bit(4) { return false }
+        let to = k(d.pc.wrapping_add((sext(d.f(5, 19), 19) * 4).to_u64()))
+        let c = cond(mut l, d.f(0, 4))
+        l.act(Il.CJump, 8, to, c)
+        return true
+    }
+    if top != 6 { return false }
+    let kind = d.f(24, 2)
+    if kind == 0 {
+        if d.f(21, 3) == 1 || d.f(21, 3) == 2 { l.act(Il.Trap, 0, k(d.f(5, 16).to_u64()), Arg.None); return true }
+        // A system call: the kernel answers in x0.
+        if d.f(21, 3) == 0 && d.f(0, 5) == 1 { l.set3(0, Il.Unknown, 8, sp(16), sp(0), sp(1)); l.set(1, Il.Unknown, 8, sp(16), sp(0)); l.set(SLOT_C, Il.Unknown, 1, sp(16), sp(0)); return true }
+        return false
+    }
+    if kind == 1 {
+        // Hints and barriers change nothing we track. CFINV flips the carry.
+        if d.f(12, 10) == 0x032 || d.f(12, 10) == 0x033 { return true }
+        if d.w == 0xD500_401F { l.set(SLOT_C, Il.Xor, 1, Arg.Slot(SLOT_C), k(1)); return true }
+        return false
+    }
+    let opc = d.f(21, 4)
+    let rn = d.f(5, 5)
+    if d.f(16, 5) != 31 { return false }
+    match opc & 7 {
+        0 => l.act(Il.Jump, 8, zr(rn), Arg.None),
+        1 => { let t = l.get(Il.Copy, 8, zr(rn), Arg.None); l.set(30, Il.Copy, 8, k(d.pc + 4), Arg.None); l.act(Il.Call, 8, t, Arg.None) },
+        2 => l.act(Il.Return, 8, if d.f(10, 6) == 0 { zr(rn) } else { sp(30) }, Arg.None),
+        _ => return false,
+    }
+    true
+}
+
+priv fn extended(mut l: Lifted, rm: u32, option: u32, amount: u32) -> Arg {
+    let v = zr(rm)
+    if rm != 31 && (option & 3) != 3 {
+        let from: u8 = 1u8 << (option & 3).to_u8()
+        v = l.get(if option >= 4 { Il.Sext } else { Il.Copy }, from, v, Arg.None)
+    }
+    if amount == 0 { v } else { l.get(Il.Shl, 8, v, k(amount.to_u64())) }
+}
+
+priv fn shifted(mut l: Lifted, w: u8, a: Arg, kind: u32, n: u64) -> Arg {
+    if n == 0 { return a }
+    match kind {
+        0 => l.get(Il.Shl, w, a, k(n)), 1 => l.get(Il.Shr, w, a, k(n)), 2 => l.get(Il.Sar, w, a, k(n)),
+        _ => rotate(mut l, w, a, k(n), k(w.to_u64() * 8 - n)),
+    }
+}
+
+/// Rotate right by `n`, with `back` the width minus `n`.
+priv fn rotate(mut l: Lifted, w: u8, a: Arg, n: Arg, back: Arg) -> Arg {
+    let x = l.get(Il.Shr, w, a, n)
+    let y = l.get(Il.Shl, w, a, back)
+    l.get(Il.Or, w, x, y)
+}
+
+priv fn reg_ops(d: A64, mut l: Lifted) -> bool {
+    let x = d.bit(31)
+    let w: u8 = if x { 8 } else { 4 }
+    let rd = d.f(0, 5)
+    let rn = d.f(5, 5)
+    let rm = d.f(16, 5)
+    let opc = d.f(29, 2)
+    if !d.bit(28) {
+        let amount = d.f(10, 6).to_u64()
+        if !d.bit(24) {
+            if !x && amount > 31 { return false }
+            let b = shifted(mut l, w, zr(rm), d.f(22, 2), amount)
+            if d.bit(21) { b = l.get(Il.Xor, w, b, k(mask_of(w))) }
+            if opc == 1 && rn == 31 { put(mut l, rd, Il.Copy, w, b, Arg.None); return true }
+            if opc == 3 { let r = l.get(Il.And, w, zr(rn), b); logic_flags(mut l, w, r); put(mut l, rd, Il.Copy, w, r, Arg.None); return true }
+            put(mut l, rd, match opc { 0 => Il.And, 1 => Il.Or, _ => Il.Xor }, w, zr(rn), b)
+            return true
+        }
+        let flags = d.bit(29)
+        if d.bit(21) {
+            if d.f(22, 2) != 0 || d.f(10, 3) > 4 { return false }
+            let b = extended(mut l, rm, d.f(13, 3), d.f(10, 3))
+            add_sub(mut l, w, d.bit(30), flags, rd, sp(rn), b)
+            return true
+        }
+        if d.f(22, 2) == 3 || !x && amount > 31 { return false }
+        let b = shifted(mut l, w, zr(rm), d.f(22, 2), amount)
+        if rd == 31 && !flags { return true }
+        add_sub(mut l, w, d.bit(30), flags, rd, zr(rn), b)
+        return true
+    }
+    if d.bit(24) { return three(d, mut l, x) }
+    match d.f(21, 3) {
+        0 => {
+            if d.f(10, 6) != 0 { return false }
+            let b = if d.bit(30) { l.get(Il.Xor, w, zr(rm), k(mask_of(w))) } else { zr(rm) }
+            let a = zr(rn)
+            let c = Arg.Slot(SLOT_C)
+            let s = l.get(Il.Add, w, a, b)
+            let r = l.get(Il.Add, w, s, c)
+            if d.bit(29) {
+                let c1 = l.get(Il.Carry, w, a, b); let c2 = l.get(Il.Carry, w, s, c)
+                let v1 = l.get(Il.OverAdd, w, a, b); let v2 = l.get(Il.OverAdd, w, s, c)
+                l.set(SLOT_C, Il.Or, 1, c1, c2); l.set(SLOT_V, Il.Xor, 1, v1, v2)
+                l.set(SLOT_N, Il.LtS, w, r, k(0)); l.set(SLOT_Z, Il.Eq, w, r, k(0))
+            }
+            put(mut l, rd, Il.Copy, w, r, Arg.None)
+            true
+        },
+        2 => {
+            if !d.bit(29) || d.bit(10) || d.bit(4) { return false }
+            let t = cond(mut l, d.f(12, 4))
+            let a = zr(rn)
+            let b = if d.bit(11) { k(rm.to_u64()) } else { zr(rm) }
+            let sub = d.bit(30)
+            let r = l.get(if sub { Il.Sub } else { Il.Add }, w, a, b)
+            let n = l.get(Il.LtS, w, r, k(0)); let z = l.get(Il.Eq, w, r, k(0))
+            let c = if sub { l.get(Il.LeU, w, b, a) } else { l.get(Il.Carry, w, a, b) }
+            let v = l.get(if sub { Il.OverSub } else { Il.OverAdd }, w, a, b)
+            select_flags(mut l, t, n, z, c, v, d.f(0, 4))
+            true
+        },
+        4 => {
+            if d.bit(29) || d.bit(11) { return false }
+            let t = cond(mut l, d.f(12, 4))
+            let b = zr(rm)
+            if d.bit(30) { b = l.get(Il.Xor, w, b, k(mask_of(w))) }
+            if d.bit(10) { b = if d.bit(30) { l.get(Il.Sub, w, k(0), zr(rm)) } else { l.get(Il.Add, w, b, k(1)) } }
+            if rd != 31 { l.set3(rd, Il.Select, w, t, zr(rn), b) }
+            true
+        },
+        6 => if d.bit(30) { one(d, mut l, x) } else { two(d, mut l, x) },
+        _ => false,
+    }
+}
+
+priv fn select_flags(mut l: Lifted, when: Arg, n: Arg, z: Arg, c: Arg, v: Arg, nzcv: u32) {
+    // The condition may be a flag itself, and the flags are about to change.
+    let t = l.get(Il.Copy, 1, when, Arg.None)
+    l.set3(SLOT_N, Il.Select, 1, t, n, k(((nzcv >> 3) & 1).to_u64())); l.set3(SLOT_Z, Il.Select, 1, t, z, k(((nzcv >> 2) & 1).to_u64()))
+    l.set3(SLOT_C, Il.Select, 1, t, c, k(((nzcv >> 1) & 1).to_u64())); l.set3(SLOT_V, Il.Select, 1, t, v, k((nzcv & 1).to_u64()))
+}
+
+priv fn two(d: A64, mut l: Lifted, x: bool) -> bool {
+    if d.bit(29) { return false }
+    let w: u8 = if x { 8 } else { 4 }
+    let rd = d.f(0, 5)
+    let a = zr(d.f(5, 5))
+    let b = zr(d.f(16, 5))
+    let op = d.f(10, 6)
+    if op == 2 || op == 3 { put(mut l, rd, if op == 2 { Il.DivU } else { Il.DivS }, w, a, b); return true }
+    if op < 8 || op > 11 { return false }
+    let n = l.get(Il.And, w, b, k(w.to_u64() * 8 - 1))
+    if op == 11 { let back = l.get(Il.Sub, w, k(w.to_u64() * 8), n); let r = rotate(mut l, w, a, n, back); put(mut l, rd, Il.Copy, w, r, Arg.None); return true }
+    put(mut l, rd, match op { 8 => Il.Shl, 9 => Il.Shr, _ => Il.Sar }, w, a, n)
+    true
+}
+
+priv fn one(d: A64, mut l: Lifted, x: bool) -> bool {
+    if d.bit(29) { return false }
+    let w: u8 = if x { 8 } else { 4 }
+    let rd = d.f(0, 5)
+    let a = zr(d.f(5, 5))
+    let op = d.f(10, 6)
+    // Pointer authentication: signing and checking keep the pointer.
+    if d.f(16, 5) == 1 { return x && op <= 17 }
+    if d.f(16, 5) != 0 { return false }
+    match op {
+        0 => put(mut l, rd, Il.ReverseBits, w, a, Arg.None),
+        1 => {
+            let m: u64 = 0x00FF_00FF_00FF_00FF & mask_of(w)
+            let t = l.get(Il.Shr, w, a, k(8)); let up = l.get(Il.And, w, t, k(m))
+            let u = l.get(Il.And, w, a, k(m)); let down = l.get(Il.Shl, w, u, k(8))
+            put(mut l, rd, Il.Or, w, up, down)
+        },
+        2 => {
+            if !x { put(mut l, rd, Il.SwapBytes, 4, a, Arg.None); return true }
+            let t = l.get(Il.SwapBytes, 8, a, Arg.None)
+            let r = rotate(mut l, 8, t, k(32), k(32))
+            put(mut l, rd, Il.Copy, 8, r, Arg.None)
+        },
+        3 => { if !x { return false }; put(mut l, rd, Il.SwapBytes, 8, a, Arg.None) },
+        4 => put(mut l, rd, Il.Clz, w, a, Arg.None),
+        5 => {
+            // Leading bits equal to the sign: count zeros of `a ^ (a >> 1)` past the top bit.
+            let t = l.get(Il.Sar, w, a, k(1)); let u = l.get(Il.Xor, w, a, t)
+            let c = l.get(Il.Clz, w, u, Arg.None)
+            put(mut l, rd, Il.Sub, w, c, k(1))
+        },
+        _ => return false,
+    }
+    true
+}
+
+priv fn three(d: A64, mut l: Lifted, x: bool) -> bool {
+    if d.f(29, 2) != 0 { return false }
+    let w: u8 = if x { 8 } else { 4 }
+    let op = d.f(21, 3)
+    let rd = d.f(0, 5)
+    let ra = d.f(10, 5)
+    let a = zr(d.f(5, 5))
+    let b = zr(d.f(16, 5))
+    if op == 2 || op == 6 { if !x || d.bit(15) { return false }; put(mut l, rd, if op == 2 { Il.MulHiS } else { Il.MulHiU }, 8, a, b); return true }
+    if op == 1 || op == 5 {
+        if !x { return false }
+        let e = if op == 1 { Il.Sext } else { Il.Copy }
+        a = l.get(e, 4, a, Arg.None); b = l.get(e, 4, b, Arg.None)
+    } else if op != 0 { return false }
+    if ra == 31 && !d.bit(15) { put(mut l, rd, Il.Mul, w, a, b); return true }
+    let m = l.get(Il.Mul, w, a, b)
+    put(mut l, rd, if d.bit(15) { Il.Sub } else { Il.Add }, w, zr(ra), m)
+    true
+}
+
+/// Loads `n` bytes into a general register.
+priv fn load_int(mut l: Lifted, rt: u32, n: u8, signed: bool, to: u8, at: Arg) {
+    if !signed { l.set(if rt == 31 { l.temp() } else { rt }, Il.Load, n, at, Arg.None); return }
+    let t = l.get(Il.Load, n, at, Arg.None)
+    if rt == 31 { return }
+    if to == 8 { l.set(rt, Il.Sext, n, t, Arg.None) } else { let s = l.get(Il.Sext, n, t, Arg.None); l.set(rt, Il.Copy, 4, s, Arg.None) }
+}
+
+/// One access of a scalar or vector register at `at`.
+priv fn access_vec(mut l: Lifted, rt: u32, n: u32, load: bool, at: Arg) {
+    if n == 16 {
+        let next = l.get(Il.Add, 8, at, k(8))
+        if load { l.set(lo(rt), Il.Load, 8, at, Arg.None); l.set(hi(rt), Il.Load, 8, next, Arg.None) }
+        else { l.act(Il.Store, 8, at, Arg.Slot(lo(rt))); l.act(Il.Store, 8, next, Arg.Slot(hi(rt))) }
+        return
+    }
+    if load { put_vec(mut l, rt, Il.Load, n.to_u8(), at, Arg.None) } else { l.act(Il.Store, n.to_u8(), at, Arg.Slot(lo(rt))) }
+}
+
+/// The address for an indexing mode, and the writeback still to do.
+priv fn address(mut l: Lifted, rn: u32, mode: u32, disp: i64) -> (Arg, Arg) {
+    let off = k(disp.to_u64())
+    if mode == 1 { let at = l.get(Il.Copy, 8, sp(rn), Arg.None); return (at, l.get(Il.Add, 8, sp(rn), off)) }
+    if disp == 0 { return (sp(rn), if mode == 3 { sp(rn) } else { Arg.None }) }
+    let at = l.get(Il.Add, 8, sp(rn), off)
+    (at, if mode == 3 { at } else { Arg.None })
+}
+
+priv fn memory(d: A64, mut l: Lifted) -> bool {
+    let vec = d.bit(26)
+    let rt = d.f(0, 5)
+    let rn = d.f(5, 5)
+    match d.f(28, 2) {
+        0 => return !vec && exclusive_mem(d, mut l),
+        1 => {
+            if d.bit(24) {
+                if vec || d.bit(21) || d.f(10, 2) != 0 { return false }
+                let (at, _) = address(mut l, rn, 0, sext(d.f(12, 9), 9))
+                return int_mem(mut l, d.f(30, 2), d.f(22, 2), rt, at)
+            }
+            let opc = d.f(30, 2)
+            let at = k(d.pc.wrapping_add((sext(d.f(5, 19), 19) * 4).to_u64()))
+            if vec { if opc == 3 { return false }; access_vec(mut l, rt, 4u32 << opc, true, at); return true }
+            if opc != 3 { load_int(mut l, rt, if opc == 1 { 8 } else { 4 }, opc == 2, 8, at) }
+            return true
+        },
+        2 => {
+            let opc = d.f(30, 2)
+            let mode = d.f(23, 2)
+            let load = d.bit(22)
+            let rt2 = d.f(10, 5)
+            if opc == 3 || !vec && opc == 1 && (!load || mode == 0) { return false }
+            let n: u32 = if vec { 4u32 << opc } else if opc == 2 { 8 } else { 4 }
+            let (at, back) = address(mut l, rn, mode, sext(d.f(15, 7), 7) * n.to_i64())
+            let next = l.get(Il.Add, 8, at, k(n.to_u64()))
+            // The second address of a vector pair is needed after the first register is written, which is fine: neither is the base.
+            if vec { access_vec(mut l, rt, n, load, at); access_vec(mut l, rt2, n, load, next) }
+            else if load { load_int(mut l, rt, n.to_u8(), opc == 1, 8, at); load_int(mut l, rt2, n.to_u8(), opc == 1, 8, next) }
+            else { l.act(Il.Store, n.to_u8(), at, zr(rt)); l.act(Il.Store, n.to_u8(), next, zr(rt2)) }
+            if back != Arg.None { l.set(rn, Il.Copy, 8, back, Arg.None) }
+            return true
+        },
+        _ => {},
+    }
+    let size = d.f(30, 2)
+    let opc = d.f(22, 2)
+    let mode = d.f(10, 2)
+    if !d.bit(24) && d.bit(21) && mode != 2 {
+        if vec { return false }
+        if mode == 0 { return atomic_mem(d, mut l, size) }
+        let (at, back) = address(mut l, rn, if d.bit(11) { 3 } else { 0 }, sext((d.f(22, 1) << 9) | d.f(12, 9), 10) * 8)
+        load_int(mut l, rt, 8, false, 8, at)
+        if back != Arg.None && rt != rn { l.set(rn, Il.Copy, 8, back, Arg.None) }
+        return size == 3
+    }
+    if vec && opc >= 2 && size != 0 { return false }
+    let scale: u32 = if vec && opc >= 2 { 4 } else { size }
+    if !vec && size == 3 && opc == 2 { return true }
+    let at: Arg = Arg.None
+    let back: Arg = Arg.None
+    if d.bit(24) { let (a, _) = address(mut l, rn, 0, d.f(10, 12).to_i64() << scale.to_i64()); at = a }
+    else if !d.bit(21) { let (a, b) = address(mut l, rn, mode, sext(d.f(12, 9), 9)); at = a; back = b }
+    else {
+        if !d.bit(14) { return false }
+        let off = extended(mut l, d.f(16, 5), d.f(13, 3), if d.bit(12) { scale } else { 0 })
+        at = l.get(Il.Add, 8, sp(rn), off)
+    }
+    if vec { access_vec(mut l, rt, 1u32 << scale, (opc & 1) == 1, at) }
+    else if !int_mem(mut l, size, opc, rt, at) { return false }
+    if back != Arg.None { l.set(rn, Il.Copy, 8, back, Arg.None) }
+    true
+}
+
+priv fn int_mem(mut l: Lifted, size: u32, opc: u32, rt: u32, at: Arg) -> bool {
+    let n: u8 = 1u8 << size.to_u8()
+    match opc {
+        0 => l.act(Il.Store, n, at, zr(rt)),
+        1 => load_int(mut l, rt, n, false, 8, at),
+        2 => { if size == 3 { return false }; load_int(mut l, rt, n, true, 8, at) },
+        _ => { if size > 1 { return false }; load_int(mut l, rt, n, true, 4, at) },
+    }
+    true
+}
+
+priv fn exclusive_mem(d: A64, mut l: Lifted) -> bool {
+    if d.bit(24) { return false }
+    let size = d.f(30, 2)
+    let n: u8 = 1u8 << size.to_u8()
+    let load = d.bit(22)
+    let rs = d.f(16, 5)
+    let rt = d.f(0, 5)
+    let rt2 = d.f(10, 5)
+    let at = sp(d.f(5, 5))
+    if d.bit(21) && (d.bit(23) || size < 2) {
+        if rt2 != 31 { return false }
+        if d.bit(23) {
+            let old = l.get(Il.Load, n, at, Arg.None)
+            let same = l.get(Il.Eq, n, old, zr(rs))
+            let new = l.get3(Il.Select, n, same, zr(rt), old)
+            l.act(Il.Store, n, at, new)
+            put(mut l, rs, Il.Copy, n, old, Arg.None)
+            return true
+        }
+        // CASP on a register pair.
+        if (rs & 1) == 1 || (rt & 1) == 1 { return false }
+        let w: u8 = if size == 1 { 8 } else { 4 }
+        let next = l.get(Il.Add, 8, at, k(w.to_u64()))
+        let a = l.get(Il.Load, w, at, Arg.None); let b = l.get(Il.Load, w, next, Arg.None)
+        let e1 = l.get(Il.Eq, w, a, zr(rs)); let e2 = l.get(Il.Eq, w, b, zr(rs + 1))
+        let same = l.get(Il.And, 1, e1, e2)
+        let x = l.get3(Il.Select, w, same, zr(rt), a); let y = l.get3(Il.Select, w, same, zr(rt + 1), b)
+        l.act(Il.Store, w, at, x); l.act(Il.Store, w, next, y)
+        put(mut l, rs, Il.Copy, w, a, Arg.None); put(mut l, rs + 1, Il.Copy, w, b, Arg.None)
+        return true
+    }
+    if d.bit(21) && !d.bit(23) {
+        let next = l.get(Il.Add, 8, at, k(n.to_u64()))
+        if load { load_int(mut l, rt, n, false, 8, at); load_int(mut l, rt2, n, false, 8, next) }
+        else { l.act(Il.Store, n, at, zr(rt)); l.act(Il.Store, n, next, zr(rt2)); put(mut l, rs, Il.Unknown, 4, at, Arg.None) }
+        return true
+    }
+    if load { load_int(mut l, rt, n, false, 8, at) }
+    else { l.act(Il.Store, n, at, zr(rt)); if !d.bit(23) { put(mut l, rs, Il.Unknown, 4, at, Arg.None) } }
+    true
+}
+
+priv fn atomic_mem(d: A64, mut l: Lifted, size: u32) -> bool {
+    let n: u8 = 1u8 << size.to_u8()
+    let at = sp(d.f(5, 5))
+    let rt = d.f(0, 5)
+    let s = zr(d.f(16, 5))
+    let opc = d.f(12, 3)
+    if d.bit(15) && opc != 0 {
+        if opc != 4 || !d.bit(23) || d.bit(22) { return false }
+        load_int(mut l, rt, n, false, 8, at)
+        return true
+    }
+    let old = l.get(Il.Load, n, at, Arg.None)
+    let new = if d.bit(15) { s } else {
+        match opc {
+            0 => l.get(Il.Add, n, old, s),
+            1 => { let inv = l.get(Il.Xor, n, s, k(mask_of(n))); l.get(Il.And, n, old, inv) },
+            2 => l.get(Il.Xor, n, old, s), 3 => l.get(Il.Or, n, old, s),
+            4 => { let c = l.get(Il.LtS, n, old, s); l.get3(Il.Select, n, c, s, old) },
+            5 => { let c = l.get(Il.LtS, n, s, old); l.get3(Il.Select, n, c, s, old) },
+            6 => { let c = l.get(Il.LtU, n, old, s); l.get3(Il.Select, n, c, s, old) },
+            _ => { let c = l.get(Il.LtU, n, s, old); l.get3(Il.Select, n, c, s, old) },
+        }
+    }
+    l.act(Il.Store, n, at, new)
+    put(mut l, rt, Il.Copy, n, old, Arg.None)
+    true
+}
+
+/// The value of an 8-bit floating point immediate.
+@overflow(wrap)
+priv fn fp_imm(i: u32, double: bool) -> u64 {
+    let sign: u64 = (i >> 7).to_u64()
+    let b: u64 = ((i >> 6) & 1).to_u64()
+    let low: u64 = (i & 63).to_u64()
+    if double { (sign << 63) | ((b ^ 1) << 62) | ((if b == 1 { 0xFF } else { 0 }) << 54) | (low << 48) }
+    else { (sign << 31) | ((b ^ 1) << 30) | ((if b == 1 { 0x1F } else { 0 }) << 25) | (low << 19) }
+}
+
+priv fn fp_ops(d: A64, mut l: Lifted) -> bool {
+    let ty = d.f(22, 2)
+    let rd = d.f(0, 5)
+    let rn = d.f(5, 5)
+    let rm = d.f(16, 5)
+    let a = Arg.Slot(lo(rn))
+    let b = Arg.Slot(lo(rm))
+    let gw: u8 = if d.bit(31) { 8 } else { 4 }
+    if !d.bit(24) && d.bit(21) && d.f(10, 6) == 0 && ty == 2 {
+        // FMOV between a general register and the top half of a vector register.
+        if !d.bit(31) || d.f(19, 2) != 1 { return false }
+        if d.f(16, 3) == 6 { put(mut l, rd, Il.Copy, 8, Arg.Slot(hi(rn)), Arg.None) } else if d.f(16, 3) == 7 { l.set(hi(rd), Il.Copy, 8, zr(rn), Arg.None) } else { return false }
+        return true
+    }
+    if ty > 1 { return false }
+    let w: u8 = if ty == 1 { 8 } else { 4 }
+    let sign: u64 = if ty == 1 { 1u64 << 63 } else { 1u64 << 31 }
+    if d.bit(24) {
+        if d.bit(31) { return false }
+        let c = Arg.Slot(lo(d.f(10, 5)))
+        if d.bit(15) != d.bit(21) { a = l.get(Il.Xor, w, a, k(sign)) }
+        if d.bit(21) { c = l.get(Il.Xor, w, c, k(sign)) }
+        l.set3(lo(rd), Il.FMulAdd, w, a, b, c); l.set(hi(rd), Il.Copy, 8, k(0), Arg.None)
+        return true
+    }
+    if !d.bit(21) {
+        // Fixed point: scale by a power of two.
+        let fbits = 64 - d.f(10, 6)
+        if gw == 4 && fbits > 32 { return false }
+        let up = d.f(19, 2) == 3 && d.f(17, 2) == 0
+        if !up && (d.f(19, 2) != 0 || d.f(17, 2) != 1) { return false }
+        if up {
+            let s = l.get(Il.FMul, w, a, k(pow2(fbits.to_i64(), ty == 1)))
+            let i = l.get(if d.bit(16) { Il.FToU } else { Il.FToS }, w, s, k(gw.to_u64()))
+            put(mut l, rd, Il.Copy, gw, i, Arg.None)
+        } else {
+            let i = l.get(if d.bit(16) { Il.FFromU } else { Il.FFromS }, w, zr(rn), k(gw.to_u64()))
+            put_vec(mut l, rd, Il.FMul, w, i, k(pow2(-(fbits.to_i64()), ty == 1)))
+        }
+        return true
+    }
+    if d.f(10, 6) == 0 {
+        let rmode = d.f(19, 2)
+        let op = d.f(16, 3)
+        if op == 6 && rmode == 0 { if (w == 8) != d.bit(31) { return false }; put(mut l, rd, Il.Copy, w, a, Arg.None); return true }
+        if op == 7 && rmode == 0 { if (w == 8) != d.bit(31) { return false }; put_vec(mut l, rd, Il.Copy, w, zr(rn), Arg.None); return true }
+        if op == 2 || op == 3 { if rmode != 0 { return false }; put_vec(mut l, rd, if op == 2 { Il.FFromS } else { Il.FFromU }, w, zr(rn), k(gw.to_u64())); return true }
+        if op > 1 && (rmode != 0 || op > 5) { return false }
+        let how: u64 = if op >= 4 { 4 } else { rmode.to_u64() }
+        let r = if how == 3 { a } else { l.get(Il.FRound, w, a, k(how)) }
+        let i = l.get(if (op & 1) == 1 { Il.FToU } else { Il.FToS }, w, r, k(gw.to_u64()))
+        put(mut l, rd, Il.Copy, gw, i, Arg.None)
+        return true
+    }
+    if d.bit(31) { return false }
+    if d.f(10, 5) == 16 {
+        match d.f(15, 6) {
+            0 => put_vec(mut l, rd, Il.Copy, w, a, Arg.None),
+            1 => put_vec(mut l, rd, Il.And, w, a, k(sign - 1)),
+            2 => put_vec(mut l, rd, Il.Xor, w, a, k(sign)),
+            3 => put_vec(mut l, rd, Il.FSqrt, w, a, Arg.None),
+            4 => { if w == 4 { return false }; put_vec(mut l, rd, Il.FFromF, 4, a, k(8)) },
+            5 => { if w == 8 { return false }; put_vec(mut l, rd, Il.FFromF, 8, a, k(4)) },
+            8 => put_vec(mut l, rd, Il.FRound, w, a, k(0)), 9 => put_vec(mut l, rd, Il.FRound, w, a, k(1)),
+            10 => put_vec(mut l, rd, Il.FRound, w, a, k(2)), 11 => put_vec(mut l, rd, Il.FRound, w, a, k(3)),
+            12 => put_vec(mut l, rd, Il.FRound, w, a, k(4)), 14 | 15 => put_vec(mut l, rd, Il.FRound, w, a, k(0)),
+            _ => return false,
+        }
+        return true
+    }
+    if d.f(10, 4) == 8 {
+        if (rd & 7) != 0 || d.f(14, 2) != 0 { return false }
+        let y = if (rd & 8) != 0 { k(0) } else { b }
+        l.set(SLOT_N, Il.FLt, w, a, y); l.set(SLOT_Z, Il.FEq, w, a, y)
+        l.set(SLOT_V, Il.FUnordered, w, a, y); l.set(SLOT_C, Il.Xor, 1, Arg.Slot(SLOT_N), k(1))
+        return true
+    }
+    if d.f(10, 3) == 4 { if rn != 0 { return false }; put_vec(mut l, rd, Il.Copy, w, k(fp_imm(d.f(13, 8), ty == 1)), Arg.None); return true }
+    match d.f(10, 2) {
+        1 => {
+            let t = cond(mut l, d.f(12, 4))
+            let n = l.get(Il.FLt, w, a, b); let z = l.get(Il.FEq, w, a, b); let v = l.get(Il.FUnordered, w, a, b); let c = l.get(Il.Xor, 1, n, k(1))
+            select_flags(mut l, t, n, z, c, v, d.f(0, 4))
+        },
+        2 => match d.f(12, 4) {
+            0 => put_vec(mut l, rd, Il.FMul, w, a, b), 1 => put_vec(mut l, rd, Il.FDiv, w, a, b), 2 => put_vec(mut l, rd, Il.FAdd, w, a, b),
+            3 => put_vec(mut l, rd, Il.FSub, w, a, b), 4 => put_vec(mut l, rd, Il.FMax, w, a, b), 5 => put_vec(mut l, rd, Il.FMin, w, a, b),
+            6 => put_vec(mut l, rd, Il.FMaxNum, w, a, b), 7 => put_vec(mut l, rd, Il.FMinNum, w, a, b),
+            8 => { let m = l.get(Il.FMul, w, a, b); put_vec(mut l, rd, Il.Xor, w, m, k(sign)) },
+            _ => return false,
+        },
+        3 => { let t = cond(mut l, d.f(12, 4)); l.set3(lo(rd), Il.Select, w, t, a, b); l.set(hi(rd), Il.Copy, 8, k(0), Arg.None) },
+        _ => return false,
+    }
+    true
+}
+
+/// Two to the `e` as float bits.
+priv fn pow2(e: i64, double: bool) -> u64 { if double { (e + 1023).to_u64() << 52 } else { (e + 127).to_u64() << 23 } }
+
+/// The vector instructions compilers use for plain copying, clearing and moving lanes.
+priv fn vector(d: A64, mut l: Lifted) -> bool {
+    let q = d.bit(30)
+    let rd = d.f(0, 5)
+    let rn = d.f(5, 5)
+    let rm = d.f(16, 5)
+    // AND, BIC, ORR, ORN, EOR on whole registers.
+    if (d.w & 0x9F20_FC00) == 0x0E20_1C00 {
+        let which = (d.f(29, 1) << 2) | d.f(22, 2)
+        if which > 4 { return false }
+        for half in 0u32..2 {
+            if half == 1 && !q { l.set(hi(rd), Il.Copy, 8, k(0), Arg.None); break }
+            let a = Arg.Slot(lo(rn) + half)
+            let b = Arg.Slot(lo(rm) + half)
+            if which == 2 && rn == rm { l.set(lo(rd) + half, Il.Copy, 8, a, Arg.None); continue }
+            if which == 4 && rn == rm { l.set(lo(rd) + half, Il.Copy, 8, k(0), Arg.None); continue }
+            if (which & 1) == 1 { b = l.get(Il.Xor, 8, b, k(std.u64.MAX)) }
+            l.set(lo(rd) + half, match which { 0 | 1 => Il.And, 2 | 3 => Il.Or, _ => Il.Xor }, 8, a, b)
+        }
+        return true
+    }
+    // ADD and SUB of two 64-bit lanes, and the scalar form.
+    if (d.w & 0xDFE0_FC00) == 0x4EE0_8400 && q || (d.w & 0xDFE0_FC00) == 0x5EE0_8400 {
+        let op = if d.bit(29) { Il.Sub } else { Il.Add }
+        let scalar = d.bit(28)
+        l.set(lo(rd), op, 8, Arg.Slot(lo(rn)), Arg.Slot(lo(rm)))
+        if scalar { l.set(hi(rd), Il.Copy, 8, k(0), Arg.None) } else { l.set(hi(rd), op, 8, Arg.Slot(hi(rn)), Arg.Slot(hi(rm))) }
+        return true
+    }
+    // MOVI, MVNI, FMOV (vector immediate).
+    if (d.w & 0x9FF8_0C00) == 0x0F00_0400 {
+        let .Some(v) = vector_imm(d) else { return false }
+        l.set(lo(rd), Il.Copy, 8, k(v), Arg.None); l.set(hi(rd), Il.Copy, 8, k(if q { v } else { 0 }), Arg.None)
+        return true
+    }
+    let imm5 = d.f(16, 5)
+    // DUP from a general register, UMOV and SMOV, INS from a general register.
+    if (d.w & 0xBFE0_8400) == 0x0E00_0400 && imm5 != 0 && (imm5 & 15) != 0 {
+        let size = imm5.trailing_zeros()
+        let n: u8 = 1u8 << size.to_u8()
+        let index = imm5 >> (size + 1)
+        let at = index * n.to_u32()
+        let half: u32 = at / 8
+        let shift: u64 = (at % 8).to_u64() * 8
+        match d.f(11, 4) {
+            1 => {
+                let v = l.get(Il.Copy, n, zr(rn), Arg.None)
+                if n < 8 { v = l.get(Il.Mul, 8, v, k(match n { 1 => 0x0101_0101_0101_0101, 2 => 0x0001_0001_0001_0001, _ => 0x0000_0001_0000_0001 })) }
+                l.set(lo(rd), Il.Copy, 8, v, Arg.None); l.set(hi(rd), Il.Copy, 8, if q { v } else { k(0) }, Arg.None)
+            },
+            7 | 5 => {
+                let v = Arg.Slot(lo(rn) + half)
+                if shift != 0 { v = l.get(Il.Shr, 8, v, k(shift)) }
+                if d.f(11, 4) == 7 { put(mut l, rd, Il.Copy, n, v, Arg.None) }
+                else { let s = l.get(Il.Sext, n, v, Arg.None); put(mut l, rd, Il.Copy, if q { 8 } else { 4 }, s, Arg.None) }
+            },
+            3 => {
+                if !q { return false }
+                let slot = lo(rd) + half
+                if n == 8 { l.set(slot, Il.Copy, 8, zr(rn), Arg.None); return true }
+                let m: u64 = mask_of(n) << shift
+                let v = l.get(Il.Copy, n, zr(rn), Arg.None); let up = l.get(Il.Shl, 8, v, k(shift))
+                let old = l.get(Il.And, 8, Arg.Slot(slot), k(m ^ std.u64.MAX))
+                l.set(slot, Il.Or, 8, old, up)
+            },
+            _ => return false,
+        }
+        return true
+    }
+    false
+}
+
+/// The 64-bit pattern of a vector immediate that replaces the register.
+@overflow(wrap)
+priv fn vector_imm(d: A64) -> Option<u64> {
+    let i: u64 = ((d.f(16, 3) << 5) | d.f(5, 5)).to_u64()
+    let cmode = d.f(12, 4)
+    let op = d.bit(29)
+    let v: u64 = 0
+    if cmode < 12 {
+        if (cmode & 1) == 1 { return .None }
+        if cmode < 8 { v = (i << ((cmode >> 1) * 8).to_u64()) * 0x0000_0001_0000_0001 } else { v = (i << (((cmode >> 1) & 1) * 8).to_u64()) * 0x0001_0001_0001_0001 }
+        return .Some(if op { v ^ std.u64.MAX } else { v })
+    }
+    if cmode < 14 {
+        let s: u64 = if cmode == 12 { 8 } else { 16 }
+        v = ((i << s) | ((1u64 << s) - 1)) * 0x0000_0001_0000_0001
+        return .Some(if op { v ^ std.u64.MAX } else { v })
+    }
+    if cmode == 14 {
+        if !op { return .Some(i * 0x0101_0101_0101_0101) }
+        for b in 0u64..8 { if ((i >> b) & 1) == 1 { v = v | (0xFFu64 << (b * 8)) } }
+        return .Some(v)
+    }
+    if op { return if d.bit(30) { .Some(fp_imm(i.to_u32(), true)) } else { .None } }
+    .Some(fp_imm(i.to_u32(), false) * 0x0000_0001_0000_0001)
+}

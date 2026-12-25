@@ -247,6 +247,7 @@ priv fn raw_words(command: str, path: str) -> u8 needs { std.sys.Fs, std.sys.Std
         let out = std.bytes.Bytes.with_capacity(data.len() * 8)
         if command == "a64-words" { list_words(data.view_of(), 0, mut out) }
         else if command == "x86-slots" { list_x86_slots(data.view_of(), mut out) }
+        else if command == "lift-check" { lift_check(data.view_of(), mut out) }
         else if command == "isa-len" { list_isa_lengths(data.view_of(), mut out) }
         else { list_x86(data.view_of(), 0, mut out) }
         std.sys.Stdio.write_out(out)?
@@ -267,7 +268,7 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     }
     let command: str = rest[0].clone()
     let path: str = rest[1].clone()
-    if command == "a64-words" || command == "x86-slots" || command == "x86-raw" || command == "isa-len" { return raw_words(command, path) }
+    if command == "a64-words" || command == "x86-slots" || command == "x86-raw" || command == "isa-len" || command == "lift-check" { return raw_words(command, path) }
     let data: Vec<u8> = try { std.sys.Fs.read(path)? } catch { e => { std.sys.Stdio.eprintln("bw: ${e.kind.message()}: ${path}"); return 2 } }
     let bytes: [u8] = data.view_of()
     try {

@@ -1,0 +1,246 @@
+/// Bloodwork's intermediate language: small three-operand operations over 64-bit slots.
+///
+/// Every slot holds 64 bits. An operation of width `w` reads the low `w` bytes of its operands and
+/// leaves its result zero-extended, which is what both processors do for 32-bit registers.
+namespace bw
+
+@derive(Eq, Copy)
+pub enum Il {
+    Copy, Sext, Add, Sub, Mul, MulHiU, MulHiS, DivU, DivS, RemU, RemS, And, Or, Xor, Shl, Shr, Sar,
+    Eq, Ne, LtU, LeU, LtS, LeS,
+    /// Unsigned carry out of `a + b`, signed overflow of `a + b`, signed overflow of `a - b`.
+    Carry, OverAdd, OverSub,
+    /// `a ? b : c`
+    Select,
+    Clz, Popcount, ReverseBits, SwapBytes,
+    /// High half and low half of a double-width dividend `a:b` over `c`.
+    DivWideU, DivWideS, RemWideU, RemWideS,
+    Load, Store,
+    FAdd, FSub, FMul, FDiv, FSqrt, FMulAdd, FMin, FMax, FMinNum, FMaxNum, FEq, FLt, FLe, FUnordered,
+    /// Rounding to an integral value: `b` is 0 nearest even, 1 up, 2 down, 3 toward zero, 4 nearest away.
+    FRound,
+    /// From an integer of `b` bytes, from a float of `b` bytes, to an integer of `b` bytes (saturating).
+    FFromS, FFromU, FFromF, FToS, FToU,
+    /// Control flow. `a` is the target; `CJump` has the condition in `b`.
+    Jump, CJump, Call, Return, Trap,
+    /// An instruction with no translation: `out` gets an unknown value that depends on `a`, `b` and `c`.
+    Unknown,
+}
+
+@derive(Eq, Copy)
+pub enum Arg { None, Const(u64), Slot(u32) }
+
+@derive(Copy)
+pub struct Op {
+    pub k: Il
+    pub w: u8
+    pub out: u32
+    pub a: Arg
+    pub b: Arg
+    pub c: Arg
+}
+
+/// Registers 0 to 31, then two halves for each of 32 vector registers, then flags. Temporaries follow.
+pub const SLOT_VEC: u32 = 32
+pub const SLOT_N: u32 = 96
+pub const SLOT_Z: u32 = 97
+pub const SLOT_C: u32 = 98
+pub const SLOT_V: u32 = 99
+pub const SLOT_P: u32 = 100
+pub const SLOT_TEMP: u32 = 104
+/// Where an operation without a result points.
+pub const SLOT_NONE: u32 = 0xFFFF_FFFF
+
+/// The operations of one or more instructions.
+pub struct Lifted {
+    pub ops: Vec<Op>
+    pub temps: u32
+}
+
+pub fn Lifted.new() -> Lifted { Lifted { ops: [], temps: SLOT_TEMP } }
+
+pub fn Lifted.temp(mut l: Lifted) -> u32 { let t = l.temps; l.temps += 1; t }
+
+pub fn Lifted.set(mut l: Lifted, out: u32, k: Il, w: u8, a: Arg, b: Arg) { l.ops.push(Op { k: k, w: w, out: out, a: a, b: b, c: Arg.None }) }
+
+pub fn Lifted.set3(mut l: Lifted, out: u32, k: Il, w: u8, a: Arg, b: Arg, c: Arg) { l.ops.push(Op { k: k, w: w, out: out, a: a, b: b, c: c }) }
+
+/// A new temporary with the result.
+pub fn Lifted.get(mut l: Lifted, k: Il, w: u8, a: Arg, b: Arg) -> Arg { let t = l.temp(); l.set(t, k, w, a, b); Arg.Slot(t) }
+
+pub fn Lifted.get3(mut l: Lifted, k: Il, w: u8, a: Arg, b: Arg, c: Arg) -> Arg { let t = l.temp(); l.set3(t, k, w, a, b, c); Arg.Slot(t) }
+
+/// An operation with an effect and no result.
+pub fn Lifted.act(mut l: Lifted, k: Il, w: u8, a: Arg, b: Arg) { l.set(SLOT_NONE, k, w, a, b) }
+
+pub fn il_name(k: Il) -> str {
+    match k {
+        Il.Copy => "copy", Il.Sext => "sext", Il.Add => "add", Il.Sub => "sub", Il.Mul => "mul", Il.MulHiU => "mulhiu", Il.MulHiS => "mulhis",
+        Il.DivU => "divu", Il.DivS => "divs", Il.RemU => "remu", Il.RemS => "rems", Il.And => "and", Il.Or => "or", Il.Xor => "xor",
+        Il.Shl => "shl", Il.Shr => "shr", Il.Sar => "sar", Il.Eq => "eq", Il.Ne => "ne", Il.LtU => "ltu", Il.LeU => "leu", Il.LtS => "lts", Il.LeS => "les",
+        Il.Carry => "carry", Il.OverAdd => "overadd", Il.OverSub => "oversub", Il.Select => "select", Il.Clz => "clz", Il.Popcount => "popcount",
+        Il.ReverseBits => "rbit", Il.SwapBytes => "bswap", Il.DivWideU => "divwu", Il.DivWideS => "divws", Il.RemWideU => "remwu", Il.RemWideS => "remws",
+        Il.Load => "load", Il.Store => "store", Il.FAdd => "fadd", Il.FSub => "fsub", Il.FMul => "fmul", Il.FDiv => "fdiv", Il.FSqrt => "fsqrt",
+        Il.FMulAdd => "fmuladd", Il.FMin => "fmin", Il.FMax => "fmax", Il.FMinNum => "fminnum", Il.FMaxNum => "fmaxnum", Il.FEq => "feq", Il.FLt => "flt",
+        Il.FLe => "fle", Il.FUnordered => "funord", Il.FRound => "fround", Il.FFromS => "ffroms", Il.FFromU => "ffromu", Il.FFromF => "ffromf",
+        Il.FToS => "ftos", Il.FToU => "ftou", Il.Jump => "jump", Il.CJump => "cjump", Il.Call => "call", Il.Return => "return", Il.Trap => "trap",
+        Il.Unknown => "unknown",
+    }
+}
+
+pub fn slot_name(s: u32) -> str {
+    if s < 32 { "r${s}" }
+    else if s < 96 { let n = (s - 32) / 2; if (s & 1) == 0 { "v${n}l" } else { "v${n}h" } }
+    else if s < SLOT_TEMP { match s { 96 => "nf", 97 => "zf", 98 => "cf", 99 => "vf", 100 => "pf", _ => "f?" } }
+    else { let n = s - SLOT_TEMP; "t${n}" }
+}
+
+pub fn push_arg(mut o: std.bytes.Bytes, a: Arg) {
+    match a { Arg.None => {}, Arg.Const(x) => { o.push_str(" 0x"); push_hex_min(mut o, x) }, Arg.Slot(s) => { o.push_byte(' '); o.push_str(slot_name(s)) } }
+}
+
+pub fn push_op(mut o: std.bytes.Bytes, p: Op) {
+    if p.out != SLOT_NONE { o.push_str(slot_name(p.out)); o.push_str(" = ") }
+    o.push_str(il_name(p.k)); o.push_byte('.'); o.push_u64(p.w.to_u64())
+    push_arg(mut o, p.a); push_arg(mut o, p.b); push_arg(mut o, p.c)
+}
+
+pub fn mask_of(w: u8) -> u64 { if w >= 8 { std.u64.MAX } else { (1u64 << (w.to_u64() * 8)) - 1 } }
+
+@inline
+pub fn sext_to64(x: u64, w: u8) -> i64 {
+    let up: u64 = 64 - w.to_u64() * 8
+    (x << up).to_i64() >> up.to_i64()
+}
+
+/// The value of an operation that touches neither memory nor control flow, or `.None` for those that do
+/// and for `Unknown`, and for a division that traps.
+@overflow(wrap)
+pub fn eval(k: Il, w: u8, a0: u64, b0: u64, c: u64) -> Option<u64> {
+    let m = mask_of(w)
+    let a = a0 & m
+    let b = b0 & m
+    let bits: u64 = w.to_u64() * 8
+    let r: u64 = match k {
+        Il.Copy => a,
+        Il.Sext => return .Some(sext_to64(a, w).to_u64()),
+        Il.Add => a + b, Il.Sub => a - b, Il.Mul => a * b,
+        Il.MulHiU => if w == 8 { a.mul_hi(b) } else { (a * b) >> bits },
+        Il.MulHiS => if w == 8 { a.mul_hi(b) - (if a.to_i64() < 0 { b } else { 0 }) - (if b.to_i64() < 0 { a } else { 0 }) } else { ((sext_to64(a, w) * sext_to64(b, w)) >> bits.to_i64()).to_u64() },
+        Il.DivU => if b == 0 { 0 } else { a / b },
+        Il.DivS => signed_div(a, b, w),
+        Il.RemU => if b == 0 { a } else { a % b },
+        Il.RemS => a - signed_div(a, b, w) * b,
+        Il.And => a & b, Il.Or => a | b, Il.Xor => a ^ b,
+        Il.Shl => if b >= bits { 0 } else { a << b },
+        Il.Shr => if b >= bits { 0 } else { a >> b },
+        Il.Sar => (sext_to64(a, w) >> (if b >= bits { bits - 1 } else { b }).to_i64()).to_u64(),
+        Il.Eq => return flag(a == b), Il.Ne => return flag(a != b), Il.LtU => return flag(a < b), Il.LeU => return flag(a <= b),
+        Il.LtS => return flag(sext_to64(a, w) < sext_to64(b, w)), Il.LeS => return flag(sext_to64(a, w) <= sext_to64(b, w)),
+        Il.Carry => return flag(((a + b) & m) < a),
+        Il.OverAdd => { let s = a + b; return .Some((((a ^ s) & (b ^ s)) >> (bits - 1)) & 1) },
+        Il.OverSub => { let s = a - b; return .Some((((a ^ b) & (a ^ s)) >> (bits - 1)) & 1) },
+        Il.Select => return .Some((if a0 != 0 { b0 } else { c }) & m),
+        Il.Clz => a.leading_zeros() - (64 - bits),
+        Il.Popcount => a.popcount(),
+        Il.ReverseBits => a.reverse_bits() >> (64 - bits),
+        Il.SwapBytes => a.swap_bytes() >> (64 - bits),
+        Il.DivWideU => return div_wide_u(a, b, c & m, w, false), Il.RemWideU => return div_wide_u(a, b, c & m, w, true),
+        Il.DivWideS => return div_wide_s(a, b, c & m, w, false), Il.RemWideS => return div_wide_s(a, b, c & m, w, true),
+        Il.Load | Il.Store | Il.Jump | Il.CJump | Il.Call | Il.Return | Il.Trap | Il.Unknown => return .None,
+        _ => return if w == 4 { .Some(eval_f32(k, a0, b0, c)) } else { .Some(eval_f64(k, a0, b0, c)) },
+    }
+    .Some(r & m)
+}
+
+priv fn flag(x: bool) -> Option<u64> { .Some(if x { 1 } else { 0 }) }
+
+@overflow(wrap)
+priv fn signed_div(a: u64, b: u64, w: u8) -> u64 {
+    let x = sext_to64(a, w)
+    let y = sext_to64(b, w)
+    if y == 0 { 0 } else if y == -1 { (0 - x).to_u64() } else { (x / y).to_u64() }
+}
+
+/// `hi:lo / d` by shifting, `.None` when the quotient does not fit, as the processor traps.
+@overflow(wrap)
+priv fn div_wide_u(hi: u64, lo: u64, d: u64, w: u8, rem: bool) -> Option<u64> {
+    if d == 0 || hi >= d { return .None }
+    let bits = w.to_u64() * 8
+    let r = hi
+    let q: u64 = 0
+    for k in 0u64..bits {
+        let top = (r >> 63) != 0
+        r = (r << 1) | ((lo >> (bits - 1 - k)) & 1)
+        q = q << 1
+        if top || r >= d { r = r - d; q = q | 1 }
+    }
+    .Some(if rem { r } else { q })
+}
+
+@overflow(wrap)
+priv fn div_wide_s(hi: u64, lo: u64, d: u64, w: u8, rem: bool) -> Option<u64> {
+    let m = mask_of(w)
+    let neg = sext_to64(hi, w) < 0
+    let dneg = sext_to64(d, w) < 0
+    let l = if neg { (0 - lo) & m } else { lo }
+    let h = if neg { ((hi ^ m) + (if lo == 0 { 1 } else { 0 })) & m } else { hi }
+    let y = if dneg { (0 - d) & m } else { d }
+    let q = div_wide_u(h, l, y, w, false)?
+    let r = div_wide_u(h, l, y, w, true)?
+    let limit: u64 = 1u64 << (w.to_u64() * 8 - 1)
+    if neg != dneg { if q > limit { return .None } } else if q >= limit { return .None }
+    if rem { return .Some((if neg { 0 - r } else { r }) & m) }
+    .Some((if neg != dneg { 0 - q } else { q }) & m)
+}
+
+priv const F32_NAN: u64 = 0x7FC0_0000
+priv const F64_NAN: u64 = 0x7FF8_0000_0000_0000
+
+priv fn eval_f32(k: Il, a: u64, b: u64, c: u64) -> u64 {
+    let x = std.f32.from_bits(a.to_u32())
+    let y = std.f32.from_bits(b.to_u32())
+    let r: f32 = match k {
+        Il.FAdd => x + y, Il.FSub => x - y, Il.FMul => x * y, Il.FDiv => x / y, Il.FSqrt => x.sqrt(),
+        Il.FMulAdd => x.fma(y, std.f32.from_bits(c.to_u32())),
+        Il.FMin | Il.FMax | Il.FMinNum | Il.FMaxNum => {
+            let num = k == Il.FMinNum || k == Il.FMaxNum
+            if x.is_nan() || y.is_nan() { if num && !y.is_nan() { return b & 0xFFFF_FFFF }; if num && !x.is_nan() { return a & 0xFFFF_FFFF }; return F32_NAN }
+            if k == Il.FMin || k == Il.FMinNum { x.minimum(y) } else { x.maximum(y) }
+        },
+        Il.FEq => return if x == y { 1 } else { 0 }, Il.FLt => return if x < y { 1 } else { 0 }, Il.FLe => return if x <= y { 1 } else { 0 },
+        Il.FUnordered => return if x.is_nan() || y.is_nan() { 1 } else { 0 },
+        Il.FRound => match b { 0 => x.round_ties_even(), 1 => x.ceil(), 2 => x.floor(), 3 => x.trunc(), _ => x.round() },
+        Il.FFromS => if b == 4 { a.to_u32().to_i32().to_f32() } else { a.to_i64().to_f32() },
+        Il.FFromU => if b == 4 { a.to_u32().to_f32() } else { a.to_f32() },
+        Il.FFromF => std.f64.from_bits(a).to_f32(),
+        Il.FToS => return if x.is_nan() { 0 } else if b == 4 { x.to_i32().to_u32().to_u64() } else { x.to_i64().to_u64() },
+        Il.FToU => return if x.is_nan() { 0 } else if b == 4 { x.to_u32().to_u64() } else { x.to_u64() },
+        _ => return 0,
+    }
+    if r.is_nan() { F32_NAN } else { r.to_bits().to_u64() }
+}
+
+priv fn eval_f64(k: Il, a: u64, b: u64, c: u64) -> u64 {
+    let x = std.f64.from_bits(a)
+    let y = std.f64.from_bits(b)
+    let r: f64 = match k {
+        Il.FAdd => x + y, Il.FSub => x - y, Il.FMul => x * y, Il.FDiv => x / y, Il.FSqrt => x.sqrt(),
+        Il.FMulAdd => x.fma(y, std.f64.from_bits(c)),
+        Il.FMin | Il.FMax | Il.FMinNum | Il.FMaxNum => {
+            let num = k == Il.FMinNum || k == Il.FMaxNum
+            if x.is_nan() || y.is_nan() { if num && !y.is_nan() { return b }; if num && !x.is_nan() { return a }; return F64_NAN }
+            if k == Il.FMin || k == Il.FMinNum { x.minimum(y) } else { x.maximum(y) }
+        },
+        Il.FEq => return if x == y { 1 } else { 0 }, Il.FLt => return if x < y { 1 } else { 0 }, Il.FLe => return if x <= y { 1 } else { 0 },
+        Il.FUnordered => return if x.is_nan() || y.is_nan() { 1 } else { 0 },
+        Il.FRound => match b { 0 => x.round_ties_even(), 1 => x.ceil(), 2 => x.floor(), 3 => x.trunc(), _ => x.round() },
+        Il.FFromS => if b == 4 { a.to_u32().to_i32().to_f64() } else { a.to_i64().to_f64() },
+        Il.FFromU => if b == 4 { a.to_u32().to_f64() } else { a.to_f64() },
+        Il.FFromF => std.f32.from_bits(a.to_u32()).to_f64(),
+        Il.FToS => return if x.is_nan() { 0 } else if b == 4 { x.to_i32().to_u32().to_u64() } else { x.to_i64().to_u64() },
+        Il.FToU => return if x.is_nan() { 0 } else if b == 4 { x.to_u32().to_u64() } else { x.to_u64() },
+        _ => return 0,
+    }
+    if r.is_nan() { F64_NAN } else { r.to_bits() }
+}

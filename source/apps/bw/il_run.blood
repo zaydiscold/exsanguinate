@@ -1,0 +1,125 @@
+/// Runs the intermediate language against recorded states of a real processor, for the lifter harness.
+namespace bw
+
+/// Register file and an overlay of stored bytes over a memory region with a known pattern.
+pub struct Machine {
+    pub slots: Vec<u64>
+    pub base: u64
+    pub size: u64
+    pub at: Vec<u64>
+    pub byte: Vec<u8>
+    /// Set by control flow: the target of the last taken jump, call or return.
+    pub went: Option<u64>
+    pub unknown: bool
+}
+
+@overflow(wrap)
+priv fn pattern(i: u64) -> u64 {
+    let z = (i + 1) * 0x9E37_79B9_7F4A_7C15
+    z = (z ^ (z >> 30)) * 0xBF58_476D_1CE4_E5B9
+    z = (z ^ (z >> 27)) * 0x94D0_49BB_1331_11EB
+    z ^ (z >> 31)
+}
+
+priv fn Machine.load(m: Machine, addr: u64, n: u64) -> Option<u64> {
+    let x: u64 = 0
+    for k in 0u64..n {
+        let a = addr.wrapping_add(k)
+        if a < m.base || a - m.base >= m.size { return .None }
+        let off = a - m.base
+        let b: u64 = (pattern(off / 8) >> ((off % 8) * 8)) & 255
+        for j in 0u64..m.at.len() { if m.at[j] == a { b = m.byte[j].to_u64() } }
+        x = x | (b << (k * 8))
+    }
+    .Some(x)
+}
+
+priv fn Machine.store(mut m: Machine, addr: u64, n: u64, x: u64) { for k in 0u64..n { m.at.push(addr.wrapping_add(k)); m.byte.push((x >> (k * 8)).to_u8()) } }
+
+priv fn Machine.arg(m: Machine, a: Arg) -> u64 { match a { Arg.None => 0, Arg.Const(x) => x, Arg.Slot(s) => m.slots[s.to_u64()] } }
+
+/// Runs one instruction's operations. False when one of them has no defined result here.
+pub fn Machine.run(mut m: Machine, l: Lifted) -> bool {
+    while m.slots.len() < l.temps.to_u64() { m.slots.push(0) }
+    for i in 0u64..l.ops.len() {
+        let p = l.ops[i]
+        let a = m.arg(p.a); let b = m.arg(p.b); let c = m.arg(p.c)
+        let r: u64 = match p.k {
+            Il.Load => match m.load(a, p.w.to_u64()) { .Some(x) => x, .None => return false },
+            Il.Store => { if a < m.base || a - m.base > m.size - 16 { return false }; m.store(a, p.w.to_u64(), b); 0 },
+            Il.Jump | Il.Call | Il.Return => { m.went = .Some(a); 0 },
+            Il.CJump => { if (b & 1) == 1 { m.went = .Some(a); return true }; 0 },
+            Il.Trap => return false,
+            Il.Unknown => { m.unknown = true; 0 },
+            _ => match eval(p.k, p.w, a, b, c) { .Some(x) => x, .None => return false },
+        }
+        if p.out != SLOT_NONE { m.slots[p.out.to_u64()] = r }
+    }
+    true
+}
+
+priv fn word_at(data: [u8], i: u64) -> u64 { std.bytes.load_u64_le(data, i * 8) }
+
+priv fn both_nan(a: u64, b: u64) -> bool {
+    let f = std.f64.from_bits(a).is_nan() && std.f64.from_bits(b).is_nan()
+    f || (a >> 32) == 0 && (b >> 32) == 0 && std.f32.from_bits(a.to_u32()).is_nan() && std.f32.from_bits(b.to_u32()).is_nan()
+}
+
+/// `bw lift-check FILE`: each record has the state before one AArch64 instruction and what changed when the
+/// real processor ran it. Prints every difference and a summary.
+pub fn lift_check(data: [u8], mut out: std.bytes.Bytes) {
+    let words: u64 = 133
+    let count = (data.len / 8 - 2) / words
+    let bad: u64 = 0; let unknown: u64 = 0; let skipped: u64 = 0; let nans: u64 = 0
+    let m = Machine { slots: [], base: word_at(data, 0), size: word_at(data, 1), at: [], byte: [], went: .None, unknown: false }
+    while m.slots.len() < SLOT_TEMP.to_u64() { m.slots.push(0) }
+    let text = A64.new(0, 0)
+    for r in 0u64..count {
+        let p = 2 + r * words
+        let word = word_at(data, p).to_u32()
+        let taken = (word_at(data, p) >> 32) != 0
+        let pc = word_at(data, p + 1)
+        for s in 0u64..96 { m.slots[s] = word_at(data, p + 2 + s) }
+        let nzcv = word_at(data, p + 98)
+        for f in 0u64..4 { m.slots[96 + f] = (nzcv >> (3 - f)) & 1 }
+        m.at.clear(); m.byte.clear(); m.went = .None; m.unknown = false
+        let l = Lifted.new()
+        let _ = lift_a64(word, pc, mut l)
+        let ran = m.run(l)
+        if m.unknown { unknown += 1; continue }
+        if !ran { skipped += 1; continue }
+        let wrong = std.bytes.Bytes.with_capacity(64)
+        let changed = word_at(data, p + 99)
+        for s in 0u64..100 {
+            let want: u64 = if s < 96 { word_at(data, p + 2 + s) } else { (nzcv >> (99 - s)) & 1 }
+            for q in 0u64..changed { if word_at(data, p + 100 + q * 2) == s { want = word_at(data, p + 101 + q * 2) } }
+            let got = m.slots[s]
+            if got == want { continue }
+            if s >= 32 && s < 96 && both_nan(got, want) { nans += 1; continue }
+            wrong.push_byte(' '); wrong.push_str(slot_name(s.to_u32())); wrong.push_str(" got 0x"); push_hex_min(mut wrong, got); wrong.push_str(" want 0x"); push_hex_min(mut wrong, want)
+        }
+        let cells = word_at(data, p + 116)
+        for q in 0u64..cells {
+            let a = word_at(data, p + 117 + q * 2)
+            let want = word_at(data, p + 118 + q * 2)
+            let got = m.load(a, 8) ?? 0
+            if got != want { wrong.push_str(" mem got 0x"); push_hex_min(mut wrong, got); wrong.push_str(" want 0x"); push_hex_min(mut wrong, want) }
+        }
+        for j in 0u64..m.at.len() {
+            let a = m.at[j] & 0xFFFF_FFFF_FFFF_FFF8
+            let listed = false
+            for q in 0u64..cells { if word_at(data, p + 117 + q * 2) == a { listed = true } }
+            if !listed && (m.load(a, 8) ?? 0) != pattern((a - m.base) / 8) { wrong.push_str(" stray store"); break }
+        }
+        if (m.went is .Some(_)) != taken { wrong.push_str(if taken { " should branch" } else { " should not branch" }) }
+        if m.went is .Some(t) { if t != pc + 8 { wrong.push_str(" wrong target") } }
+        if wrong.len() == 0 { continue }
+        bad += 1
+        if bad > 200 { continue }
+        text.w = word; text.pc = pc; text.o.clear()
+        let _ = text.decode()
+        out.push_hex(word.to_u64(), 8, std.enc.Case.Lower); out.push_byte(' '); out.push_bytes(text.o.view_of()); out.push_str(" |"); out.push_bytes(wrong.view_of()); out.push_byte('\n')
+    }
+    out.push_str("checked "); out.push_u64(count); out.push_str(" wrong "); out.push_u64(bad); out.push_str(" unknown "); out.push_u64(unknown)
+    out.push_str(" skipped "); out.push_u64(skipped); out.push_str(" nan-payload "); out.push_u64(nans); out.push_byte('\n')
+}
