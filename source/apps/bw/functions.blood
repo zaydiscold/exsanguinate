@@ -1,0 +1,86 @@
+/// Function discovery: what the file lists, plus every target of a direct call.
+namespace bw
+
+pub struct Func {
+    pub addr: u64
+    pub end: u64
+    /// Index into the image's symbols, or none for a function only found by a call or an unwind table.
+    pub sym: Option<u64>
+}
+
+/// Direct call targets of one region, unsorted and with repeats.
+priv fn call_targets(im: Image, code: [u8], base: u64, mut out: Vec<u64>) {
+    if im.arch == Arch.A64 {
+        let at: u64 = 0
+        while at + 4 <= code.len {
+            let w = std.bytes.load_u32_le(code, at)
+            if (w & 0xFC00_0000) == 0x9400_0000 { out.push((base + at).wrapping_add((sext(w & 0x03FF_FFFF, 26) * 4).to_u64())) }
+            at += 4
+        }
+        return
+    }
+    let x = X86.new()
+    let at: u64 = 0
+    while at < code.len {
+        let n = x.decode(code, at, base + at)
+        if n == 0 { at += 1; continue }
+        if x.op == 0xE8 { out.push(x.dest) }
+        at += n
+    }
+}
+
+/// Every function, sorted by address. Each ends where the next one starts.
+pub fn functions(im: Image, bytes: [u8]) -> Vec<Func> {
+    let at: Vec<u64> = []
+    for s in im.starts { at.push(s) }
+    if im.entry is .Some(e) { at.push(e) }
+    for s in im.syms { at.push(s.addr) }
+    for i in 0u64..im.regions.len() { if im.regions[i].exec { call_targets(im, im.code(bytes, i), im.regions[i].addr, mut at) } }
+    at.sort_unstable()
+    at.dedup()
+    let out: Vec<Func> = []
+    let next: u64 = 0
+    let place: Option<u64> = .None
+    for a in at {
+        let same = match place { .Some(i) => a >= im.regions[i].addr && a - im.regions[i].addr < im.regions[i].len, .None => false }
+        if !same { place = im.exec_region(a) }
+        let .Some(i) = place else { continue }
+        if im.arch == Arch.A64 && (a & 3) != 0 { continue }
+        let r = im.regions[i]
+        while next < im.syms.len() && im.syms[next].addr < a { next += 1 }
+        let sym: Option<u64> = if next < im.syms.len() && im.syms[next].addr == a { .Some(next) } else { .None }
+        let count = out.len()
+        if count > 0 && out[count - 1].end > a { out[count - 1].end = a }
+        out.push(Func { addr: a, end: r.addr + r.len, sym: sym })
+    }
+    out
+}
+
+pub fn print_functions(im: Image, bytes: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.with_capacity(1 << 20)
+    for f in functions(im, bytes) {
+        out.push_str("0x")
+        push_hex_min(mut out, f.addr)
+        out.push_byte(' ')
+        out.push_u64(f.end - f.addr)
+        out.push_byte(' ')
+        match f.sym { .Some(k) => out.push_str(im.syms[k].name), .None => { out.push_str("sub_"); push_hex_min(mut out, f.addr) } }
+        out.push_byte('\n')
+    }
+    std.sys.Stdio.write_out(out)?
+}
+
+/// `bw strings`: file offset, then the text. UTF-16 strings are marked `u`.
+pub fn print_strings(bytes: [u8], min: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let found = binfmt.find_strings(bytes, min)
+    found.sort_by(|a: binfmt.FoundString, b: binfmt.FoundString| -> Ordering { a.offset.cmp(b.offset) })
+    let out = std.bytes.Bytes.with_capacity(1 << 20)
+    for s in found {
+        out.push_str("0x")
+        push_hex_min(mut out, s.offset)
+        out.push_str(if s.utf16 { " u " } else { " a " })
+        out.push_str(s.text)
+        out.push_byte('\n')
+    }
+    std.sys.Stdio.write_out(out)?
+}

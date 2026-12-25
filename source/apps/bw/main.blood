@@ -2,9 +2,9 @@
 namespace bw
 
 @derive(Copy)
-priv enum Format { Elf, MachO, Pe, Unknown }
+pub enum Format { Elf, MachO, Pe, Unknown }
 
-priv fn detect(bytes: [u8]) -> Format {
+pub fn detect(bytes: [u8]) -> Format {
     if bytes.len >= 4 && bytes[0] == 0x7Fu8 && bytes[1] == 'E' && bytes[2] == 'L' && bytes[3] == 'F' {
         Format.Elf
     } else if binfmt.mach_magic(bytes) is .Thin64 {
@@ -211,46 +211,6 @@ priv fn inspect_symbols(bytes: [u8]) -> str {
     out.to_str() ?? "symbols\n"
 }
 
-priv fn disasm_aarch64_section(code: [u8], address: u64, mut out: std.bytes.Bytes) {
-    let at: u64 = 0u64
-    while at < code.len {
-        match binfmt.decode_aarch64(code, at, address + at) {
-            .Some(decoded) => {
-                out.push_str("0x")
-                out.push_hex(decoded.address, 16u64, std.enc.Case.Lower)
-                out.push_str("  ")
-                out.push_str(decoded.text)
-                out.push_byte('\n')
-                at += 4u64
-            },
-            .None => { out.push_str("truncated AArch64 word\n"); break },
-        }
-    }
-}
-
-priv fn disasm_elf(bytes: [u8], mut out: std.bytes.Bytes) {
-    let .Some(file) = binfmt.parse_elf64(bytes) else { out.push_str("invalid ELF64 image\n"); return }
-    if file.ehdr.e_machine != binfmt.EM_AARCH64 { out.push_str("x86-64 mnemonics are not implemented yet\n"); return }
-    for i in 0u64..file.shdrs.len() {
-        let section: binfmt.Shdr = file.shdrs[i]
-        if binfmt.section_name(bytes, file, i) is .Some(name) && name == ".text" {
-            if section.sh_offset > bytes.len || section.sh_size > bytes.len - section.sh_offset { out.push_str("truncated .text section\n"); return }
-            disasm_aarch64_section(bytes[section.sh_offset..section.sh_offset + section.sh_size], section.sh_addr, mut out)
-        }
-    }
-}
-
-priv fn disasm(bytes: [u8]) -> str {
-    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(8192u64)
-    match detect(bytes) {
-        Format.Elf => disasm_elf(bytes, mut out),
-        Format.MachO => out.push_str("Mach-O section disassembly is pending\n"),
-        Format.Pe => out.push_str("PE section disassembly is pending\n"),
-        Format.Unknown => out.push_str("unknown binary format\n"),
-    }
-    out.to_str() ?? "disassembly\n"
-}
-
 priv fn json_text(text: str) -> str {
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(text.len + 32u64)
     out.push_str("{\"text\":\"")
@@ -295,33 +255,36 @@ priv fn raw_words(command: str, path: str) -> u8 needs { std.sys.Fs, std.sys.Std
 }
 
 pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
-    let json: bool = args.len() >= 1u64 && args[0] == "--json"
-    let cmd_index: u64 = if json { 1u64 } else { 0u64 }
-    let path_index: u64 = cmd_index + 1u64
-    if args.len() <= path_index {
-        std.sys.Stdio.eprintln("usage: bw [--json] info|symbols FILE")
-        return 2u8
+    let rest: Vec<str> = []
+    let json = false
+    let want = Arch.Other
+    for a in args {
+        if a == "--json" { json = true } else if a == "--arm64" { want = Arch.A64 } else if a == "--x86-64" { want = Arch.X64 } else { rest.push(a.clone()) }
     }
-    let command: str = args[cmd_index]
-    let path: str = args[path_index]
+    if rest.len() < 2 {
+        std.sys.Stdio.eprintln("usage: bw [--json] [--arm64|--x86-64] info|symbols|strings|functions|disasm FILE [ADDRESS or NAME]")
+        return 2
+    }
+    let command: str = rest[0].clone()
+    let path: str = rest[1].clone()
     if command == "a64-words" || command == "x86-slots" || command == "x86-raw" || command == "isa-len" { return raw_words(command, path) }
-    if command != "info" && command != "symbols" && command != "disasm" {
-        std.sys.Stdio.eprintln("usage: bw [--json] info|symbols|disasm FILE")
-        return 2u8
-    }
-    let bytes: Vec<u8> = try {
-        std.sys.Fs.read(path)?
-    } catch {
-        e => { std.sys.Stdio.eprintln("bw: ${e.kind.message()}: ${path}"); return 2u8 },
-    }
-    let text: str = if command == "info" { inspect(bytes.view_of()) } else if command == "symbols" { inspect_symbols(bytes.view_of()) } else { disasm(bytes.view_of()) }
-    let output: str = if json { json_text(text) } else { text }
+    let data: Vec<u8> = try { std.sys.Fs.read(path)? } catch { e => { std.sys.Stdio.eprintln("bw: ${e.kind.message()}: ${path}"); return 2 } }
+    let bytes: [u8] = data.view_of()
     try {
-        std.sys.Stdio.write_out(output)?
-        0u8
-    } catch {
-        std.sys.IoError { .. } => 2u8,
-    }
+        match command {
+            "info" | "symbols" => {
+                let text = if command == "info" { inspect(bytes) } else { inspect_symbols(bytes) }
+                std.sys.Stdio.write_out(if json { json_text(text) } else { text })?
+            },
+            "strings" => print_strings(bytes, 4)?,
+            "functions" | "disasm" => {
+                let .Some(im) = load(bytes, want) else { std.sys.Stdio.eprintln("bw: not a program this tool can read: ${path}"); return 2 }
+                if command == "functions" { print_functions(im, bytes)? } else { return disasm(im, bytes, if rest.len() > 2 { rest[2].clone() } else { "" })? }
+            },
+            _ => { std.sys.Stdio.eprintln("bw: unknown command: ${command}"); return 2 },
+        }
+        0
+    } catch { e => { std.sys.Stdio.eprintln("bw: ${e.kind.message()}"); 2 } }
 }
 
 pub fn main() -> u8 {

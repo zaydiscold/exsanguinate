@@ -4,6 +4,9 @@ namespace bw
 /// Decoder state for one instruction.
 pub struct X86 {
     pub start: u64
+    /// The first opcode byte, and where a relative jump or call goes.
+    pub op: u8
+    pub dest: u64
     pub at: u64
     pub pc: u64
     pub rex: u8
@@ -28,7 +31,7 @@ pub struct X86 {
 
 pub fn X86.new() -> X86 {
     X86 {
-        start: 0, at: 0, pc: 0, rex: 0, vex: false, vl: false, vvvv: 0, pp: 0, opsize: false, addr32: false, seg: 255, rep: 0, lock: false,
+        start: 0, op: 0, dest: 0, at: 0, pc: 0, rex: 0, vex: false, vl: false, vvvv: 0, pp: 0, opsize: false, addr32: false, seg: 255, rep: 0, lock: false,
         modrm: 0, has_modrm: false, mem_end: 0, bad: false, rip: .None, o: std.bytes.Bytes.with_capacity(96),
     }
 }
@@ -228,7 +231,8 @@ priv fn X86.operand(mut d: X86, code: [u8], place: u8, size: u8) {
         },
         'J' => {
             let x = d.imm(code, if size == 'b' { 1 } else { 4 })
-            d.hex((d.pc + (d.at - d.start)).wrapping_add(x.to_u64()))
+            d.dest = (d.pc + (d.at - d.start)).wrapping_add(x.to_u64())
+            d.hex(d.dest)
         },
         _ => d.bad = true,
     }
@@ -345,6 +349,7 @@ pub fn X86.decode(mut d: X86, code: [u8], at: u64, pc: u64) -> u64 {
             _ => { if (op & 0xF0) == 0x40 { d.rex = op } else { break } },
         }
     }
+    d.op = op
     d.pp = if d.rep != 0 { d.rep } else if d.opsize { 1 } else { 0 }
     if op == 0xC5 || op == 0xC4 {
         if d.rex != 0 || d.opsize || d.rep != 0 || d.lock { return 0 }

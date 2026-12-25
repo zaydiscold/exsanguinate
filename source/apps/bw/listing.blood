@@ -1,0 +1,83 @@
+/// `bw disasm`: labelled listings of whole programs or one function.
+namespace bw
+
+/// Prints `name:` for every symbol at `addr`; `next` walks the sorted symbols once.
+priv fn labels(im: Image, addr: u64, mut next: u64, mut out: std.bytes.Bytes) {
+    while next < im.syms.len() && im.syms[next].addr < addr { next += 1 }
+    while next < im.syms.len() && im.syms[next].addr == addr { out.push_str("\n"); out.push_str(im.syms[next].name); out.push_str(":\n"); next += 1 }
+}
+
+/// Lists `[from, to)` of region `i` and hands `out` over whenever it grows past a megabyte.
+pub fn list_range(im: Image, bytes: [u8], i: u64, from: u64, to: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let r = im.regions[i]
+    let code = im.code(bytes, i)
+    let end: u64 = if to - r.addr < code.len { to - r.addr } else { code.len }
+    let at = from - r.addr
+    let out = std.bytes.Bytes.with_capacity(1 << 20)
+    let next: u64 = 0
+    let a = A64.new(0, 0)
+    let x = X86.new()
+    while at < end {
+        let pc = r.addr + at
+        labels(im, pc, mut next, mut out)
+        out.push_str("0x")
+        push_hex_min(mut out, pc)
+        out.push_str("  ")
+        if im.arch == Arch.A64 {
+            if at + 4 > end { out.push_str("<truncated>\n"); break }
+            a.w = std.bytes.load_u32_le(code, at)
+            a.pc = pc
+            a.o.clear()
+            if a.decode() { out.push_bytes(a.o.view_of()) } else { out.push_str(".word 0x"); push_hex_min(mut out, a.w.to_u64()) }
+            at += 4
+        } else {
+            let n = x.decode(code, at, pc)
+            if n == 0 { out.push_str(".byte 0x"); push_hex_min(mut out, code[at].to_u64()); at += 1 } else { out.push_bytes(x.o.view_of()); at += n }
+        }
+        out.push_byte('\n')
+        if out.len() > 1_000_000 { std.sys.Stdio.write_out(out)?; out.clear() }
+    }
+    std.sys.Stdio.write_out(out)?
+}
+
+/// `where` is empty for everything, or a hexadecimal address, or a symbol name.
+pub fn disasm(im: Image, bytes: [u8], place: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if im.arch == Arch.Other { std.sys.Stdio.eprintln("bw: this processor is not supported"); return 2 }
+    if place.len > 0 {
+        let .Some(addr) = im.find(place) else { std.sys.Stdio.eprintln("bw: no such symbol or address: $place"); return 2 }
+        let .Some(i) = im.exec_region(addr) else { std.sys.Stdio.eprintln("bw: not in executable code: $place"); return 2 }
+        list_range(im, bytes, i, addr, im.end_of(addr, i))?
+        return 0
+    }
+    for i in 0u64..im.regions.len() {
+        let r = im.regions[i]
+        if !r.exec { continue }
+        std.sys.Stdio.write_out("\n${r.name}\n")?
+        list_range(im, bytes, i, r.addr, r.addr + r.len)?
+    }
+    0
+}
+
+/// A symbol name, with or without its leading underscore, or a `0x` address.
+pub fn Image.find(im: Image, place: str) -> Option<u64> {
+    for s in im.syms { if s.name == place || s.name.len == place.len + 1 && s.name.starts_with("_") && s.name.ends_with(place) { return .Some(s.addr) } }
+    let b: [u8] = place
+    let from: u64 = if place.starts_with("0x") { 2 } else { 0 }
+    if b.len == from || b.len - from > 16 { return .None }
+    let x: u64 = 0
+    for k in from..b.len {
+        let c = b[k]
+        let v: u8 = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { return .None }
+        x = (x << 4) | v.to_u64()
+    }
+    .Some(x)
+}
+
+/// The next known function start or symbol after `addr`, or the end of the region.
+pub fn Image.end_of(im: Image, addr: u64, i: u64) -> u64 {
+    let r = im.regions[i]
+    let end = r.addr + r.len
+    for s in im.syms { if s.addr > addr { if s.addr < end { end = s.addr }; break } }
+    for s in im.starts { if s > addr { if s < end { end = s }; break } }
+    end
+}

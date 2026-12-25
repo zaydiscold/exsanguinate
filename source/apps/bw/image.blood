@@ -1,0 +1,249 @@
+/// One loaded program, the same shape for ELF, Mach-O and PE: regions, entry point, symbols, known function starts.
+namespace bw
+
+@derive(Eq, Copy)
+pub enum Arch { A64, X64, Other }
+
+/// A mapped range of the file. `off` is a file offset.
+pub struct Region {
+    pub name: str
+    pub addr: u64
+    pub off: u64
+    pub len: u64
+    pub exec: bool
+    pub write: bool
+}
+
+pub struct Sym {
+    pub addr: u64
+    pub name: str
+}
+
+pub struct Image {
+    pub kind: str
+    pub arch: Arch
+    pub entry: Option<u64>
+    pub base: u64
+    pub regions: Vec<Region>
+    /// Defined symbols, sorted by address.
+    pub syms: Vec<Sym>
+    /// Function starts the file itself lists: LC_FUNCTION_STARTS, .pdata, .eh_frame.
+    pub starts: Vec<u64>
+}
+
+/// The bytes of a region, cut short if the file ends early.
+pub fn Image.code(im: Image, bytes: [u8], i: u64) -> [u8] {
+    let r = im.regions[i]
+    if r.off >= bytes.len { return bytes[0..0] }
+    let end: u64 = if r.len > bytes.len - r.off { bytes.len } else { r.off + r.len }
+    bytes[r.off..end]
+}
+
+/// The executable region that holds `addr`.
+pub fn Image.exec_region(im: Image, addr: u64) -> Option<u64> {
+    for i in 0u64..im.regions.len() {
+        let r = im.regions[i]
+        if r.exec && addr >= r.addr && addr - r.addr < r.len { return .Some(i) }
+    }
+    .None
+}
+
+priv fn u32_at(b: [u8], at: u64) -> u32 { if at + 4 <= b.len { std.bytes.load_u32_le(b, at) } else { 0 } }
+priv fn u64_at(b: [u8], at: u64) -> u64 { if at + 8 <= b.len { std.bytes.load_u64_le(b, at) } else { 0 } }
+
+priv fn part(b: [u8], off: u64, len: u64) -> [u8] {
+    if off >= b.len { return b[0..0] }
+    b[off..off + (if len > b.len - off { b.len - off } else { len })]
+}
+
+priv fn uleb(b: [u8], mut at: u64) -> u64 {
+    let x: u64 = 0
+    let shift: u64 = 0
+    while at < b.len {
+        let c = b[at]
+        at += 1
+        if shift < 64 { x = x | ((c & 127).to_u64() << shift) }
+        shift += 7
+        if c < 128 { break }
+    }
+    x
+}
+
+priv fn cstr(b: [u8], at: u64) -> str {
+    if at >= b.len { return "" }
+    std.text.from_utf8_lossy(b[at..std.bytes.find_byte(b, at, b.len, 0)])
+}
+
+/// Loads the file. `want` picks a slice of a universal file; `Arch.Other` prefers AArch64.
+pub fn load(bytes: [u8], want: Arch) -> Option<Image> {
+    let im = match detect(bytes) {
+        Format.Elf => load_elf(bytes)?, Format.MachO => load_macho(bytes, want)?, Format.Pe => load_pe(bytes)?, Format.Unknown => return .None,
+    }
+    im.syms.sort_by(|a: Sym, b: Sym| -> Ordering { a.addr.cmp(b.addr) })
+    im.starts.sort_unstable()
+    im.starts.dedup()
+    .Some(im)
+}
+
+priv fn load_elf(bytes: [u8]) -> Option<Image> {
+    let file = binfmt.parse_elf64(bytes)?
+    let rel = file.ehdr.e_type == binfmt.ET_REL
+    let im = Image {
+        kind: "ELF64", arch: if file.ehdr.e_machine == binfmt.EM_AARCH64 { Arch.A64 } else if file.ehdr.e_machine == binfmt.EM_X86_64 { Arch.X64 } else { Arch.Other },
+        entry: if rel || file.ehdr.e_entry == 0 { .None } else { .Some(file.ehdr.e_entry) }, base: 0, regions: [], syms: [], starts: [],
+    }
+    for i in 0u64..file.shdrs.len() {
+        let s = file.shdrs[i]
+        if (s.sh_flags & 2) == 0 || s.sh_type == 8 || s.sh_size == 0 { continue }
+        let name: str = match binfmt.section_name(bytes, file, i) { .Some(n) => n.clone(), .None => "" }
+        // Sections of an object file have no address yet, so their file offset stands in.
+        let addr = if rel { s.sh_offset } else { s.sh_addr }
+        if name == ".eh_frame" && !rel { eh_frame(part(bytes, s.sh_offset, s.sh_size), addr, mut im.starts) }
+        im.regions.push(Region { name: name, addr: addr, off: s.sh_offset, len: s.sh_size, exec: (s.sh_flags & 4) != 0, write: (s.sh_flags & 1) != 0 })
+    }
+    if im.regions.len() == 0 {
+        for p in file.phdrs {
+            if p.p_type == binfmt.PT_LOAD { im.regions.push(Region { name: "load", addr: p.p_vaddr, off: p.p_offset, len: p.p_filesz, exec: (p.p_flags & 1) != 0, write: (p.p_flags & 2) != 0 }) }
+        }
+    }
+    if binfmt.elf64_symbols(bytes, file) is .Some(symbols) {
+        for s in symbols {
+            let kind = s.info & 15
+            if s.section_index == 0 || s.section_index >= 0xFF00 || kind == 3 || kind == 4 || s.name.len == 0 || s.name.starts_with("$") { continue }
+            let at: u64 = s.value + (if rel && s.section_index.to_u64() < file.shdrs.len() { file.shdrs[s.section_index.to_u64()].sh_offset } else { 0 })
+            if kind == 2 { im.starts.push(at) }
+            im.syms.push(Sym { addr: at, name: s.name.clone() })
+        }
+    }
+    .Some(im)
+}
+
+/// Function starts from the frame descriptions in `.eh_frame`, for the usual pc-relative 32-bit encoding.
+priv fn eh_frame(b: [u8], addr: u64, mut starts: Vec<u64>) {
+    let at: u64 = 0
+    while at + 8 <= b.len {
+        let n = u32_at(b, at).to_u64()
+        if n == 0 || n == 0xFFFF_FFFF { at += 4; if n != 0 { return }; continue }
+        if u32_at(b, at + 4) != 0 {
+            let begin = u32_at(b, at + 8)
+            let span = u32_at(b, at + 12)
+            if span != 0 && at + 16 <= b.len { starts.push((addr + at + 8).wrapping_add(sext(begin, 32).to_u64())) }
+        }
+        at += 4 + n
+    }
+}
+
+priv fn load_macho(bytes: [u8], want: Arch) -> Option<Image> {
+    let cpu = match want { Arch.X64 => binfmt.CPU_TYPE_X86_64, _ => binfmt.CPU_TYPE_ARM64 }
+    let (off, size) = match binfmt.pick_slice(bytes, cpu) { .Some(p) => p, .None => { if want != Arch.Other { return .None }; binfmt.pick_slice(bytes, 0)? } }
+    let file = binfmt.parse_macho64_at(bytes, off, size)?
+    let im = Image {
+        kind: "Mach-O 64", arch: if file.header.cputype == binfmt.CPU_TYPE_ARM64 { Arch.A64 } else if file.header.cputype == binfmt.CPU_TYPE_X86_64 { Arch.X64 } else { Arch.Other },
+        entry: .None, base: 0, regions: [], syms: [], starts: [],
+    }
+    for s in file.segments { if s.name() == "__TEXT" { im.base = s.vmaddr } }
+    if file.entryoff is .Some(e) { im.entry = .Some(im.base + e) }
+    for s in file.sections {
+        let zero = (s.flags & 255) == 1 || (s.flags & 255) == 12
+        if zero || s.size == 0 { continue }
+        im.regions.push(Region {
+            name: "${s.segment_name()},${s.name()}", addr: s.addr, off: off + s.offset.to_u64(), len: s.size,
+            exec: (s.flags & 0x8000_0400) != 0, write: s.segment_name().starts_with("__DATA"),
+        })
+    }
+    if file.symtab is .Some(t) {
+        let names = part(bytes, off + t.stroff.to_u64(), t.strsize.to_u64())
+        let rows = part(bytes, off + t.symoff.to_u64(), t.nsyms.to_u64() * 16)
+        for i in 0u64..rows.len / 16 {
+            let kind = rows[i * 16 + 4]
+            if (kind & 0xE0) != 0 || (kind & 14) != 14 { continue }
+            let name = cstr(names, u32_at(rows, i * 16).to_u64())
+            if name.len > 0 && !name.starts_with("ltmp") { im.syms.push(Sym { addr: u64_at(rows, i * 16 + 8), name: move name }) }
+        }
+    }
+    if binfmt.load_commands(file) is .Some(bounds) {
+        let c = bounds.cursor()
+        while c.next(bytes) is .Some(cmd) {
+            if cmd.cmd == binfmt.LC_SEGMENT_64 { stubs(bytes, off, cmd.at, file, mut im) }
+            if cmd.cmd != 0x26 { continue }
+            let b = part(bytes, off + u32_at(bytes, cmd.at + 8).to_u64(), u32_at(bytes, cmd.at + 12).to_u64())
+            let at: u64 = 0
+            let pc = im.base
+            while at < b.len {
+                let step = uleb(b, mut at)
+                if step == 0 { break }
+                pc += step
+                im.starts.push(pc)
+            }
+        }
+    }
+    .Some(im)
+}
+
+/// Names the import stubs of one segment through the indirect symbol table.
+priv fn stubs(bytes: [u8], off: u64, seg: u64, file: binfmt.Mach64File, mut im: Image) {
+    let .Some(t) = file.symtab else { return }
+    let .Some(d) = file.dysymtab else { return }
+    let slice = part(bytes, off, bytes.len)
+    let names = part(slice, t.stroff.to_u64(), t.strsize.to_u64())
+    for k in 0u64..u32_at(bytes, seg + 64).to_u64() {
+        let s = seg + 72 + k * 80
+        if s + 80 > bytes.len { return }
+        let size = u32_at(bytes, s + 72).to_u64()
+        if (u32_at(bytes, s + 64) & 255) != 8 || size == 0 { continue }
+        let first = u32_at(bytes, s + 68).to_u64()
+        for i in 0u64..u64_at(bytes, s + 40) / size {
+            if first + i >= d.nindirectsyms.to_u64() { break }
+            let sym = u32_at(slice, d.indirectsymoff.to_u64() + (first + i) * 4)
+            if sym >= t.nsyms { continue }
+            let name = cstr(names, u32_at(slice, t.symoff.to_u64() + sym.to_u64() * 16).to_u64())
+            if name.len > 0 { im.syms.push(Sym { addr: u64_at(bytes, s + 32) + i * size, name: move name }) }
+        }
+    }
+}
+
+priv fn load_pe(bytes: [u8]) -> Option<Image> {
+    let file = binfmt.parse_pe(bytes)?
+    let base = file.header.image_base
+    let im = Image {
+        kind: "PE", arch: if file.header.machine == binfmt.PE_MACHINE_AMD64 { Arch.X64 } else if file.header.machine == binfmt.PE_MACHINE_ARM64 { Arch.A64 } else { Arch.Other },
+        entry: .Some(base + file.header.address_of_entry_point.to_u64()), base: base, regions: [], syms: [], starts: [],
+    }
+    for s in file.sections {
+        let len: u64 = if s.virtual_size != 0 && s.virtual_size < s.size_of_raw_data { s.virtual_size.to_u64() } else { s.size_of_raw_data.to_u64() }
+        if len == 0 { continue }
+        if s.name() == ".pdata" && im.arch == Arch.X64 {
+            let b = part(bytes, s.pointer_to_raw_data.to_u64(), len)
+            for k in 0u64..b.len / 12 {
+                let begin = u32_at(b, k * 12)
+                let info = u32_at(b, k * 12 + 8)
+                if begin == 0 { continue }
+                // A chained entry continues an earlier function.
+                let chained = match binfmt.rva_to_offset(file, info) { .Some(o) => o < bytes.len && (bytes[o] & 0x20) != 0, .None => false }
+                if !chained { im.starts.push(base + begin.to_u64()) }
+            }
+        }
+        im.regions.push(Region {
+            name: s.name(), addr: base + s.virtual_address.to_u64(), off: s.pointer_to_raw_data.to_u64(), len: len, exec: s.executable(), write: (s.characteristics & 0x8000_0000) != 0,
+        })
+    }
+    if binfmt.parse_exports(bytes, file) is .Some(exports) {
+        for e in exports { if e.forwarder is .None { im.syms.push(Sym { addr: base + e.address_rva.to_u64(), name: e.name.clone() }) } }
+    }
+    let table = file.header.pointer_to_symbol_table.to_u64()
+    if table != 0 {
+        let rows = part(bytes, table, file.header.number_of_symbols.to_u64() * 18)
+        let names = part(bytes, table + file.header.number_of_symbols.to_u64() * 18, bytes.len)
+        let i: u64 = 0
+        while (i + 1) * 18 <= rows.len {
+            let r = i * 18
+            i += 1 + rows[r + 17].to_u64()
+            let section = rows[r + 12].to_u64() | (rows[r + 13].to_u64() << 8)
+            if section == 0 || section > file.sections.len() || rows[r + 16] != 2 && rows[r + 16] != 3 { continue }
+            let name = if u32_at(rows, r) == 0 { cstr(names, u32_at(rows, r + 4).to_u64()) } else { cstr(rows[r..r + 8], 0) }
+            if name.len == 0 || name.starts_with(".") { continue }
+            im.syms.push(Sym { addr: base + file.sections[section - 1].virtual_address.to_u64() + u32_at(rows, r + 8).to_u64(), name: move name })
+        }
+    }
+    .Some(im)
+}

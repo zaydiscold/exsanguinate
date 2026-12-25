@@ -28,6 +28,24 @@ bw a64-words words1m.bin > bw_words.txt
 python3 harness/ghidra_diff.py bw_words.txt gh_words.txt
 ```
 
+## Function starts on whole programs
+
+Ghidra 12.0.3 ran its normal automatic analysis on each thin file; its function list is the reference. Ours is `bw functions`: the starts the file lists itself, its symbols, its import stubs, and every direct call target.
+
+| File | Ghidra | Bloodwork | In both | Only ours | Only Ghidra |
+|---|---:|---:|---:|---:|---:|
+| `ls`, x86-64 | 136 | 134 | 134 | 0 | 2 |
+| `ls`, arm64e | 134 | 134 | 133 | 1 | 1 |
+| `bash`, x86-64 | 1,816 | 1,807 | 1,807 | 0 | 9 |
+| `bw`, arm64 (our own tool) | 595 | 589 | 589 | 0 | 6 |
+
+- These files all carry the linker's list of function starts, which makes the job easy for both tools. A stripped ELF without unwind tables is the hard case and has not been tried.
+- The one start only we report, `0x100001570` in the arm64e `ls`, is a jump table in the code section, so it is a mistake of ours.
+- The two Ghidra has alone in the x86-64 `ls` are blocks reached by a conditional jump that set up their own stack frame. The other 14 have not been looked at.
+- Apart from Ghidra's own labels (`entry`, `thunk_FUN_...`), every name Ghidra gives is the same as ours.
+
+Ghidra's whole run took 7.2 to 23.6 s and 506 to 1,115 MB. Those runs also build cross-references, stack frames and types, which `bw` does not do yet, so they are not set against our time.
+
 ## Earlier set-up measurements
 
 The first shared input is a 2 KiB x86-64 ELF relocatable object compiled locally from a small C function. Its symbol and relocation rows were also checked against LLVM. Ghidra performed its normal automatic analysis; Blood printed loader metadata only. These measurements are useful setup evidence, not a direct performance comparison.
@@ -37,7 +55,7 @@ The first shared input is a 2 KiB x86-64 ELF relocatable object compiled locally
 | Ghidra headless startup and automatic analysis | Not measured with matching scope | 4.03 s, 421,707,776 byte max RSS | `/usr/bin/time -l /Applications/ghidra_12.0.3/support/analyzeHeadless <project-dir> BwProject -import /tmp/bw-fixture.o -overwrite` | Ghidra observed, not comparable |
 | Blood loader listing time and memory | pending | pending | `/usr/bin/time -l /tmp/bw symbols /tmp/bw-fixture.o` plus matching Ghidra export script | Not measured |
 | Bloodwork binary size | 294 KiB | Not applicable | `ls -lh /tmp/bw` | Measured |
-| Functions found | pending | pending | Same x86-64 ELF and exported function inventory | Not measured |
+| Functions found | see above | see above | `harness/functions_diff.py` | Measured on four files |
 | Instruction decode agreement (AArch64) | 998,992 of 1,000,000 real words the same as Ghidra, mnemonic and operands | same | `harness/ghidra_diff.py` | Measured, see below |
 | Instruction decode agreement (x86-64) | pending | pending | | Not measured |
 | Functions decompiled | pending | pending | Same input with Blood decompiler and Ghidra `DecompileAll.java` | Not measured |
