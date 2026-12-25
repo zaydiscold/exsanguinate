@@ -211,6 +211,46 @@ priv fn inspect_symbols(bytes: [u8]) -> str {
     out.to_str() ?? "symbols\n"
 }
 
+priv fn disasm_aarch64_section(code: [u8], address: u64, mut out: std.bytes.Bytes) {
+    let at: u64 = 0u64
+    while at < code.len {
+        match binfmt.decode_aarch64(code, at, address + at) {
+            .Some(decoded) => {
+                out.push_str("0x")
+                out.push_hex(decoded.address, 16u64, std.enc.Case.Lower)
+                out.push_str("  ")
+                out.push_str(decoded.text)
+                out.push_byte('\n')
+                at += 4u64
+            },
+            .None => { out.push_str("truncated AArch64 word\n"); break },
+        }
+    }
+}
+
+priv fn disasm_elf(bytes: [u8], mut out: std.bytes.Bytes) {
+    let .Some(file) = binfmt.parse_elf64(bytes) else { out.push_str("invalid ELF64 image\n"); return }
+    if file.ehdr.e_machine != binfmt.EM_AARCH64 { out.push_str("x86-64 mnemonics are not implemented yet\n"); return }
+    for i in 0u64..file.shdrs.len() {
+        let section: binfmt.Shdr = file.shdrs[i]
+        if binfmt.section_name(bytes, file, i) is .Some(name) && name == ".text" {
+            if section.sh_offset > bytes.len || section.sh_size > bytes.len - section.sh_offset { out.push_str("truncated .text section\n"); return }
+            disasm_aarch64_section(bytes[section.sh_offset..section.sh_offset + section.sh_size], section.sh_addr, mut out)
+        }
+    }
+}
+
+priv fn disasm(bytes: [u8]) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(8192u64)
+    match detect(bytes) {
+        Format.Elf => disasm_elf(bytes, mut out),
+        Format.MachO => out.push_str("Mach-O section disassembly is pending\n"),
+        Format.Pe => out.push_str("PE section disassembly is pending\n"),
+        Format.Unknown => out.push_str("unknown binary format\n"),
+    }
+    out.to_str() ?? "disassembly\n"
+}
+
 priv fn json_text(text: str) -> str {
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(text.len + 32u64)
     out.push_str("{\"text\":\"")
@@ -240,8 +280,8 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     }
     let command: str = args[cmd_index]
     let path: str = args[path_index]
-    if command != "info" && command != "symbols" {
-        std.sys.Stdio.eprintln("usage: bw [--json] info|symbols FILE")
+    if command != "info" && command != "symbols" && command != "disasm" {
+        std.sys.Stdio.eprintln("usage: bw [--json] info|symbols|disasm FILE")
         return 2u8
     }
     let bytes: Vec<u8> = try {
@@ -249,7 +289,7 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     } catch {
         e => { std.sys.Stdio.eprintln("bw: ${e.kind.message()}: ${path}"); return 2u8 },
     }
-    let text: str = if command == "info" { inspect(bytes.view_of()) } else { inspect_symbols(bytes.view_of()) }
+    let text: str = if command == "info" { inspect(bytes.view_of()) } else if command == "symbols" { inspect_symbols(bytes.view_of()) } else { disasm(bytes.view_of()) }
     let output: str = if json { json_text(text) } else { text }
     try {
         std.sys.Stdio.write_out(output)?
