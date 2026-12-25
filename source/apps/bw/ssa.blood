@@ -20,6 +20,8 @@ pub struct Node {
     pub block: u32
     pub to: u32
     pub at: u64
+    /// Whether the value is 0 or 1, settled when the node is made: see `Ssa.flag_state`.
+    flag: u8 = 0
 }
 
 pub const NIL: u32 = 0xFFFF_FFFF
@@ -67,7 +69,49 @@ pub struct Ssa {
 
 priv const TRACKED: u64 = 104
 
-pub fn Ssa.add(mut s: Ssa, move n: Node) -> u32 { let id = s.nodes.len().to_u32(); s.nodes.push(move n); id }
+/// It depends on a phi, which may still turn into something else: `is_flag` has to look again.
+priv const FLAG_ASK: u8 = 0
+priv const FLAG_YES: u8 = 1
+priv const FLAG_NO: u8 = 2
+
+/// What is known about `n` being 0 or 1 from its operands alone. Without this a long chain of `and` and `or`
+/// is walked again for every question, and shared parts of it many times over.
+priv fn Ssa.flag_state(s: Ssa, n: Node) -> u8 {
+    if n.tag == Tag.Phi { return FLAG_ASK }
+    if n.tag == Tag.Const { return if n.x < 2 { FLAG_YES } else { FLAG_NO } }
+    if n.tag != Tag.Op { return FLAG_NO }
+    match n.k {
+        Il.Eq | Il.Ne | Il.LtU | Il.LeU | Il.LtS | Il.LeS | Il.Carry | Il.OverAdd | Il.OverSub | Il.FEq | Il.FLt | Il.FLe | Il.FUnordered => FLAG_YES,
+        Il.And => {
+            let a = s.nodes[s.real(n.a).to_u64()].flag; let b = s.nodes[s.real(n.b).to_u64()].flag
+            if a == FLAG_YES || b == FLAG_YES { FLAG_YES } else if a == FLAG_NO && b == FLAG_NO { FLAG_NO } else { FLAG_ASK }
+        },
+        Il.Or | Il.Xor => s.both_flags(n.a, n.b),
+        Il.Select => s.both_flags(n.b, n.c),
+        _ => FLAG_NO,
+    }
+}
+
+priv fn Ssa.both_flags(s: Ssa, x: u32, y: u32) -> u8 {
+    let a = s.nodes[s.real(x).to_u64()].flag; let b = s.nodes[s.real(y).to_u64()].flag
+    if a == FLAG_NO || b == FLAG_NO { FLAG_NO } else if a == FLAG_YES && b == FLAG_YES { FLAG_YES } else { FLAG_ASK }
+}
+
+/// After a node that was not 0 or 1 for certain became a value that is: what was built on it may be one too.
+priv fn Ssa.refresh_flags(mut s: Ssa) {
+    let again = true
+    while again {
+        again = false
+        for i in 0u64..s.nodes.len() {
+            if s.nodes[i].flag != FLAG_NO || s.nodes[i].tag != Tag.Op || s.nodes[i].to != NIL { continue }
+            match s.nodes[i].k { Il.And | Il.Or | Il.Xor | Il.Select => {}, _ => { continue } }
+            let f = s.flag_state(s.nodes[i])
+            if f != FLAG_NO { s.nodes[i].flag = f; again = true }
+        }
+    }
+}
+
+pub fn Ssa.add(mut s: Ssa, move n: Node) -> u32 { n.flag = s.flag_state(n); let id = s.nodes.len().to_u32(); s.nodes.push(move n); id }
 
 priv fn blank(tag: Tag, k: Il, w: u8, block: u64) -> Node { Node { tag: tag, k: k, w: w, x: 0, a: NIL, b: NIL, c: NIL, args: [], block: block.to_u32(), to: NIL, at: 0 } }
 
@@ -307,6 +351,7 @@ pub fn Ssa.width(s: Ssa, id: u32) -> u8 {
 /// Whether the value is always 0 or 1.
 pub fn Ssa.is_flag(s: Ssa, id: u32) -> bool {
     let n = s.nodes[id.to_u64()]
+    if n.flag != FLAG_ASK { return n.flag == FLAG_YES }
     if n.tag == Tag.Const { return n.x < 2 }
     if n.tag != Tag.Op { return false }
     match n.k {
@@ -397,9 +442,11 @@ priv fn Ssa.simplify(mut s: Ssa, k: Il, w: u8, a0: u32, b0: u32, c: u32, block: 
                 if (y & mask_of(na)) == mask_of(na) { return a }
                 // Mask of an `or` of parts that were masked apart: partial register writes on x86-64.
                 if aop && n.k == Il.Or && n.w >= w {
+                    let mark = s.nodes.len(); let known = s.consts.len() + s.addrs.len()
                     let l0 = s.op(Il.And, w, s.real(n.a), b, NIL, block, at); let r0 = s.op(Il.And, w, s.real(n.b), b, NIL, block, at)
                     if s.value(l0) == .Some(0) { return r0 }
                     if s.value(r0) == .Some(0) { return l0 }
+                    s.forget(mark, known)
                 }
                 if aop && n.k == Il.And { if s.value(n.b) is .Some(z) { let both = s.constant(y & z & m); return s.op(Il.And, w, s.real(n.a), both, NIL, block, at) } }
             }
@@ -419,9 +466,11 @@ priv fn Ssa.simplify(mut s: Ssa, k: Il, w: u8, a0: u32, b0: u32, c: u32, block: 
         Il.Shl | Il.Shr | Il.Sar => {
             if cb == .Some(0) { return s.op(Il.Copy, w, a, NIL, NIL, block, at) }
             if k == Il.Shr && cb is .Some(y) && y < 64 && aop && n.k == Il.Or && w == 8 {
+                let mark = s.nodes.len(); let known = s.consts.len() + s.addrs.len()
                 let l0 = s.op(Il.Shr, w, s.real(n.a), b, NIL, block, at); let r0 = s.op(Il.Shr, w, s.real(n.b), b, NIL, block, at)
                 if s.value(l0) == .Some(0) { return r0 }
                 if s.value(r0) == .Some(0) { return l0 }
+                s.forget(mark, known)
             }
             if k == Il.Shr && cb is .Some(y) && y >= s.width(a).to_u64() * 8 { return s.constant(0) }
             // `(x << n) >> n` keeps the low bits.
@@ -463,6 +512,11 @@ priv fn Ssa.simplify(mut s: Ssa, k: Il, w: u8, a0: u32, b0: u32, c: u32, block: 
     }
     NIL
 }
+
+/// Drops the nodes a rule made to try something that did not work out. Left behind, `settle` would simplify them
+/// too, each trying the same again: a loop unrolled 55 times made 58,520 of them at a time.
+/// Constants stay, because `consts` and `addrs` may name them.
+priv fn Ssa.forget(mut s: Ssa, mark: u64, known: u64) { if s.consts.len() + s.addrs.len() == known { s.nodes.truncate(mark) } }
 
 /// Registers that hold nothing meaningful when a function starts.
 priv fn Ssa.scratch(s: Ssa, slot: u64) -> bool { if s.arch == Arch.A64 { slot >= 9 && slot <= 15 } else { slot == 0 || slot == 10 || slot == 11 } }
@@ -596,7 +650,12 @@ pub fn Ssa.settle(mut s: Ssa) {
             let block = s.nodes[i].block.to_u64()
             let v = s.simplify(k, w, a, b, c, block, at)
             if v != NIL { v = s.pass_address(k, w, v, a, b) }
-            if v != NIL && s.real(v) != id { s.nodes[i].to = s.real(v); changed = true; s.note(k, Arg.None, v, at) }
+            if v != NIL && s.real(v) != id {
+                let to = s.real(v)
+                let better = s.nodes[i].flag == FLAG_NO && s.nodes[to.to_u64()].flag != FLAG_NO
+                s.nodes[i].to = to; changed = true; s.note(k, Arg.None, v, at)
+                if better { s.refresh_flags() }
+            }
         }
         if !changed { break }
     }

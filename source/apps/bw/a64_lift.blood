@@ -16,7 +16,8 @@ priv fn put_vec(mut l: Lifted, n: u32, op: Il, w: u8, a: Arg, b: Arg) { l.set(lo
 
 /// Appends the operations of `w` at `pc`. False means it was translated as `Unknown`.
 pub fn lift_a64(w: u32, pc: u64, mut l: Lifted) -> bool {
-    let d = A64.new(w, pc)
+    // Only the fields are read here, so no room for text.
+    let d = A64 { w: w, pc: pc, o: std.bytes.Bytes.with_capacity(0), silent: true }
     let start = l.ops.len()
     let ok = match d.f(25, 4) {
         8 | 9 => imm_ops(d, mut l),

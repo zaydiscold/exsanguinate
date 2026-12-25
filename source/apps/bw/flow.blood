@@ -82,6 +82,46 @@ pub fn Program.returns(p: Program, addr: u64) -> bool {
     !(lo < p.quiet.len() && p.quiet[lo] == addr)
 }
 
+/// Whether control can leave `f` to its caller, or to somewhere unknown. Puts the known functions it
+/// calls or jumps to in `calls`. One walk over the reachable instructions, without building blocks.
+pub fn can_return(p: Program, bytes: [u8], f: Func, mut t: Lifter, mut calls: Vec<u64>) -> bool {
+    let .Some(g) = p.im.exec_region(f.addr) else { return true }
+    let base = p.im.regions[g].addr
+    let code = p.im.code(bytes, g)
+    let lo = f.addr - base
+    let hi: u64 = if f.end - base < code.len { f.end - base } else { code.len }
+    if lo >= hi { return true }
+    let marks: Vec<u8> = std.Vec.filled(hi - lo, 0u8)
+    let todo: Vec<u64> = [lo]
+    let l = Lifted.new()
+    let leaves = false
+    marks[0] = 2
+    while todo.len() > 0 {
+        let at = todo.pop() ?? lo
+        loop {
+            if at >= hi { leaves = true; break }
+            if (marks[at - lo] & 1) != 0 { break }
+            l.ops.clear()
+            let (n, _) = t.step(p.im.arch, code, at, base + at, mut l)
+            if n == 0 { leaves = true; break }
+            marks[at - lo] = marks[at - lo] | 1
+            let (stop, target) = ending(p, l)
+            if target is .Some(to) {
+                if to >= f.addr && to < base + hi { leader(mut marks, mut todo, to - base, lo) }
+                else { if p.returns(to) { leaves = true }; if p.function_at(to) is .Some(_) { calls.push(to) } }
+            }
+            if stop == Stop.No && l.ops.len() > 0 {
+                let op = l.ops[l.ops.len() - 1]
+                if op.k == Il.Call { if op.a is Arg.Const(to) { if to != f.addr && p.function_at(to) is .Some(_) { calls.push(to) } } }
+            }
+            if stop == Stop.Indirect || stop == Stop.End && l.ops[l.ops.len() - 1].k == Il.Return { leaves = true }
+            at += n
+            if stop != Stop.No && stop != Stop.Branch { break }
+        }
+    }
+    leaves
+}
+
 /// Builds the blocks of `f`. Jumps that leave the function stay as `Jump` operations without a following block.
 pub fn build_flow(p: Program, bytes: [u8], f: Func, tables: Vec<Table>) -> Flow {
     let flow = Flow { entry: f.addr, ops: [], temps: SLOT_TEMP, blocks: [], at: [], missed: 0, count: 0 }

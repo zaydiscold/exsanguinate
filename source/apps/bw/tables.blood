@@ -153,35 +153,17 @@ pub fn analyse(p: Program, bytes: [u8], f: Func) -> Work {
     }
 }
 
-/// Whether control can leave `flow` to its caller, or to somewhere unknown.
-priv fn can_return(p: Program, flow: Flow) -> bool {
-    if flow.blocks.len() == 0 { return true }
-    for b in flow.blocks {
-        if b.to == b.from { if b.next.len() == 0 { return true }; continue }
-        let op = flow.ops[b.to - 1]
-        match op.k {
-            Il.Return => return true,
-            Il.Trap => {},
-            Il.Jump => if b.next.len() == 0 { match op.a { Arg.Const(to) => if p.returns(to) { return true }, _ => return true } },
-            Il.Call => if b.next.len() == 0 { match op.a { Arg.Const(to) => if p.returns(to) { return true }, _ => return true } },
-            _ => if b.next.len() == 0 { return true },
-        }
-    }
-    false
-}
-
 /// Adds functions that end only in calls that never return, until nothing changes.
 pub fn Program.find_quiet(mut p: Program, bytes: [u8]) {
     // Who calls or jumps to whom, by target. Only a function that reaches a newly found one can change.
     let refs: Vec<(u64, u64)> = []
+    let t = Lifter.silent()
     let fresh: Vec<u64> = []
     for i in 0u64..p.funcs.len() {
         if !p.returns(p.funcs[i].addr) { continue }
-        let flow = build_flow(p, bytes, p.funcs[i], [])
-        if !can_return(p, flow) { fresh.push(p.funcs[i].addr); continue }
-        for op in flow.ops {
-            if op.k == Il.Call || op.k == Il.Jump || op.k == Il.CJump { if op.a is Arg.Const(to) { if to != p.funcs[i].addr && p.function_at(to) is .Some(_) { refs.push((to, i)) } } }
-        }
+        let calls: Vec<u64> = []
+        if !can_return(p, bytes, p.funcs[i], mut t, mut calls) { fresh.push(p.funcs[i].addr); continue }
+        for to in calls { refs.push((to, i)) }
     }
     refs.sort_unstable()
     while fresh.len() > 0 {
@@ -199,7 +181,7 @@ pub fn Program.find_quiet(mut p: Program, bytes: [u8]) {
         for k in 0u64..look.len() {
             if k > 0 && look[k] == look[k - 1] { continue }
             let f = p.funcs[look[k]]
-            if p.returns(f.addr) && !can_return(p, build_flow(p, bytes, f, [])) { fresh.push(f.addr) }
+            if p.returns(f.addr) && !can_return(p, bytes, f, mut t, mut []) { fresh.push(f.addr) }
         }
     }
 }

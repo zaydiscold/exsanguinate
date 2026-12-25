@@ -455,10 +455,11 @@ pub fn signatures(p: Program, bytes: [u8]) -> Vec<Sig> {
     let int_used: Vec<bool> = std.Vec.filled(sigs.len(), false)
     for s in all {
         let live = live_nodes(s)
+        let used = s.used_by_ops(live)
         for i in 0u64..s.nodes.len() {
             let n = s.nodes[i]
-            if live[i] && n.tag == Tag.Result && n.x == SLOT_VEC.to_u64() && s.value(s.nodes[n.a.to_u64()].a) is .Some(a) && p.function_at(a) is .Some(f) && s.result_used(live, i.to_u32()) { float_used[f] = true }
-            if live[i] && n.tag == Tag.Result && n.x == 0 && s.value(s.nodes[n.a.to_u64()].a) is .Some(a) && p.function_at(a) is .Some(f) && s.result_used(live, i.to_u32()) { int_used[f] = true }
+            if live[i] && n.tag == Tag.Result && n.x == SLOT_VEC.to_u64() && s.value(s.nodes[n.a.to_u64()].a) is .Some(a) && p.function_at(a) is .Some(f) && used[i] { float_used[f] = true }
+            if live[i] && n.tag == Tag.Result && n.x == 0 && s.value(s.nodes[n.a.to_u64()].a) is .Some(a) && p.function_at(a) is .Some(f) && used[i] { int_used[f] = true }
         }
     }
     // Which registers after the first a caller really computes with.
@@ -518,14 +519,16 @@ pub fn signatures(p: Program, bytes: [u8]) -> Vec<Sig> {
     sigs
 }
 
-/// Whether an operation other than a return reads the call result `id`.
-priv fn Ssa.result_used(s: Ssa, live: Vec<bool>, id: u32) -> bool {
+/// For every node, whether a live operation other than a return reads it.
+priv fn Ssa.used_by_ops(s: Ssa, live: Vec<bool>) -> Vec<bool> {
+    let used: Vec<bool> = std.Vec.filled(s.nodes.len(), false)
     for i in 0u64..s.nodes.len() {
-        let n = s.nodes[i]
-        if !live[i] || n.tag != Tag.Op || n.k == Il.Return { continue }
-        if n.a != NIL && s.real(n.a) == id || n.b != NIL && s.real(n.b) == id || n.c != NIL && s.real(n.c) == id { return true }
+        if !live[i] || s.nodes[i].tag != Tag.Op || s.nodes[i].k == Il.Return { continue }
+        if s.nodes[i].a != NIL { used[s.real(s.nodes[i].a).to_u64()] = true }
+        if s.nodes[i].b != NIL { used[s.real(s.nodes[i].b).to_u64()] = true }
+        if s.nodes[i].c != NIL { used[s.real(s.nodes[i].c).to_u64()] = true }
     }
-    false
+    used
 }
 
 /// Stack slots nothing else can reach, and which one each operation uses.
