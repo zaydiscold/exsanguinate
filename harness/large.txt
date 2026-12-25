@@ -1,0 +1,14 @@
+/opt/homebrew/Cellar/llvm/23.1.8/lib/libLLVM.23.1.dylib
+/opt/homebrew/Cellar/llvm/23.1.8/lib/libMLIR.23.1.dylib
+/opt/homebrew/Cellar/llvm/23.1.8/lib/libclang-cpp.23.1.dylib
+/opt/homebrew/Cellar/pytorch/2.15.0/libexec/lib/python3.15/site-packages/torch/lib/libtorch_cpu.dylib
+/opt/homebrew/Cellar/pandoc/3.14/bin/pandoc
+/opt/homebrew/Cellar/trivy/0.76.2/bin/trivy
+/opt/homebrew/Cellar/deno/2.9.9/bin/deno
+/opt/homebrew/Cellar/mise/2026.11.15/bin/mise
+/opt/homebrew/Cellar/qsv/29.0.0/bin/qsv
+/Applications/Blender.app/Contents/MacOS/Blender
+/Applications/Godot.app/Contents/MacOS/Godot
+/Applications/LibreOffice.app/Contents/Frameworks/libmergedlo.dylib
+/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer
+/Applications/Wireshark.app/Contents/Frameworks/libwireshark.19.dylib
