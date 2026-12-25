@@ -5,65 +5,209 @@ namespace bw
 pub enum Ret { Nothing, Int, F32, F64 }
 
 /// A function's register arguments. `floats` holds 4 or 8 for each floating-point one.
-pub struct Sig { pub ints: u64, pub floats: Vec<u8>, pub ret: Ret, pub open: bool, pub known: bool }
+pub struct Sig {
+    pub ints: u64
+    pub floats: Vec<u8>
+    pub ret: Ret
+    /// More arguments follow: 1 for one more integer, 2 when the last fixed argument is a `printf` format.
+    pub more: u8
+    pub known: bool
+    /// Argument registers other than the first that it sets for its caller, one bit each.
+    pub extra: u32
+    /// Returns two integers, the second in x1 or rdx.
+    pub pair: bool
+    /// Only a jump to an import.
+    pub stub: bool
+    /// Reads arguments its caller left on the stack.
+    pub stack: bool
+}
 
-priv fn sig(ints: u64, ret: Ret, open: bool) -> Sig { Sig { ints: ints, floats: [], ret: ret, open: open, known: true } }
+priv fn sig(ints: u64, ret: Ret, more: u8) -> Sig { Sig { ints: ints, floats: [], ret: ret, more: more, known: true, extra: 0, pair: false, stub: false, stack: false } }
 
-priv fn fsig(n: u64, w: u8) -> Sig { Sig { ints: 0, floats: std.Vec.filled(n, w), ret: if w == 4 { Ret.F32 } else { Ret.F64 }, open: false, known: true } }
+priv fn fsig(n: u64, w: u8) -> Sig { let g = sig(0, if w == 4 { Ret.F32 } else { Ret.F64 }, 0); g.floats = std.Vec.filled(n, w); g }
+
+/// C library functions by name: how many integer arguments, `v` for no result, `f` for a format after them, `+` for one more.
+priv const LIBRARY: [str; 8] = [
+    " __error __stack_chk_fail,v abort,v dlerror endgrent,v endpwent,v endservent,v fork getdtablesize getegid geteuid getgid getgrent getpagesize getpid getppid getpgrp getpwent getservent getuid issetugid pthread_self sched_yield setgrent,v setpwent,v tzset,v __mb_cur_max pthread_is_threaded_np dlerror ",
+    " malloc strlen strdup toupper tolower isatty getenv abs labs atoi atol putchar puts close fclose fflush isalpha isdigit isspace free,v exit,v _exit,v perror,v acl_free acl_get_flagset_np acl_get_permset acl_get_qualifier alarm atexit chdir clearerr,v closedir dlclose dup feof ferror fileno fts_close fts_read getpwnam getpwuid getsockopt gai_strerror localtime mbsinit nl_langinfo opendir pipe raise readdir regfree,v setgid setuid setservent,v sigaltstack sleep strerror strsignal sysconf time ttyname umask unlink wcslen wctob wctype wcwidth freeaddrinfo,v getchar rand srand,v system remove rewind,v ftell tgetflag tgetnum fgetc getc reallocf_free __tolower __toupper setlocale_null ",
+    " strcmp strcpy strcat strchr strrchr strstr calloc realloc reallocf fputs fputc fopen bzero,v __bzero,v strcoll __maskrune access acl_get_flag_np acl_get_perm_np acl_get_tag_type acl_get_link_np compat_mode dlopen dlsym dup2 fdopen fstat fts_children getbsize getcwd getgroups gethostname getrlimit getrusage getxattr_ gettimeofday kill killpg lstat stat malloc_type_malloc mblen munmap nanosleep pathconf putc pthread_key_create pthread_setspecific setlocale setpgid setregid setreuid setrlimit siglongjmp,v longjmp,v signal sigsetjmp setjmp strcasecmp strmode,v strpbrk strtod_ tcgetattr tcsetpgrp group_from_gid user_from_uid uuid_unparse_upper,v wcschr wcscmp wcscoll wcscpy rename mkdir link symlink fscanf_ strspn strcspn strtok ungetc ctime_r tgetstr memset_pattern_ atexit_ ",
+    " memcpy memset memmove memcmp memchr strncmp strncpy strtol strtoul strtoll strtoull read write __strcpy_chk __strcat_chk __stpcpy_chk acl_get_entry connect execve fgets fts_open fts_set getopt lseek madvise malloc_type_realloc mbrlen mbstowcs mbtowc mbrtowc_ memset_pattern16,v mprotect posix_memalign pthread_atfork readlink regcomp setenv sigaction sigprocmask socket strncasecmp strncat strlcpy strlcat tcsetattr tputs tgoto vfprintf waitpid wcrtomb wcsncmp wmemchr fseek getsockname getpeername bind recv_ __collate_lookup_ ",
+    " fwrite fread qsort,v __memcpy_chk __memset_chk __memmove_chk __strncpy_chk __assert_rtn,v getxattr listxattr mbrtowc regexec_ setvbuf strftime strtonum vsnprintf wcsrtombs getaddrinfo pread pwrite setsockopt_ __strncat_chk wait4 ",
+    " getopt_long select bsearch regexec setsockopt send_ __collate_lookup ",
+    " mmap sysctl humanize_number __vsnprintf_chk ",
+    " printf,1f fprintf,2f sprintf,2f snprintf,3f asprintf,2f dprintf,2f err,2fv errx,2fv warn,1fv warnx,1fv __snprintf_chk,5f __sprintf_chk,4f __printf_chk,2f __fprintf_chk,3f syslog,2fv open,2+ fcntl,2+ ioctl,2+ ",
+]
 
 /// The C library functions this knows by name.
 priv fn library_sig(name0: str) -> Option<Sig> {
     let name = if name0.starts_with("_") { name0[1..] } else { name0[0..] }
-    .Some(match name {
-        "malloc" | "strlen" | "strdup" | "toupper" | "tolower" | "isatty" | "getenv" | "abs" | "labs" | "atoi" | "atol" | "putchar" | "puts" | "close" | "fclose" | "fflush" | "isalpha" | "isdigit" | "isspace" | "__error" => sig(if name == "__error" { 0 } else { 1 }, Ret.Int, false),
-        "free" | "exit" | "abort" | "perror" => sig(if name == "abort" { 0 } else { 1 }, Ret.Nothing, false),
-        "strcmp" | "strcpy" | "strcat" | "strchr" | "strrchr" | "strstr" | "calloc" | "realloc" | "fputs" | "fputc" | "fopen" | "bzero" | "strcoll" => sig(2, Ret.Int, false),
-        "memcpy" | "memset" | "memmove" | "memcmp" | "memchr" | "strncmp" | "strncpy" | "strtol" | "strtoul" | "read" | "write" | "__strcpy_chk" | "__strcat_chk" => sig(3, Ret.Int, false),
-        "fwrite" | "fread" | "qsort" | "__memcpy_chk" | "__memset_chk" | "__memmove_chk" => sig(4, Ret.Int, false),
-        "__snprintf_chk" => sig(5, Ret.Int, true), "__sprintf_chk" => sig(4, Ret.Int, true), "__printf_chk" => sig(2, Ret.Int, true), "__fprintf_chk" => sig(3, Ret.Int, true),
-        "printf" => sig(1, Ret.Int, true), "fprintf" | "sprintf" => sig(2, Ret.Int, true), "snprintf" => sig(3, Ret.Int, true),
-        "sin" | "cos" | "tan" | "exp" | "log" | "log2" | "log10" | "sqrt" | "floor" | "ceil" => fsig(1, 8), "pow" | "atan2" | "fmod" => fsig(2, 8),
-        "sinf" | "cosf" | "expf" | "logf" => fsig(1, 4), "powf" | "fmodf" => fsig(2, 4),
-        "__stack_chk_fail" => sig(0, Ret.Nothing, false),
-        _ => return .None,
-    })
+    // `stat$INODE64` and the like are versions of the same function.
+    let cut = name.find("$") ?? name.len
+    name = name[0..cut]
+    match name {
+        "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "exp" | "exp2" | "log" | "log2" | "log10" | "sqrt" | "floor" | "ceil" | "round" | "trunc" | "rint" | "cbrt" => return .Some(fsig(1, 8)),
+        "pow" | "atan2" | "fmod" | "hypot" => return .Some(fsig(2, 8)),
+        "sinf" | "cosf" | "expf" | "logf" | "sqrtf" | "floorf" | "ceilf" => return .Some(fsig(1, 4)), "powf" | "fmodf" => return .Some(fsig(2, 4)),
+        "strtod" => return .Some(sig(2, Ret.F64, 0)), "atof" => return .Some(sig(1, Ret.F64, 0)),
+        _ => {},
+    }
+    if name.len == 0 || name.contains(" ") || name.contains(",") { return .None }
+    for i in 0u64..8 {
+        let row = LIBRARY[i]
+        if row.contains(" $name ") { return .Some(sig(i, Ret.Int, 0)) }
+        let at = row.find(" $name,") ?? NO_BLOCK
+        if at == NO_BLOCK { continue }
+        let g = sig(i, Ret.Int, 0)
+        for k in at + name.len + 2..row.len {
+            let c = row.byte(k)
+            if c == ' ' { break }
+            if c == 'v' { g.ret = Ret.Nothing } else if c == 'f' { g.more = 2 } else if c == '+' { g.more = 1 } else if c >= '0' && c <= '9' { g.ints = (c - '0').to_u64() }
+        }
+        return .Some(g)
+    }
+    .None
+}
+
+/// Whether each argument after the format is a float, or `.None` if the format is not a plain constant.
+priv fn format_args(p: Program, bytes: [u8], s: Ssa, id: u32) -> Option<Vec<bool>> {
+    if id == NIL { return .None }
+    let at = s.value(id)?
+    let out: Vec<bool> = []
+    let c = p.im.read(bytes, at, 1)?
+    let steps: u64 = 0
+    while c != 0 && steps < 4096 {
+        steps += 1; at += 1
+        let percent = c == 37
+        c = p.im.read(bytes, at, 1)?
+        if !percent { continue }
+        let long: u64 = 0
+        // Flags, width, precision and size.
+        while c >= 48 && c <= 57 || c == 45 || c == 43 || c == 32 || c == 35 || c == 39 || c == 46 || c == 42 || c == 104 || c == 108 || c == 106 || c == 122 || c == 116 || c == 113 || c == 76 {
+            if c == 42 { out.push(false) }
+            if c == 76 { long = 1 }
+            at += 1; c = p.im.read(bytes, at, 1)?
+        }
+        match c {
+            100 | 105 | 111 | 117 | 120 | 88 | 99 | 67 | 115 | 83 | 112 | 110 | 68 | 85 | 79 => out.push(false),
+            101 | 69 | 102 | 70 | 103 | 71 | 97 | 65 => { if long == 1 { return .None }; out.push(true) },
+            37 => {},
+            _ => return .None,
+        }
+        at += 1; c = p.im.read(bytes, at, 1)?
+    }
+    .Some(out)
+}
+
+/// Whether `id` can hold what an earlier call left in a register, which is never an argument on purpose.
+priv fn left_over(p: Program, s: Ssa, sigs: Vec<Sig>, id0: u32, depth: u64) -> bool {
+    if id0 == NIL { return true }
+    let n = s.nodes[s.real(id0).to_u64()]
+    if n.tag == Tag.Undef { return true }
+    if n.tag == Tag.Phi && depth > 0 { for a in n.args { if left_over(p, s, sigs, a, depth - 1) { return true } }; return false }
+    if n.tag != Tag.Result { return false }
+    let callee: Option<u64> = if s.value(s.nodes[n.a.to_u64()].a) is .Some(a) { p.function_at(a) } else { .None }
+    if n.x == 0 { return if callee is .Some(f) { sigs[f].ret != Ret.Int } else { false } }
+    if n.x == SLOT_VEC.to_u64() { return if callee is .Some(f) { sigs[f].ret == Ret.Int || sigs[f].ret == Ret.Nothing } else { false } }
+    if s.value(s.nodes[n.a.to_u64()].a) is .Some(a) && p.function_at(a) is .Some(f) && !sigs[f].stub {
+        for k in 0u64..arg_count(s.arch) { if arg_slot(s.arch, k).to_u64() == n.x { return (sigs[f].extra >> k.to_u32()) & 1 == 0 } }
+    }
+    true
+}
+
+/// The most integer arguments the call or tail jump `i` can be passing, and the floats it sets.
+priv fn passed(p: Program, s: Ssa, sigs: Vec<Sig>, i: u64) -> (u64, u64) {
+    let n = arg_count(s.arch)
+    let x = s.nodes[i]
+    let call = x.tag == Tag.Call
+    let ints: u64 = 0
+    while ints < n && !left_over(p, s, sigs, x.args[if call { ints } else { arg_slot(s.arch, ints).to_u64() }], 4) { ints += 1 }
+    let floats: u64 = 0
+    for k in 0u64..8 {
+        let a = x.args[if call { n + k } else { 32 + k }]
+        if left_over(p, s, sigs, a, 4) { break }
+        let v = s.nodes[s.real(a).to_u64()]
+        if v.tag != Tag.Param { floats = k + 1 }
+    }
+    (ints, floats)
 }
 
 /// The slot a call's `args[i]` came from.
 pub fn call_slot(arch: Arch, i: u64) -> u32 { let n = arg_count(arch); if i < n { arg_slot(arch, i) } else { SLOT_VEC + ((i - n) * 2).to_u32() } }
 
+/// Where the second half of a two-register result comes back.
+pub fn second_slot(arch: Arch) -> u32 { if arch == Arch.A64 { 1 } else { 2 } }
+
 /// Cuts the arguments of calls, tail jumps and returns down to the ones that count.
-pub fn trim(p: Program, mut s: Ssa, sigs: Vec<Sig>, own: Ret) {
+pub fn trim(p: Program, bytes: [u8], mut s: Ssa, sigs: Vec<Sig>, own: Ret, pair: bool) {
     let n = arg_count(s.arch)
-    for i in 0u64..s.nodes.len() {
+    // What each call passes is read off before any of them change.
+    let count = s.nodes.len()
+    for i in 0u64..count {
         let k = s.nodes[i].k
         let tag = s.nodes[i].tag
         if tag == Tag.Undef { continue }
         if k == Il.Return && tag == Tag.Op {
             let v = match own { Ret.Nothing => NIL, Ret.Int => s.nodes[i].args[0], _ => s.nodes[i].args[32] }
-            s.nodes[i].args = if v == NIL { [] } else { [v] }
+            let w = s.nodes[i].args[second_slot(s.arch).to_u64()]
+            s.nodes[i].args = if v == NIL { [] } else if pair && own == Ret.Int { [v, w] } else { [v] }
         } else if tag == Tag.Call || k == Il.Jump && tag == Tag.Op && s.blocks[s.nodes[i].block.to_u64()].next.len() == 0 {
             let target = s.value(s.nodes[i].a)
-            let g = if target is .Some(a) && p.function_at(a) is .Some(f) && sigs.len() > 0 { sigs[f].clone() } else { Sig { ints: n, floats: if sigs.len() == 0 { std.Vec.filled(8, 8u8) } else { [] }, ret: Ret.Int, open: false, known: false } }
+            let g = sig(n, Ret.Int, 0)
+            if target is .Some(a) && p.function_at(a) is .Some(f) {
+                if sigs.len() > 0 { g = sigs[f].clone() }
+                else { if p.funcs[f].sym is .Some(q) && library_sig(p.im.syms[q].name) is .Some(known) && known.more > 0 { g = move known } else { g.floats = std.Vec.filled(8, 8u8) } }
+            } else if sigs.len() > 0 { let (x, y) = passed(p, s, sigs, i); g.ints = x; g.floats = std.Vec.filled(y, 8u8) }
+            else { g.floats = std.Vec.filled(8, 8u8) }
             let all = s.nodes[i].args.clone()
+            let int_at: Vec<u32> = []; let float_at: Vec<u32> = []
+            for j in 0u64..n { int_at.push(if tag == Tag.Call { all[j] } else { all[arg_slot(s.arch, j).to_u64()] }) }
+            for j in 0u64..8 { float_at.push(if tag == Tag.Call { all[n + j] } else { all[32 + j] }) }
             let kept: Vec<u32> = []
-            if tag == Tag.Call { for j in 0u64..g.ints { kept.push(all[j]) }; for j in 0u64..g.floats.len() { kept.push(all[n + j]) } }
-            else { for j in 0u64..g.ints { kept.push(all[arg_slot(s.arch, j).to_u64()]) }; for j in 0u64..g.floats.len() { kept.push(all[32 + j]) } }
-            s.nodes[i].args = move kept
-            // What a function that returns nothing leaves behind has no meaning.
-            if tag == Tag.Call && sigs.len() > 0 && g.ret == Ret.Nothing {
-                for r in i + 1..s.nodes.len() { if s.nodes[r].tag != Tag.Result { break }; if s.nodes[r].x == 0 || s.nodes[r].x == SLOT_VEC.to_u64() { s.nodes[r].tag = Tag.Undef } }
+            let how: Vec<Pass> = []
+            // An argument nobody set holds nothing the callee can rely on.
+            if sigs.len() > 0 {
+                let zero = s.constant(0)
+                for j in 0u64..g.ints { if left_over(p, s, sigs, int_at[j], 4) { int_at[j] = zero } }
+                for j in 0u64..g.floats.len() { if left_over(p, s, sigs, float_at[j], 4) { float_at[j] = zero } }
             }
+            for j in 0u64..g.ints { kept.push(int_at[j]); how.push(Pass.Reg(false)) }
+            for j in 0u64..g.floats.len() { kept.push(float_at[j]); how.push(Pass.Reg(true)) }
+            if g.more > 0 {
+                let rest: Option<Vec<bool>> = if g.more == 1 { .Some([false]) } else { format_args(p, bytes, s, int_at[g.ints - 1]) }
+                let ni = g.ints; let nf = g.floats.len(); let above: i64 = 0
+                // Apple's arm64 puts every one of them on the stack.
+                let stacked = s.arch == Arch.A64 && p.im.kind.starts_with("Mach")
+                let sp: Option<i64> = if tag == Tag.Call { s.stack_offset(s.nodes[i].x.to_u32()) } else { .None }
+                if s.arch == Arch.X64 && sp is .Some(v) { sp = .Some(v + 8) }
+                if rest is .Some(list) {
+                    for fl in list {
+                        if !stacked && !fl && ni < n { kept.push(int_at[ni]); how.push(Pass.Reg(false)); ni += 1; continue }
+                        if !stacked && fl && nf < 8 { kept.push(float_at[nf]); how.push(Pass.Reg(true)); nf += 1; continue }
+                        if sp is .Some(v) { how.push(Pass.Stack(fl, v + above)) } else { how.push(Pass.Lost) }
+                        above += 8
+                    }
+                } else { how.push(Pass.Lost); above = 64 }
+                if sp is .Some(v) && above > 0 { s.outgoing.push((v, v + above)) }
+            }
+            if sigs.len() > 0 && g.stack { how.push(Pass.Lost) }
+            s.nodes[i].args = move kept
+            s.passes.insert(i.to_u32(), move how)
         } else if k == Il.Jump && tag == Tag.Op { s.nodes[i].args = [] }
+    }
+    // What a function that returns nothing leaves behind has no meaning.
+    if sigs.len() == 0 { return }
+    for r in 0u64..count {
+        if s.nodes[r].tag != Tag.Result || s.nodes[r].x != 0 && s.nodes[r].x != SLOT_VEC.to_u64() { continue }
+        if s.value(s.nodes[s.nodes[r].a.to_u64()].a) is .Some(a) && p.function_at(a) is .Some(f) && sigs[f].ret == Ret.Nothing { s.nodes[r].tag = Tag.Undef }
     }
 }
 
 /// The values of `flow` with its private stack slots kept as values.
-pub fn promoted(p: Program, flow: Flow, sigs: Vec<Sig>) -> Ssa {
+pub fn promoted(p: Program, bytes: [u8], flow: Flow, sigs: Vec<Sig>) -> Ssa {
     let s = build_ssa(p.im.arch, flow)
     s.settle()
     let t = s.clone()
-    trim(p, mut t, sigs, Ret.Int)
+    trim(p, bytes, mut t, sigs, Ret.Int, true)
     let (slots, places) = stack_slots(t, flow.ops.len())
     if slots.len() == 0 { return s }
     let v = build_ssa_with(p.im.arch, flow, slots, places)
@@ -164,7 +308,7 @@ priv fn origin(p: Program, s: Ssa, sigs: Vec<Sig>, id0: u32, own: u64, depth: u6
 }
 
 /// Reads the signature of one function off its values. `sigs` has what is known of its callees.
-priv fn read_sig(p: Program, s0: Ssa, sigs: Vec<Sig>, float_used: bool, int_used: bool, left: (u8, u8)) -> Sig {
+priv fn read_sig(p: Program, bytes: [u8], s0: Ssa, sigs: Vec<Sig>, float_used: bool, int_used: bool, left: (u8, u8), pair: bool) -> Sig {
     let s = s0.clone()
     let ret = Ret.Nothing
     let int_at: u64 = 0; let float_at: u64 = 0; let fw: u8 = 0
@@ -191,8 +335,8 @@ priv fn read_sig(p: Program, s0: Ssa, sigs: Vec<Sig>, float_used: bool, int_used
     if float_at > 0 && (float_used || float_at > int_at && fw > 0) { ret = if fw == 4 { Ret.F32 } else { Ret.F64 } }
     if left.0 > 0 && left.1 == 0 { ret = Ret.Int }
     if left.1 > 0 && left.0 == 0 { ret = if (if fw != 0 { fw } else { left.1 }) == 4 { Ret.F32 } else { Ret.F64 } }
-    if int_used && ret == Ret.Nothing { ret = Ret.Int }
-    trim(p, mut s, sigs, ret)
+    if (int_used || pair) && ret == Ret.Nothing { ret = Ret.Int }
+    trim(p, bytes, mut s, sigs, ret, pair)
     let live = live_nodes(s)
     let ints: u64 = 0; let floats: Vec<u8> = []
     for i in 0u64..s.nodes.len() {
@@ -205,7 +349,18 @@ priv fn read_sig(p: Program, s0: Ssa, sigs: Vec<Sig>, float_used: bool, int_used
             floats[k] = param_width(s, live, i.to_u32())
         }
     }
-    Sig { ints: ints, floats: move floats, ret: ret, open: false, known: true }
+    let g = sig(ints, ret, 0)
+    g.floats = move floats; g.pair = pair
+    // Above the return address on x86-64, from the stack pointer up on arm64.
+    let first: i64 = if s.arch == Arch.X64 { 8 } else { 0 }
+    for i in 0u64..s.nodes.len() {
+        let x = s.nodes[i]
+        if !live[i] || x.tag != Tag.Op && x.tag != Tag.Call && x.tag != Tag.Phi || x.tag == Tag.Op && x.k == Il.Return || s.stack_offset(i.to_u32()) is .Some(_) { continue }
+        let all: Vec<u32> = x.args.clone()
+        all.push(x.a); all.push(x.b); all.push(x.c)
+        for y in all { if y != NIL && s.stack_offset(y) is .Some(o) && o >= first { g.stack = true } }
+    }
+    g
 }
 
 /// Signatures of every function, by index. Repeats while a caller's arguments still depend on a callee's.
@@ -221,8 +376,11 @@ pub fn signatures(p: Program, bytes: [u8]) -> Vec<Sig> {
     for f in p.funcs {
         let known: Option<Sig> = if f.sym is .Some(k) { library_sig(p.im.syms[k].name) } else { .None }
         fixed.push(known is .Some(_))
-        sigs.push(known ?? Sig { ints: 0, floats: [], ret: Ret.Nothing, open: false, known: true })
+        sigs.push(known ?? sig(0, Ret.Nothing, 0))
         let work = analyse(p, bytes, f)
+        let extra: u32 = 0
+        for k in 0u64..arg_count(p.im.arch) { if arg_slot(p.im.arch, k) != 0 && left_for_caller(work.flow, arg_slot(p.im.arch, k), args) > 0 { extra = extra | (1u32 << k.to_u32()) } }
+        sigs[sigs.len() - 1].extra = extra
         left.push((left_for_caller(work.flow, 0, args), left_for_caller(work.flow, SLOT_VEC, args)))
         all.push(move work.ssa)
     }
@@ -236,17 +394,55 @@ pub fn signatures(p: Program, bytes: [u8]) -> Vec<Sig> {
             if live[i] && n.tag == Tag.Result && n.x == 0 && s.value(s.nodes[n.a.to_u64()].a) is .Some(a) && p.function_at(a) is .Some(f) && s.result_used(live, i.to_u32()) { int_used[f] = true }
         }
     }
+    // Which registers after the first a caller really computes with.
+    let wanted: Vec<u32> = std.Vec.filled(sigs.len(), 0u32)
+    for s in all {
+        for i in 0u64..s.nodes.len() {
+            let x = s.nodes[i]
+            if x.to != NIL || x.tag != Tag.Op || x.k == Il.Return || x.k == Il.Jump { continue }
+            for y in [x.a, x.b, x.c] {
+                if y == NIL { continue }
+                let r = s.nodes[s.real(y).to_u64()]
+                if r.tag != Tag.Result || r.x == 0 { continue }
+                if s.value(s.nodes[r.a.to_u64()].a) is .Some(a) && p.function_at(a) is .Some(f) { for k in 0u64..arg_count(s.arch) { if arg_slot(s.arch, k).to_u64() == r.x { wanted[f] = wanted[f] | (1u32 << k.to_u32()) } } }
+            }
+        }
+    }
+    let second: u32 = 0
+    for k in 0u64..arg_count(p.im.arch) { if arg_slot(p.im.arch, k) == second_slot(p.im.arch) { second = 1u32 << k.to_u32() } }
+    for i in 0u64..sigs.len() { if !fixed[i] { sigs[i].extra = sigs[i].extra & wanted[i]; sigs[i].pair = (sigs[i].extra & second) != 0 } }
+    // Imports nobody described: they take no more than what the most careful caller passes.
+    let guess: Vec<(u64, u64)> = std.Vec.filled(sigs.len(), (arg_count(p.im.arch), 0u64))
+    for i in 0u64..all.len() {
+        if all[i].blocks.len() != 1 || all[i].blocks[0].last == NIL { continue }
+        let last = all[i].nodes[all[i].blocks[0].last.to_u64()]
+        if last.k == Il.Jump && all[i].value(last.a) is .None { sigs[i].stub = true }
+    }
+    for s in all {
+        for i in 0u64..s.nodes.len() {
+            let x = s.nodes[i]
+            if x.to != NIL || x.tag != Tag.Call && !(x.tag == Tag.Op && x.k == Il.Jump && s.blocks[x.block.to_u64()].next.len() == 0) { continue }
+            let .Some(a) = s.value(x.a) else { continue }
+            let .Some(f) = p.function_at(a) else { continue }
+            if !sigs[f].stub || fixed[f] { continue }
+            let (ints, floats) = passed(p, s, sigs, i)
+            if ints < guess[f].0 { guess[f].0 = ints }
+            if floats > guess[f].1 { guess[f].1 = floats }
+        }
+    }
+    for i in 0u64..sigs.len() {
+        if !sigs[i].stub || fixed[i] { continue }
+        fixed[i] = true
+        sigs[i].ints = guess[i].0; sigs[i].floats = std.Vec.filled(guess[i].1, 8u8); sigs[i].known = false
+        sigs[i].ret = if float_used[i] { Ret.F64 } else { Ret.Int }
+    }
     for round in 0u64..8 {
         let changed = false
         for i in 0u64..all.len() {
             if fixed[i] { continue }
-            // A stub jumps through a pointer: nothing says what it takes.
-            if all[i].blocks.len() == 1 && all[i].blocks[0].last != NIL && all[i].nodes[all[i].blocks[0].last.to_u64()].k == Il.Jump && all[i].value(all[i].nodes[all[i].blocks[0].last.to_u64()].a) is .None {
-                sigs[i] = Sig { ints: arg_count(p.im.arch), floats: [], ret: Ret.Int, open: false, known: false }; fixed[i] = true; changed = true
-                continue
-            }
-            let g = read_sig(p, all[i], sigs, float_used[i], int_used[i], left[i])
-            if g.ints != sigs[i].ints || g.ret != sigs[i].ret || g.floats != sigs[i].floats { changed = true; sigs[i] = move g }
+            let g = read_sig(p, bytes, all[i], sigs, float_used[i], int_used[i], left[i], sigs[i].pair)
+            g.extra = sigs[i].extra
+            if g.ints != sigs[i].ints || g.stack != sigs[i].stack || g.ret != sigs[i].ret || g.floats != sigs[i].floats { changed = true; sigs[i] = move g }
         }
         if !changed { break }
     }
@@ -290,6 +486,10 @@ pub fn stack_slots(s: Ssa, ops: u64) -> (Vec<(i64, u8)>, Vec<(u32, u8)>) {
         let n = s.nodes[id.to_u64()]
         if n.tag == Tag.Undef { continue }
         let .Some(off) = s.stack_offset(n.a) else { continue }
+        let passed_on = false
+        for g in s.outgoing { if off + n.w.to_i64() > g.0 && off < g.1 { passed_on = true } }
+        // Arguments for a call that takes any number of them stay in memory.
+        if passed_on { spans.push((off, 255)); continue }
         // Saved registers sit above the locals and belong to nobody else.
         let keeps = n.k == Il.Store && s.nodes[s.real(n.b).to_u64()].tag == Tag.Param && callee_saved(s.arch, s.nodes[s.real(n.b).to_u64()].x) && n.w == 8
         if keeps { saved.push((off, 8)) }

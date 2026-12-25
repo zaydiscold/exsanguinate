@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include <string.h>
 extern unsigned char *image;
+typedef struct { uint64_t a, b; } pair;
 static inline float bits_f32(uint32_t x){float f;memcpy(&f,&x,4);return f;}
 static inline double bits_f64(uint64_t x){double f;memcpy(&f,&x,8);return f;}
 static inline uint32_t f32_bits(float x){uint32_t f;memcpy(&f,&x,4);return f;}

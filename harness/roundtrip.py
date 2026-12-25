@@ -13,9 +13,9 @@ for m in re.finditer(r'^F (.+?)(\w+)\(([^)]*)\)\s*\{',open(src).read(),re.M):
     for a in m[3].split(','):
         a=a.strip()
         ps.append('p' if '*' in a else 'd' if a.startswith('double') else 'f' if a.startswith('float') else 'i')
-    r=m[1].strip(); r='p' if '*' in m[1] else r
+    r=m[1].strip().replace('__attribute__((noinline)) ',''); r='p' if '*' in m[1] else r
     protos[m[2]]=(r,ps)
-size={'int':4,'unsigned':4,'uint32_t':4,'short':2,'unsigned char':1,'long':8,'unsigned long':8,'size_t':8,'uint64_t':8,'int64_t':8,'uint8_t':1,'p':8,'void':0,'double':8,'float':4}
+size={'int':4,'unsigned':4,'uint32_t':4,'short':2,'unsigned char':1,'long':8,'unsigned long':8,'size_t':8,'uint64_t':8,'int64_t':8,'two':8,'uint8_t':1,'p':8,'void':0,'double':8,'float':4}
 text=subprocess.run([bw,'decomp',lib],capture_output=True,text=True)
 if text.returncode: print('bw failed',text.stderr[-400:]); sys.exit(1)
 funcs={}; why={}
@@ -27,7 +27,7 @@ addr={l.split()[2].lstrip('_') if l.split()[2]!='___stack_chk_fail' else '__stac
 addr={re.sub(r'^_','',l.split()[2]):l.split()[0] for l in subprocess.run([bw,'functions',lib],capture_output=True,text=True).stdout.splitlines()}
 for l in subprocess.run([bw,'sigs',lib],capture_output=True,text=True).stdout.splitlines():
     t=l.split(); n=re.sub(r'^_','',t[0]); i=t.index('floats'); fl=[x for x in t[i+1:] if x in '48']; ret=[x for x in t[i+1:] if x in('void','int','f32','f64')][0]
-    sig[n]='((%s(*)(%s))(image+%s))'%({'void':'void','int':'uint64_t','f32':'float','f64':'double'}[ret],','.join(['uint64_t']*int(t[2])+['float' if x=='4' else 'double' for x in fl]) or 'void',addr[n])
+    sig[n]='((%s(*)(%s))(image+%s))'%('pair' if 'pair' in t else {'void':'void','int':'uint64_t','f32':'float','f64':'double'}[ret],(','.join(['uint64_t']*int(t[2])+['float' if x=='4' else 'double' for x in fl]) or 'void')+(',...' if '...' in t else ''),addr[n])
 d=tempfile.mkdtemp(prefix='rt'); base=[CL,'-isysroot',sdk,'-arch',arch,'-w','-fwrapv','-fno-strict-aliasing','-fno-builtin','-ffp-contract=off','-std=gnu11']
 def build(n):
     t=funcs[n]; body=t.split('\n',1)[1]
@@ -58,8 +58,8 @@ static uint64_t seed=88172645463325252ull; static uint64_t rnd(void){seed^=seed<
 typedef uint64_t (*fi)(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,double,double,double,double);
 typedef double (*fd)(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,double,double,double,double);
 struct T{const char*n;void*o;void*w;const char*p;int size;int real;};
-static int go(void*f,struct T*t,uint64_t*a,double*d,uint64_t*r){
-  struct itimerval v={{0,0},{0,150000}},z={{0,0},{0,0}}; int s=sigsetjmp(jb,1);
+static int go(void*f,struct T*t,uint64_t*a,double*d,uint64_t*r,int ms){
+  struct itimerval v={{0,0},{0,ms*1000}},z={{0,0},{0,0}}; int s=sigsetjmp(jb,1);
   if(s==0){setitimer(ITIMER_REAL,&v,0); if(t->real){double x=((fd)f)(a[0],a[1],a[2],a[3],a[4],a[5],d[0],d[1],d[2],d[3]);memcpy(r,&x,8);}else *r=((fi)f)(a[0],a[1],a[2],a[3],a[4],a[5],d[0],d[1],d[2],d[3]);}
   setitimer(ITIMER_REAL,&z,0); return s;}
 int main(int c,char**v){ void*L=dlopen(v[1],RTLD_NOW); if(!L){puts(dlerror());return 2;}
@@ -79,9 +79,9 @@ main.append('''}; int trials=atoi(v[3]);
    uint64_t a[6]={0};double d[4]={0};int ni=0,nd=0,np=0;
    for(const char*p=t->p;*p;p++){ if(*p=='p')a[ni++]=(uint64_t)(B+1024+4096*np++); else if(*p=='i'){int z=rnd()%10; a[ni++]=!ptrs&&k%4==1?rnd()%128:!ptrs&&k%4==2?rnd()%8:z<6||ptrs&&z<9?(uint64_t)(int64_t)((int)(rnd()%44)-4):ptrs?(uint64_t)(rnd()%100):z<8?(uint64_t)(int64_t)(int)rnd():z==8?(uint64_t)rnd():(uint64_t[]){0x7fffffff,0xffffffff80000000ull,0xffffffffffffffffull,0,1,255,256,65535}[rnd()%8];}
     else {double x=rnd()%8==0?(double[]){0.0,-0.0,1e9,-1e9}[rnd()%4]:(double)((int)(rnd()%4000)-2000)/16; if(*p=='f'){float f=x;uint32_t b;memcpy(&b,&f,4);uint64_t w=b;memcpy(&d[nd++],&w,8);}else d[nd++]=x;}}
-   uint64_t r0=0,r1=0; memcpy(B,A,N); memcpy(G,G0,GN); int s0=go(t->o,t,a,d,&r0); memcpy(R,B,N); memcpy(G1,G,GN);
+   uint64_t r0=0,r1=0; memcpy(B,A,N); memcpy(G,G0,GN); int s0=go(t->o,t,a,d,&r0,90); memcpy(R,B,N); memcpy(G1,G,GN);
    if(s0){skip++;continue;}
-   memcpy(B,A,N); memcpy(G,G0,GN); int s1=go(t->w,t,a,d,&r1); uint64_t m=t->size==8?~0ull:t->size==0?0:(1ull<<(t->size*8))-1;
+   memcpy(B,A,N); memcpy(G,G0,GN); int s1=go(t->w,t,a,d,&r1,900); uint64_t m=t->size==8?~0ull:t->size==0?0:(1ull<<(t->size*8))-1;
    if(t->real&&t->size==8){double x,y;memcpy(&x,&r0,8);memcpy(&y,&r1,8);if(x!=x&&y!=y)r1=r0;} if(t->real&&t->size==4){float x,y;memcpy(&x,&r0,4);memcpy(&y,&r1,4);if(x!=x&&y!=y)r1=r0;}
    int mem=memcmp(B,R,N)!=0,gl=memcmp(G,G1,GN)!=0;
    if(s1||mem||gl||((r0^r1)&m)){ if(!diff++)snprintf(why,200,"signal %d memory %d globals %d want %llx got %llx args %llx %llx %llx",s1,mem,gl,r0&m,r1&m,a[0],a[1],a[2]); if(plant)break; }

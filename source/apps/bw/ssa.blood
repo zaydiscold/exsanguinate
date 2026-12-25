@@ -39,6 +39,10 @@ pub struct SsaBlock {
     open: Vec<(u32, u32)>
 }
 
+/// One argument of a call: the next of `args`, which may be a float, a stack slot, or something that could not be found.
+@derive(Eq, Copy)
+pub enum Pass { Reg(bool), Stack(bool, i64), Lost }
+
 pub struct Ssa {
     pub arch: Arch
     pub nodes: Vec<Node>
@@ -51,6 +55,10 @@ pub struct Ssa {
     pub slots: Vec<(i64, u8)>
     /// Constants made from the program counter, which are addresses for certain. They have nodes of their own.
     addrs: Map<u64, u32>
+    /// How each call or tail jump passes its arguments, once `trim` knows the callee.
+    pub passes: Map<u32, Vec<Pass>>
+    /// Stack ranges that calls read their arguments from.
+    pub outgoing: Vec<(i64, i64)>
     params: Vec<u32>
     consts: Map<u64, u32>
 }
@@ -149,7 +157,7 @@ pub fn build_ssa(arch: Arch, flow: Flow) -> Ssa { build_ssa_with(arch, flow, [],
 /// `places` gives, per operation, the stack slot it loads or stores as (slot + 1, byte offset inside it), or 0.
 pub fn build_ssa_with(arch: Arch, flow: Flow, slots: Vec<(i64, u8)>, places: Vec<(u32, u8)>) -> Ssa {
     let tracked = TRACKED + slots.len()
-    let s = Ssa { arch: arch, nodes: [], blocks: [], order: [], memory: [], slots: slots.clone(), params: std.Vec.filled(tracked, NIL), consts: Map.new(), addrs: Map.new() }
+    let s = Ssa { arch: arch, nodes: [], blocks: [], order: [], memory: [], slots: slots.clone(), params: std.Vec.filled(tracked, NIL), consts: Map.new(), addrs: Map.new(), passes: Map.new(), outgoing: [] }
     if flow.blocks.len() == 0 { return s }
     // Reverse postorder from the entry, which is the block that starts at the function's address.
     let first: u64 = 0
@@ -237,6 +245,8 @@ priv fn Ssa.lower(mut s: Ssa, p: Op, at: u64, b: u64, mut temps: Vec<u32>) {
             // Every argument register for now; the caller trims them once it knows the callee.
             for i in 0u64..arg_count(s.arch) { n.args.push(s.read(arg_slot(s.arch, i), b)) }
             for i in 0u32..8 { n.args.push(s.read(SLOT_VEC + i * 2, b)) }
+            // Not an operand: only where the stack was.
+            n.x = s.read(if s.arch == Arch.A64 { 31 } else { 4 }, b).to_u64()
             let id = s.add(move n)
             s.blocks[b].body.push(id)
             for slot in 0u32..SLOT_TEMP {

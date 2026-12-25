@@ -23,6 +23,7 @@ pub struct Cx {
     pub frame: i64
     pub frame_used: bool
     /// Why the output cannot be trusted, if it cannot.
+    pub pairs: bool
     pub bad: str
 }
 
@@ -141,6 +142,7 @@ priv fn constant_ex(p: Program, x: u64, pointer: bool) -> Ex {
 }
 
 pub fn expr(p: Program, s: Ssa, mut cx: Cx, id0: u32) -> Ex {
+    if id0 == NIL { cx.bad = "has a value that was never made"; return Ex { t: "", ty: uint(8), prec: 16, lit: .Some(0) } }
     let id = s.real(id0)
     if cx.named[id.to_u64()] { let n = var_name(s, id); return ex(n, cx.ty[id.to_u64()], 16) }
     body_expr(p, s, mut cx, id)
@@ -233,7 +235,7 @@ pub fn body_expr(p: Program, s: Ssa, mut cx: Cx, id: u32) -> Ex {
         return Ex { t: "", ty: uint(8), prec: 16, lit: .Some(0) }
     }
     if n.tag == Tag.Undef { return Ex { t: "", ty: uint(8), prec: 16, lit: .Some(0) } }
-    if n.tag == Tag.Result { cx.bad = "uses a second result of a call"; return Ex { t: "", ty: uint(8), prec: 16, lit: .Some(0) } }
+    if n.tag == Tag.Result { cx.bad = "uses result ${n.x} of a call"; return Ex { t: "", ty: uint(8), prec: 16, lit: .Some(0) } }
     let w = n.w
     match n.k {
         Il.Copy => cast(expr(p, s, mut cx, n.a), uint(w), true),

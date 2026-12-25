@@ -142,7 +142,7 @@ priv fn plan(p: Program, s: Ssa, mut cx: Cx) {
         cx.named[i] = match x.tag {
             Tag.Param => is_arg(s, cx.own, x.x),
             Tag.Phi => true,
-            Tag.Result => x.x == 0 || x.x == SLOT_VEC.to_u64(),
+            Tag.Result => x.x == 0 || x.x == SLOT_VEC.to_u64() || x.x == second_slot(s.arch).to_u64() && returns_pair(p, s, cx, x.a),
             Tag.Op => {
                 if x.k == Il.Store || x.k == Il.Jump || x.k == Il.CJump || x.k == Il.Return || x.k == Il.Trap { false }
                 else if s.stack_offset(id) is .Some(_) { false }
@@ -156,7 +156,7 @@ priv fn plan(p: Program, s: Ssa, mut cx: Cx) {
             if x.x >= 32 { let k = (x.x - 32) / 2; if k < cx.own.floats.len() { cx.ty[i] = real(cx.own.floats[k]) } }
         }
         if x.tag == Tag.Result && x.x == SLOT_VEC.to_u64() { let f = if s.value(s.nodes[x.a.to_u64()].a) is .Some(a) && p.function_at(a) is .Some(q) { cx.sigs[q].ret } else { Ret.F64 }; cx.ty[i] = real(if f == Ret.F32 { 4 } else { 8 }) }
-        if x.tag == Tag.Result && x.x == 0 { cx.ty[i] = uint(w) }
+        if x.tag == Tag.Result && x.x < 32 { cx.ty[i] = uint(w) }
     }
     // A load can sit inside a later expression only if nothing between them can change memory.
     for i in 0u64..n {
@@ -194,22 +194,53 @@ priv fn effect(k: Il) -> bool { k == Il.Store || k == Il.Call || k == Il.Jump ||
 
 priv fn carries_float(n: Node, w: u8) -> bool { n.tag == Tag.Phi || n.tag == Tag.Op && (n.k == Il.Load && n.w == w || n.k == Il.Select && n.w == w) }
 
-priv fn call_text(p: Program, s: Ssa, mut cx: Cx, n: Node) -> str {
-    let o = std.bytes.Bytes.with_capacity(64)
+priv fn call_text(p: Program, s: Ssa, mut cx: Cx, id: u32) -> str {
+    let n = s.nodes[id.to_u64()].clone()
     let known: Option<u64> = if s.value(n.a) is .Some(a) { p.function_at(a) } else { .None }
-    if known is .Some(f) { o.push_str(c_name(p, p.funcs[f].addr)) }
-    else { let t = expr(p, s, mut cx, n.a); let c = cast(t, uint(8), true); o.push_str("(("); o.push_str("uint64_t (*)()"); o.push_str(")("); o.push_str(c.t); o.push_str("))"); cx.bad = "calls through a pointer" }
-    o.push_byte('(')
-    let ints: u64 = if known is .Some(f) { cx.sigs[f].ints } else { n.args.len() }
-    for i in 0u64..n.args.len() {
-        if i > 0 { o.push_str(", ") }
-        let t = if i < ints { uint(8) } else if known is .Some(f) { real(cx.sigs[f].floats[i - ints]) } else { real(8) }
-        let e = expr(p, s, mut cx, n.args[i])
-        o.push_str(cast(e, t, true).t)
+    let how = s.passes.get(id) ?? []
+    let args = std.bytes.Bytes.with_capacity(64); let types = std.bytes.Bytes.with_capacity(64)
+    let i: u64 = 0; let nf: u64 = 0; let first = true
+    for h in how {
+        if h == Pass.Lost { cx.bad = "calls a function with arguments that were not found"; continue }
+        if !first { args.push_str(", "); types.push_str(", ") }
+        first = false
+        match h {
+            Pass.Reg(fl) => {
+                let t = uint(8)
+                if fl { t = real(if known is .Some(f) && nf < cx.sigs[f].floats.len() { cx.sigs[f].floats[nf] } else { 8 }); nf += 1 }
+                let e = expr(p, s, mut cx, n.args[i]); i += 1
+                args.push_str(cast(e, t, true).t); types.push_str(type_name(t))
+            },
+            Pass.Stack(fl, at) => {
+                if at >= 0 { cx.bad = "passes on its caller's stack"; continue }
+                let t = if fl { real(8) } else { uint(8) }
+                cx.frame_used = true
+                if at < cx.frame { cx.frame = at }
+                args.push_str("*("); args.push_str(type_name(t)); args.push_str(" *)(frame_end - "); args.push_u64((-at).to_u64()); args.push_byte(')'); types.push_str(type_name(t))
+            },
+            _ => {},
+        }
     }
-    if known is .Some(f) && cx.sigs[f].open { cx.bad = "calls a function with a variable number of arguments" }
-    o.push_byte(')')
+    let o = std.bytes.Bytes.with_capacity(64)
+    if known is .Some(f) { o.push_str(c_name(p, p.funcs[f].addr)) }
+    else {
+        let back = "uint64_t"
+        for r in id + 1..id + 110 { if r.to_u64() >= s.nodes.len() || s.nodes[r.to_u64()].tag != Tag.Result && s.nodes[r.to_u64()].tag != Tag.Undef { break }; if s.nodes[r.to_u64()].x == SLOT_VEC.to_u64() && cx.live[r.to_u64()] && cx.uses[r.to_u64()] > 0 { back = "double" } }
+        let c = cast(expr(p, s, mut cx, n.a), uint(8), true)
+        o.push_str("(("); o.push_str(back); o.push_str(" (*)("); o.push_str(if first { "void" } else { types.to_str() ?? "" }); o.push_str("))"); o.push_str(wrap(c, 14)); o.push_byte(')')
+    }
+    o.push_byte('('); o.push_str(args.to_str() ?? ""); o.push_byte(')')
     o.to_str() ?? "call()"
+}
+
+/// Whether the function that call `id` goes to returns two registers.
+priv fn returns_pair(p: Program, s: Ssa, cx: Cx, id: u32) -> bool { if s.value(s.nodes[id.to_u64()].a) is .Some(a) && p.function_at(a) is .Some(f) { cx.sigs[f].pair } else { false } }
+
+priv fn return_text(p: Program, s: Ssa, mut cx: Cx, n: Node) -> str {
+    let a = cast(expr(p, s, mut cx, n.args[0]), ret_type(cx.own.ret), true)
+    if n.args.len() == 1 { return "return ${a.t};" }
+    let b = cast(expr(p, s, mut cx, n.args[1]), uint(8), true)
+    "return (pair){${a.t}, ${b.t}};"
 }
 
 /// The statements of block `b`, without its jump.
@@ -218,10 +249,20 @@ priv fn straight(p: Program, s: Ssa, mut cx: Cx, mut h: Shape, b: u64, mut out: 
     for id in ids {
         let n = s.nodes[id.to_u64()].clone()
         if n.tag == Tag.Call {
-            let c = call_text(p, s, mut cx, n)
-            let into = ""
-            for r in id + 1..id + 90 { if r.to_u64() >= s.nodes.len() || s.nodes[r.to_u64()].tag != Tag.Result { break }; if cx.live[r.to_u64()] && cx.named[r.to_u64()] && cx.uses[r.to_u64()] > 0 { into = var_name(s, r) } }
-            out.push(h.add(Sk.Line, if into.len > 0 { "$into = $c;" } else { "$c;" }))
+            let c = call_text(p, s, mut cx, id)
+            let pair = returns_pair(p, s, cx, id)
+            let into = ""; let also = ""
+            for r in id + 1..id + 110 {
+                if r.to_u64() >= s.nodes.len() || s.nodes[r.to_u64()].tag != Tag.Result && s.nodes[r.to_u64()].tag != Tag.Undef { break }
+                if s.nodes[r.to_u64()].tag == Tag.Undef || !cx.live[r.to_u64()] || !cx.named[r.to_u64()] || cx.uses[r.to_u64()] == 0 { continue }
+                if pair && s.nodes[r.to_u64()].x == second_slot(s.arch).to_u64() { also = var_name(s, r); continue }
+                if into.len > 0 { cx.bad = "uses two results of a call" }
+                into = var_name(s, r)
+            }
+            if !pair { out.push(h.add(Sk.Line, if into.len > 0 { "$into = $c;" } else { "$c;" })) }
+            else if also.len == 0 { out.push(h.add(Sk.Line, if into.len > 0 { "$into = $c.a;" } else { "$c;" })) }
+            else if into.len == 0 { out.push(h.add(Sk.Line, "$also = $c.b;")) }
+            else { cx.pairs = true; out.push(h.add(Sk.Line, "both = $c;")); out.push(h.add(Sk.Line, "$into = both.a;")); out.push(h.add(Sk.Line, "$also = both.b;")) }
         } else if n.k == Il.Store && n.tag == Tag.Op {
             let v = s.real(n.b).to_u64()
             let t = if cx.real[v] == n.w { real(n.w) } else { uint(n.w) }
@@ -300,7 +341,7 @@ priv fn branch(p: Program, s: Ssa, mut cx: Cx, mut h: Shape, from: u64, to: u64,
     if h.list[to].len() == 0 && last != NIL && s.nodes[last.to_u64()].k == Il.Return {
         let n = s.nodes[last.to_u64()].clone()
         let text = "return;"
-        if n.args.len() == 1 { let c = cast(expr(p, s, mut cx, n.args[0]), ret_type(cx.own.ret), true); text = "return ${c.t};" }
+        if n.args.len() > 0 { text = return_text(p, s, mut cx, n) }
         let r = h.add(Sk.Line, text); h.st[r.to_u64()].ends = true; out.push(r)
         return out
     }
@@ -353,9 +394,10 @@ priv fn inner(p: Program, s: Ssa, mut cx: Cx, mut h: Shape, x: u64, follow: u64,
             let text = "__builtin_trap();"
             if n.k == Il.Return {
                 text = "return;"
-                if n.args.len() == 1 { let e = expr(p, s, mut cx, n.args[0]); let c = cast(e, ret_type(cx.own.ret), true); text = "return ${c.t};" }
+                if n.args.len() > 0 { text = return_text(p, s, mut cx, n) }
             } else if n.k == Il.Jump {
-                let c = call_text(p, s, mut cx, n)
+                let c = call_text(p, s, mut cx, last)
+                if returns_pair(p, s, cx, last) != cx.own.pair { if cx.own.pair { cx.bad = "passes on two results of a function that returns one" } else if cx.own.ret == Ret.Int { c = "$c.a" } }
                 let callee: Ret = if s.value(n.a) is .Some(a) && p.function_at(a) is .Some(f) { cx.sigs[f].ret } else { Ret.Int }
                 if cx.own.ret == Ret.Nothing || callee == Ret.Nothing { out.push(h.add(Sk.Line, "$c;")); text = if cx.own.ret == Ret.Nothing { "return;" } else { "return 0;" } } else { text = "return $c;" }
             } else if n.k == Il.CJump { cx.bad = "has a branch that was not followed" }
@@ -458,10 +500,10 @@ priv fn write_list(h: Shape, list: Vec<u32>, depth: u64, mut o: std.bytes.Bytes)
 /// `f` as C. The second result says why the text cannot be trusted, or is empty.
 pub fn decompile(p: Program, bytes: [u8], sigs: Vec<Sig>, i: u64) -> (str, str) {
     let work = analyse(p, bytes, p.funcs[i])
-    let s = promoted(p, work.flow, sigs)
+    let s = promoted(p, bytes, work.flow, sigs)
     if s.blocks.len() == 0 { return ("", "has no code") }
     let own = sigs[i].clone()
-    trim(p, mut s, sigs, own.ret)
+    trim(p, bytes, mut s, sigs, own.ret, own.pair)
     let dom = dominators(s)
     for b in 0u64..s.blocks.len() {
         let last = s.blocks[b].last
@@ -473,7 +515,7 @@ pub fn decompile(p: Program, bytes: [u8], sigs: Vec<Sig>, i: u64) -> (str, str) 
     }
     let live = live_nodes(s)
     let n = s.nodes.len()
-    let cx = Cx { sigs: sigs.clone(), own: move own, live: move live, uses: std.Vec.filled(n, 0u32), user: std.Vec.filled(n, NIL), named: std.Vec.filled(n, false), ty: std.Vec.filled(n, uint(8)), need: std.Vec.filled(n, 0u8), real: std.Vec.filled(n, 0u8), frame: 0, frame_used: false, bad: "" }
+    let cx = Cx { sigs: sigs.clone(), own: move own, live: move live, uses: std.Vec.filled(n, 0u32), user: std.Vec.filled(n, NIL), named: std.Vec.filled(n, false), ty: std.Vec.filled(n, uint(8)), need: std.Vec.filled(n, 0u8), real: std.Vec.filled(n, 0u8), frame: 0, frame_used: false, pairs: false, bad: "" }
     plan(p, s, mut cx)
     let h = shape(s)
     for k in 0u64..n {
@@ -498,6 +540,7 @@ pub fn decompile(p: Program, bytes: [u8], sigs: Vec<Sig>, i: u64) -> (str, str) 
     let o = std.bytes.Bytes.with_capacity(4096)
     o.push_str(header(p, s, cx, i)); o.push_str(" {\n")
     if cx.frame_used { o.push_str("    _Alignas(16) uint8_t frame["); o.push_u64(((-cx.frame).to_u64() + 15) / 16 * 16); o.push_str("];\n    uint8_t *frame_end = frame + sizeof frame;\n") }
+    if cx.pairs { o.push_str("    pair both;\n") }
     for k in 0u64..n {
         if !cx.live[k] || !cx.named[k] || s.nodes[k].tag == Tag.Param || s.nodes[k].to != NIL { continue }
         if s.nodes[k].tag == Tag.Result && cx.uses[k] == 0 { continue }
@@ -512,7 +555,7 @@ pub fn decompile(p: Program, bytes: [u8], sigs: Vec<Sig>, i: u64) -> (str, str) 
 pub fn header(p: Program, s: Ssa, cx: Cx, i: u64) -> str {
     let g = cx.own.clone()
     let o = std.bytes.Bytes.with_capacity(64)
-    o.push_str(if g.ret == Ret.Nothing { "void" } else { type_name(ret_type(g.ret)) })
+    o.push_str(if g.pair { "pair" } else if g.ret == Ret.Nothing { "void" } else { type_name(ret_type(g.ret)) })
     o.push_byte(' '); o.push_str(c_name(p, p.funcs[i].addr)); o.push_byte('(')
     for k in 0u64..g.ints { if k > 0 { o.push_str(", ") }; 
         let t = uint(8)
@@ -539,6 +582,7 @@ pub fn decomp_listing(im: Image, bytes: [u8], place: str) -> u8 needs { std.sys.
     let out = std.bytes.Bytes.with_capacity(1 << 16)
     for i in 0u64..p.funcs.len() {
         if which is .Some(j) && j != i { continue }
+        if sigs[i].stub && p.funcs[i].sym is .Some(q) { out.push_str("// 0x"); push_hex_min(mut out, p.funcs[i].addr); out.push_str(" import "); out.push_str(p.im.syms[q].name); out.push_str("\n\n"); continue }
         let (text, bad) = decompile(p, bytes, sigs, i)
         out.push_str("// 0x"); push_hex_min(mut out, p.funcs[i].addr)
         if bad.len > 0 { out.push_str(" not complete: "); out.push_str(bad) }

@@ -124,7 +124,7 @@ pub fn analyse(p: Program, bytes: [u8], f: Func) -> Work {
     let tables: Vec<Table> = []
     loop {
         let flow = build_flow(p, bytes, f, tables)
-        let s = promoted(p, flow, [])
+        let s = promoted(p, bytes, flow, [])
         let dom = dominators(s)
         let more = false
         let open: u64 = 0

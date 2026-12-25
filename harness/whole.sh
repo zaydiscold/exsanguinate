@@ -1,0 +1,2 @@
+# whole.sh: how much of four real programs the decompiler completes, and why not the rest
+for f in ls_arm ls_x64 bash_x64 bw_arm; do /usr/bin/time -p ./bw decomp corpus/thin/$f > fz/$f.c 2> fz/$f.err; echo "$f functions $(grep '^// 0x' fz/$f.c | grep -vc ' import ') complete $(grep '^// 0x' fz/$f.c | grep -v ' import ' | grep -vc 'not complete') lines $(wc -l < fz/$f.c) seconds $(awk '/^user/{print $2}' fz/$f.err)"; grep -v "^real\|^user\|^sys" fz/$f.err | head -3; grep -o "not complete: .*" fz/$f.c | sort | uniq -c | sort -rn | head -12; done
