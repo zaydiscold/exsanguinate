@@ -1,6 +1,6 @@
 # Bloodwork status
 
-Updated: 2026-12-25, 07:45 PST
+Updated: 2026-12-25, 08:15 PST
 
 The decompiler works. Recompiled with clang, its C behaves like the original function in 1,069 of 1,072 cases. See "Decompiler checks" for what that does and does not show.
 
@@ -11,10 +11,10 @@ The decompiler works. Recompiled with clang, its C behaves like the original fun
 | 1. Loaders | Works for ELF64, thin and fat Mach-O 64, PE: headers, sections, symbols, relocations, imports, exports. Missing: arm64e chained fixups, export addresses for Mach-O, typed JSON (it is a text envelope today). |
 | 2. AArch64 decoder | Done as a decoder. Text is identical to LLVM 23.1.8 (`--mcpu=apple-m3`) on 4,500,000 of 4,500,000 real instruction words, and on 3,199,999 of 3,200,000 random words. The one difference, a reserved field in `xaflag`, was fixed; 600,000 fresh random words then gave none. |
 | 2. x86-64 decoder | Done for everything up to AVX2, FMA and BMI. Text is identical to LLVM (Intel syntax) on 23,982 of 23,982 freshly compiled instructions and 1,364,768 instructions of system tools. |
-| 2. `bw disasm` | ELF, Mach-O and PE, whole program or one function by name or address. Checked on Mach-O and one ELF object; no PE file has been run yet. |
+| 2. `bw disasm` | ELF, Mach-O and PE, whole program or one function by name or address. Checked on Mach-O, ELF and one small PE file. |
 | 3. Intermediate language, both lifters | Done for integer, memory, control flow and scalar floating point. `bw lift FILE [PLACE]`. See the checks below. |
-| 4. Analysis | Done: function starts, basic blocks, jump tables, functions that never return, stack slots, signatures (integer, float, two-register results, printf-style calls, stack arguments). Cross-references agree with Ghidra on nearly every call. Commands `functions`, `cfg`, `ssa`, `sigs`, `xrefs`. Missing: pointers stored in data, demangling, function discovery in stripped files. |
-| 5. Decompiler | Works: `bw decomp FILE [NAME or ADDRESS]`. Prints C that compiles. A function it cannot vouch for is marked `not complete` with the reason. |
+| 4. Analysis | Done: function starts, basic blocks, jump tables, functions that never return, stack slots, signatures (integer, float, two-register results, printf-style calls, stack arguments). Cross-references agree with Ghidra on nearly every call. Commands `functions`, `cfg`, `ssa`, `sigs`, `xrefs`. In stripped files with no function list, `sweep.blood` finds 99% of the functions on two unseen Blood builds and 95% on two small C ones (`VERSUS-GHIDRA.md`). ELF import stubs get their names. Missing: pointers stored in data, demangling. |
+| 5. Decompiler | Works: `bw decomp FILE [NAME or ADDRESS]`. Prints C that compiles. A function it cannot vouch for is marked `not complete` with the reason. x86-64 Windows functions are always marked, because their argument registers are not supported yet. |
 | 6. The tool | `info`, `symbols`, `strings`, `functions`, `disasm`, `lift`, `cfg`, `ssa`, `sigs`, `xrefs`, `decomp`. Missing: a project file, JSON for the analysis commands. |
 
 The x86-64 check in full. On the system tools 39 instructions differ and 6,954 do not line up; the ones looked at are jump-table bytes read as code. On random bytes no length differs in 400,000 tries, but the text differs or is missing in about 0.7% of them: AMD-only FMA4, APX, AVX-VNNI, `movdiri` and similar are not supported, nor are AVX-512 and gathers. About 0.2% are near branches with a `66` prefix, where Intel and AMD disagree and we follow Intel.
@@ -66,6 +66,10 @@ On whole programs nothing was run. "Complete" only means the tool found no reaso
 
 Import stubs are left out. In `bw` the main reasons are Blood functions that return three or more registers (77), which C cannot express, two results (26), and vector instructions with no translation (23). In `bash`: arguments not found (32) and the caller's stack (30).
 
+## Damaged files
+
+`harness/mutate.py` flips bytes in ELF, Mach-O and PE files and runs the tool on them: 4,800 runs of `info`, `symbols` and `functions`, 2,500 of `disasm`, `xrefs` and `decomp`. It found five overflow traps, all in `apps/bw` and none in Blood's library. After the fixes, no crash in either set. That was before the function sweep was added.
+
 ## Findings about Blood
 
 - `hunt/r4-bw/01-while-true-body`, posted as #5743.
@@ -76,7 +80,7 @@ Import stubs are left out. In `bw` the main reasons are Blood functions that ret
 - `source/apps/bw/`: the tool. `a64*.blood` is the AArch64 decoder, `x86*.blood` the x86-64 one, `main.blood` the commands.
 - `source/apps/bw/image.blood` (one view of all three formats), `listing.blood`, `functions.blood`.
 - `il.blood` (the language and its evaluator), `a64_lift.blood`, `x86_lift.blood`, `lift.blood` (`bw lift`), `il_run.blood` (interpreter and checker).
-- `flow.blood` (blocks), `tables.blood` (jump tables, no-return), `ssa.blood` (single assignment, simplification), `sig.blood` (signatures, call arguments), `cexpr.blood` and `decomp.blood` (C output), `cfg.blood` (listings), `lift_tests.blood` (tests for all of these).
+- `flow.blood` (blocks), `tables.blood` (jump tables, no-return), `ssa.blood` (single assignment, simplification), `sig.blood` (signatures, call arguments), `cexpr.blood` and `decomp.blood` (C output), `cfg.blood` (listings), `lift_tests.blood` (tests for all of these), `xrefs.blood`, `sweep.blood` (functions in stripped files).
 - `source/pkg/binfmt/`: the loader changes.
 - `harness/lift.sh SEEDS COUNT [WORDS]` with `a64_exec.c`: AArch64 lifter against the processor. `harness/xlift.sh SEEDS COUNT [RAW]` with `x86_exec.py`: x86-64 lifter against Unicorn. `harness/lift_plant.py` corrupts records.
 - `harness/a64_diff.py BW SEED COUNT [--plant N] [--file PATH OFFSET]`: AArch64 against LLVM. `--plant` corrupts N lines, and the script must report exactly N.
@@ -86,7 +90,7 @@ Import stubs are left out. In `bw` the main reasons are Blood functions that ret
 - `harness/isa_len.py BW SEED COUNT`: the lengths from the library's own x86 scanner against LLVM.
 - `harness/ghidra/ListWords.java` and `harness/ghidra_diff.py`: the AArch64 comparison with Ghidra.
 - `harness/rtp.sh TRIALS NAME...`: the round trip on eight builds each; `X=--plant` plants a fault in every function. Sources in `harness/samples/`.
-- `harness/whole.sh`: completeness on whole programs. `harness/blocks_diff.py`, `harness/tables_diff.py`, `harness/ghidra_blocks.sh`: blocks and jump tables against Ghidra. `harness/refs_diff.py`, `harness/ghidra_refs.sh`: cross-references.
+- `harness/whole.sh`: completeness on whole programs. `harness/blocks_diff.py`, `harness/tables_diff.py`, `harness/ghidra_blocks.sh`: blocks and jump tables against Ghidra. `harness/refs_diff.py`, `harness/ghidra_refs.sh`: cross-references. `harness/starts_truth.py`, `harness/starts_diff.py`: function starts in stripped files. `harness/mutate.py`: damaged files.
 - `harness/mirror.sh`: copies the working checkout into this folder.
 
 ## Reproduction
@@ -99,12 +103,12 @@ From a Blood checkout at `49c5ff1` with `source/` copied over it:
 python3 harness/a64_diff.py /tmp/bw 1 800000
 ```
 
-Last package runs: `apps/bw` 13 of 13, `pkg/binfmt` 179 of 179, both with the verdict cache off.
+Last package runs: `apps/bw` 14 of 14, `pkg/binfmt` 179 of 179, both with the verdict cache off.
 
 ## Next
 
-1. Demangling, then function discovery in stripped files.
+1. Demangling. Arguments in x86-64 Windows functions.
 2. The project file and typed JSON.
 3. Decompiler: vector instructions, clearer names and loops, pointer and struct types, and a fair comparison with Ghidra's decompiler.
 
-Left over from stage 1: arm64e chained fixups, typed JSON, Mach-O export addresses, loader cross-check scripts, a PE test file.
+Left over from stage 1: arm64e chained fixups, typed JSON, Mach-O export addresses, loader cross-check scripts, a larger PE test.

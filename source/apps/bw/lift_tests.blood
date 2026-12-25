@@ -36,7 +36,7 @@ priv fn check_rows(arch: Arch, rows: [(str, str, u64, u64, u64, u64, u64)]) -> s
 /// One function at 0x1000 named `_f`, decompiled: the text, then the reason it is not complete.
 priv fn decompiled(arch: Arch, hex: str) -> (str, str) {
     let bytes = from_hex(hex)
-    let im = Image { kind: "raw", arch: arch, entry: .Some(0x1000), base: 0x1000, syms: [Sym { addr: 0x1000, name: "_f" }], starts: [],
+    let im = Image { kind: "raw", arch: arch, entry: .Some(0x1000), base: 0x1000, syms: [Sym { addr: 0x1000, name: "_f" }], starts: [], listed: false,
         regions: [Region { name: "text", addr: 0x1000, off: 0, len: bytes.len(), exec: true, write: false }] }
     let p = Program.new(im, bytes.view_of())
     let sigs = signatures(p, bytes.view_of())
@@ -237,7 +237,7 @@ test "a switch bounded only by a mask becomes a jump table" {
 test "an indirect jump that is not through a fixed pointer is not an import" {
     // mov rax, qword ptr [rdi]; jmp rax
     let bytes = from_hex("488b07ffe0")
-    let im = Image { kind: "raw", arch: Arch.X64, entry: .Some(0x1000), base: 0x1000, syms: [], starts: [],
+    let im = Image { kind: "raw", arch: Arch.X64, entry: .Some(0x1000), base: 0x1000, syms: [], starts: [], listed: false,
         regions: [Region { name: "text", addr: 0x1000, off: 0, len: bytes.len(), exec: true, write: false }] }
     let p = Program.new(im, bytes.view_of())
     assert !signatures(p, bytes.view_of())[0].stub
@@ -260,11 +260,31 @@ test "an instruction with no translation says so instead of guessing" {
 test "references: a page and offset is one read, a second half is not a second one" {
     // adrp x8, #0x2000; ldp x0, x1, [x8, #0x10]; adrp x9, #0x2000; add x9, x9, #0x20; str x0, [x9]; bl #0x1000; ret
     let bytes = from_hex("080000b0000541a9090000b029810091200100f9fbffff97c0035fd6")
-    let im = Image { kind: "raw", arch: Arch.A64, entry: .Some(0x1000), base: 0x1000, syms: [], starts: [],
+    let im = Image { kind: "raw", arch: Arch.A64, entry: .Some(0x1000), base: 0x1000, syms: [], starts: [], listed: false,
         regions: [Region { name: "text", addr: 0x1000, off: 0, len: bytes.len(), exec: true, write: false }] }
     let p = Program.new(im, bytes.view_of())
     let got = references(p, bytes.view_of(), 0)
     let text = ""
     for r in got { text = "$text ${r.at - 0x1000}:${kind_name(r.kind)}:${r.to}" }
     assert text == " 4:read:8208 12:address:8224 16:write:8224 20:call:4096"
+}
+
+priv fn starts_of(bytes: Vec<u8>, listed: bool) -> str {
+    let im = Image { kind: "raw", arch: Arch.X64, entry: .Some(0x1000), base: 0x1000, syms: [], starts: [], listed,
+        regions: [Region { name: "text", addr: 0x1000, off: 0, len: bytes.len(), exec: true, write: false }] }
+    let p = Program.new(im, bytes.view_of())
+    let text = ""
+    for f in p.funcs { text = "$text ${f.addr - 0x1000}" }
+    text
+}
+
+test "a stripped file is split where code cannot be reached, and a call that never returns ends a function" {
+    // f: push rbp; mov rbp, rsp; call dead
+    // g: push rbp; mov rbp, rsp; pop rbp; ret (padding)
+    // dead: ud2 (padding)
+    // h, called by nobody: xor eax, eax; ret
+    let bytes = from_hex("554889e5e807000000554889e55dc3cc0f0bcccccccccccccccccccccccccccc31c0c3")
+    assert starts_of(bytes, false) == " 0 9 16 32"
+    // A file that lists its functions is believed.
+    assert starts_of(bytes, true) == " 0 16"
 }

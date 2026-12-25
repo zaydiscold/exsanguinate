@@ -44,6 +44,10 @@ pub fn Program.new(im: Image, bytes: [u8]) -> Program {
     quiet.sort_unstable()
     let p = Program { im: im.clone(), funcs: move funcs, quiet: move quiet }
     p.find_quiet(bytes)
+    if !im.listed {
+        // Nothing lists the functions, so look behind the end of each known one. Knowing who never returns moves ends.
+        for round in 0u64..4 { if !p.sweep(bytes) { break }; p.find_quiet(bytes) }
+    }
     p
 }
 

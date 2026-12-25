@@ -58,7 +58,8 @@ pub fn functions(im: Image, bytes: [u8]) -> Vec<Func> {
 
 pub fn print_functions(im: Image, bytes: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {
     let out = std.bytes.Bytes.with_capacity(1 << 20)
-    for f in functions(im, bytes) {
+    let p = Program.new(im, bytes)
+    for f in p.funcs {
         out.push_str("0x")
         push_hex_min(mut out, f.addr)
         out.push_byte(' ')

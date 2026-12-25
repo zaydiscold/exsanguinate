@@ -29,6 +29,8 @@ pub struct Image {
     pub syms: Vec<Sym>
     /// Function starts the file itself lists: LC_FUNCTION_STARTS, .pdata, .eh_frame.
     pub starts: Vec<u64>
+    /// The file has a list of every function: `starts` is complete.
+    pub listed: bool
 }
 
 /// The bytes of a region, cut short if the file ends early.
@@ -93,7 +95,7 @@ priv fn load_elf(bytes: [u8]) -> Option<Image> {
     let rel = file.ehdr.e_type == binfmt.ET_REL
     let im = Image {
         kind: "ELF64", arch: if file.ehdr.e_machine == binfmt.EM_AARCH64 { Arch.A64 } else if file.ehdr.e_machine == binfmt.EM_X86_64 { Arch.X64 } else { Arch.Other },
-        entry: if rel || file.ehdr.e_entry == 0 { .None } else { .Some(file.ehdr.e_entry) }, base: 0, regions: [], syms: [], starts: [],
+        entry: if rel || file.ehdr.e_entry == 0 { .None } else { .Some(file.ehdr.e_entry) }, base: 0, regions: [], syms: [], starts: [], listed: false,
     }
     for i in 0u64..file.shdrs.len() {
         let s = file.shdrs[i]
@@ -101,7 +103,7 @@ priv fn load_elf(bytes: [u8]) -> Option<Image> {
         let name: str = match binfmt.section_name(bytes, file, i) { .Some(n) => n.clone(), .None => "" }
         // Sections of an object file have no address yet, so their file offset stands in.
         let addr = if rel { s.sh_offset } else { s.sh_addr }
-        if name == ".eh_frame" && !rel { eh_frame(part(bytes, s.sh_offset, s.sh_size), addr, mut im.starts) }
+        if name == ".eh_frame" && !rel { im.listed = true; eh_frame(part(bytes, s.sh_offset, s.sh_size), addr, mut im.starts) }
         im.regions.push(Region { name: name, addr: addr, off: s.sh_offset, len: s.sh_size, exec: (s.sh_flags & 4) != 0, write: (s.sh_flags & 1) != 0 })
     }
     if im.regions.len() == 0 {
@@ -118,7 +120,52 @@ priv fn load_elf(bytes: [u8]) -> Option<Image> {
             im.syms.push(Sym { addr: at, name: s.name.clone() })
         }
     }
+    if !rel { elf_stubs(bytes, file, mut im) }
     .Some(im)
+}
+
+/// Names the import stubs of an ELF file: each jumps through a pointer that a relocation fills in by name.
+@overflow(wrap)
+priv fn elf_stubs(bytes: [u8], file: binfmt.Elf64File, mut im: Image) {
+    let names: Map<u64, str> = Map.new()
+    for r in file.shdrs {
+        if r.sh_type != 4 || r.sh_link.to_u64() >= file.shdrs.len() { continue }
+        let table = file.shdrs[r.sh_link.to_u64()]
+        if table.sh_link.to_u64() >= file.shdrs.len() { continue }
+        let text = file.shdrs[table.sh_link.to_u64()]
+        let rows = part(bytes, r.sh_offset, r.sh_size)
+        let syms = part(bytes, table.sh_offset, table.sh_size)
+        let strs = part(bytes, text.sh_offset, text.sh_size)
+        for i in 0u64..rows.len / 24 {
+            let sym = u64_at(rows, i * 24 + 8) >> 32
+            if sym == 0 || sym >= syms.len / 24 { continue }
+            let name = cstr(strs, u32_at(syms, sym * 24).to_u64())
+            if name.len > 0 { names.insert(u64_at(rows, i * 24), move name) }
+        }
+    }
+    let found: Vec<Sym> = []
+    for i in 0u64..im.regions.len() {
+        if !im.regions[i].exec || !im.regions[i].name.starts_with(".plt") { continue }
+        let code = im.code(bytes, i)
+        for k in 0u64..code.len / 16 {
+            let at = im.regions[i].addr + k * 16
+            let slot: u64 = 0
+            if im.arch == Arch.A64 {
+                let w = u32_at(code, k * 16); let v = u32_at(code, k * 16 + 4)
+                if (w & 0x9F00_0000) != 0x9000_0000 || (v & 0xFFC0_0000) != 0xF940_0000 { continue }
+                let page = sext((((w >> 5) & 0x7FFFF) << 2) | ((w >> 29) & 3), 21).to_u64() << 12
+                slot = (at & 0xFFFF_FFFF_FFFF_F000) + page + ((v >> 10) & 0xFFF).to_u64() * 8
+            } else {
+                for q in 0u64..10 {
+                    if code[k * 16 + q] == 0xFF && code[k * 16 + q + 1] == 0x25 { slot = at + q + 6 + sext(u32_at(code, k * 16 + q + 2), 32).to_u64(); break }
+                }
+            }
+            if slot == 0 { continue }
+            let name = names.get(slot) ?? ""
+            if name.len > 0 { found.push(Sym { addr: at, name: name.clone() }) }
+        }
+    }
+    for s in found { im.syms.push(s.clone()) }
 }
 
 /// Function starts from the frame descriptions in `.eh_frame`, for the usual pc-relative 32-bit encoding.
@@ -144,7 +191,7 @@ priv fn load_macho(bytes: [u8], want: Arch) -> Option<Image> {
     let file = binfmt.parse_macho64_at(bytes, off, size)?
     let im = Image {
         kind: "Mach-O 64", arch: if file.header.cputype == binfmt.CPU_TYPE_ARM64 { Arch.A64 } else if file.header.cputype == binfmt.CPU_TYPE_X86_64 { Arch.X64 } else { Arch.Other },
-        entry: .None, base: 0, regions: [], syms: [], starts: [],
+        entry: .None, base: 0, regions: [], syms: [], starts: [], listed: false,
     }
     for s in file.segments { if s.name() == "__TEXT" { im.base = s.vmaddr } }
     if file.entryoff is .Some(e) { im.entry = .Some(im.base + e) }
@@ -171,6 +218,7 @@ priv fn load_macho(bytes: [u8], want: Arch) -> Option<Image> {
         while c.next(bytes) is .Some(cmd) {
             if cmd.cmd == binfmt.LC_SEGMENT_64 { stubs(bytes, off, cmd.at, file, mut im) }
             if cmd.cmd != 0x26 { continue }
+            im.listed = true
             let b = part(bytes, off + u32_at(bytes, cmd.at + 8).to_u64(), u32_at(bytes, cmd.at + 12).to_u64())
             let at: u64 = 0
             let pc = im.base
@@ -214,12 +262,13 @@ priv fn load_pe(bytes: [u8]) -> Option<Image> {
     let base = file.header.image_base
     let im = Image {
         kind: "PE", arch: if file.header.machine == binfmt.PE_MACHINE_AMD64 { Arch.X64 } else if file.header.machine == binfmt.PE_MACHINE_ARM64 { Arch.A64 } else { Arch.Other },
-        entry: .Some(base + file.header.address_of_entry_point.to_u64()), base: base, regions: [], syms: [], starts: [],
+        entry: .Some(base + file.header.address_of_entry_point.to_u64()), base: base, regions: [], syms: [], starts: [], listed: false,
     }
     for s in file.sections {
         let len: u64 = if s.virtual_size != 0 && s.virtual_size < s.size_of_raw_data { s.virtual_size.to_u64() } else { s.size_of_raw_data.to_u64() }
         if len == 0 { continue }
         if s.name() == ".pdata" && im.arch == Arch.X64 {
+            im.listed = true
             let b = part(bytes, s.pointer_to_raw_data.to_u64(), len)
             for k in 0u64..b.len / 12 {
                 let begin = u32_at(b, k * 12)

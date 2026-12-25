@@ -39,12 +39,30 @@ Ghidra 12.0.3 ran its normal automatic analysis on each thin file; its function 
 | `bash`, x86-64 | 1,816 | 1,807 | 1,807 | 0 | 9 |
 | `bw`, arm64 (our own tool) | 595 | 589 | 589 | 0 | 6 |
 
-- These files all carry the linker's list of function starts, which makes the job easy for both tools. A stripped ELF without unwind tables is the hard case and has not been tried.
+- These files all carry the linker's list of function starts, which makes the job easy for both tools. A stripped ELF without unwind tables is the hard case; see the next section.
 - The one start only we report, `0x100001570` in the arm64e `ls`, is a jump table in the code section, so it is a mistake of ours.
 - The two Ghidra has alone in the x86-64 `ls` are blocks reached by a conditional jump that set up their own stack frame. The other 14 have not been looked at.
 - Apart from Ghidra's own labels (`entry`, `thunk_FUN_...`), every name Ghidra gives is the same as ours.
 
 Ghidra's whole run took 7.2 to 23.6 s and 506 to 1,115 MB. Those runs also build cross-references, stack frames and types, which `bw` does not do yet, so they are not set against our time.
+
+## Function starts in stripped files
+
+Four Linux shared libraries with no symbols, no unwind tables and almost no exports, so a function nobody calls directly has to be found from the code itself. The right answer comes from the same file before stripping: every function symbol, plus every direct call target. Only the `.text` section counts.
+
+| File | Functions | Bloodwork right | missed | wrong | Ghidra right | missed | wrong | Ghidra with its gap search on, right | wrong |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A Blood program, x86-64 | 3,194 | 3,174 | 20 | 27 | 981 | 2,213 | 54 | 1,849 | 56 |
+| A Blood program, AArch64 | 3,195 | 3,176 | 19 | 10 | 1,857 | 1,338 | 118 | 2,114 | 118 |
+| 134 C functions, x86-64 | 136 | 129 | 7 | 1 | 4 | 132 | 0 | 4 | 0 |
+| 134 C functions, AArch64 | 136 | 129 | 7 | 1 | 25 | 111 | 2 | 25 | 2 |
+
+- These four files were not used while writing the code. The file that was (`bw` itself) gives 1,980 of 1,991 on x86-64 and 1,977 of 1,991 on AArch64.
+- "Ghidra" is its normal automatic analysis. "Gap search" is its optional Aggressive Instruction Finder, off by default (`harness/ghidra/Aggressive.java`).
+- Ghidra is careful here on purpose: it leaves unreached bytes alone, where we assume they are code. On a file with data between its functions our way would do worse, and that has not been measured.
+- Both compilers behind these files are LLVM. GCC output, hand-written assembly and other languages have not been tried.
+- `bw functions` took 1.8 s on the largest file and Ghidra's whole run 84 s, but Ghidra does much more in that time, so this is not a speed comparison.
+- Reproduce with `harness/starts_truth.py` (the right answers) and `harness/starts_diff.py` (the comparison).
 
 ## Basic blocks and jump tables on whole programs
 
