@@ -62,6 +62,24 @@ The same four files and the same Ghidra runs. A function counts as identical whe
 - No times are given: Ghidra's analysis does more than `bw cfg`.
 - Its decompiler has not been compared with ours yet.
 
+## Cross-references on whole programs
+
+`bw xrefs` against every reference Ghidra stores for an instruction, same files. Calls include jumps from one function to another, because Ghidra records those as calls. Left out: jumps inside a function, computed jumps and calls, stack references, and references into the block Ghidra makes up for external symbols (818 in `bash`, 20 and 22 in `ls`).
+
+Data references are compared as pairs of function and address. The two tools often put the same address on different instructions: we name the one that works it out, Ghidra often the one that uses it.
+
+| File | Calls, ours | Calls, Ghidra | In both | Data, ours | Data, Ghidra | In both |
+|---|---:|---:|---:|---:|---:|---:|
+| `ls`, arm64e | 300 | 290 | 290 | 380 | 358 | 338 |
+| `ls`, x86-64 | 304 | 306 | 304 | 385 | 399 | 385 |
+| `bash`, x86-64 | 10,712 | 10,717 | 10,705 | 6,862 | 7,326 | 6,861 |
+| `bw`, arm64 | 4,548 | 4,549 | 4,548 | 2,585 | 2,570 | 2,309 |
+
+- In a sample of 16 from `bash`, what Ghidra has and we do not was mostly addresses it reads out of pointers and tables in the file. We do not follow those yet. A few of its references are plain numbers that happen to look like addresses, such as `movabs rcx, 0x100000000`.
+- The ten extra calls in the arm64e `ls` are in code behind the jump table Ghidra did not follow.
+- The 276 extra data pairs in `bw` have been sampled, not explained one by one.
+- We do not list pointers stored in data sections. Ghidra does; they are not part of this comparison.
+
 ## Earlier set-up measurements
 
 The first shared input is a 2 KiB x86-64 ELF relocatable object compiled locally from a small C function. Its symbol and relocation rows were also checked against LLVM. Ghidra performed its normal automatic analysis; Blood printed loader metadata only. These measurements are useful setup evidence, not a direct performance comparison.

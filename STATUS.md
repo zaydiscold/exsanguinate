@@ -13,9 +13,9 @@ The decompiler works. Recompiled with clang, its C behaves like the original fun
 | 2. x86-64 decoder | Done for everything up to AVX2, FMA and BMI. Text is identical to LLVM (Intel syntax) on 23,982 of 23,982 freshly compiled instructions and 1,364,768 instructions of system tools. |
 | 2. `bw disasm` | ELF, Mach-O and PE, whole program or one function by name or address. Checked on Mach-O and one ELF object; no PE file has been run yet. |
 | 3. Intermediate language, both lifters | Done for integer, memory, control flow and scalar floating point. `bw lift FILE [PLACE]`. See the checks below. |
-| 4. Analysis | Done: function starts, basic blocks, jump tables, functions that never return, stack slots, signatures (integer, float, two-register results, printf-style calls, stack arguments). Commands `functions`, `cfg`, `ssa`, `sigs`. Missing: `xrefs`, demangling, function discovery in stripped files. |
+| 4. Analysis | Done: function starts, basic blocks, jump tables, functions that never return, stack slots, signatures (integer, float, two-register results, printf-style calls, stack arguments). Cross-references agree with Ghidra on nearly every call. Commands `functions`, `cfg`, `ssa`, `sigs`, `xrefs`. Missing: pointers stored in data, demangling, function discovery in stripped files. |
 | 5. Decompiler | Works: `bw decomp FILE [NAME or ADDRESS]`. Prints C that compiles. A function it cannot vouch for is marked `not complete` with the reason. |
-| 6. The tool | `info`, `symbols`, `strings`, `functions`, `disasm`, `lift`, `cfg`, `ssa`, `sigs`, `decomp`. Missing: `xrefs`, a project file, JSON for the analysis commands. |
+| 6. The tool | `info`, `symbols`, `strings`, `functions`, `disasm`, `lift`, `cfg`, `ssa`, `sigs`, `xrefs`, `decomp`. Missing: a project file, JSON for the analysis commands. |
 
 The x86-64 check in full. On the system tools 39 instructions differ and 6,954 do not line up; the ones looked at are jump-table bytes read as code. On random bytes no length differs in 400,000 tries, but the text differs or is missing in about 0.7% of them: AMD-only FMA4, APX, AVX-VNNI, `movdiri` and similar are not supported, nor are AVX-512 and gathers. About 0.2% are near branches with a `66` prefix, where Intel and AMD disagree and we follow Intel.
 
@@ -86,7 +86,7 @@ Import stubs are left out. In `bw` the main reasons are Blood functions that ret
 - `harness/isa_len.py BW SEED COUNT`: the lengths from the library's own x86 scanner against LLVM.
 - `harness/ghidra/ListWords.java` and `harness/ghidra_diff.py`: the AArch64 comparison with Ghidra.
 - `harness/rtp.sh TRIALS NAME...`: the round trip on eight builds each; `X=--plant` plants a fault in every function. Sources in `harness/samples/`.
-- `harness/whole.sh`: completeness on whole programs. `harness/blocks_diff.py`, `harness/tables_diff.py`, `harness/ghidra_blocks.sh`: blocks and jump tables against Ghidra.
+- `harness/whole.sh`: completeness on whole programs. `harness/blocks_diff.py`, `harness/tables_diff.py`, `harness/ghidra_blocks.sh`: blocks and jump tables against Ghidra. `harness/refs_diff.py`, `harness/ghidra_refs.sh`: cross-references.
 - `harness/mirror.sh`: copies the working checkout into this folder.
 
 ## Reproduction
@@ -99,11 +99,11 @@ From a Blood checkout at `49c5ff1` with `source/` copied over it:
 python3 harness/a64_diff.py /tmp/bw 1 800000
 ```
 
-Last package runs: `apps/bw` 12 of 12, `pkg/binfmt` 179 of 179, both with the verdict cache off.
+Last package runs: `apps/bw` 13 of 13, `pkg/binfmt` 179 of 179, both with the verdict cache off.
 
 ## Next
 
-1. `bw xrefs` compared with Ghidra, then demangling, then function discovery in stripped files.
+1. Demangling, then function discovery in stripped files.
 2. The project file and typed JSON.
 3. Decompiler: vector instructions, clearer names and loops, pointer and struct types, and a fair comparison with Ghidra's decompiler.
 

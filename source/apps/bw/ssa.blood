@@ -55,6 +55,8 @@ pub struct Ssa {
     pub slots: Vec<(i64, u8)>
     /// Constants made from the program counter, which are addresses for certain. They have nodes of their own.
     addrs: Map<u64, u32>
+    /// Where an address was worked out: the instruction and the address.
+    pub made: Vec<(u64, u64)>
     /// How each call or tail jump passes its arguments, once `trim` knows the callee.
     pub passes: Map<u32, Vec<Pass>>
     /// Stack ranges that calls read their arguments from.
@@ -157,7 +159,7 @@ pub fn build_ssa(arch: Arch, flow: Flow) -> Ssa { build_ssa_with(arch, flow, [],
 /// `places` gives, per operation, the stack slot it loads or stores as (slot + 1, byte offset inside it), or 0.
 pub fn build_ssa_with(arch: Arch, flow: Flow, slots: Vec<(i64, u8)>, places: Vec<(u32, u8)>) -> Ssa {
     let tracked = TRACKED + slots.len()
-    let s = Ssa { arch: arch, nodes: [], blocks: [], order: [], memory: [], slots: slots.clone(), params: std.Vec.filled(tracked, NIL), consts: Map.new(), addrs: Map.new(), passes: Map.new(), outgoing: [] }
+    let s = Ssa { arch: arch, nodes: [], blocks: [], order: [], memory: [], slots: slots.clone(), params: std.Vec.filled(tracked, NIL), consts: Map.new(), addrs: Map.new(), made: [], passes: Map.new(), outgoing: [] }
     if flow.blocks.len() == 0 { return s }
     // Reverse postorder from the entry, which is the block that starts at the function's address.
     let first: u64 = 0
@@ -269,7 +271,7 @@ priv fn Ssa.lower(mut s: Ssa, p: Op, at: u64, b: u64, mut temps: Vec<u32>) {
             s.blocks[b].body.push(id)
             s.write(p.out, id, b, mut temps)
         },
-        _ => { let v = s.op(p.k, p.w, n.a, n.b, n.c, b, at); if p.k == Il.Copy && p.b == Arg.Const(1) { v = s.address(v) }; s.write(p.out, v, b, mut temps) },
+        _ => { let v = s.op(p.k, p.w, n.a, n.b, n.c, b, at); if p.k == Il.Copy && p.b == Arg.Const(1) { v = s.address(v) }; s.note(p.k, p.b, v, at); s.write(p.out, v, b, mut temps) },
     }
 }
 
@@ -594,7 +596,7 @@ pub fn Ssa.settle(mut s: Ssa) {
             let block = s.nodes[i].block.to_u64()
             let v = s.simplify(k, w, a, b, c, block, at)
             if v != NIL { v = s.pass_address(k, w, v, a, b) }
-            if v != NIL && s.real(v) != id { s.nodes[i].to = s.real(v); changed = true }
+            if v != NIL && s.real(v) != id { s.nodes[i].to = s.real(v); changed = true; s.note(k, Arg.None, v, at) }
         }
         if !changed { break }
     }
@@ -634,6 +636,12 @@ pub fn Ssa.indexed_offset(s: Ssa, id: u32) -> Option<i64> {
 }
 
 /// The node of the constant `v` as an address.
+/// Remembers that the instruction at `at` works out address `v`, if it does.
+priv fn Ssa.note(mut s: Ssa, k: Il, b: Arg, v: u32, at: u64) {
+    if k != Il.Add && k != Il.Sub && !(k == Il.Copy && b == Arg.Const(1)) { return }
+    if s.is_address(v) && s.value(v) is .Some(x) { s.made.push((at, x)) }
+}
+
 priv fn Ssa.address(mut s: Ssa, v: u32) -> u32 {
     let .Some(x) = s.value(v) else { return v }
     let have = s.addrs.get(x) ?? NIL
