@@ -1,6 +1,6 @@
 # Bloodwork status
 
-Updated: 2026-12-25, 09:06 PST
+Updated: 2026-12-25, 09:10 PST
 
 The decompiler works. Recompiled with clang, its C behaves like the original function in 1,069 of 1,072 cases. See "Decompiler checks" for what that does and does not show.
 
@@ -99,7 +99,7 @@ A name taken from a damaged or hostile file cannot break out of its comment in t
 - `hunt/r4-bw/01-while-true-body`, posted as #5743.
 - `hunt/r4-bw/02-later-read-four-errors`, posted as #5832.
 - `hunt/r4-bw/03-profile-trap-advice`: `blood profile` labels all traps of a loop after the first one and advises slicing even for overflow checks. With a patch.
-- `hunt/r4-bw/04-macos-four-tls-calls`: on macOS a small allocation makes four thread-local lookups. With one, an allocation loop runs 1.24 times as fast and `bw names` 1.06; `bw decomp` does not change. Prototype only, no source patch.
+- `hunt/r4-bw/04-macos-four-tls-calls`, posted as #5952: on macOS a small allocation makes four thread-local lookups. With one, an allocation loop runs 1.24 times as fast and `bw names` 1.06; `bw decomp` does not change. Prototype only, no source patch.
 
 ## Files
 
