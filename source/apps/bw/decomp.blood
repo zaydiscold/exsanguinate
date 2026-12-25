@@ -552,6 +552,7 @@ pub fn decompile(p: Program, bytes: [u8], sigs: Vec<Sig>, i: u64) -> (str, str) 
             if !tail_call(p, bytes, s, last, p.funcs[i]) { cx.bad = "has an indirect jump that was not followed" }
         }
     }
+    if p.im.kind == "PE" && p.im.arch == Arch.X64 { cx.bad = "takes its arguments the Windows way, which is not supported yet" }
     if work.flow.missed > 0 { cx.bad = "has an instruction with no translation" }
     let list = print_from(p, s, mut cx, mut h, 0, NO_BLOCK, 0)
     for b in 0u64..s.blocks.len() { if !h.done[b] && cx.bad.len == 0 { cx.bad = "has code that was not printed" } }

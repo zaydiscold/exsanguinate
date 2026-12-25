@@ -27,6 +27,7 @@ priv fn section_line(name: str, address: u64, size: u64, file_offset: bool, mut 
     out.push_byte('\n')
 }
 
+@overflow(wrap)
 priv fn inspect_elf(bytes: [u8]) -> str {
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096u64)
     let .Some(file) = binfmt.parse_elf64(bytes) else {
@@ -45,6 +46,7 @@ priv fn inspect_elf(bytes: [u8]) -> str {
     out.to_str() ?? "ELF64\n"
 }
 
+@overflow(wrap)
 priv fn inspect_macho_slice(bytes: [u8], off: u64, size: u64, mut out: std.bytes.Bytes) {
     let .Some(file) = binfmt.parse_macho64_at(bytes, off, size) else {
         out.push_str("invalid Mach-O 64 slice\n")
@@ -73,6 +75,7 @@ priv fn inspect_macho_slice(bytes: [u8], off: u64, size: u64, mut out: std.bytes
     }
 }
 
+@overflow(wrap)
 priv fn inspect_macho(bytes: [u8]) -> str {
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(8192u64)
     let slices: Vec<binfmt.FatSlice> = binfmt.fat_slices(bytes)
@@ -88,6 +91,7 @@ priv fn inspect_macho(bytes: [u8]) -> str {
     out.to_str() ?? "Mach-O 64\n"
 }
 
+@overflow(wrap)
 priv fn inspect_pe(bytes: [u8]) -> str {
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096u64)
     let .Some(file) = binfmt.parse_pe(bytes) else {
@@ -103,6 +107,7 @@ priv fn inspect_pe(bytes: [u8]) -> str {
     out.to_str() ?? "PE\n"
 }
 
+@overflow(wrap)
 priv fn inspect(bytes: [u8]) -> str {
     match detect(bytes) {
         Format.Elf => inspect_elf(bytes),
@@ -126,6 +131,7 @@ priv fn export_line(name: str, mut out: std.bytes.Bytes) {
     out.push_byte('\n')
 }
 
+@overflow(wrap)
 priv fn inspect_symbols_elf(bytes: [u8], mut out: std.bytes.Bytes) {
     let .Some(file) = binfmt.parse_elf64(bytes) else { out.push_str("invalid ELF64 image\n"); return }
     let .Some(symbols) = binfmt.elf64_symbols(bytes, file) else { out.push_str("malformed ELF symbol table\n"); return }
@@ -153,6 +159,7 @@ priv fn inspect_symbols_elf(bytes: [u8], mut out: std.bytes.Bytes) {
     }
 }
 
+@overflow(wrap)
 priv fn inspect_symbols_macho_slice(bytes: [u8], off: u64, size: u64, mut out: std.bytes.Bytes) {
     let .Some(file) = binfmt.parse_macho64_at(bytes, off, size) else { out.push_str("invalid Mach-O 64 slice\n"); return }
     out.push_str("Mach-O 64 symbols\n")
@@ -165,6 +172,7 @@ priv fn inspect_symbols_macho_slice(bytes: [u8], off: u64, size: u64, mut out: s
     for name in dylibs { out.push_str("  "); out.push_str(name); out.push_byte('\n') }
 }
 
+@overflow(wrap)
 priv fn inspect_symbols_macho(bytes: [u8], mut out: std.bytes.Bytes) {
     let slices: Vec<binfmt.FatSlice> = binfmt.fat_slices(bytes)
     if slices.len() > 0u64 {
@@ -174,6 +182,7 @@ priv fn inspect_symbols_macho(bytes: [u8], mut out: std.bytes.Bytes) {
     } else { out.push_str("no supported Mach-O slice\n") }
 }
 
+@overflow(wrap)
 priv fn inspect_symbols_pe(bytes: [u8], mut out: std.bytes.Bytes) {
     let .Some(file) = binfmt.parse_pe(bytes) else { out.push_str("invalid PE image\n"); return }
     out.push_str("PE imports\n")
@@ -200,6 +209,7 @@ priv fn inspect_symbols_pe(bytes: [u8], mut out: std.bytes.Bytes) {
     }
 }
 
+@overflow(wrap)
 priv fn inspect_symbols(bytes: [u8]) -> str {
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(8192u64)
     match detect(bytes) {

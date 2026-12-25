@@ -79,12 +79,15 @@ pub fn load(bytes: [u8], want: Arch) -> Option<Image> {
     let im = match detect(bytes) {
         Format.Elf => load_elf(bytes)?, Format.MachO => load_macho(bytes, want)?, Format.Pe => load_pe(bytes)?, Format.Unknown => return .None,
     }
+    // A damaged file can claim a range that runs off the end of the address space.
+    im.regions.retain(|r: Region| -> bool { r.len <= std.u64.MAX - r.addr })
     im.syms.sort_by(|a: Sym, b: Sym| -> Ordering { a.addr.cmp(b.addr) })
     im.starts.sort_unstable()
     im.starts.dedup()
     .Some(im)
 }
 
+@overflow(wrap)
 priv fn load_elf(bytes: [u8]) -> Option<Image> {
     let file = binfmt.parse_elf64(bytes)?
     let rel = file.ehdr.e_type == binfmt.ET_REL
@@ -119,6 +122,7 @@ priv fn load_elf(bytes: [u8]) -> Option<Image> {
 }
 
 /// Function starts from the frame descriptions in `.eh_frame`, for the usual pc-relative 32-bit encoding.
+@overflow(wrap)
 priv fn eh_frame(b: [u8], addr: u64, mut starts: Vec<u64>) {
     let at: u64 = 0
     while at + 8 <= b.len {
@@ -133,6 +137,7 @@ priv fn eh_frame(b: [u8], addr: u64, mut starts: Vec<u64>) {
     }
 }
 
+@overflow(wrap)
 priv fn load_macho(bytes: [u8], want: Arch) -> Option<Image> {
     let cpu = match want { Arch.X64 => binfmt.CPU_TYPE_X86_64, _ => binfmt.CPU_TYPE_ARM64 }
     let (off, size) = match binfmt.pick_slice(bytes, cpu) { .Some(p) => p, .None => { if want != Arch.Other { return .None }; binfmt.pick_slice(bytes, 0)? } }
@@ -181,6 +186,7 @@ priv fn load_macho(bytes: [u8], want: Arch) -> Option<Image> {
 }
 
 /// Names the import stubs of one segment through the indirect symbol table.
+@overflow(wrap)
 priv fn stubs(bytes: [u8], off: u64, seg: u64, file: binfmt.Mach64File, mut im: Image) {
     let .Some(t) = file.symtab else { return }
     let .Some(d) = file.dysymtab else { return }
@@ -202,6 +208,7 @@ priv fn stubs(bytes: [u8], off: u64, seg: u64, file: binfmt.Mach64File, mut im: 
     }
 }
 
+@overflow(wrap)
 priv fn load_pe(bytes: [u8]) -> Option<Image> {
     let file = binfmt.parse_pe(bytes)?
     let base = file.header.image_base
