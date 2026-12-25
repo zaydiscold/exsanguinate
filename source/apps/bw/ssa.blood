@@ -721,3 +721,51 @@ priv fn Ssa.pass_address(mut s: Ssa, k: Il, w: u8, v: u32, a: u32, b: u32) -> u3
     let pa = s.is_address(a); let pb = b != NIL && s.is_address(b)
     if pa != pb { s.address(v) } else { v }
 }
+
+/// The same graph without what nothing reads: most results of calls, unused phis, replaced nodes, and the tables
+/// only the builder needs. Every operation, call and jump stays, and phis of low registers, which `keeps_first` reads, in the same order, under a new number.
+/// For keeping the graphs of a whole program at once.
+pub fn Ssa.pack(s: Ssa) -> Ssa {
+    let count = s.nodes.len()
+    let keep: Vec<bool> = std.Vec.filled(count, false)
+    let todo: Vec<u32> = []
+    for i in 0u64..count { let t = s.nodes[i].tag; if s.nodes[i].to == NIL && (t == Tag.Op || t == Tag.Call || t == Tag.Param || t == Tag.Phi && s.nodes[i].x < 18) { todo.push(i.to_u32()) } }
+    while todo.len() > 0 {
+        let id = s.real(todo.pop() ?? NIL)
+        if id == NIL || keep[id.to_u64()] { continue }
+        keep[id.to_u64()] = true
+        let n = s.nodes[id.to_u64()]
+        todo.push(n.a); todo.push(n.b); todo.push(n.c)
+        // A call has the stack pointer there.
+        if n.tag == Tag.Call { todo.push(n.x.to_u32()) }
+        for a in n.args { todo.push(a) }
+    }
+    let place: Vec<u32> = std.Vec.filled(count, NIL)
+    let kept: u32 = 0
+    for i in 0u64..count { if keep[i] { place[i] = kept; kept += 1 } }
+    let nodes: Vec<Node> = Vec.with_capacity(kept.to_u64())
+    for i in 0u64..count {
+        if !keep[i] { continue }
+        let n = s.nodes[i].clone()
+        n.a = s.moved(place, n.a); n.b = s.moved(place, n.b); n.c = s.moved(place, n.c)
+        if n.tag == Tag.Call { n.x = s.moved(place, n.x.to_u32()).to_u64() }
+        let args: Vec<u32> = Vec.with_capacity(n.args.len())
+        for a in n.args { args.push(s.moved(place, a)) }
+        n.args = move args
+        nodes.push(move n)
+    }
+    let blocks: Vec<SsaBlock> = Vec.with_capacity(s.blocks.len())
+    for b in s.blocks {
+        let phis: Vec<u32> = []; let body: Vec<u32> = []
+        for x in b.phis { if s.nodes[x.to_u64()].to == NIL && keep[x.to_u64()] { phis.push(place[x.to_u64()]) } }
+        for x in b.body { body.push(s.moved(place, x)) }
+        blocks.push(SsaBlock { preds: b.preds.clone(), next: b.next.clone(), phis: move phis, body: move body, last: s.moved(place, b.last), start: b.start, sealed: true, filled: true, defs: [], open: [] })
+    }
+    let memory: Vec<(u32, u64)> = []
+    for (id, o) in s.memory { memory.push((s.moved(place, id), o)) }
+    let addrs: Map<u64, u32> = Map.new()
+    for (x, id) in s.addrs.entries() { let to = s.moved(place, id); if to != NIL { addrs.insert(x, to) } }
+    Ssa { arch: s.arch, nodes: move nodes, blocks: move blocks, order: s.order.clone(), memory: move memory, slots: s.slots.clone(), params: [], consts: Map.new(), addrs: move addrs, made: [], passes: Map.new(), outgoing: [] }
+}
+
+priv fn Ssa.moved(s: Ssa, place: Vec<u32>, id: u32) -> u32 { let r = s.real(id); if r == NIL { NIL } else { place[r.to_u64()] } }

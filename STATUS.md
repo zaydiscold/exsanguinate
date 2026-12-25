@@ -1,6 +1,6 @@
 # Bloodwork status
 
-Updated: 2026-12-25, 10:27 PST
+Updated: 2026-12-25, 11:04 PST
 
 The decompiler works. Recompiled with clang, its C behaves like the original function in 1,069 of 1,072 cases. See "Decompiler checks" for what that does and does not show.
 
@@ -103,7 +103,7 @@ A name taken from a damaged or hostile file cannot break out of its comment in t
 - `hunt/r4-bw/05-binfmt-elf-symbols`, posted as #5990: symbols and relocations of ELF files. With a patch.
 - `hunt/r4-bw/06-binfmt-pe-exports`, posted as #5991: exports of Windows DLLs. With a patch.
 - `hunt/r4-bw/07-binfmt-macho-limits`, posted as #6010: fixed limits refuse valid large Mach-O libraries. With a patch.
-- `hunt/r4-bw/08-binfmt-delay-imports`, handed over 10:22: the release check misses delay-loaded DLLs. With a patch.
+- `hunt/r4-bw/08-binfmt-delay-imports`, posted as #6062: the release check misses delay-loaded DLLs. With a patch.
 - Looked at and dropped: a faster `Bytes.push_hex` (2.1 to 2.3 times as fast at 16 digits, 1.3 at 8, but 1.4 times slower at 2).
 
 ## Many files, large files
@@ -117,12 +117,45 @@ A name taken from a damaged or hostile file cannot break out of its comment in t
 | Archive members against `llvm-ar`, 5,309 archives | 486,213 of 486,213 agree |
 | ELF libraries, soname, GLIBC versions against `llvm-readelf` | 215 of 215 files agree |
 | PE imports, normal and delay-loaded, against `llvm-readobj` | 112 of 112 files agree |
+| PE checksums | 110 of 110 files agree |
+| Homebrew files signed again by `pkg/binfmt`, against `codesign -v --strict` | 150 of 150 pass |
+| DWARF 2 to 4 line tables against `llvm-dwarfdump` | 48 of 48 files, 27,759 rows agree |
 
 Against LLVM on `libclang-cpp` (72 MB), user time and peak memory: listing the code 0.49 s and 104 MB against 5.86 s and 121 MB; names 0.00 s and 90 MB against 0.17 s and 98 MB; strings 0.29 s and 181 MB against 0.12 s and 93 MB (ours also looks for UTF-16).
 
-`bw functions` on `qsv` went from 13.7 s to 6.0 s (medians of 3, on a busy machine): the analysis no longer writes the text of each instruction, and later rounds look only at callers of newly found functions. Memory went from 195 to 231 MB. All 1,760 outputs above are byte for byte the same.
+### What the analysis costs
 
-Known weak spot: one function with 1,177 blocks in a 330 KB Python library makes `cfg` use 640 MB and `decomp` 900 MB, because every call adds about 80 result values.
+The second run started with the build in the "before" columns. User time in seconds, on a busy machine; `qsv` is a median of 3, everything else a single run.
+
+| `bw functions` | Before | After |
+|---|---:|---:|
+| `qsv` | 12.2 | 1.97 |
+| Godot | 29.75 | 1.32 |
+| Blender | 19.84 | 1.67 |
+| `mise` | 19.76 | 2.46 |
+| `deno` | 18.63 | 1.61 |
+| `pandoc` | 17.66 | 1.43 |
+| `trivy` | 16.00 | 1.76 |
+| libLLVM | 15.68 | 1.61 |
+| OrcaSlicer | 12.41 | 1.68 |
+| libtorch_cpu | 11.55 | 1.70 |
+| libMLIR | 10.13 | 1.62 |
+| libmergedlo | 9.31 | 1.20 |
+| libclang-cpp | 3.05 | 0.70 |
+| libwireshark | 2.86 | 0.24 |
+
+| `bw decomp` | Before | After |
+|---|---:|---:|
+| `rg`, 6.6 MB | 4.56 s, 789 MB | 2.78 s, 340 MB |
+| `nvim`, 4.4 MB | 10.45 s, 1,099 MB | 4.16 s, 409 MB |
+| `git`, 3.8 MB | 5.24 s, 1,056 MB | 3.22 s, 341 MB |
+| 220 files under 1 MB, together | 17.3 s | 10.6 s |
+
+What changed: the text of an instruction is only written when it is printed; whether a function returns is found in one walk; later rounds look only at functions whose callees changed; the signatures of the whole program are no longer copied for each decompiled function; the value graphs of a program are packed before they are kept.
+
+The worst case was one function of 140 blocks in a 330 KB Python library, a loop unrolled 55 times. It made 2.7 million values, because a simplification that did not work out left its trial nodes behind and the next pass simplified those too. They are dropped now. For that library `decomp` went from 3.3 s and 901 MB to 0.34 s and 104 MB, `cfg` from 635 MB to 29 MB. (An earlier version of this file blamed the results of calls. That was wrong.)
+
+Every output was compared before and after, on the 220 files and on `rg`, `nvim` and `git`: the content is the same everywhere, and in some files the numbers in names like `v123` moved. The round trip through clang was not run again after these changes.
 
 ## Files
 
@@ -140,6 +173,7 @@ Known weak spot: one function with 1,177 blocks in a 330 KB Python library makes
 - `harness/ghidra/ListWords.java` and `harness/ghidra_diff.py`: the AArch64 comparison with Ghidra.
 - `harness/rtp.sh TRIALS NAME...`: the round trip on eight builds each; `X=--plant` plants a fault in every function. Sources in `harness/samples/`.
 - `harness/whole.sh`: completeness on whole programs. `harness/blocks_diff.py`, `harness/tables_diff.py`, `harness/ghidra_blocks.sh`: blocks and jump tables against Ghidra. `harness/refs_diff.py`, `harness/ghidra_refs.sh`: cross-references. `harness/starts_truth.py`, `harness/starts_diff.py`: function starts in stripped files. `harness/mutate.py`: damaged files. `harness/names_diff.py`, `harness/names_mutate.py`: symbol names against LLVM, whole and damaged. `harness/project_check.py`: the JSON document against the text commands.
+- `harness/sweephash.py`, `harness/sweepcmp.py`, `harness/renum.py`: time, memory and output of many files, before and after a change; `renum.py` ignores value numbers. `harness/ar_diff.py`, `dyn_diff.py`, `sum_diff.py`, `sign_diff.py`, `lines_diff.py`, `delay_mutate.py`: the loader checks above.
 - `harness/mirror.sh`: copies the working checkout into this folder.
 
 ## Reproduction

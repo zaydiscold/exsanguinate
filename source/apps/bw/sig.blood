@@ -265,10 +265,22 @@ pub fn trim(p: Program, bytes: [u8], mut s: Ssa, sigs: Vec<Sig>, own: Ret, pair:
 pub fn promoted(p: Program, bytes: [u8], flow: Flow, sigs: Vec<Sig>) -> Ssa {
     let s = build_ssa(p.im.arch, flow)
     s.settle()
-    let t = s.clone()
-    trim(p, bytes, mut t, sigs, Ret.Int, true)
-    let (slots, places) = stack_slots(t, flow.ops.len())
-    if slots.len() == 0 { return s }
+    // Trimmed only to look for slots. What that changes is put back, which is cheaper than working on a copy.
+    let args: Vec<(u32, Vec<u32>)> = []
+    let results: Vec<u32> = []
+    for i in 0u64..s.nodes.len() {
+        let t = s.nodes[i].tag; let k = s.nodes[i].k
+        if t == Tag.Call || t == Tag.Op && (k == Il.Jump || k == Il.Return) { args.push((i.to_u32(), s.nodes[i].args.clone())) }
+        if t == Tag.Result && sigs.len() > 0 { results.push(i.to_u32()) }
+    }
+    trim(p, bytes, mut s, sigs, Ret.Int, true)
+    let (slots, places) = stack_slots(s, flow.ops.len())
+    if slots.len() == 0 {
+        for (i, old) in args { s.nodes[i.to_u64()].args = old.clone() }
+        for i in results { s.nodes[i.to_u64()].tag = Tag.Result }
+        s.passes = Map.new(); s.outgoing = []
+        return s
+    }
     let v = build_ssa_with(p.im.arch, flow, slots, places)
     v.settle()
     v
@@ -449,7 +461,7 @@ pub fn signatures(p: Program, bytes: [u8]) -> Vec<Sig> {
         for o in work.flow.ops { if o.k == Il.Call || o.k == Il.Jump { if o.a is Arg.Const(to) && to >= f.addr && to < f.end && o.k == Il.Jump { continue }; writes = std.u32.MAX }; if o.out < 32 { writes = writes | (1u32 << o.out) } }
         if !fixed[fixed.len() - 1] { sigs[sigs.len() - 1].writes = writes }
         left.push((left_for_caller(work.flow, 0, args), left_for_caller(work.flow, SLOT_VEC, args)))
-        all.push(move work.ssa)
+        all.push(work.ssa.pack())
     }
     let float_used: Vec<bool> = std.Vec.filled(sigs.len(), false)
     let int_used: Vec<bool> = std.Vec.filled(sigs.len(), false)
@@ -506,13 +518,30 @@ pub fn signatures(p: Program, bytes: [u8]) -> Vec<Sig> {
         sigs[i].ints = guess[i].0; sigs[i].floats = std.Vec.filled(guess[i].1, 8u8); sigs[i].known = false
         sigs[i].ret = if float_used[i] { Ret.F64 } else { Ret.Int }
     }
+    // A function is read again only when the signature of one it calls changed since the last time.
+    let callees: Vec<Vec<u64>> = []
+    for s in all {
+        let to: Vec<u64> = []
+        for i in 0u64..s.nodes.len() {
+            if s.nodes[i].tag != Tag.Call && !(s.nodes[i].tag == Tag.Op && s.nodes[i].k == Il.Jump) { continue }
+            if s.value(s.nodes[i].a) is .Some(a) && p.function_at(a) is .Some(f) { to.push(f) }
+        }
+        callees.push(move to)
+    }
+    let tick: u64 = 0
+    let read_at: Vec<u64> = std.Vec.filled(sigs.len(), 0u64)
+    let changed_at: Vec<u64> = std.Vec.filled(sigs.len(), 0u64)
     for round in 0u64..8 {
         let changed = false
         for i in 0u64..all.len() {
             if fixed[i] { continue }
+            let stale = read_at[i] == 0
+            for f in callees[i] { if changed_at[f] >= read_at[i] { stale = true } }
+            if !stale { continue }
+            tick += 1; read_at[i] = tick
             let g = read_sig(p, bytes, all[i], sigs, float_used[i], int_used[i], left[i], sigs[i].pair)
             g.extra = sigs[i].extra; g.writes = sigs[i].writes
-            if g.ints != sigs[i].ints || g.over != sigs[i].over || g.ret != sigs[i].ret || g.floats != sigs[i].floats { changed = true; sigs[i] = move g }
+            if g.ints != sigs[i].ints || g.over != sigs[i].over || g.ret != sigs[i].ret || g.floats != sigs[i].floats { changed = true; changed_at[i] = tick; sigs[i] = move g }
         }
         if !changed { break }
     }

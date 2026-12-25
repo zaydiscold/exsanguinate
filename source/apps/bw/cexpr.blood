@@ -9,7 +9,8 @@ pub struct Ct { pub w: u8, pub signed: bool, pub real: bool }
 pub struct Ex { pub t: str, pub ty: Ct, pub prec: u8, pub lit: Option<u64> }
 
 pub struct Cx {
-    pub sigs: Vec<Sig>
+    /// The signatures of the functions it calls or jumps to, by index.
+    pub callees: Map<u64, Sig>
     pub own: Sig
     pub live: Vec<bool>
     pub uses: Vec<u32>

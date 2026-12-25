@@ -155,7 +155,7 @@ priv fn plan(p: Program, s: Ssa, mut cx: Cx) {
         if x.tag == Tag.Param {
             if x.x >= 32 { let k = (x.x - 32) / 2; if k < cx.own.floats.len() { cx.ty[i] = real(cx.own.floats[k]) } }
         }
-        if x.tag == Tag.Result && x.x == SLOT_VEC.to_u64() { let f = if s.value(s.nodes[x.a.to_u64()].a) is .Some(a) && p.function_at(a) is .Some(q) { cx.sigs[q].ret } else { Ret.F64 }; cx.ty[i] = real(if f == Ret.F32 { 4 } else { 8 }) }
+        if x.tag == Tag.Result && x.x == SLOT_VEC.to_u64() { let f = if s.value(s.nodes[x.a.to_u64()].a) is .Some(a) && p.function_at(a) is .Some(q) { cx.callee(q).ret } else { Ret.F64 }; cx.ty[i] = real(if f == Ret.F32 { 4 } else { 8 }) }
         if x.tag == Tag.Result && x.x < 32 { cx.ty[i] = uint(w) }
     }
     // A load can sit inside a later expression only if nothing between them can change memory.
@@ -207,7 +207,7 @@ priv fn call_text(p: Program, s: Ssa, mut cx: Cx, id: u32) -> str {
         match h {
             Pass.Reg(fl) => {
                 let t = uint(8)
-                if fl { t = real(if known is .Some(f) && nf < cx.sigs[f].floats.len() { cx.sigs[f].floats[nf] } else { 8 }); nf += 1 }
+                if fl { t = real(if known is .Some(f) && nf < cx.callee(f).floats.len() { cx.callee(f).floats[nf] } else { 8 }); nf += 1 }
                 let e = expr(p, s, mut cx, n.args[i]); i += 1
                 args.push_str(cast(e, t, true).t); types.push_str(type_name(t))
             },
@@ -233,7 +233,9 @@ priv fn call_text(p: Program, s: Ssa, mut cx: Cx, id: u32) -> str {
 }
 
 /// Whether the function that call `id` goes to returns two registers.
-priv fn returns_pair(p: Program, s: Ssa, cx: Cx, id: u32) -> bool { if s.value(s.nodes[id.to_u64()].a) is .Some(a) && p.function_at(a) is .Some(f) { cx.sigs[f].pair } else { false } }
+priv fn returns_pair(p: Program, s: Ssa, cx: Cx, id: u32) -> bool { if s.value(s.nodes[id.to_u64()].a) is .Some(a) && p.function_at(a) is .Some(f) { cx.callee(f).pair } else { false } }
+
+priv fn Cx.callee(cx: Cx, f: u64) -> Sig { cx.callees.get(f) ?? sig(0, Ret.Int, 0) }
 
 priv fn return_text(p: Program, s: Ssa, mut cx: Cx, n: Node) -> str {
     let a = cast(expr(p, s, mut cx, n.args[0]), ret_type(cx.own.ret), true)
@@ -396,7 +398,7 @@ priv fn inner(p: Program, s: Ssa, mut cx: Cx, mut h: Shape, x: u64, follow: u64,
             } else if n.k == Il.Jump {
                 let c = call_text(p, s, mut cx, last)
                 if returns_pair(p, s, cx, last) != cx.own.pair { if cx.own.pair { cx.bad = "passes on two results of a function that returns one" } else if cx.own.ret == Ret.Int { c = "$c.a" } }
-                let callee: Ret = if s.value(n.a) is .Some(a) && p.function_at(a) is .Some(f) { cx.sigs[f].ret } else { Ret.Int }
+                let callee: Ret = if s.value(n.a) is .Some(a) && p.function_at(a) is .Some(f) { cx.callee(f).ret } else { Ret.Int }
                 if cx.own.ret == Ret.Nothing || callee == Ret.Nothing { out.push(h.add(Sk.Line, "$c;")); text = if cx.own.ret == Ret.Nothing { "return;" } else { "return 0;" } } else { text = "return $c;" }
             } else if n.k == Il.CJump { cx.bad = "has a branch that was not followed" }
             let r = h.add(Sk.Line, text); h.st[r.to_u64()].ends = true; out.push(r)
@@ -528,7 +530,10 @@ pub fn decompile(p: Program, bytes: [u8], sigs: Vec<Sig>, i: u64) -> (str, str) 
     }
     let live = live_nodes(s)
     let n = s.nodes.len()
-    let cx = Cx { sigs: sigs.clone(), own: move own, live: move live, uses: std.Vec.filled(n, 0u32), user: std.Vec.filled(n, NIL), named: std.Vec.filled(n, false), ty: std.Vec.filled(n, uint(8)), need: std.Vec.filled(n, 0u8), real: std.Vec.filled(n, 0u8), frame: 0, frame_used: false, pairs: false, bad: "" }
+    // Only these: a copy of every signature for every function would cost the square of the program's size.
+    let callees: Map<u64, Sig> = Map.new()
+    for x in s.nodes { if x.tag == Tag.Call || x.tag == Tag.Op && x.k == Il.Jump { if s.value(x.a) is .Some(a) && p.function_at(a) is .Some(f) { callees.insert(f, sigs[f].clone()) } } }
+    let cx = Cx { callees: move callees, own: move own, live: move live, uses: std.Vec.filled(n, 0u32), user: std.Vec.filled(n, NIL), named: std.Vec.filled(n, false), ty: std.Vec.filled(n, uint(8)), need: std.Vec.filled(n, 0u8), real: std.Vec.filled(n, 0u8), frame: 0, frame_used: false, pairs: false, bad: "" }
     plan(p, s, mut cx)
     let h = shape(s)
     for k in 0u64..n {
