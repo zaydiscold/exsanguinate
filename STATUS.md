@@ -2,6 +2,8 @@
 
 Updated: 2026-12-25, 11:04 PST
 
+**New direction since 12:05: port all of Ghidra from its source, under the name Sanguinate. See `PLAN.md`.** What follows describes the first version.
+
 The decompiler works. Recompiled with clang, its C behaves like the original function in 1,069 of 1,072 cases. See "Decompiler checks" for what that does and does not show.
 
 ## Where it stands
