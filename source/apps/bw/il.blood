@@ -6,6 +6,7 @@ namespace bw
 
 @derive(Eq, Copy)
 pub enum Il {
+    /// With 1 in `b`, the value is an address the instruction made from its own.
     Copy, Sext, Add, Sub, Mul, MulHiU, MulHiS, DivU, DivS, RemU, RemS, And, Or, Xor, Shl, Shr, Sar,
     Eq, Ne, LtU, LeU, LtS, LeS,
     /// Unsigned carry out of `a + b`, signed overflow of `a + b`, signed overflow of `a - b`.

@@ -72,7 +72,7 @@ priv fn limits(s: Ssa, cond: u32, yes: bool, mut out: Vec<(u32, u64)>) {
 }
 
 /// The targets of the indirect jump that ends block `b`.
-priv fn table_targets(s: Ssa, im: Image, bytes: [u8], dom: Vec<u64>, b: u64, f: Func) -> Vec<u64> {
+pub fn table_targets(s: Ssa, im: Image, bytes: [u8], dom: Vec<u64>, b: u64, f: Func) -> (u32, Vec<u64>) {
     let jump = s.nodes[s.blocks[b].last.to_u64()]
     let found: Vec<u64> = []
     let known: Vec<(u32, u64)> = []
@@ -101,14 +101,14 @@ priv fn table_targets(s: Ssa, im: Image, bytes: [u8], dom: Vec<u64>, b: u64, f: 
                     if to < f.addr || to >= f.end || im.arch == Arch.A64 && (to & 3) != 0 { found.clear(); break }
                     found.push(to)
                 }
-                if found.len() > 0 { return found }
+                if found.len() > 0 { return (v, move found) }
             }
             let n = s.nodes[v.to_u64()]
             if n.tag != Tag.Op || n.k != Il.Copy { break }
             v = s.real(n.a)
         }
     }
-    found
+    (NIL, move found)
 }
 
 pub struct Work {
@@ -124,7 +124,7 @@ pub fn analyse(p: Program, bytes: [u8], f: Func) -> Work {
     let tables: Vec<Table> = []
     loop {
         let flow = build_flow(p, bytes, f, tables)
-        let s = build_ssa(p.im.arch, flow)
+        let s = promoted(p, flow, [])
         let dom = dominators(s)
         let more = false
         let open: u64 = 0
@@ -135,7 +135,7 @@ pub fn analyse(p: Program, bytes: [u8], f: Func) -> Work {
             let have = false
             for t in tables { if t.at == at { have = true } }
             if have { continue }
-            let to = table_targets(s, p.im, bytes, dom, b, f)
+            let (_, to) = table_targets(s, p.im, bytes, dom, b, f)
             if to.len() > 0 { tables.push(Table { at: at, targets: move to }); more = true } else { open += 1 }
         }
         if !more { return Work { flow: move flow, ssa: move s, tables: move tables, open: open } }
@@ -146,7 +146,7 @@ pub fn analyse(p: Program, bytes: [u8], f: Func) -> Work {
 priv fn can_return(p: Program, flow: Flow) -> bool {
     if flow.blocks.len() == 0 { return true }
     for b in flow.blocks {
-        if b.to == b.from { return true }
+        if b.to == b.from { if b.next.len() == 0 { return true }; continue }
         let op = flow.ops[b.to - 1]
         match op.k {
             Il.Return => return true,

@@ -99,7 +99,7 @@ priv fn imm_ops(d: A64, mut l: Lifted) -> bool {
         0 | 1 => {
             let imm = sext((d.f(5, 19) << 2) | d.f(29, 2), 21)
             let at = if x { (d.pc & 0xffff_ffff_ffff_f000).wrapping_add((imm << 12).to_u64()) } else { d.pc.wrapping_add(imm.to_u64()) }
-            put(mut l, rd, Il.Copy, 8, k(at), Arg.None)
+            put(mut l, rd, Il.Copy, 8, k(at), k(1))
             true
         },
         2 => {
@@ -736,6 +736,37 @@ priv fn vector(d: A64, mut l: Lifted) -> bool {
         l.set(lo(rd), Il.Copy, 8, k(v), Arg.None); l.set(hi(rd), Il.Copy, 8, k(if q { v } else { 0 }), Arg.None)
         return true
     }
+    // SCVTF, UCVTF, FCVTZS, FCVTZU on one float register.
+    if (d.w & 0xDFBF_FC00) == 0x5E21_D800 { let w: u8 = if d.bit(22) { 8 } else { 4 }; put_vec(mut l, rd, if d.bit(29) { Il.FFromU } else { Il.FFromS }, w, Arg.Slot(lo(rn)), k(w.to_u64())); return true }
+    if (d.w & 0xDFBF_FC00) == 0x5EA1_B800 { let w: u8 = if d.bit(22) { 8 } else { 4 }; let i = l.get(if d.bit(29) { Il.FToU } else { Il.FToS }, w, Arg.Slot(lo(rn)), k(w.to_u64())); put_vec(mut l, rd, Il.Copy, w, i, Arg.None); return true }
+    // SSHLL and USHLL from two 32-bit lanes.
+    if (d.w & 0x9FE0_FC00) == 0x0F20_A400 {
+        let from = l.get(Il.Copy, 8, Arg.Slot(if q { hi(rn) } else { lo(rn) }), Arg.None)
+        for half in 0u32..2 {
+            let x = if half == 1 { l.get(Il.Shr, 8, from, k(32)) } else { from }
+            let wide = if d.bit(29) { l.get(Il.Copy, 4, x, Arg.None) } else { l.get(Il.Sext, 4, x, Arg.None) }
+            l.set(lo(rd) + half, Il.Shl, 8, wide, k(d.f(16, 5).to_u64()))
+        }
+        return true
+    }
+    // CNT, then ADDV of bytes: how compilers count bits.
+    if (d.w & 0xBFFF_FC00) == 0x0E20_5800 {
+        for half in 0u32..2 {
+            if half == 1 && !q { l.set(hi(rd), Il.Copy, 8, k(0), Arg.None); break }
+            let x = Arg.Slot(lo(rn) + half)
+            let a = l.get(Il.Shr, 8, x, k(1)); let b = l.get(Il.And, 8, a, k(0x5555_5555_5555_5555)); let c = l.get(Il.Sub, 8, x, b)
+            let e = l.get(Il.And, 8, c, k(0x3333_3333_3333_3333)); let f = l.get(Il.Shr, 8, c, k(2)); let g = l.get(Il.And, 8, f, k(0x3333_3333_3333_3333)); let h = l.get(Il.Add, 8, e, g)
+            let i = l.get(Il.Shr, 8, h, k(4)); let j = l.get(Il.Add, 8, h, i)
+            l.set(lo(rd) + half, Il.And, 8, j, k(0x0F0F_0F0F_0F0F_0F0F))
+        }
+        return true
+    }
+    if (d.w & 0xBFFF_FC00) == 0x0E31_B800 {
+        let total = byte_sum(mut l, Arg.Slot(lo(rn)))
+        if q { let more = byte_sum(mut l, Arg.Slot(hi(rn))); total = l.get(Il.Add, 1, total, more) }
+        put_vec(mut l, rd, Il.Copy, 1, total, Arg.None)
+        return true
+    }
     let imm5 = d.f(16, 5)
     // DUP from a general register, UMOV and SMOV, INS from a general register.
     if (d.w & 0xBFE0_8400) == 0x0E00_0400 && imm5 != 0 && (imm5 & 15) != 0 {
@@ -797,4 +828,12 @@ priv fn vector_imm(d: A64) -> Option<u64> {
     }
     if op { return if d.bit(30) { .Some(fp_imm(i.to_u32(), true)) } else { .None } }
     .Some(fp_imm(i.to_u32(), false) * 0x0000_0001_0000_0001)
+}
+
+/// The sum of eight bytes, modulo 256.
+priv fn byte_sum(mut l: Lifted, x: Arg) -> Arg {
+    // Even and odd bytes apart, so that no carry crosses a lane.
+    let even = l.get(Il.And, 8, x, k(0x00FF_00FF_00FF_00FF)); let up = l.get(Il.Shr, 8, x, k(8)); let odd = l.get(Il.And, 8, up, k(0x00FF_00FF_00FF_00FF))
+    let pairs = l.get(Il.Add, 8, even, odd); let all = l.get(Il.Mul, 8, pairs, k(0x0001_0001_0001_0001)); let top = l.get(Il.Shr, 8, all, k(48))
+    l.get(Il.Copy, 1, top, Arg.None)
 }

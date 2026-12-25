@@ -1,0 +1,335 @@
+/// Values as C expressions. Every expression has an exact C type, so no conversion is left to luck.
+namespace bw
+
+/// A C type: an integer of `w` bytes, or a float of 4 or 8.
+@derive(Eq, Copy)
+pub struct Ct { pub w: u8, pub signed: bool, pub real: bool }
+
+/// A printed expression: its text, type and precedence. A literal takes whatever type is asked of it.
+pub struct Ex { pub t: str, pub ty: Ct, pub prec: u8, pub lit: Option<u64> }
+
+pub struct Cx {
+    pub sigs: Vec<Sig>
+    pub own: Sig
+    pub live: Vec<bool>
+    pub uses: Vec<u32>
+    /// The only user of a value, or `NIL`.
+    pub user: Vec<u32>
+    /// Whether a value has a variable of its own, and that variable's type.
+    pub named: Vec<bool>
+    pub ty: Vec<Ct>
+    pub need: Vec<u8>
+    pub real: Vec<u8>
+    pub frame: i64
+    pub frame_used: bool
+    /// Why the output cannot be trusted, if it cannot.
+    pub bad: str
+}
+
+pub fn uint(w: u8) -> Ct { Ct { w: w, signed: false, real: false } }
+pub fn sint(w: u8) -> Ct { Ct { w: w, signed: true, real: false } }
+pub fn real(w: u8) -> Ct { Ct { w: w, signed: false, real: true } }
+
+pub fn type_name(t: Ct) -> str {
+    if t.real { return if t.w == 4 { "float" } else { "double" } }
+    match t.w { 1 => if t.signed { "int8_t" } else { "uint8_t" }, 2 => if t.signed { "int16_t" } else { "uint16_t" }, 4 => if t.signed { "int32_t" } else { "uint32_t" }, _ => if t.signed { "int64_t" } else { "uint64_t" } }
+}
+
+priv fn hex_text(x: u64) -> str { let o = std.bytes.Bytes.with_capacity(20); o.push_str("0x"); push_hex_min(mut o, x); o.to_str() ?? "0" }
+
+priv fn c_literal(x0: u64, t: Ct) -> str {
+    if t.real {
+        if t.w == 4 {
+            let f = std.f32.from_bits(x0.to_u32())
+            if f == f.trunc() && f.abs() < 1000000.0f32 && !(f == 0.0f32 && x0 != 0) { let n = f.to_i32(); return "${n}.0f" }
+            let h = hex_text(x0 & 0xFFFF_FFFF); return "bits_f32($h)"
+        }
+        let d = std.f64.from_bits(x0)
+        if d == d.trunc() && d.abs() < 1000000000.0 && !(d == 0.0 && x0 != 0) { let n = d.to_i64(); return "${n}.0" }
+        let q = d * 1024.0
+        if q == q.trunc() && q.abs() < 1000000000.0 && x0 != 0x8000_0000_0000_0000 { let n = q.to_i64(); let r = "$n"; if d.abs() >= 0.001 && d.abs() < 1000000.0 { return exact_decimal(n) } }
+        let h = hex_text(x0); return "bits_f64($h)"
+    }
+    let x = x0 & mask_of(t.w)
+    if t.signed || t.w >= 4 && x > mask_of(t.w) - 4096 {
+        let n = sext_to64(x, t.w)
+        if n < 0 && n > -1000000 { return if t.signed || n > -4096 { if t.signed { "$n" } else if t.w == 8 { let h = hex_text(x); "${h}ull" } else { let h = hex_text(x); "${h}u" } } else { hex_text(x) } }
+        if n >= 0 && n < 1024 { return "$n" }
+        if t.signed { let h = hex_text(x); return if t.w == 8 { "(int64_t)${h}ull" } else { "(int32_t)${h}u" } }
+    }
+    if x < 1024 { return "$x" }
+    let h = hex_text(x)
+    if t.w == 8 && x > 0xFFFF_FFFF { "${h}ull" } else { "${h}u" }
+}
+
+/// `n / 1024` in decimal, which always ends within ten places.
+priv fn exact_decimal(n: i64) -> str {
+    let neg = n < 0
+    let m = (if neg { -n } else { n }).to_u64()
+    let o = std.bytes.Bytes.with_capacity(24)
+    if neg { o.push_byte('-') }
+    o.push_u64(m / 1024); o.push_byte('.')
+    let r = m % 1024
+    if r == 0 { o.push_byte('0') }
+    while r != 0 { r = r * 10; o.push_u64(r / 1024); r = r % 1024 }
+    o.to_str() ?? "0.0"
+}
+
+priv fn ex(t: str, ty: Ct, prec: u8) -> Ex { Ex { t: t.clone(), ty: ty, prec: prec, lit: .None } }
+
+priv fn wrap(e: Ex, prec: u8) -> str { if e.prec >= prec { e.t.clone() } else { "(${e.t})" } }
+
+/// `e` as a value of type `t`. With `loose`, the sign of an integer of the right size may differ.
+pub fn cast(e: Ex, t: Ct, loose: bool) -> Ex {
+    // A number that is also an address prints as one only at full width.
+    if e.t.len > 0 && e.lit is .Some(_) && t.w == 8 && !t.real { return ex(e.t, uint(8), e.prec) }
+    if e.lit is .Some(x) { let s = c_literal(x, t); return ex(s, t, if s.starts_with("-") || s.starts_with("(") { 14 } else { 16 }) }
+    if e.ty == t || loose && !t.real && !e.ty.real && e.ty.w == t.w { return ex(e.t, e.ty, e.prec) }
+    if t.real {
+        if e.ty.real { let b = cast(e, uint(e.ty.w), false); return cast(b, t, false) }
+        let b = cast(e, uint(t.w), false)
+        return ex(if t.w == 4 { "bits_f32(${b.t})" } else { "bits_f64(${b.t})" }, t, 16)
+    }
+    if e.ty.real { let b = ex(if e.ty.w == 4 { "f32_bits(${e.t})" } else { "f64_bits(${e.t})" }, uint(e.ty.w), 16); return cast(b, t, loose) }
+    // A signed value is widened with zeros, as the processor does.
+    if t.w > e.ty.w && e.ty.signed { let b = cast(e, uint(e.ty.w), false); return cast(b, t, loose) }
+    let n = type_name(t); let inner = wrap(e, 14)
+    ex("($n)$inner", t, 14)
+}
+
+pub fn var_name(s: Ssa, id: u32) -> str {
+    let n = s.nodes[id.to_u64()]
+    if n.tag == Tag.Param {
+        for k in 0u64..arg_count(s.arch) { if arg_slot(s.arch, k).to_u64() == n.x { let i = k + 1; return "a$i" } }
+        let i = (n.x - 32) / 2 + 1
+        return "d$i"
+    }
+    "v$id"
+}
+
+/// The name a function has in the output.
+pub fn c_name(p: Program, addr: u64) -> str {
+    let raw = p.name_of(addr)
+    let o = std.bytes.Bytes.with_capacity(raw.len)
+    let from: u64 = if p.im.kind.starts_with("Mach") && raw.starts_with("_") { 1 } else { 0 }
+    for i in from..raw.len {
+        let c = raw.byte(i)
+        o.push_byte(if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' { c } else { '_' })
+    }
+    o.to_str() ?? "f"
+}
+
+priv fn is_arg(s: Ssa, own: Sig, slot: u64) -> bool {
+    for k in 0u64..own.ints { if arg_slot(s.arch, k).to_u64() == slot { return true } }
+    slot >= 32 && slot < 32 + own.floats.len() * 2 && (slot & 1) == 0
+}
+
+/// A constant, which may be an address in the program.
+priv fn constant_ex(p: Program, x: u64, pointer: bool) -> Ex {
+    if pointer || p.im.regions.len() > 0 && p.im.regions[0].addr >= 0x10000 {
+        for r in p.im.regions {
+            if x < r.addr || x - r.addr >= r.len { continue }
+            if p.function_at(x) is .Some(_) { let n = c_name(p, x); return Ex { t: "(uint64_t)$n", ty: uint(8), prec: 14, lit: .Some(x) } }
+            if r.exec && !r.name.contains("const") && !r.name.contains("string") { break }
+            let o = std.bytes.Bytes.with_capacity(24); o.push_str("data_"); push_hex_min(mut o, x)
+            return Ex { t: o.to_str() ?? "data", ty: uint(8), prec: 16, lit: .Some(x) }
+        }
+    }
+    // Zero-filled memory, or a step outside a section on the way into it.
+    if pointer { let o = std.bytes.Bytes.with_capacity(24); o.push_str("data_"); push_hex_min(mut o, x); return Ex { t: o.to_str() ?? "data", ty: uint(8), prec: 16, lit: .Some(x) } }
+    Ex { t: "", ty: uint(8), prec: 16, lit: .Some(x) }
+}
+
+pub fn expr(p: Program, s: Ssa, mut cx: Cx, id0: u32) -> Ex {
+    let id = s.real(id0)
+    if cx.named[id.to_u64()] { let n = var_name(s, id); return ex(n, cx.ty[id.to_u64()], 16) }
+    body_expr(p, s, mut cx, id)
+}
+
+priv fn arg_as(p: Program, s: Ssa, mut cx: Cx, id: u32, t: Ct, loose: bool, prec: u8) -> str { let e = expr(p, s, mut cx, id); wrap(cast(e, t, loose), prec) }
+
+priv fn binary(p: Program, s: Ssa, mut cx: Cx, n: Node, op: str, prec: u8) -> Ex {
+    let t = uint(n.w)
+    let a = cast(expr(p, s, mut cx, n.a), t, true)
+    let e = expr(p, s, mut cx, n.b)
+    let signed = a.ty.signed && (e.lit is .Some(_) || cast(e, t, true).ty.signed)
+    // `x + -8` reads better as `x - 8`.
+    if n.k == Il.Add && e.lit is .Some(x) {
+        let v = sext_to64(x & mask_of(n.w), n.w)
+        if v < 0 && v > -0x10000 && n.w >= 4 { let l = wrap(a, prec); let m = -v; return ex("$l - $m", if signed { sint(n.w) } else { t }, prec) }
+    }
+    let b = cast(e, if signed { sint(n.w) } else { t }, true)
+    let l = wrap(a, prec); let r = wrap(b, prec + 1)
+    let out = ex("$l $op $r", if signed { sint(n.w) } else { t }, prec)
+    if n.w < 4 { let name = type_name(t); return ex("($name)(${out.t})", t, 14) }
+    out
+}
+
+priv fn compare(p: Program, s: Ssa, mut cx: Cx, n: Node, op: str, t: Ct, prec: u8) -> Ex {
+    let strict = n.w < 4 || t.signed || t.real || n.k == Il.LtU || n.k == Il.LeU
+    let a = arg_as(p, s, mut cx, n.a, t, !strict, prec); let b = arg_as(p, s, mut cx, n.b, t, !strict, prec + 1)
+    ex("$a $op $b", uint(4), prec)
+}
+
+priv fn call1(p: Program, s: Ssa, mut cx: Cx, name: str, n: Node, t: Ct, out: Ct) -> Ex {
+    let a = arg_as(p, s, mut cx, n.a, t, false, 0)
+    if n.b == NIL { return ex("$name($a)", out, 16) }
+    let b = arg_as(p, s, mut cx, n.b, t, false, 0)
+    if n.c == NIL { return ex("$name($a, $b)", out, 16) }
+    let c = arg_as(p, s, mut cx, n.c, t, false, 0)
+    ex("$name($a, $b, $c)", out, 16)
+}
+
+/// The place in memory a load or store works on.
+pub fn place(p: Program, s: Ssa, mut cx: Cx, addr: u32, t: Ct) -> str {
+    let name = type_name(t)
+    let a = s.real(addr)
+    let n = s.nodes[a.to_u64()]
+    if !cx.named[a.to_u64()] && n.tag == Tag.Op && n.k == Il.Add && n.w == 8 && s.stack_offset(a) is .None {
+        // base + (index << log2 size)
+        for turn in 0u64..2 {
+            let base = s.real(if turn == 0 { n.a } else { n.b }); let i = s.real(if turn == 0 { n.b } else { n.a })
+            let m = s.nodes[i.to_u64()]
+            let size = t.w.to_u64()
+            let index = if size == 1 && m.tag != Tag.Const { i } else if !cx.named[i.to_u64()] && m.tag == Tag.Op && m.w == 8 && (m.k == Il.Shl && s.value(m.b) is .Some(k) && k < 4 && (1u64 << k) == size || m.k == Il.Mul && s.value(m.b) == .Some(size)) { s.real(m.a) } else { NIL }
+            if index == NIL || size == 1 && turn == 0 && s.value(n.b) is .Some(_) { continue }
+            // A small constant is an offset, not something to index from.
+            if s.value(base) is .Some(c) && constant_ex(p, c, s.is_address(base)).t.len == 0 { continue }
+            let b = base_text(p, s, mut cx, base)
+            let x = index_text(p, s, mut cx, index)
+            return "(($name *)$b)[$x]"
+        }
+    }
+    let e = if n.tag == Tag.Const { base_text(p, s, mut cx, a) } else { arg_as(p, s, mut cx, addr, uint(8), true, 14) }
+    "*($name *)$e"
+}
+
+priv fn base_text(p: Program, s: Ssa, mut cx: Cx, id: u32) -> str {
+    if s.value(id) is .Some(x) { return wrap(cast(constant_ex(p, x, s.is_address(id)), uint(8), true), 14) }
+    arg_as(p, s, mut cx, id, uint(8), true, 14)
+}
+
+/// An index keeps its sign: `(int64_t)(int32_t)i` prints as `(int32_t)i`.
+priv fn index_text(p: Program, s: Ssa, mut cx: Cx, id: u32) -> str {
+    let n = s.nodes[id.to_u64()]
+    if !cx.named[id.to_u64()] && n.tag == Tag.Op && n.k == Il.Sext { return arg_as(p, s, mut cx, n.a, sint(n.w), false, 0) }
+    let e = expr(p, s, mut cx, id)
+    if !e.ty.signed && !e.ty.real && e.lit is .None { return e.t }
+    arg_as(p, s, mut cx, id, uint(8), true, 0)
+}
+
+/// The expression that computes `id`, even when it has a variable.
+pub fn body_expr(p: Program, s: Ssa, mut cx: Cx, id: u32) -> Ex {
+    let n = s.nodes[id.to_u64()].clone()
+    if n.tag == Tag.Const { return constant_ex(p, n.x, s.is_address(id)) }
+    if s.stack_offset(id) is .Some(o) {
+        cx.frame_used = true
+        if o >= 0 { cx.bad = "reads or writes its caller's stack"; return ex("0", uint(8), 16) }
+        let m = -o
+        return ex("(uint64_t)(frame_end - $m)", uint(8), 14)
+    }
+    if n.tag == Tag.Param {
+        if s.arch == Arch.X64 && (n.x == 16 || n.x == 17) { cx.bad = "uses thread storage" }
+        return Ex { t: "", ty: uint(8), prec: 16, lit: .Some(0) }
+    }
+    if n.tag == Tag.Undef { return Ex { t: "", ty: uint(8), prec: 16, lit: .Some(0) } }
+    if n.tag == Tag.Result { cx.bad = "uses a second result of a call"; return Ex { t: "", ty: uint(8), prec: 16, lit: .Some(0) } }
+    let w = n.w
+    match n.k {
+        Il.Copy => cast(expr(p, s, mut cx, n.a), uint(w), true),
+        Il.Sext => { let a = arg_as(p, s, mut cx, n.a, sint(w), false, 14); if w == 8 { ex(a, sint(8), 14) } else { ex("(int64_t)$a", sint(8), 14) } },
+        Il.Add => binary(p, s, mut cx, n, "+", 12), Il.Sub => binary(p, s, mut cx, n, "-", 12), Il.Mul => binary(p, s, mut cx, n, "*", 13),
+        Il.And => if s.is_flag(s.real(n.a)) && s.is_flag(s.real(n.b)) { let a = truth(p, s, mut cx, n.a, false); let b = truth(p, s, mut cx, n.b, false); let l = wrap(a, 5); let r = wrap(b, 5); ex("$l && $r", uint(4), 5) } else { binary(p, s, mut cx, n, "&", 8) },
+        Il.Or => if s.is_flag(s.real(n.a)) && s.is_flag(s.real(n.b)) { let a = truth(p, s, mut cx, n.a, false); let b = truth(p, s, mut cx, n.b, false); let l = wrap(a, 5); let r = wrap(b, 5); ex("$l || $r", uint(4), 4) } else { binary(p, s, mut cx, n, "|", 6) },
+        Il.Xor => if s.value(n.b) == .Some(1) && s.is_flag(s.real(n.a)) { truth(p, s, mut cx, n.a, true) } else if s.value(n.b) is .Some(x) && (x & mask_of(w)) == mask_of(w) && w >= 4 { let a = arg_as(p, s, mut cx, n.a, uint(w), true, 14); ex("~$a", uint(w), 14) } else { binary(p, s, mut cx, n, "^", 7) },
+        Il.Shl => { let a = arg_as(p, s, mut cx, n.a, uint(w), false, 11); let b = arg_as(p, s, mut cx, n.b, uint(w), true, 12); let t = type_name(uint(w)); if w < 4 { ex("($t)($a << $b)", uint(w), 14) } else { ex("$a << $b", uint(w), 11) } },
+        Il.Shr => { let a = arg_as(p, s, mut cx, n.a, uint(w), false, 11); let b = arg_as(p, s, mut cx, n.b, uint(w), true, 12); ex("$a >> $b", uint(w), 11) },
+        Il.Sar => { let a = arg_as(p, s, mut cx, n.a, sint(w), false, 11); let b = arg_as(p, s, mut cx, n.b, uint(w), true, 12); if w < 4 { let t = type_name(sint(w)); ex("($t)($a >> $b)", sint(w), 14) } else { ex("$a >> $b", sint(w), 11) } },
+        Il.DivU | Il.RemU | Il.DivS | Il.RemS => {
+            let t = if n.k == Il.DivU || n.k == Il.RemU { uint(w) } else { sint(w) }
+            let a = arg_as(p, s, mut cx, n.a, t, false, 13); let b = arg_as(p, s, mut cx, n.b, t, false, 14)
+            let rem = n.k == Il.RemU || n.k == Il.RemS
+            let op = if rem { "%" } else { "/" }
+            if s.value(n.b) is .Some(_) || s.arch == Arch.X64 { ex("$a $op $b", t, 13) } else if rem { ex("$b ? $a % $b : $a", t, 3) } else { ex("$b ? $a / $b : 0", t, 3) }
+        },
+        Il.MulHiU | Il.MulHiS => {
+            let signed = n.k == Il.MulHiS
+            let t = if signed { sint(w) } else { uint(w) }
+            let a = arg_as(p, s, mut cx, n.a, t, false, 14); let b = arg_as(p, s, mut cx, n.b, t, false, 14)
+            let wide = if w == 8 { if signed { "__int128" } else { "unsigned __int128" } } else if signed { "int64_t" } else { "uint64_t" }
+            let name = type_name(uint(w)); let bits = w.to_u64() * 8
+            ex("($name)((($wide)$a * $b) >> $bits)", uint(w), 14)
+        },
+        Il.Eq => compare(p, s, mut cx, n, "==", uint(w), 9), Il.Ne => compare(p, s, mut cx, n, "!=", uint(w), 9),
+        Il.LtU => compare(p, s, mut cx, n, "<", uint(w), 10), Il.LeU => compare(p, s, mut cx, n, "<=", uint(w), 10),
+        Il.LtS => compare(p, s, mut cx, n, "<", sint(w), 10), Il.LeS => compare(p, s, mut cx, n, "<=", sint(w), 10),
+        Il.FEq => compare(p, s, mut cx, n, "==", real(w), 9), Il.FLt => compare(p, s, mut cx, n, "<", real(w), 10), Il.FLe => compare(p, s, mut cx, n, "<=", real(w), 10),
+        Il.FUnordered => { let a = arg_as(p, s, mut cx, n.a, real(w), false, 0); let b = arg_as(p, s, mut cx, n.b, real(w), false, 0); ex("__builtin_isunordered($a, $b)", uint(4), 16) },
+        Il.Carry | Il.OverAdd | Il.OverSub => { let bits = w.to_u64() * 8; let name = if n.k == Il.Carry { "carry" } else if n.k == Il.OverAdd { "add_overflows" } else { "sub_overflows" }; call1(p, s, mut cx, "$name$bits", n, uint(w), uint(4)) },
+        Il.Select => {
+            let c = wrap(truth(p, s, mut cx, n.a, false), 4)
+            let t = if cx.real[id.to_u64()] != 0 { real(w) } else { let x = expr(p, s, mut cx, n.b); let y = expr(p, s, mut cx, n.c); if (x.ty.signed || x.lit is .Some(_)) && (y.ty.signed || y.lit is .Some(_)) && (x.ty.w == w || y.ty.w == w) && w >= 4 && !(x.lit is .Some(_) && y.lit is .Some(_)) { sint(w) } else { uint(w) } }
+            let a = arg_as(p, s, mut cx, n.b, t, false, 3); let b = arg_as(p, s, mut cx, n.c, t, false, 3)
+            // Two small literals would make an int.
+            if w == 8 && s.value(n.b) is .Some(_) && s.value(n.c) is .Some(_) && !t.real { return ex("(uint64_t)($c ? $a : $b)", uint(8), 14) }
+            ex("$c ? $a : $b", t, 3)
+        },
+        Il.Clz | Il.Popcount | Il.ReverseBits | Il.SwapBytes => { let bits = w.to_u64() * 8; let name = match n.k { Il.Clz => "clz", Il.Popcount => "popcount", Il.ReverseBits => "reverse_bits", _ => "swap_bytes" }; call1(p, s, mut cx, "$name$bits", n, uint(w), uint(w)) },
+        Il.DivWideU | Il.DivWideS | Il.RemWideU | Il.RemWideS => { let bits = w.to_u64() * 8; let name = match n.k { Il.DivWideU => "div_wide_u", Il.DivWideS => "div_wide_s", Il.RemWideU => "rem_wide_u", _ => "rem_wide_s" }; call1(p, s, mut cx, "$name$bits", n, uint(w), uint(w)) },
+        Il.Load => { let t = if cx.real[id.to_u64()] != 0 { real(w) } else { uint(w) }; let a = place(p, s, mut cx, n.a, t); ex(a, t, 14) },
+        Il.FAdd | Il.FSub | Il.FMul | Il.FDiv => {
+            let (op, prec): (str, u8) = match n.k { Il.FAdd => ("+", 12), Il.FSub => ("-", 12), Il.FMul => ("*", 13), _ => ("/", 13) }
+            let a = arg_as(p, s, mut cx, n.a, real(w), false, prec); let b = arg_as(p, s, mut cx, n.b, real(w), false, prec + 1)
+            ex("$a $op $b", real(w), prec)
+        },
+        Il.FSqrt => call1(p, s, mut cx, if w == 4 { "sqrtf" } else { "sqrt" }, n, real(w), real(w)),
+        Il.FMulAdd => call1(p, s, mut cx, if w == 4 { "fmaf" } else { "fma" }, n, real(w), real(w)),
+        Il.FMin | Il.FMax | Il.FMinNum | Il.FMaxNum => { let name = match n.k { Il.FMin => "min_nan", Il.FMax => "max_nan", Il.FMinNum => "fmin", _ => "fmax" }; call1(p, s, mut cx, name, n, real(w), real(w)) },
+        Il.FRound => {
+            let name = match s.value(n.b) ?? 9 { 0 => "rint", 1 => "ceil", 2 => "floor", 3 => "trunc", _ => "round" }
+            let a = arg_as(p, s, mut cx, n.a, real(w), false, 0)
+            ex(if w == 4 { "${name}f($a)" } else { "$name($a)" }, real(w), 16)
+        },
+        Il.FFromS | Il.FFromU | Il.FFromF => {
+            let from = (s.value(n.b) ?? 8).to_u8()
+            let t = if n.k == Il.FFromS { sint(from) } else if n.k == Il.FFromU { uint(from) } else { real(from) }
+            let a = arg_as(p, s, mut cx, n.a, t, false, 14); let name = type_name(real(w))
+            ex("($name)$a", real(w), 14)
+        },
+        Il.FToS | Il.FToU | Il.FToX => {
+            let to = (s.value(n.b) ?? 8).to_u8()
+            let t = if n.k == Il.FToU { uint(to) } else { sint(to) }
+            let a = arg_as(p, s, mut cx, n.a, real(w), false, 14); let name = type_name(t)
+            ex("($name)$a", t, 14)
+        },
+        _ => { cx.bad = "has an instruction with no translation"; Ex { t: "", ty: uint(8), prec: 16, lit: .Some(0) } },
+    }
+}
+
+/// `id` as a condition, or its opposite.
+pub fn truth(p: Program, s: Ssa, mut cx: Cx, id0: u32, not: bool) -> Ex {
+    let id = s.real(id0)
+    let n = s.nodes[id.to_u64()].clone()
+    if n.tag == Tag.Const { return ex(if (n.x != 0) != not { "1" } else { "0" }, uint(4), 16) }
+    if !cx.named[id.to_u64()] && n.tag == Tag.Op {
+        if s.is_flag(id) {
+            if n.k == Il.Xor && s.value(n.b) == .Some(1) { return truth(p, s, mut cx, n.a, !not) }
+            if not {
+                match n.k {
+                    Il.Eq => return compare(p, s, mut cx, n, "!=", uint(n.w), 9), Il.Ne => return compare(p, s, mut cx, n, "==", uint(n.w), 9),
+                    Il.LtU => return compare(p, s, mut cx, n, ">=", uint(n.w), 10), Il.LeU => return compare(p, s, mut cx, n, ">", uint(n.w), 10),
+                    Il.LtS => return compare(p, s, mut cx, n, ">=", sint(n.w), 10), Il.LeS => return compare(p, s, mut cx, n, ">", sint(n.w), 10),
+                    Il.FEq => return compare(p, s, mut cx, n, "!=", real(n.w), 9),
+                    Il.And | Il.Or => if s.is_flag(s.real(n.a)) && s.is_flag(s.real(n.b)) {
+                        let a = wrap(truth(p, s, mut cx, n.a, true), 5); let b = wrap(truth(p, s, mut cx, n.b, true), 5)
+                        return if n.k == Il.And { ex("$a || $b", uint(4), 4) } else { ex("$a && $b", uint(4), 5) }
+                    },
+                    _ => {},
+                }
+            } else { return body_expr(p, s, mut cx, id) }
+        }
+    }
+    let e = expr(p, s, mut cx, id)
+    let b = if e.ty.real { cast(e, uint(e.ty.w), false) } else { e }
+    if not { let i = wrap(b, 14); ex("!$i", uint(4), 14) } else { b }
+}

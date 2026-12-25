@@ -158,6 +158,10 @@ pub fn build_flow(p: Program, bytes: [u8], f: Func, tables: Vec<Table>) -> Flow 
         if stop == Stop.Branch || stop == Stop.Fall { if after < hi && ids[after - lo] != 0xFFFF_FFFF { next.push(ids[after - lo].to_u64()) } }
         flow.blocks[b].next = move next
     }
+    // Nothing may jump back to the entry, so a loop that starts there gets an empty block in front.
+    let into: Option<u64> = .None
+    for b in 0u64..flow.blocks.len() { for n in flow.blocks[b].next { if flow.blocks[n].start == f.addr && flow.blocks[n].end != f.addr { into = .Some(n) } } }
+    if into is .Some(n) { flow.blocks.push(Block { start: f.addr, end: f.addr, from: out.ops.len(), to: out.ops.len(), next: [n] }) }
     flow.ops = move out.ops
     flow.temps = out.temps
     flow

@@ -74,3 +74,19 @@ priv fn push_node(mut o: std.bytes.Bytes, s: Ssa, id: u32) {
         _ => { o.push_str(" %"); o.push_u64(r.to_u64()) },
     }
 }
+
+/// `bw sigs`: what each function takes and returns.
+pub fn sig_listing(im: Image, bytes: [u8]) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if im.arch == Arch.Other { std.sys.Stdio.eprintln("bw: this processor is not supported"); return 2 }
+    let p = Program.new(im, bytes)
+    let out = std.bytes.Bytes.with_capacity(1 << 16)
+    let sigs = signatures(p, bytes)
+    for i in 0u64..sigs.len() {
+        out.push_str(p.name_of(p.funcs[i].addr)); out.push_str(" ints "); out.push_u64(sigs[i].ints); out.push_str(" floats")
+        for w in sigs[i].floats { out.push_byte(' '); out.push_u64(w.to_u64()) }
+        out.push_str(match sigs[i].ret { Ret.Nothing => " void", Ret.Int => " int", Ret.F32 => " f32", Ret.F64 => " f64" })
+        out.push_str(if sigs[i].known { "\n" } else { " guessed\n" })
+    }
+    std.sys.Stdio.write_out(out)?
+    0
+}

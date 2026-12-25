@@ -45,6 +45,12 @@ pub struct Ssa {
     pub blocks: Vec<SsaBlock>
     /// Blocks in reverse postorder; unreachable ones are missing.
     pub order: Vec<u64>
+    /// Every load and store with its place in `Flow.ops`.
+    pub memory: Vec<(u32, u64)>
+    /// Stack slots kept as values: offset from the stack pointer at entry, and size.
+    pub slots: Vec<(i64, u8)>
+    /// Constants made from the program counter, which are addresses for certain. They have nodes of their own.
+    addrs: Map<u64, u32>
     params: Vec<u32>
     consts: Map<u64, u32>
 }
@@ -90,7 +96,7 @@ priv fn Ssa.read(mut s: Ssa, slot: u32, b: u64) -> u32 {
         v = s.add(move n)
         s.blocks[b].open.push((slot, v)); s.blocks[b].phis.push(v)
     } else if s.blocks[b].preds.len() == 0 { v = s.param(slot) }
-    else if s.blocks[b].preds.len() == 1 && b != 0 { let p = s.blocks[b].preds[0]; v = s.read(slot, p) }
+    else if s.blocks[b].preds.len() == 1 { let p = s.blocks[b].preds[0]; v = s.read(slot, p) }
     else {
         let n = blank(Tag.Phi, Il.Copy, 8, b); n.x = slot.to_u64()
         v = s.add(move n)
@@ -104,7 +110,6 @@ priv fn Ssa.read(mut s: Ssa, slot: u32, b: u64) -> u32 {
 
 priv fn Ssa.fill_phi(mut s: Ssa, slot: u32, phi: u32, b: u64) -> u32 {
     let args: Vec<u32> = []
-    if b == 0 { args.push(s.param(slot)) }
     for i in 0u64..s.blocks[b].preds.len() { let p = s.blocks[b].preds[i]; args.push(s.read(slot, p)) }
     s.nodes[phi.to_u64()].args = move args
     s.trivial(phi)
@@ -139,12 +144,17 @@ pub fn arg_slot(arch: Arch, i: u64) -> u32 {
 
 pub fn arg_count(arch: Arch) -> u64 { if arch == Arch.A64 { 8 } else { 6 } }
 
-pub fn build_ssa(arch: Arch, flow: Flow) -> Ssa {
-    let s = Ssa { arch: arch, nodes: [], blocks: [], order: [], params: std.Vec.filled(TRACKED, NIL), consts: Map.new() }
+pub fn build_ssa(arch: Arch, flow: Flow) -> Ssa { build_ssa_with(arch, flow, [], []) }
+
+/// `places` gives, per operation, the stack slot it loads or stores as (slot + 1, byte offset inside it), or 0.
+pub fn build_ssa_with(arch: Arch, flow: Flow, slots: Vec<(i64, u8)>, places: Vec<(u32, u8)>) -> Ssa {
+    let tracked = TRACKED + slots.len()
+    let s = Ssa { arch: arch, nodes: [], blocks: [], order: [], memory: [], slots: slots.clone(), params: std.Vec.filled(tracked, NIL), consts: Map.new(), addrs: Map.new() }
     if flow.blocks.len() == 0 { return s }
     // Reverse postorder from the entry, which is the block that starts at the function's address.
     let first: u64 = 0
     for i in 0u64..flow.blocks.len() { if flow.blocks[i].start == flow.entry && flow.blocks[i].end != flow.entry { first = i } }
+    for i in 0u64..flow.blocks.len() { if flow.blocks[i].start == flow.entry && flow.blocks[i].from == flow.blocks[i].to { first = i } }
     let order = postorder(flow, first)
     let place: Vec<u64> = std.Vec.filled(flow.blocks.len(), NO_BLOCK)
     for i in 0u64..order.len() { place[order[i]] = i }
@@ -152,7 +162,7 @@ pub fn build_ssa(arch: Arch, flow: Flow) -> Ssa {
         let b = flow.blocks[order[i]]
         let next: Vec<u64> = []
         for n in b.next { next.push(place[n]) }
-        s.blocks.push(SsaBlock { preds: [], next: move next, phis: [], body: [], last: NIL, start: b.start, sealed: false, filled: false, defs: std.Vec.filled(TRACKED, NIL), open: [] })
+        s.blocks.push(SsaBlock { preds: [], next: move next, phis: [], body: [], last: NIL, start: b.start, sealed: false, filled: false, defs: std.Vec.filled(tracked, NIL), open: [] })
         s.order.push(i)
     }
     for i in 0u64..s.blocks.len() { for j in 0u64..s.blocks[i].next.len() { let n = s.blocks[i].next[j]; s.blocks[n].preds.push(i) } }
@@ -160,7 +170,11 @@ pub fn build_ssa(arch: Arch, flow: Flow) -> Ssa {
     for i in 0u64..s.blocks.len() {
         s.try_seal(i)
         let b = order[i]
-        for o in flow.blocks[b].from..flow.blocks[b].to { s.lower(flow.ops[o], flow.at[o], i, mut temps) }
+        for o in flow.blocks[b].from..flow.blocks[b].to {
+            if places.len() > 0 && places[o].0 != 0 { s.lower_slot(flow.ops[o], flow.at[o], i, places[o], mut temps); continue }
+            s.lower(flow.ops[o], flow.at[o], i, mut temps)
+            if flow.ops[o].k == Il.Load || flow.ops[o].k == Il.Store { s.memory.push((s.blocks[i].body[s.blocks[i].body.len() - 1], o)) }
+        }
         s.blocks[i].filled = true
         for j in 0u64..s.blocks[i].next.len() { let n = s.blocks[i].next[j]; s.try_seal(n) }
     }
@@ -214,6 +228,12 @@ priv fn Ssa.lower(mut s: Ssa, p: Op, at: u64, b: u64, mut temps: Vec<u32>) {
     match p.k {
         Il.Call => {
             n.tag = Tag.Call
+            // The return address pushed on x86-64 is not part of the program.
+            if s.arch == Arch.X64 && s.blocks[b].body.len() > 0 {
+                let top = s.blocks[b].body.len() - 1
+                let push = s.blocks[b].body[top].to_u64()
+                if s.nodes[push].k == Il.Store && s.nodes[push].at == at { s.nodes[push].tag = Tag.Undef; s.blocks[b].body.truncate(top) }
+            }
             // Every argument register for now; the caller trims them once it knows the callee.
             for i in 0u64..arg_count(s.arch) { n.args.push(s.read(arg_slot(s.arch, i), b)) }
             for i in 0u32..8 { n.args.push(s.read(SLOT_VEC + i * 2, b)) }
@@ -239,14 +259,14 @@ priv fn Ssa.lower(mut s: Ssa, p: Op, at: u64, b: u64, mut temps: Vec<u32>) {
             s.blocks[b].body.push(id)
             s.write(p.out, id, b, mut temps)
         },
-        _ => { let v = s.op(p.k, p.w, n.a, n.b, n.c, b, at); s.write(p.out, v, b, mut temps) },
+        _ => { let v = s.op(p.k, p.w, n.a, n.b, n.c, b, at); if p.k == Il.Copy && p.b == Arg.Const(1) { v = s.address(v) }; s.write(p.out, v, b, mut temps) },
     }
 }
 
 /// A pure operation, simplified on the way in.
 pub fn Ssa.op(mut s: Ssa, k: Il, w: u8, a: u32, b: u32, c: u32, block: u64, at: u64) -> u32 {
     let r = s.simplify(k, w, a, b, c, block, at)
-    if r != NIL { return r }
+    if r != NIL { return s.pass_address(k, w, r, a, b) }
     let n = blank(Tag.Op, k, w, block)
     n.a = a; n.b = b; n.c = c; n.at = at
     s.add(move n)
@@ -341,7 +361,7 @@ priv fn Ssa.simplify(mut s: Ssa, k: Il, w: u8, a0: u32, b0: u32, c: u32, block: 
         },
         Il.Add => {
             if cb == .Some(0) { return s.op(Il.Copy, w, a, NIL, NIL, block, at) }
-            if cb is .Some(y) && aop && n.k == Il.Add && n.w == w { if s.value(n.b) is .Some(z) { let sum = s.constant((y + z) & m); return s.op(Il.Add, w, s.real(n.a), sum, NIL, block, at) } }
+            if cb is .Some(y) && aop && n.k == Il.Add && n.w == w { if s.value(n.b) is .Some(z) { let sum0 = s.constant((y + z) & m); let sum = s.pass_address(k, w, sum0, b, n.b); return s.op(Il.Add, w, s.real(n.a), sum, NIL, block, at) } }
             if cb is .Some(y) && aop && n.k == Il.Sub && n.w == w { if s.value(n.b) is .Some(z) { let sum = s.constant((y - z) & m); return s.op(Il.Add, w, s.real(n.a), sum, NIL, block, at) } }
         },
         Il.Sub => {
@@ -350,6 +370,8 @@ priv fn Ssa.simplify(mut s: Ssa, k: Il, w: u8, a0: u32, b0: u32, c: u32, block: 
         },
         Il.Mul => { if cb == .Some(1) { return s.op(Il.Copy, w, a, NIL, NIL, block, at) }; if cb == .Some(0) { return b } },
         Il.And => {
+            // Part of a register nobody has set: any value will do.
+            if n.tag == Tag.Undef || n.tag == Tag.Param && s.scratch(n.x) { return s.constant(0) }
             if a == b { return s.op(Il.Copy, w, a, NIL, NIL, block, at) }
             if s.is_flag(a) && s.is_flag(b) { let r = s.meet_flags(a, b, block, at); if r != NIL { return r } }
             if cb is .Some(y) {
@@ -410,7 +432,12 @@ priv fn Ssa.simplify(mut s: Ssa, k: Il, w: u8, a0: u32, b0: u32, c: u32, block: 
         },
         Il.LtU => { if a == b || cb == .Some(0) { return s.constant(0) }; if cb == .Some(1) { let z = s.constant(0); return s.op(Il.Eq, w, a, z, NIL, block, at) }; if ca == .Some(0) { return s.op(Il.Ne, w, b, a, NIL, block, at) } },
         Il.LeU => { if a == b || ca == .Some(0) { return s.constant(1) }; if cb == .Some(0) { return s.op(Il.Eq, w, a, b, NIL, block, at) }; if ca == .Some(1) { let z = s.constant(0); return s.op(Il.Ne, w, b, z, NIL, block, at) } },
-        Il.LtS => { if a == b { return s.constant(0) }; if cb == .Some(0) && s.width(a) < w { return b } },
+        Il.LtS => {
+            if a == b { return s.constant(0) }
+            // The sign of a mask made from a flag is the flag.
+            if cb == .Some(0) && aop && n.k == Il.Sub && n.w == w && s.value(n.a) == .Some(0) && s.is_flag(s.real(n.b)) { return s.real(n.b) }
+            if cb == .Some(0) && s.width(a) < w { return b }
+        },
         Il.LeS => { if a == b { return s.constant(1) } },
         Il.Carry => { if cb == .Some(0) { return b }; if cb is .Some(y) { let lim = s.constant((0 - y) & m); return s.op(Il.LeU, w, lim, a, NIL, block, at) } },
         Il.OverAdd | Il.OverSub => { if cb == .Some(0) { return b } },
@@ -425,10 +452,13 @@ priv fn Ssa.simplify(mut s: Ssa, k: Il, w: u8, a0: u32, b0: u32, c: u32, block: 
     NIL
 }
 
+/// Registers that hold nothing meaningful when a function starts.
+priv fn Ssa.scratch(s: Ssa, slot: u64) -> bool { if s.arch == Arch.A64 { slot >= 9 && slot <= 15 } else { slot == 0 || slot == 10 || slot == 11 } }
+
 priv fn is_float(k: Il) -> bool { match k { Il.FAdd | Il.FSub | Il.FMul | Il.FDiv | Il.FSqrt | Il.FMulAdd | Il.FMin | Il.FMax | Il.FMinNum | Il.FMaxNum | Il.FEq | Il.FLt | Il.FLe | Il.FUnordered | Il.FRound | Il.FFromS | Il.FFromU | Il.FFromF | Il.FToS | Il.FToU | Il.FToX => true, _ => false } }
 
 /// Looks through a copy, mask or partial write that does not change the low `w` bytes.
-priv fn Ssa.narrow(s: Ssa, id: u32, w: u8) -> u32 {
+pub fn Ssa.narrow(s: Ssa, id: u32, w: u8) -> u32 {
     let x = id
     while true {
         let n = s.nodes[x.to_u64()]
@@ -459,7 +489,15 @@ priv fn Ssa.signed_compare(mut s: Ssa, x: u32, y: u32, block: u64, at: u64) -> u
     if over.w != sign.w { return NIL }
     let a = s.real(over.a); let b = s.real(over.b)
     let d = s.nodes[s.real(sign.a).to_u64()].clone()
-    if d.tag != Tag.Op || d.w != over.w || s.real(d.a) != a { return NIL }
+    if d.tag != Tag.Op || d.w != over.w { return NIL }
+    // The sign is of `z + p` and the overflow of `(z + r) - q`, where p is r - q.
+    if s.real(d.a) != a {
+        let from = s.nodes[a.to_u64()].clone()
+        if over.k == Il.OverSub && d.k == Il.Add && from.tag == Tag.Op && from.k == Il.Add && from.w == d.w && s.real(from.a) == s.real(d.a) && s.value(d.b) is .Some(p) && s.value(from.b) is .Some(r) && s.value(b) is .Some(q) {
+            if (r.wrapping_sub(q).wrapping_sub(p) & mask_of(d.w)) == 0 { return s.op(Il.LtS, over.w, a, b, NIL, block, at) }
+        }
+        return NIL
+    }
     if over.k == Il.OverSub {
         if d.k == Il.Sub && s.real(d.b) == b { return s.op(Il.LtS, over.w, a, b, NIL, block, at) }
         if d.k == Il.Add && s.value(d.b) is .Some(p) && s.value(b) is .Some(q) { if (p.wrapping_add(q) & mask_of(d.w)) == 0 { return s.op(Il.LtS, over.w, a, b, NIL, block, at) } }
@@ -506,4 +544,103 @@ priv fn Ssa.same_pair(s: Ssa, p: u32, q: u32, u: u32, v: u32, w: u8) -> bool {
     if n.tag != Tag.Op || n.k != Il.Add || n.w != w || s.real(n.a) != u { return false }
     let .Some(k) = s.value(n.b) else { return false }
     ((want + k) & mask_of(w)) == (edge & mask_of(w))
+}
+
+/// A load or store of a stack slot that is kept as a value.
+priv fn Ssa.lower_slot(mut s: Ssa, p: Op, at: u64, b: u64, place: (u32, u8), mut temps: Vec<u32>) {
+    let slot = TRACKED.to_u32() + place.0 - 1
+    let size = s.slots[place.0.to_u64() - 1].1
+    let shift = s.constant(place.1.to_u64() * 8)
+    if p.k == Il.Load {
+        let whole = s.read(slot, b)
+        let part = s.op(Il.Shr, 8, whole, shift, NIL, b, at)
+        let v = s.op(Il.Copy, p.w, part, NIL, NIL, b, at)
+        s.write(p.out, v, b, mut temps)
+        return
+    }
+    let x = s.arg(p.b, b, temps)
+    let v = s.op(Il.Copy, p.w, x, NIL, NIL, b, at)
+    if p.w != size {
+        let whole = s.read(slot, b)
+        let hole = s.constant(((mask_of(p.w) << (place.1.to_u64() * 8)) ^ std.u64.MAX) & mask_of(size))
+        let kept = s.op(Il.And, 8, whole, hole, NIL, b, at)
+        let moved = s.op(Il.Shl, 8, v, shift, NIL, b, at)
+        v = s.op(Il.Or, 8, kept, moved, NIL, b, at)
+    }
+    s.blocks[b].defs[slot.to_u64()] = v
+}
+
+/// Simplifies again now that every phi is known. A node can become another one.
+pub fn Ssa.settle(mut s: Ssa) {
+    for round in 0u64..3 {
+        let changed = false
+        let count = s.nodes.len()
+        for i in 0u64..count {
+            let id = i.to_u32()
+            if s.nodes[i].to != NIL { continue }
+            if s.nodes[i].tag == Tag.Phi { if s.trivial(id) != id { changed = true }; continue }
+            if s.nodes[i].tag != Tag.Op || s.nodes[i].k == Il.Load || s.nodes[i].k == Il.Store || s.nodes[i].k == Il.Unknown || s.nodes[i].k == Il.Jump || s.nodes[i].k == Il.CJump || s.nodes[i].k == Il.Return || s.nodes[i].k == Il.Trap { continue }
+            let k = s.nodes[i].k; let w = s.nodes[i].w; let a = s.nodes[i].a; let b = s.nodes[i].b; let c = s.nodes[i].c; let at = s.nodes[i].at
+            let block = s.nodes[i].block.to_u64()
+            let v = s.simplify(k, w, a, b, c, block, at)
+            if v != NIL { v = s.pass_address(k, w, v, a, b) }
+            if v != NIL && s.real(v) != id { s.nodes[i].to = s.real(v); changed = true }
+        }
+        if !changed { break }
+    }
+}
+
+/// The distance of `id` from the stack pointer at entry, if it is a fixed one.
+pub fn Ssa.stack_offset(s: Ssa, id: u32) -> Option<i64> {
+    let x = s.real(id)
+    let total: u64 = 0
+    let sp: u64 = if s.arch == Arch.A64 { 31 } else { 4 }
+    for step in 0u64..64 {
+        let n = s.nodes[x.to_u64()]
+        if n.tag == Tag.Param { return if n.x == sp { .Some(total.to_i64()) } else { .None } }
+        if n.tag != Tag.Op || n.w != 8 || n.k != Il.Add && n.k != Il.Sub { return .None }
+        let .Some(k) = s.value(n.b) else { return .None }
+        total = if n.k == Il.Add { total.wrapping_add(k) } else { total.wrapping_sub(k) }
+        x = s.real(n.a)
+    }
+    .None
+}
+
+/// For `stack + constants + index`, the constants together.
+pub fn Ssa.indexed_offset(s: Ssa, id: u32) -> Option<i64> {
+    let x = s.real(id)
+    let total: u64 = 0
+    for step in 0u64..64 {
+        let n = s.nodes[x.to_u64()]
+        if n.tag != Tag.Op || n.w != 8 || n.k != Il.Add { return .None }
+        if s.value(n.b) is .Some(k) { total = total.wrapping_add(k); x = s.real(n.a); continue }
+        if s.stack_offset(n.a) is .Some(o) { return .Some(total.wrapping_add(o.to_u64()).to_i64()) }
+        if s.stack_offset(n.b) is .Some(o) { return .Some(total.wrapping_add(o.to_u64()).to_i64()) }
+        if s.indexed_offset(n.a) is .Some(o) { return .Some(total.wrapping_add(o.to_u64()).to_i64()) }
+        if s.indexed_offset(n.b) is .Some(o) { return .Some(total.wrapping_add(o.to_u64()).to_i64()) }
+        return .None
+    }
+    .None
+}
+
+/// The node of the constant `v` as an address.
+priv fn Ssa.address(mut s: Ssa, v: u32) -> u32 {
+    let .Some(x) = s.value(v) else { return v }
+    let have = s.addrs.get(x) ?? NIL
+    if have != NIL { return have }
+    let n = blank(Tag.Const, Il.Copy, 8, 0)
+    n.x = x
+    let id = s.add(move n)
+    s.addrs.insert(x, id)
+    id
+}
+
+pub fn Ssa.is_address(s: Ssa, id: u32) -> bool { if s.value(id) is .Some(x) { (s.addrs.get(x) ?? NIL) == s.real(id) } else { false } }
+
+/// A constant worked out from an address is one too.
+priv fn Ssa.pass_address(mut s: Ssa, k: Il, w: u8, v: u32, a: u32, b: u32) -> u32 {
+    if w != 8 || k != Il.Add && k != Il.Sub && k != Il.Copy { return v }
+    if s.value(v) is .None { return v }
+    let pa = s.is_address(a); let pb = b != NIL && s.is_address(b)
+    if pa != pb { s.address(v) } else { v }
 }

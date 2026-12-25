@@ -52,7 +52,7 @@ priv fn ea(d: X86, code: [u8], next: u64, mut l: Lifted) -> Arg {
             sum = if sum == Arg.None { x } else { l.get(Il.Add, 8, sum, x) }
         }
     } else if rm == 5 && m == 0 {
-        sum = k(next.wrapping_add(disp_of(code, p, 4).to_u64()))
+        sum = l.get(Il.Copy, 8, k(next.wrapping_add(disp_of(code, p, 4).to_u64())), k(1))
     } else { sum = r(rm | ((d.rex & 1) << 3)) }
     if m == 1 { disp = disp_of(code, p, 1) }
     if m == 2 { disp = disp_of(code, p, 4) }
@@ -483,7 +483,7 @@ priv fn lift_two(d: X86, code: [u8], end: u64, next: u64, mut l: Lifted) -> bool
             l.set(SLOT_Z, Il.Copy, 1, z, Arg.None)
         },
         0xC3 => { let a = ea(d, code, next, mut l); l.act(Il.Store, if d.w() { 8 } else { 4 }, a, r(d.reg_field())) },
-        _ => return xvector(d, code, next, mut l),
+        _ => return xvector(d, code, end, next, mut l),
     }
     true
 }
@@ -515,7 +515,7 @@ priv fn double_shift(d: X86, code: [u8], end: u64, next: u64, v: u8, mut l: Lift
 }
 
 /// The vector instructions that move, clear or combine whole registers, and scalar floating point.
-priv fn xvector(d: X86, code: [u8], next: u64, mut l: Lifted) -> bool {
+priv fn xvector(d: X86, code: [u8], end: u64, next: u64, mut l: Lifted) -> bool {
     let op = d.op2
     // MMX forms use the old registers, which are not modelled.
     let pp: u8 = if d.rep != 0 { d.rep } else if d.opsize { 1 } else { 0 }
@@ -602,6 +602,38 @@ priv fn xvector(d: X86, code: [u8], next: u64, mut l: Lifted) -> bool {
             let a = arith(mut l, op, kind, w, Arg.Slot(xlo(g)), x)
             put_scalar(mut l, g, w, a)
         },
+        0xC2 => {
+            if pp == 0 { return false }
+            let how = imm(d, code, end, 1) & 7
+            if pp == 1 {
+                let (x, y) = vec_pair(d, code, next, mut l)
+                let a = lane_mask(mut l, how, 8, Arg.Slot(xlo(g)), x); let b = lane_mask(mut l, how, 8, Arg.Slot(xhi(g)), y)
+                l.set(xlo(g), Il.Copy, 8, a, Arg.None); l.set(xhi(g), Il.Copy, 8, b, Arg.None)
+                return true
+            }
+            let w: u8 = if pp == 3 { 8 } else { 4 }
+            let x = vec_rm(d, code, next, w, mut l)
+            let a = lane_mask(mut l, how, w, Arg.Slot(xlo(g)), x)
+            put_scalar(mut l, g, w, a)
+        },
+        0x38 => {
+            // blendvps and blendvpd: the top bit of each part of xmm0 picks the source.
+            if pp != 1 || d.op3 != 0x14 && d.op3 != 0x15 { return false }
+            let (x, y) = vec_pair(d, code, next, mut l)
+            for half in 0u32..2 {
+                let old = Arg.Slot(xlo(g) + half); let new = if half == 0 { x } else { y }; let pick = Arg.Slot(xlo(0) + half)
+                if d.op3 == 0x15 {
+                    let c = l.get(Il.LtS, 8, pick, k(0))
+                    l.set3(xlo(g) + half, Il.Select, 8, c, new, old)
+                } else {
+                    let up = l.get(Il.LtS, 8, pick, k(0)); let low = l.get(Il.LtS, 4, pick, k(0))
+                    let new_up = l.get(Il.Shr, 8, new, k(32)); let old_up = l.get(Il.Shr, 8, old, k(32))
+                    let p = l.get3(Il.Select, 4, low, new, old); let q = l.get3(Il.Select, 4, up, new_up, old_up)
+                    let q8 = l.get(Il.Shl, 8, q, k(32))
+                    l.set(xlo(g) + half, Il.Or, 8, q8, p)
+                }
+            }
+        },
         0x5A => {
             if pp < 2 { return false }
             let from: u8 = if pp == 3 { 8 } else { 4 }
@@ -637,6 +669,13 @@ priv fn xvector(d: X86, code: [u8], next: u64, mut l: Lifted) -> bool {
         _ => return false,
     }
     true
+}
+
+/// All ones if the comparison `how` of `cmpsd` and its relatives holds, else 0.
+priv fn lane_mask(mut l: Lifted, how: u64, w: u8, a: Arg, b: Arg) -> Arg {
+    let c = l.get(match how & 3 { 0 => Il.FEq, 1 => Il.FLt, 2 => Il.FLe, _ => Il.FUnordered }, w, a, b)
+    if how >= 4 { c = l.get(Il.Xor, 1, c, k(1)) }
+    l.get(Il.Sub, w, k(0), c)
 }
 
 /// `min` and `max` return the second operand unless the comparison holds.
