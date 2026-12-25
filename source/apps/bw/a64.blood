@@ -1,0 +1,608 @@
+/// AArch64 decoder: one 32-bit word in, LLVM-style text out. Covers the base set, atomics, pointer
+/// authentication and scalar floating point; `a64_simd.blood` holds the vector half.
+namespace bw
+
+/// The word being decoded, its address, and the text built so far.
+pub struct A64 {
+    pub w: u32
+    pub pc: u64
+    pub o: std.bytes.Bytes
+}
+
+pub fn A64.new(w: u32, pc: u64) -> A64 { A64 { w: w, pc: pc, o: std.bytes.Bytes.with_capacity(64) } }
+
+/// Bits `lo .. lo + n` of the word.
+@inline
+pub fn A64.f(d: A64, lo: u32, n: u32) -> u32 { (d.w >> lo) & ((1u32 << n) - 1) }
+
+@inline
+pub fn A64.bit(d: A64, at: u32) -> bool { ((d.w >> at) & 1) == 1 }
+
+pub fn A64.s(mut d: A64, text: str) { d.o.push_str(text) }
+
+/// Mnemonic, then the space before the operands.
+pub fn A64.m(mut d: A64, name: str) { d.o.push_str(name); d.o.push_byte(' ') }
+
+pub fn A64.c(mut d: A64) { d.o.push_str(", ") }
+
+pub fn A64.n(mut d: A64, x: u32) { d.o.push_u64(x.to_u64()) }
+
+/// A general register, 31 meaning the zero register.
+pub fn A64.r(mut d: A64, n: u32, x: bool) {
+    if n == 31 { d.o.push_str(if x { "xzr" } else { "wzr" }); return }
+    d.o.push_byte(if x { 'x' } else { 'w' })
+    d.o.push_u64(n.to_u64())
+}
+
+/// A general register, 31 meaning the stack pointer.
+pub fn A64.rs(mut d: A64, n: u32, x: bool) {
+    if n == 31 { d.o.push_str(if x { "sp" } else { "wsp" }) } else { d.r(n, x) }
+}
+
+/// A scalar floating point or vector register, `size` 0 to 4 for b, h, s, d, q.
+pub fn A64.fr(mut d: A64, n: u32, size: u32) {
+    d.o.push_byte(match size { 0 => 'b', 1 => 'h', 2 => 's', 3 => 'd', _ => 'q' })
+    d.o.push_u64(n.to_u64())
+}
+
+pub fn A64.hex(mut d: A64, x: u64) {
+    d.o.push_str("0x")
+    push_hex_min(mut d.o, x)
+}
+
+/// `#0x1f`
+pub fn A64.i(mut d: A64, x: u64) { d.o.push_byte('#'); d.hex(x) }
+
+/// `#-0x8`
+pub fn A64.si(mut d: A64, x: i64) {
+    d.o.push_byte('#')
+    if x < 0 { d.o.push_byte('-'); d.hex(0u64.wrapping_sub(x.to_u64())) } else { d.hex(x.to_u64()) }
+}
+
+/// `#12` in decimal
+pub fn A64.dec(mut d: A64, x: u32) { d.o.push_byte('#'); d.o.push_u64(x.to_u64()) }
+
+/// Lowercase hex without leading zeros.
+pub fn push_hex_min(mut o: std.bytes.Bytes, x: u64) {
+    let shift: u64 = 60
+    while shift > 0 && (x >> shift) == 0 { shift -= 4 }
+    while true {
+        let nib: u8 = ((x >> shift) & 15).to_u8()
+        o.push_byte(if nib < 10 { nib + 48 } else { nib + 87 })
+        if shift == 0 { return }
+        shift -= 4
+    }
+}
+
+/// Sign-extends the low `bits` of `x`.
+@inline
+pub fn sext(x: u32, bits: u32) -> i64 {
+    let up: u64 = (64 - bits).to_u64()
+    ((x.to_u64() << up).to_i64()) >> up.to_i64()
+}
+
+pub fn A64.target(mut d: A64, disp: i64) { d.hex(d.pc.wrapping_add(disp.to_u64())) }
+
+pub fn cond_name(c: u32) -> str {
+    match c & 15 {
+        0 => "eq", 1 => "ne", 2 => "hs", 3 => "lo", 4 => "mi", 5 => "pl", 6 => "vs", 7 => "vc",
+        8 => "hi", 9 => "ls", 10 => "ge", 11 => "lt", 12 => "gt", 13 => "le", 14 => "al", _ => "nv",
+    }
+}
+
+priv fn shift_name(k: u32) -> str { match k { 0 => "lsl", 1 => "lsr", 2 => "asr", _ => "ror" } }
+
+/// The value of a logical immediate, or `.None` for a reserved pattern.
+@overflow(wrap)
+pub fn bitmask(n: u32, immr: u32, imms: u32, x: bool) -> Option<u64> {
+    if !x && n == 1 { return .None }
+    let key: u32 = (n << 6) | ((imms ^ 63) & 63)
+    if key < 2 { return .None }
+    let len: u32 = 6
+    while (key >> len) == 0 { len -= 1 }
+    let size: u32 = 1u32 << len
+    let s: u32 = imms & (size - 1)
+    let r: u32 = immr & (size - 1)
+    if s == size - 1 { return .None }
+    let ones: u64 = (1u64 << (s + 1).to_u64()) - 1
+    let mask: u64 = if size == 64 { std.u64.MAX } else { (1u64 << size.to_u64()) - 1 }
+    let elem: u64 = if r == 0 { ones } else { ((ones >> r.to_u64()) | (ones << (size - r).to_u64())) & mask }
+    let step: u32 = size
+    while step < 64 { elem = elem | (elem << step.to_u64()); step *= 2 }
+    .Some(if x { elem } else { elem & 0xffff_ffff })
+}
+
+/// Decodes `w` at `pc`. `.None` means the word is not an instruction this decoder knows.
+pub fn a64_text(w: u32, pc: u64) -> Option<str> {
+    let d = A64.new(w, pc)
+    if !d.decode() { return .None }
+    .Some(d.o.to_str() ?? "?")
+}
+
+/// Appends the text to `d.o`. False leaves part of a text behind, which the caller must drop.
+pub fn A64.decode(mut d: A64) -> bool {
+    match d.f(25, 4) {
+        8 | 9 => d.dp_imm(),
+        10 | 11 => d.branch(),
+        4 | 6 | 12 | 14 => d.load_store(),
+        5 | 13 => d.dp_reg(),
+        7 | 15 => if d.f(24, 5) >= 30 && d.f(29, 2) == 0 { d.fp_scalar() } else { d.simd() },
+        0 => {
+            if (d.w >> 16) != 0 { return false }
+            d.m("udf"); d.i(d.f(0, 16).to_u64()); true
+        },
+        _ => false,
+    }
+}
+
+priv fn A64.dp_imm(mut d: A64) -> bool {
+    let x = d.bit(31)
+    let rd = d.f(0, 5)
+    let rn = d.f(5, 5)
+    match d.f(23, 3) {
+        0 | 1 => {
+            let imm = sext((d.f(5, 19) << 2) | d.f(29, 2), 21)
+            if x {
+                d.m("adrp"); d.r(rd, true); d.c()
+                d.hex((d.pc & 0xffff_ffff_ffff_f000).wrapping_add((imm << 12).to_u64()))
+            } else { d.m("adr"); d.r(rd, true); d.c(); d.target(imm) }
+            true
+        },
+        2 => {
+            let imm = d.f(10, 12)
+            let sub = d.bit(30)
+            let flags = d.bit(29)
+            if !flags && !sub && imm == 0 && !d.bit(22) && (rd == 31 || rn == 31) {
+                d.m("mov"); d.rs(rd, x); d.c(); d.rs(rn, x)
+                return true
+            }
+            if flags && rd == 31 { d.m(if sub { "cmp" } else { "cmn" }) }
+            else {
+                d.m(if sub { if flags { "subs" } else { "sub" } } else { if flags { "adds" } else { "add" } })
+                if flags { d.r(rd, x) } else { d.rs(rd, x) }
+                d.c()
+            }
+            d.rs(rn, x); d.c(); d.i(imm.to_u64())
+            if d.bit(22) { d.s(", lsl #12") }
+            true
+        },
+        4 => {
+            let .Some(v) = bitmask(d.f(22, 1), d.f(16, 6), d.f(10, 6), x) else { return false }
+            let opc = d.f(29, 2)
+            if opc == 3 && rd == 31 { d.m("tst"); d.r(rn, x); d.c(); d.i(v); return true }
+            if opc == 1 && rn == 31 && !wide_movable(v, x) { d.m("mov"); d.rs(rd, x); d.c(); d.mov_value(v, x); return true }
+            d.m(match opc { 0 => "and", 1 => "orr", 2 => "eor", _ => "ands" })
+            if opc == 3 { d.r(rd, x) } else { d.rs(rd, x) }
+            d.c(); d.r(rn, x); d.c(); d.i(v)
+            true
+        },
+        5 => d.move_wide(rd, x),
+        6 => d.bitfield(rd, rn, x),
+        7 => {
+            if d.f(29, 2) != 0 || d.bit(21) || d.bit(22) != x || (!x && d.bit(15)) { return false }
+            let rm = d.f(16, 5)
+            let lsb = d.f(10, 6)
+            if rn == rm { d.m("ror"); d.r(rd, x); d.c(); d.r(rn, x); d.c(); d.i(lsb.to_u64()); return true }
+            d.m("extr"); d.r(rd, x); d.c(); d.r(rn, x); d.c(); d.r(rm, x); d.c(); d.i(lsb.to_u64())
+            true
+        },
+        _ => false,
+    }
+}
+
+/// Whether one MOVZ or MOVN makes `v`, in which case `orr` keeps its own name.
+priv fn wide_movable(v: u64, x: bool) -> bool {
+    let width: u64 = if x { 64 } else { 32 }
+    let inv: u64 = if x { v ^ std.u64.MAX } else { (v ^ std.u64.MAX) & 0xffff_ffff }
+    let sh: u64 = 0
+    while sh < width {
+        let keep: u64 = 0xffffu64 << sh
+        if (v & keep) == v || (inv & keep) == inv { return true }
+        sh += 16
+    }
+    false
+}
+
+priv fn A64.mov_value(mut d: A64, v: u64, x: bool) {
+    if x { d.si(v.to_i64()) } else { d.si(v.to_u32().to_i32().to_i64()) }
+}
+
+priv fn A64.move_wide(mut d: A64, rd: u32, x: bool) -> bool {
+    let hw = d.f(21, 2)
+    let imm = d.f(5, 16)
+    if !x && hw > 1 { return false }
+    let value: u64 = imm.to_u64() << (hw * 16).to_u64()
+    match d.f(29, 2) {
+        0 => {
+            let inv: u64 = if x { value ^ std.u64.MAX } else { (value ^ std.u64.MAX) & 0xffff_ffff }
+            let as_z = hw_zero_form(inv, x)
+            if !(imm == 0 && hw != 0) && !(!x && imm == 0xffff) && !as_z {
+                d.m("mov"); d.r(rd, x); d.c(); d.mov_value(inv, x)
+                return true
+            }
+            d.m("movn")
+        },
+        2 => {
+            if !(imm == 0 && hw != 0) { d.m("mov"); d.r(rd, x); d.c(); d.mov_value(value, x); return true }
+            d.m("movz")
+        },
+        3 => d.m("movk"),
+        _ => return false,
+    }
+    d.r(rd, x); d.c(); d.i(imm.to_u64())
+    if hw != 0 { d.s(", lsl "); d.dec(hw * 16) }
+    true
+}
+
+/// Whether a single MOVZ makes `v`.
+priv fn hw_zero_form(v: u64, x: bool) -> bool {
+    let width: u64 = if x { 64 } else { 32 }
+    let sh: u64 = 0
+    while sh < width {
+        if (v & (0xffffu64 << sh)) == v { return true }
+        sh += 16
+    }
+    false
+}
+
+priv fn A64.bitfield(mut d: A64, rd: u32, rn: u32, x: bool) -> bool {
+    let immr = d.f(16, 6)
+    let imms = d.f(10, 6)
+    let opc = d.f(29, 2)
+    if opc == 3 || d.bit(22) != x || (!x && (immr > 31 || imms > 31)) { return false }
+    let top: u32 = if x { 63 } else { 31 }
+    let width: u32 = top + 1
+    if opc == 0 {
+        if immr == 0 && (imms == 7 || imms == 15 || imms == 31 && x) {
+            d.m(if imms == 7 { "sxtb" } else if imms == 15 { "sxth" } else { "sxtw" })
+            d.r(rd, x); d.c(); d.r(rn, false)
+            return true
+        }
+        if imms == top { d.m("asr"); d.r(rd, x); d.c(); d.r(rn, x); d.c(); d.dec(immr); return true }
+    }
+    if opc == 2 {
+        if immr == 0 && !x && (imms == 7 || imms == 15) {
+            d.m(if imms == 7 { "uxtb" } else { "uxth" }); d.r(rd, x); d.c(); d.r(rn, false)
+            return true
+        }
+        if imms == top { d.m("lsr"); d.r(rd, x); d.c(); d.r(rn, x); d.c(); d.dec(immr); return true }
+        if imms + 1 == immr { d.m("lsl"); d.r(rd, x); d.c(); d.r(rn, x); d.c(); d.dec(top - imms); return true }
+    }
+    let insert = imms < immr
+    if opc == 1 && immr == 0 && rn == 31 { d.m("bfc"); d.r(rd, x); d.c(); d.dec(0); d.c(); d.dec(imms + 1); return true }
+    if opc == 1 && insert && rn == 31 { d.m("bfc"); d.r(rd, x) }
+    else {
+        d.m(match opc {
+            0 => if insert { "sbfiz" } else { "sbfx" },
+            1 => if insert { "bfi" } else { "bfxil" },
+            _ => if insert { "ubfiz" } else { "ubfx" },
+        })
+        d.r(rd, x); d.c(); d.r(rn, x)
+    }
+    d.c()
+    if insert { d.dec(width - immr); d.c(); d.dec(imms + 1) } else { d.dec(immr); d.c(); d.dec(imms - immr + 1) }
+    true
+}
+
+priv fn A64.branch(mut d: A64) -> bool {
+    let top = d.f(29, 3)
+    if top == 0 || top == 4 {
+        d.m(if top == 4 { "bl" } else { "b" }); d.target(sext(d.f(0, 26), 26) * 4)
+        return true
+    }
+    if top == 1 || top == 5 {
+        let x = d.bit(31)
+        let rt = d.f(0, 5)
+        if d.bit(25) {
+            d.m(if d.bit(24) { "tbnz" } else { "tbz" }); d.r(rt, x); d.c()
+            d.i(((d.f(31, 1) << 5) | d.f(19, 5)).to_u64()); d.c(); d.target(sext(d.f(5, 14), 14) * 4)
+        } else {
+            d.m(if d.bit(24) { "cbnz" } else { "cbz" }); d.r(rt, x); d.c(); d.target(sext(d.f(5, 19), 19) * 4)
+        }
+        return true
+    }
+    if top == 2 {
+        if d.f(24, 2) != 0 || d.bit(4) { return false }
+        d.s("b."); d.m(cond_name(d.f(0, 4))); d.target(sext(d.f(5, 19), 19) * 4)
+        return true
+    }
+    if top != 6 { return false }
+    if d.f(24, 2) == 0 {
+        let name: str = match (d.f(21, 3) << 5) | d.f(0, 5) {
+            1 => "svc", 2 => "hvc", 3 => "smc", 0x20 => "brk", 0x40 => "hlt",
+            0xa1 => "dcps1", 0xa2 => "dcps2", 0xa3 => "dcps3", _ => return false,
+        }
+        let imm = d.f(5, 16)
+        if d.f(21, 3) == 5 && imm == 0 { d.s(name); return true }
+        d.m(name); d.i(imm.to_u64())
+        return true
+    }
+    if d.f(24, 2) == 1 { return d.f(22, 2) == 0 && d.system() }
+    d.branch_reg()
+}
+
+priv fn A64.branch_reg(mut d: A64) -> bool {
+    if d.f(16, 5) != 31 { return false }
+    let opc = d.f(21, 4)
+    let op3 = d.f(10, 6)
+    let rn = d.f(5, 5)
+    let op4 = d.f(0, 5)
+    if op3 == 0 && op4 == 0 {
+        if opc == 4 || opc == 5 { if rn != 31 { return false }; d.s(if opc == 4 { "eret" } else { "drps" }); return true }
+        if opc > 2 { return false }
+        if opc == 2 && rn == 30 { d.s("ret"); return true }
+        d.m(match opc { 0 => "br", 1 => "blr", _ => "ret" }); d.r(rn, true)
+        return true
+    }
+    if op3 != 2 && op3 != 3 { return false }
+    let b = op3 == 3
+    if opc == 2 || opc == 4 {
+        if rn != 31 || op4 != 31 { return false }
+        d.s(if opc == 2 { if b { "retab" } else { "retaa" } } else { if b { "eretab" } else { "eretaa" } })
+        return true
+    }
+    if opc < 2 {
+        if op4 != 31 { return false }
+        d.m(if opc == 0 { if b { "brabz" } else { "braaz" } } else { if b { "blrabz" } else { "blraaz" } }); d.r(rn, true)
+        return true
+    }
+    if opc == 8 || opc == 9 {
+        d.m(if opc == 8 { if b { "brab" } else { "braa" } } else { if b { "blrab" } else { "blraa" } })
+        d.r(rn, true); d.c(); d.rs(op4, true)
+        return true
+    }
+    false
+}
+
+priv const HINTS: [str; 41] = [
+    "nop", "yield", "wfe", "wfi", "sev", "sevl", "dgh", "xpaclri", "pacia1716", "", "pacib1716", "", "autia1716", "", "autib1716", "",
+    "esb", "", "tsb csync", "", "csdb", "", "clrbhb", "", "paciaz", "paciasp", "pacibz", "pacibsp", "autiaz", "autiasp", "autibz", "autibsp",
+    "bti", "", "bti c", "", "bti j", "", "bti jc", "", "",
+]
+
+priv fn A64.system(mut d: A64) -> bool {
+    let l = d.bit(21)
+    let op0 = d.f(19, 2)
+    let op1 = d.f(16, 3)
+    let crn = d.f(12, 4)
+    let crm = d.f(8, 4)
+    let op2 = d.f(5, 3)
+    let rt = d.f(0, 5)
+    if op0 == 0 {
+        if l || rt != 31 { return false }
+        if crn == 2 && op1 == 3 {
+            let k = (crm << 3) | op2
+            if k < 41 && HINTS[k.to_u64()].len() > 0 { d.s(HINTS[k.to_u64()]) } else { d.m("hint"); d.i(k.to_u64()) }
+            return true
+        }
+        if crn == 3 && op1 == 3 {
+            match op2 {
+                2 => { d.s("clrex"); if crm != 15 { d.s(" "); d.i(crm.to_u64()) }; return true },
+                4 if crm == 0 => { d.s("ssbb"); return true },
+                4 if crm == 4 => { d.s("pssbb"); return true },
+                4 | 5 => {
+                    d.m(if op2 == 4 { "dsb" } else { "dmb" })
+                    let name = barrier(crm)
+                    if name.len() > 0 { d.s(name) } else { d.i(crm.to_u64()) }
+                    return true
+                },
+                6 => { d.s("isb"); if crm != 15 { d.s(" "); d.i(crm.to_u64()) }; return true },
+                7 => { if crm != 0 { return false }; d.s("sb"); return true },
+                _ => return false,
+            }
+        }
+        if crn == 4 {
+            if op1 == 0 && op2 < 3 { d.s(match op2 { 0 => "cfinv", 1 => "xaflag", _ => "axflag" }); return true }
+            let field: str = match (op1 << 3) | op2 {
+                3 => "UAO", 4 => "PAN", 5 => "SPSel", 0x19 => "SSBS", 0x1a => "DIT", 0x1e => "DAIFSet", 0x1f => "DAIFClr", _ => return false,
+            }
+            if op2 < 5 && crm > 1 || op1 == 3 && op2 < 3 && crm > 1 || op1 == 0 && crm > 1 && op2 != 5 { return false }
+            d.m("msr"); d.s(field); d.c(); d.i(crm.to_u64())
+            return true
+        }
+        return false
+    }
+    if op0 == 1 {
+        d.m(if l { "sysl" } else { "sys" })
+        if l { d.r(rt, true); d.c() }
+        d.dec(op1); d.s(", c"); d.n(crn); d.s(", c"); d.n(crm); d.c(); d.dec(op2)
+        if !l && rt != 31 { d.c(); d.r(rt, true) }
+        return true
+    }
+    let key = d.f(5, 15)
+    let name = sysreg(key)
+    d.m(if l { "mrs" } else { "msr" })
+    if l { d.r(rt, true); d.c() }
+    if name.len() > 0 { d.s(name) }
+    else {
+        d.s("S"); d.n(op0); d.s("_"); d.n(op1); d.s("_C"); d.n(crn); d.s("_C"); d.n(crm); d.s("_"); d.n(op2)
+    }
+    if !l { d.c(); d.r(rt, true) }
+    true
+}
+
+priv fn barrier(crm: u32) -> str {
+    match crm {
+        1 => "oshld", 2 => "oshst", 3 => "osh", 5 => "nshld", 6 => "nshst", 7 => "nsh", 9 => "ishld", 10 => "ishst", 11 => "ish",
+        13 => "ld", 14 => "st", 15 => "sy", _ => "",
+    }
+}
+
+/// The system registers that user code reads. Others print by number.
+priv fn sysreg(key: u32) -> str {
+    match key {
+        0x5a10 => "NZCV", 0x5a11 => "DAIF", 0x5a20 => "FPCR", 0x5a21 => "FPSR", 0x5e82 => "TPIDR_EL0", 0x5e83 => "TPIDRRO_EL0",
+        0x5f00 => "CNTFRQ_EL0", 0x5f01 => "CNTPCT_EL0", 0x5f02 => "CNTVCT_EL0", 0x5801 => "CTR_EL0", 0x5807 => "DCZID_EL0",
+        0x5a15 => "DIT", 0x5a16 => "SSBS", 0x4000 => "MIDR_EL1", 0x4212 => "CurrentEL", _ => "",
+    }
+}
+
+priv fn A64.extend(mut d: A64, option: u32, amount: u32, x: bool) {
+    let plain = if x { option == 3 } else { option == 2 }
+    if plain && (d.f(0, 5) == 31 && !d.bit(29) || d.f(5, 5) == 31) {
+        if amount != 0 { d.s(", lsl "); d.dec(amount) }
+        return
+    }
+    d.c()
+    d.s(match option { 0 => "uxtb", 1 => "uxth", 2 => "uxtw", 3 => "uxtx", 4 => "sxtb", 5 => "sxth", 6 => "sxtw", _ => "sxtx" })
+    if amount != 0 { d.s(" "); d.dec(amount) }
+}
+
+priv fn A64.shifted(mut d: A64, rm: u32, x: bool) {
+    d.r(rm, x)
+    if d.f(10, 6) != 0 || d.f(22, 2) != 0 { d.c(); d.s(shift_name(d.f(22, 2))); d.s(" "); d.dec(d.f(10, 6)) }
+}
+
+priv fn A64.r3(mut d: A64, x: bool) { d.r(d.f(0, 5), x); d.c(); d.r(d.f(5, 5), x); d.c(); d.r(d.f(16, 5), x) }
+
+priv fn A64.dp_reg(mut d: A64) -> bool {
+    let x = d.bit(31)
+    let rd = d.f(0, 5)
+    let rn = d.f(5, 5)
+    let rm = d.f(16, 5)
+    let opc = d.f(29, 2)
+    if !d.bit(28) {
+        if !d.bit(24) {
+            if !x && d.f(10, 6) > 31 { return false }
+            let neg = d.bit(21)
+            if opc == 1 && rn == 31 && !neg && d.f(10, 6) == 0 && d.f(22, 2) == 0 { d.m("mov"); d.r(rd, x); d.c(); d.r(rm, x); return true }
+            if opc == 1 && rn == 31 && neg { d.m("mvn"); d.r(rd, x); d.c(); d.shifted(rm, x); return true }
+            if opc == 3 && rd == 31 && !neg { d.m("tst"); d.r(rn, x); d.c(); d.shifted(rm, x); return true }
+            d.m(match opc {
+                0 => if neg { "bic" } else { "and" }, 1 => if neg { "orn" } else { "orr" },
+                2 => if neg { "eon" } else { "eor" }, _ => if neg { "bics" } else { "ands" },
+            })
+            d.r(rd, x); d.c(); d.r(rn, x); d.c(); d.shifted(rm, x)
+            return true
+        }
+        let sub = d.bit(30)
+        let flags = d.bit(29)
+        let name: str = if sub { if flags { "subs" } else { "sub" } } else { if flags { "adds" } else { "add" } }
+        if !d.bit(21) {
+            if d.f(22, 2) == 3 || !x && d.f(10, 6) > 31 { return false }
+            if flags && rd == 31 { d.m(if sub { "cmp" } else { "cmn" }); d.r(rn, x) }
+            else if sub && rn == 31 { d.m(if flags { "negs" } else { "neg" }); d.r(rd, x) }
+            else { d.m(name); d.r(rd, x); d.c(); d.r(rn, x) }
+            d.c(); d.shifted(rm, x)
+            return true
+        }
+        if d.f(22, 2) != 0 || d.f(10, 3) > 4 { return false }
+        let option = d.f(13, 3)
+        if flags && rd == 31 { d.m(if sub { "cmp" } else { "cmn" }) }
+        else { d.m(name); if flags { d.r(rd, x) } else { d.rs(rd, x) }; d.c() }
+        d.rs(rn, x); d.c(); d.r(rm, x && (option & 3) == 3); d.extend(option, d.f(10, 3), x)
+        return true
+    }
+    if d.bit(24) { return d.three_source(x) }
+    match d.f(21, 3) {
+        0 => {
+            let low = d.f(10, 6)
+            if low == 0 {
+                let sub = d.bit(30)
+                let flags = d.bit(29)
+                if sub && rn == 31 { d.m(if flags { "ngcs" } else { "ngc" }); d.r(rd, x); d.c(); d.r(rm, x); return true }
+                d.m(if sub { if flags { "sbcs" } else { "sbc" } } else { if flags { "adcs" } else { "adc" } }); d.r3(x)
+                return true
+            }
+            if (low & 31) == 1 && opc == 1 && x && !d.bit(4) {
+                d.m("rmif"); d.r(rn, true); d.c(); d.i(d.f(15, 6).to_u64()); d.c(); d.i(d.f(0, 4).to_u64())
+                return true
+            }
+            if (low == 2 || low == 18) && opc == 1 && !x && rm == 0 && rd == 13 {
+                d.m(if low == 2 { "setf8" } else { "setf16" }); d.r(rn, false)
+                return true
+            }
+            false
+        },
+        2 => {
+            if !d.bit(29) || d.bit(10) || d.bit(4) { return false }
+            d.m(if d.bit(30) { "ccmp" } else { "ccmn" }); d.r(rn, x); d.c()
+            if d.bit(11) { d.i(rm.to_u64()) } else { d.r(rm, x) }
+            d.c(); d.i(d.f(0, 4).to_u64()); d.c(); d.s(cond_name(d.f(12, 4)))
+            true
+        },
+        4 => {
+            if d.bit(29) || d.bit(11) { return false }
+            let k = (d.f(30, 1) << 1) | d.f(10, 1)
+            let cc = d.f(12, 4)
+            if k != 0 && cc < 14 && rn == rm {
+                let inv = cond_name(cc ^ 1)
+                if rn == 31 && k != 3 { d.m(if k == 1 { "cset" } else { "csetm" }); d.r(rd, x); d.c(); d.s(inv); return true }
+                d.m(match k { 1 => "cinc", 2 => "cinv", _ => "cneg" }); d.r(rd, x); d.c(); d.r(rn, x); d.c(); d.s(inv)
+                return true
+            }
+            d.m(match k { 0 => "csel", 1 => "csinc", 2 => "csinv", _ => "csneg" }); d.r3(x); d.c(); d.s(cond_name(cc))
+            true
+        },
+        6 => if d.bit(30) { d.one_source(rd, rn, rm, x) } else { d.two_source(x) },
+        _ => false,
+    }
+}
+
+priv fn A64.two_source(mut d: A64, x: bool) -> bool {
+    if d.bit(29) { return false }
+    let op = d.f(10, 6)
+    if op >= 16 && op < 24 {
+        let sz = op & 3
+        if (sz == 3) != x { return false }
+        d.s(if op >= 20 { "crc32c" } else { "crc32" }); d.m(match sz { 0 => "b", 1 => "h", 2 => "w", _ => "x" })
+        d.r(d.f(0, 5), false); d.c(); d.r(d.f(5, 5), false); d.c(); d.r(d.f(16, 5), x)
+        return true
+    }
+    if op == 12 {
+        if !x { return false }
+        d.m("pacga"); d.r(d.f(0, 5), true); d.c(); d.r(d.f(5, 5), true); d.c(); d.rs(d.f(16, 5), true)
+        return true
+    }
+    d.m(match op { 2 => "udiv", 3 => "sdiv", 8 => "lsl", 9 => "lsr", 10 => "asr", 11 => "ror", _ => return false })
+    d.r3(x)
+    true
+}
+
+priv const PAC1: [str; 18] = [
+    "pacia", "pacib", "pacda", "pacdb", "autia", "autib", "autda", "autdb",
+    "paciza", "pacizb", "pacdza", "pacdzb", "autiza", "autizb", "autdza", "autdzb", "xpaci", "xpacd",
+]
+
+priv fn A64.one_source(mut d: A64, rd: u32, rn: u32, op2: u32, x: bool) -> bool {
+    if d.bit(29) { return false }
+    let op = d.f(10, 6)
+    if op2 == 1 {
+        if !x || op > 17 || op > 7 && rn != 31 { return false }
+        d.m(PAC1[op.to_u64()]); d.r(rd, true)
+        if op < 8 { d.c(); d.rs(rn, true) }
+        return true
+    }
+    if op2 != 0 { return false }
+    d.m(match op {
+        0 => "rbit", 1 => "rev16", 2 => if x { "rev32" } else { "rev" },
+        3 => if x { "rev" } else { return false }, 4 => "clz", 5 => "cls", _ => return false,
+    })
+    d.r(rd, x); d.c(); d.r(rn, x)
+    true
+}
+
+priv fn A64.three_source(mut d: A64, x: bool) -> bool {
+    if d.f(29, 2) != 0 { return false }
+    let op = d.f(21, 3)
+    let sub = d.bit(15)
+    let ra = d.f(10, 5)
+    let rd = d.f(0, 5)
+    if op == 0 {
+        d.m(if ra == 31 { if sub { "mneg" } else { "mul" } } else { if sub { "msub" } else { "madd" } }); d.r3(x)
+        if ra != 31 { d.c(); d.r(ra, x) }
+        return true
+    }
+    if !x { return false }
+    if op == 2 || op == 6 {
+        if sub { return false }
+        d.m(if op == 2 { "smulh" } else { "umulh" }); d.r3(true)
+        return true
+    }
+    if op != 1 && op != 5 { return false }
+    d.s(if op == 1 { "s" } else { "u" })
+    d.m(if ra == 31 { if sub { "mnegl" } else { "mull" } } else { if sub { "msubl" } else { "maddl" } })
+    d.r(rd, true); d.c(); d.r(d.f(5, 5), false); d.c(); d.r(d.f(16, 5), false)
+    if ra != 31 { d.c(); d.r(ra, true) }
+    true
+}

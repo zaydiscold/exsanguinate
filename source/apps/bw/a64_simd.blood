@@ -1,0 +1,775 @@
+/// AArch64 scalar floating point, Advanced SIMD and the crypto extensions.
+namespace bw
+
+priv const ARR: [str; 8] = [".8b", ".16b", ".4h", ".8h", ".2s", ".4s", ".1d", ".2d"]
+
+/// Vector register `vN.4s`; `size` 0 to 3 for b, h, s, d, `q` for the 128-bit form.
+pub fn A64.v(mut d: A64, n: u32, size: u32, q: bool) {
+    d.s("v"); d.n(n); d.s(ARR[(size * 2 + (if q { 1 } else { 0 })).to_u64()])
+}
+
+/// Vector element `vN.s[i]`
+pub fn A64.ve(mut d: A64, n: u32, size: u32, index: u32) {
+    d.s("v"); d.n(n); d.s(match size { 0 => ".b[", 1 => ".h[", 2 => ".s[", _ => ".d[" }); d.n(index); d.s("]")
+}
+
+/// An 8-bit floating point immediate, with eight decimals.
+pub fn A64.fimm(mut d: A64, imm: u32) {
+    let exp: u32 = ((imm >> 4) & 7) ^ 4
+    let scaled: u64 = ((16 + (imm & 15)) << exp).to_u64() * 781250
+    d.s(if (imm & 128) != 0 { "#-" } else { "#" })
+    d.o.push_u64(scaled / 100_000_000)
+    d.s(".")
+    let rest: u64 = scaled % 100_000_000
+    let unit: u64 = 10_000_000
+    while unit > 0 { d.o.push_byte((rest / unit % 10).to_u8() + 48); unit = unit / 10 }
+}
+
+/// Register size (1 h, 2 s, 3 d) from the two-bit type field; 0 when reserved.
+priv fn ftype(t: u32) -> u32 { match t { 0 => 2, 1 => 3, 3 => 1, _ => 0 } }
+
+pub fn A64.fp_scalar(mut d: A64) -> bool {
+    let rd = d.f(0, 5)
+    let rn = d.f(5, 5)
+    let rm = d.f(16, 5)
+    let fs = ftype(d.f(22, 2))
+    let x = d.bit(31)
+    if d.bit(24) {
+        if x || fs == 0 { return false }
+        d.m(match (d.f(21, 1) << 1) | d.f(15, 1) { 0 => "fmadd", 1 => "fmsub", 2 => "fnmadd", _ => "fnmsub" })
+        d.fr(rd, fs); d.c(); d.fr(rn, fs); d.c(); d.fr(rm, fs); d.c(); d.fr(d.f(10, 5), fs)
+        return true
+    }
+    let code = (d.f(19, 2) << 3) | d.f(16, 3)
+    if !d.bit(21) {
+        let scale = d.f(10, 6)
+        if fs == 0 || !x && scale < 32 { return false }
+        d.m(match code { 2 => "scvtf", 3 => "ucvtf", 24 => "fcvtzs", 25 => "fcvtzu", _ => return false })
+        if code < 8 { d.fr(rd, fs); d.c(); d.r(rn, x) } else { d.r(rd, x); d.c(); d.fr(rn, fs) }
+        d.c(); d.i((64 - scale).to_u64())
+        return true
+    }
+    if d.f(10, 6) == 0 {
+        if d.f(22, 2) == 2 {
+            if !x || code != 14 && code != 15 { return false }
+            d.m("fmov")
+            if code == 14 { d.r(rd, true); d.c(); d.ve(rn, 3, 1) } else { d.ve(rd, 3, 1); d.c(); d.r(rn, true) }
+            return true
+        }
+        if code == 30 {
+            if x || fs != 3 { return false }
+            d.m("fjcvtzs"); d.r(rd, false); d.c(); d.fr(rn, 3)
+            return true
+        }
+        if code == 6 || code == 7 {
+            if fs == 2 && x || fs == 3 && !x { return false }
+            d.m("fmov")
+            if code == 6 { d.r(rd, x); d.c(); d.fr(rn, fs) } else { d.fr(rd, fs); d.c(); d.r(rn, x) }
+            return true
+        }
+        d.m(match code {
+            0 => "fcvtns", 1 => "fcvtnu", 2 => "scvtf", 3 => "ucvtf", 4 => "fcvtas", 5 => "fcvtau",
+            8 => "fcvtps", 9 => "fcvtpu", 16 => "fcvtms", 17 => "fcvtmu", 24 => "fcvtzs", 25 => "fcvtzu", _ => return false,
+        })
+        if code == 2 || code == 3 { d.fr(rd, fs); d.c(); d.r(rn, x) } else { d.r(rd, x); d.c(); d.fr(rn, fs) }
+        return true
+    }
+    if x || fs == 0 { return false }
+    if d.f(10, 5) == 16 {
+        let op = d.f(15, 6)
+        if op == 4 || op == 5 || op == 7 || op == 6 {
+            let to: u32 = match op { 4 => 2, 5 => 3, _ => 1 }
+            if op == 6 && fs != 3 || op != 6 && to == fs { return false }
+            d.m(if op == 6 { "bfcvt" } else { "fcvt" }); d.fr(rd, to); d.c(); d.fr(rn, if op == 6 { 2 } else { fs })
+            return true
+        }
+        if op >= 16 && fs == 1 { return false }
+        d.m(match op {
+            0 => "fmov", 1 => "fabs", 2 => "fneg", 3 => "fsqrt", 8 => "frintn", 9 => "frintp", 10 => "frintm", 11 => "frintz",
+            12 => "frinta", 14 => "frintx", 15 => "frinti", 16 => "frint32z", 17 => "frint32x", 18 => "frint64z", 19 => "frint64x", _ => return false,
+        })
+        d.fr(rd, fs); d.c(); d.fr(rn, fs)
+        return true
+    }
+    if d.f(10, 4) == 8 {
+        if d.f(14, 2) != 0 || (rd & 7) != 0 { return false }
+        d.m(if (rd & 16) != 0 { "fcmpe" } else { "fcmp" }); d.fr(rn, fs); d.c()
+        if (rd & 8) != 0 { d.s("#0.0") } else { d.fr(rm, fs) }
+        return true
+    }
+    if d.f(10, 3) == 4 {
+        if rn != 0 { return false }
+        d.m("fmov"); d.fr(rd, fs); d.c(); d.fimm(d.f(13, 8))
+        return true
+    }
+    match d.f(10, 2) {
+        1 => {
+            d.m(if d.bit(4) { "fccmpe" } else { "fccmp" }); d.fr(rn, fs); d.c(); d.fr(rm, fs); d.c()
+            d.i(d.f(0, 4).to_u64()); d.c(); d.s(cond_name(d.f(12, 4)))
+            true
+        },
+        2 => {
+            d.m(match d.f(12, 4) {
+                0 => "fmul", 1 => "fdiv", 2 => "fadd", 3 => "fsub", 4 => "fmax", 5 => "fmin", 6 => "fmaxnm", 7 => "fminnm", 8 => "fnmul",
+                _ => return false,
+            })
+            d.fr(rd, fs); d.c(); d.fr(rn, fs); d.c(); d.fr(rm, fs)
+            true
+        },
+        3 => {
+            d.m("fcsel"); d.fr(rd, fs); d.c(); d.fr(rn, fs); d.c(); d.fr(rm, fs); d.c(); d.s(cond_name(d.f(12, 4)))
+            true
+        },
+        _ => false,
+    }
+}
+
+// Three registers, same type: opcode 0 to 23, plain then U.
+priv const SAME: [str; 48] = [
+    "shadd", "sqadd", "srhadd", "", "shsub", "sqsub", "cmgt", "cmge", "sshl", "sqshl", "srshl", "sqrshl",
+    "smax", "smin", "sabd", "saba", "add", "cmtst", "mla", "mul", "smaxp", "sminp", "sqdmulh", "addp",
+    "uhadd", "uqadd", "urhadd", "", "uhsub", "uqsub", "cmhi", "cmhs", "ushl", "uqshl", "urshl", "uqrshl",
+    "umax", "umin", "uabd", "uaba", "sub", "cmeq", "mls", "pmul", "umaxp", "uminp", "sqrdmulh", "",
+]
+// Three registers, same type, floating point: opcode 24 to 31 by U then size bit 1.
+priv const SAME_F: [str; 32] = [
+    "fmaxnm", "fmla", "fadd", "fmulx", "fcmeq", "", "fmax", "frecps", "fminnm", "fmls", "fsub", "", "", "", "fmin", "frsqrts",
+    "fmaxnmp", "", "faddp", "fmul", "fcmge", "facge", "fmaxp", "fdiv", "fminnmp", "", "fabd", "", "fcmgt", "facgt", "fminp", "",
+]
+priv const DIFF: [str; 32] = [
+    "saddl", "saddw", "ssubl", "ssubw", "addhn", "sabal", "subhn", "sabdl", "smlal", "sqdmlal", "smlsl", "sqdmlsl", "smull", "sqdmull", "pmull", "",
+    "uaddl", "uaddw", "usubl", "usubw", "raddhn", "uabal", "rsubhn", "uabdl", "umlal", "", "umlsl", "", "umull", "", "", "",
+]
+priv const ELEM: [str; 32] = [
+    "", "fmla", "smlal", "sqdmlal", "", "fmls", "smlsl", "sqdmlsl", "mul", "fmul", "smull", "sqdmull", "sqdmulh", "sqrdmulh", "sdot", "",
+    "mla", "", "umlal", "", "mls", "", "umlsl", "", "", "fmulx", "umull", "", "", "sqrdmlah", "udot", "sqrdmlsh",
+]
+// Shift by immediate, opcode / 1, plain then U.
+priv const SHIFT: [str; 64] = [
+    "sshr", "", "ssra", "", "srshr", "", "srsra", "", "", "", "shl", "", "", "", "sqshl", "",
+    "shrn", "rshrn", "sqshrn", "sqrshrn", "sshll", "", "", "", "", "", "", "", "scvtf", "", "", "fcvtzs",
+    "ushr", "", "usra", "", "urshr", "", "ursra", "", "sri", "", "sli", "", "sqshlu", "", "uqshl", "",
+    "sqshrun", "sqrshrun", "uqshrn", "uqrshrn", "ushll", "", "", "", "", "", "", "", "ucvtf", "", "", "fcvtzu",
+]
+// Two registers, floating point, opcode 12 to 31 by U then size bit 1: compares and rounding.
+priv const MISC_F: [str; 80] = [
+    "", "", "", "", "", "", "", "", "", "", "", "", "frintn", "frintm", "fcvtns", "fcvtms", "fcvtas", "scvtf", "frint32z", "frint64z",
+    "fcmgt", "fcmeq", "fcmlt", "fabs", "", "", "", "", "", "", "", "", "frintp", "frintz", "fcvtps", "fcvtzs", "", "frecpe", "", "",
+    "", "", "", "", "", "", "", "", "", "", "", "", "frinta", "frintx", "fcvtnu", "fcvtmu", "fcvtau", "ucvtf", "frint32x", "frint64x",
+    "fcmge", "fcmle", "", "fneg", "", "", "", "", "", "", "", "", "", "frinti", "fcvtpu", "fcvtzu", "", "frsqrte", "", "fsqrt",
+]
+
+pub fn A64.simd(mut d: A64) -> bool {
+    if d.bit(28) {
+        if !d.bit(30) || d.bit(31) { return false }
+        if d.bit(24) {
+            return if d.bit(10) && !d.bit(23) { simd_shift(mut d, true) } else if !d.bit(10) { simd_elem(mut d, true) } else { false }
+        }
+        if !d.bit(21) {
+            if d.f(22, 2) == 0 && d.bit(10) && !d.bit(29) { return d.f(11, 4) == 0 && !d.bit(15) && copy(mut d, true) }
+            if d.f(10, 2) == 0 && !d.bit(15) && !d.bit(29) { return sha3reg(mut d) }
+            if d.f(22, 1) == 1 && d.f(14, 2) == 0 && d.bit(10) { return simd_fp16_same(mut d, true) }
+            if d.bit(15) && d.bit(10) { return simd_extra(mut d, true) }
+            return false
+        }
+        if d.bit(10) { return simd_same(mut d, true) }
+        if d.f(17, 5) == 16 && d.f(10, 2) == 2 { return simd_misc(mut d, true, false) }
+        if d.f(17, 5) == 28 && d.f(10, 2) == 2 { return d.bit(22) && simd_misc(mut d, true, true) }
+        if d.f(17, 5) == 24 && d.f(10, 2) == 2 { return pairwise(mut d) }
+        if d.f(17, 5) == 20 && d.f(10, 2) == 2 && !d.bit(29) { return sha2reg(mut d) }
+        return simd_diff(mut d, true)
+    }
+    if d.bit(31) { return simd_crypto(mut d) }
+    if d.bit(24) {
+        if !d.bit(10) { return simd_elem(mut d, false) }
+        if d.bit(23) { return false }
+        return if d.f(19, 4) == 0 { mod_imm(mut d) } else { simd_shift(mut d, false) }
+    }
+    if !d.bit(21) {
+        if d.bit(29) && !d.bit(10) && !d.bit(15) {
+            if d.f(22, 2) != 0 || !d.bit(30) && d.bit(14) { return false }
+            let q = d.bit(30)
+            d.m("ext"); d.v(d.f(0, 5), 0, q); d.c(); d.v(d.f(5, 5), 0, q); d.c(); d.v(d.f(16, 5), 0, q); d.c(); d.i(d.f(11, 4).to_u64())
+            return true
+        }
+        if d.f(22, 2) == 0 && d.bit(10) && !d.bit(15) { return copy(mut d, false) }
+        if !d.bit(29) && !d.bit(15) && d.f(10, 2) == 0 && d.f(22, 2) == 0 { return table(mut d) }
+        if !d.bit(29) && !d.bit(15) && d.f(10, 2) == 2 { return permute(mut d) }
+        if d.f(22, 1) == 1 && d.f(14, 2) == 0 && d.bit(10) { return simd_fp16_same(mut d, false) }
+        if d.bit(15) && d.bit(10) { return simd_extra(mut d, false) }
+        return false
+    }
+    if d.bit(10) { return simd_same(mut d, false) }
+    if d.f(10, 2) == 2 {
+        match d.f(17, 5) {
+            16 => return simd_misc(mut d, false, false),
+            28 => return d.bit(22) && simd_misc(mut d, false, true),
+            24 => return across(mut d),
+            20 => {
+                if d.f(22, 2) != 0 || !d.bit(30) || d.bit(29) { return false }
+                d.m(match d.f(12, 5) { 4 => "aese", 5 => "aesd", 6 => "aesmc", 7 => "aesimc", _ => return false })
+                d.v(d.f(0, 5), 0, true); d.c(); d.v(d.f(5, 5), 0, true)
+                return true
+            },
+            _ => return false,
+        }
+    }
+    simd_diff(mut d, false)
+}
+
+priv fn v3(mut d: A64, size: u32, q: bool) {
+    d.v(d.f(0, 5), size, q); d.c(); d.v(d.f(5, 5), size, q); d.c(); d.v(d.f(16, 5), size, q)
+}
+
+priv fn s3(mut d: A64, size: u32) { d.fr(d.f(0, 5), size); d.c(); d.fr(d.f(5, 5), size); d.c(); d.fr(d.f(16, 5), size) }
+
+priv fn simd_same(mut d: A64, scalar: bool) -> bool {
+    let q = d.bit(30)
+    let u = d.f(29, 1)
+    let size = d.f(22, 2)
+    let op = d.f(11, 5)
+    if op == 3 {
+        if scalar { return false }
+        let k = (u << 2) | size
+        if k == 2 && d.f(5, 5) == d.f(16, 5) { d.m("mov"); d.v(d.f(0, 5), 0, q); d.c(); d.v(d.f(5, 5), 0, q); return true }
+        d.m(match k { 0 => "and", 1 => "bic", 2 => "orr", 3 => "orn", 4 => "eor", 5 => "bsl", 6 => "bit", _ => "bif" })
+        v3(mut d, 0, q)
+        return true
+    }
+    if op >= 24 {
+        let hi = size >> 1
+        let dbl = size & 1
+        if !scalar && (u == 0 && op == 29 || u == 1 && op == 25) && dbl == 0 {
+            d.s(if hi == 0 { "fmlal" } else { "fmlsl" }); d.m(if u == 1 { "2" } else { "" })
+            d.v(d.f(0, 5), 2, q); d.c(); half_h(mut d, d.f(5, 5), q); d.c(); half_h(mut d, d.f(16, 5), q)
+            return true
+        }
+        let name = SAME_F[((u << 4) | (hi << 3) | (op - 24)).to_u64()]
+        if name.len() == 0 || scalar && !scalar_same_f(u, hi, op) { return false }
+        d.m(name)
+        if scalar { s3(mut d, 2 + dbl) } else { if dbl == 1 && !q { return false }; v3(mut d, 2 + dbl, q) }
+        return true
+    }
+    let name = SAME[(u * 24 + op).to_u64()]
+    if name.len() == 0 { return false }
+    let no64 = match op { 0 | 2 | 4 | 12 | 13 | 14 | 15 | 18 | 19 | 20 | 21 => true, _ => false }
+    if no64 && size == 3 || op == 19 && u == 1 && size != 0 || op == 22 && (size == 0 || size == 3) { return false }
+    if scalar {
+        let ok = match op { 1 | 5 | 9 | 11 | 22 => true, 6 | 7 | 8 | 10 | 16 | 17 => size == 3, _ => false }
+        if !ok { return false }
+        d.m(name); s3(mut d, size)
+    } else {
+        if size == 3 && !q { return false }
+        d.m(name); v3(mut d, size, q)
+    }
+    true
+}
+
+priv fn half_h(mut d: A64, n: u32, q: bool) { d.s("v"); d.n(n); d.s(if q { ".4h" } else { ".2h" }) }
+
+priv fn scalar_same_f(u: u32, hi: u32, op: u32) -> bool {
+    match (u << 1) | hi {
+        0 => op == 27 || op == 28 || op == 31, 1 => op == 31, 2 => op == 28 || op == 29, _ => op == 26 || op == 28 || op == 29,
+    }
+}
+
+/// Half-precision three-same: opcode in bits 11 to 13.
+priv fn simd_fp16_same(mut d: A64, scalar: bool) -> bool {
+    let u = d.f(29, 1)
+    let hi = d.f(23, 1)
+    let op = d.f(11, 3) + 24
+    let name = SAME_F[((u << 4) | (hi << 3) | (op - 24)).to_u64()]
+    if name.len() == 0 || scalar && !scalar_same_f(u, hi, op) { return false }
+    d.m(name)
+    if scalar { s3(mut d, 1) } else { v3(mut d, 1, d.bit(30)) }
+    true
+}
+
+priv fn rot(mut d: A64, r: u32) { d.c(); d.dec(r) }
+
+priv fn simd_extra(mut d: A64, scalar: bool) -> bool {
+    let u = d.bit(29)
+    let q = d.bit(30)
+    let size = d.f(22, 2)
+    let op = d.f(11, 4)
+    if u && op < 2 {
+        if size == 0 || size == 3 { return false }
+        d.m(if op == 0 { "sqrdmlah" } else { "sqrdmlsh" })
+        if scalar { s3(mut d, size) } else { v3(mut d, size, q) }
+        return true
+    }
+    if scalar { return false }
+    if op >= 8 && u && op < 12 {
+        if size == 0 || size == 3 && !q { return false }
+        d.m("fcmla"); v3(mut d, size, q); rot(mut d, (op & 3) * 90)
+        return true
+    }
+    if u && (op == 12 || op == 14) {
+        if size == 0 || size == 3 && !q { return false }
+        d.m("fcadd"); v3(mut d, size, q); rot(mut d, if op == 12 { 90 } else { 270 })
+        return true
+    }
+    let (name, from): (str, u32) = if op == 2 && size == 2 { (if u { "udot" } else { "sdot" }, 0) }
+        else if op == 3 && size == 2 && !u { ("usdot", 0) }
+        else if op == 4 && size == 2 && q { (if u { "ummla" } else { "smmla" }, 0) }
+        else if op == 5 && size == 2 && q && !u { ("usmmla", 0) }
+        else if op == 15 && size == 1 && u { ("bfdot", 1) }
+        else if op == 13 && size == 1 && u && q { ("bfmmla", 1) }
+        else if op == 15 && size == 3 && u { (if q { "bfmlalt" } else { "bfmlalb" }, 1) }
+        else { return false }
+    d.m(name); d.v(d.f(0, 5), 2, q || size == 3); d.c()
+    d.v(d.f(5, 5), from, q || size == 3); d.c(); d.v(d.f(16, 5), from, q || size == 3)
+    true
+}
+
+priv fn simd_diff(mut d: A64, scalar: bool) -> bool {
+    let u = d.f(29, 1)
+    let q = d.bit(30)
+    let size = d.f(22, 2)
+    let op = d.f(12, 4)
+    if d.f(10, 2) != 0 { return false }
+    let name = DIFF[((u << 4) | op).to_u64()]
+    if name.len() == 0 { return false }
+    let sat = op == 9 || op == 11 || op == 13
+    if scalar {
+        if !sat || size == 0 || size == 3 { return false }
+        d.m(name); d.fr(d.f(0, 5), size + 1); d.c(); d.fr(d.f(5, 5), size); d.c(); d.fr(d.f(16, 5), size)
+        return true
+    }
+    if op == 14 { if size == 1 || size == 2 { return false } }
+    else if size == 3 || sat && size == 0 { return false }
+    d.s(name); d.m(if q { "2" } else { "" })
+    let rd = d.f(0, 5)
+    let rn = d.f(5, 5)
+    let rm = d.f(16, 5)
+    if op == 4 || op == 6 { d.v(rd, size, q); d.c(); d.v(rn, size + 1, true); d.c(); d.v(rm, size + 1, true); return true }
+    if op == 14 && size == 3 { d.s("v"); d.n(rd); d.s(".1q") } else { d.v(rd, size + 1, true) }
+    d.c()
+    if op == 1 || op == 3 { d.v(rn, size + 1, true) } else { d.v(rn, size, q) }
+    d.c(); d.v(rm, size, q)
+    true
+}
+
+priv fn simd_elem(mut d: A64, scalar: bool) -> bool {
+    let u = d.f(29, 1)
+    let q = d.bit(30)
+    let size = d.f(22, 2)
+    let op = d.f(12, 4)
+    let h = d.f(11, 1)
+    let l = d.f(21, 1)
+    let m = d.f(20, 1)
+    let rd = d.f(0, 5)
+    let rn = d.f(5, 5)
+    let rm4 = d.f(16, 4)
+    let rm5 = d.f(16, 5)
+    // fmlal family, half to single.
+    if !scalar && size == 2 && (u == 0 && (op == 0 || op == 4) || u == 1 && (op == 8 || op == 12)) {
+        d.s(if op == 0 || op == 8 { "fmlal" } else { "fmlsl" }); d.m(if u == 1 { "2" } else { "" })
+        d.v(rd, 2, q); d.c(); half_h(mut d, rn, q); d.c(); d.ve(rm4, 1, (h << 2) | (l << 1) | m)
+        return true
+    }
+    if u == 1 && (op & 9) == 1 {
+        if scalar || size == 0 || size == 3 || size == 2 && (l == 1 || !q) || size == 1 && !q && h == 1 { return false }
+        d.m("fcmla"); d.v(rd, size, q); d.c(); d.v(rn, size, q); d.c()
+        d.ve(rm5, size, if size == 1 { (h << 1) | l } else { h }); rot(mut d, ((op >> 1) & 3) * 90)
+        return true
+    }
+    if op == 15 && u == 0 {
+        if scalar { return false }
+        if size == 3 {
+            d.m(if q { "bfmlalt" } else { "bfmlalb" }); d.v(rd, 2, true); d.c(); d.v(rn, 1, true); d.c(); d.ve(rm4, 1, (h << 2) | (l << 1) | m)
+            return true
+        }
+        d.m(match size { 0 => "sudot", 1 => "bfdot", _ => "usdot" })
+        d.v(rd, 2, q); d.c(); d.v(rn, if size == 1 { 1 } else { 0 }, q); d.c()
+        d.s("v"); d.n(rm5); d.s(if size == 1 { ".2h[" } else { ".4b[" }); d.n((h << 1) | l); d.s("]")
+        return true
+    }
+    let name = ELEM[((u << 4) | op).to_u64()]
+    if name.len() == 0 { return false }
+    if op == 1 || op == 5 || op == 9 {
+        if size == 1 || size == 3 && (l == 1 || !scalar && !q) { return false }
+        let fs: u32 = if size == 0 { 1 } else { size }
+        d.m(name)
+        if scalar { d.fr(rd, fs); d.c(); d.fr(rn, fs) } else { d.v(rd, fs, q); d.c(); d.v(rn, fs, q) }
+        d.c()
+        match fs { 1 => d.ve(rm4, 1, (h << 2) | (l << 1) | m), 2 => d.ve(rm5, 2, (h << 1) | l), _ => d.ve(rm5, 3, h) }
+        return true
+    }
+    if op == 14 {
+        if scalar || size != 2 { return false }
+        d.m(name); d.v(rd, 2, q); d.c(); d.v(rn, 0, q); d.c(); d.s("v"); d.n(rm5); d.s(".4b["); d.n((h << 1) | l); d.s("]")
+        return true
+    }
+    if size == 0 || size == 3 { return false }
+    let long = match op { 2 | 3 | 6 | 7 | 10 | 11 => true, _ => false }
+    let sat = op == 3 || op == 7 || op == 11 || op == 12 || op == 13 || op == 15
+    if scalar && !sat { return false }
+    if long {
+        if scalar { d.m(name); d.fr(rd, size + 1); d.c(); d.fr(rn, size) }
+        else { d.s(name); d.m(if q { "2" } else { "" }); d.v(rd, size + 1, true); d.c(); d.v(rn, size, q) }
+    } else {
+        d.m(name)
+        if scalar { d.fr(rd, size); d.c(); d.fr(rn, size) } else { d.v(rd, size, q); d.c(); d.v(rn, size, q) }
+    }
+    d.c()
+    if size == 1 { d.ve(rm4, 1, (h << 2) | (l << 1) | m) } else { d.ve(rm5, 2, (h << 1) | l) }
+    true
+}
+
+priv fn simd_shift(mut d: A64, scalar: bool) -> bool {
+    let u = d.f(29, 1)
+    let q = d.bit(30)
+    let immh = d.f(19, 4)
+    let imm = d.f(16, 7)
+    let op = d.f(11, 5)
+    let rd = d.f(0, 5)
+    let rn = d.f(5, 5)
+    if immh == 0 { return false }
+    let size: u32 = if immh >= 8 { 3 } else if immh >= 4 { 2 } else if immh >= 2 { 1 } else { 0 }
+    let name = SHIFT[((u << 5) | op).to_u64()]
+    if name.len() == 0 { return false }
+    let bits: u32 = 8u32 << size
+    if op >= 28 {
+        if size == 0 || size == 3 && !scalar && !q { return false }
+        d.m(name)
+    } else if op >= 16 && op < 20 {
+        if size == 3 || scalar && !(op >= 18 || u == 1) { return false }
+        d.s(name); d.m(if q && !scalar { "2" } else { "" })
+        if scalar { d.fr(rd, size); d.c(); d.fr(rn, size + 1) } else { d.v(rd, size, q); d.c(); d.v(rn, size + 1, true) }
+        d.c(); d.i((bits * 2 - imm).to_u64())
+        return true
+    } else if op == 20 {
+        if scalar || size == 3 { return false }
+        let amount = imm - bits
+        d.s(name); d.m(if q { "2" } else { "" }); d.v(rd, size + 1, true); d.c(); d.v(rn, size, q)
+        d.c(); d.i((amount).to_u64())
+        return true
+    } else {
+        let any = op == 14 || op == 12
+        if scalar && !any && size != 3 || !scalar && size == 3 && !q { return false }
+        d.m(name)
+    }
+    if scalar { d.fr(rd, size); d.c(); d.fr(rn, size) } else { d.v(rd, size, q); d.c(); d.v(rn, size, q) }
+    d.c()
+    d.i((if op == 10 || op == 12 || op == 14 { imm - bits } else { bits * 2 - imm }).to_u64())
+    true
+}
+
+priv fn simd_misc(mut d: A64, scalar: bool, half: bool) -> bool {
+    let u = d.f(29, 1)
+    let q = d.bit(30)
+    let size = d.f(22, 2)
+    let op = d.f(12, 5)
+    let rd = d.f(0, 5)
+    let rn = d.f(5, 5)
+    let fp_row = op >= 12 && op != 18 && op != 19 && op != 20 && op != 22 && op != 23 && (op < 16 || op >= 24)
+    if half && !fp_row { return false }
+    if fp_row {
+        let hi = size >> 1
+        let fs: u32 = if half { 1 } else { 2 + (size & 1) }
+        if op == 28 && hi == 1 && !half {
+            if scalar || fs == 3 { return false }
+            d.m(if u == 1 { "ursqrte" } else { "urecpe" }); d.v(rd, 2, q); d.c(); d.v(rn, 2, q)
+            return true
+        }
+        if scalar && op == 31 && hi == 1 && u == 0 { d.m("frecpx"); d.fr(rd, fs); d.c(); d.fr(rn, fs); return true }
+        let name = MISC_F[(((u << 1) | hi) * 20 + op - 12).to_u64()]
+        if name.len() == 0 || half && op >= 30 && !(u == 1 && hi == 1) { return false }
+        if scalar {
+            let ok = op < 15 || op == 26 || op == 27 || op == 28 || op == 29
+            if !ok { return false }
+            d.m(name); d.fr(rd, fs); d.c(); d.fr(rn, fs)
+        } else {
+            if fs == 3 && !q { return false }
+            d.m(name); d.v(rd, fs, q); d.c(); d.v(rn, fs, q)
+        }
+        if op < 15 { d.s(", #0.0") }
+        return true
+    }
+    let suffix: str = if q && !scalar { "2" } else { "" }
+    match op {
+        18 | 20 => {
+            if size == 3 || scalar && op == 18 && u == 0 { return false }
+            d.s(if op == 18 { if u == 1 { "sqxtun" } else { "xtn" } } else { if u == 1 { "uqxtn" } else { "sqxtn" } }); d.m(suffix)
+            if scalar { d.fr(rd, size); d.c(); d.fr(rn, size + 1) } else { d.v(rd, size, q); d.c(); d.v(rn, size + 1, true) }
+            return true
+        },
+        19 => {
+            if scalar || u == 0 || size == 3 { return false }
+            d.s("shll"); d.m(suffix); d.v(rd, size + 1, true); d.c(); d.v(rn, size, q); d.c(); d.dec(8u32 << size)
+            return true
+        },
+        22 => {
+            if u == 1 {
+                if size != 1 { return false }
+                d.s("fcvtxn"); d.m(suffix)
+                if scalar { d.fr(rd, 2); d.c(); d.fr(rn, 3) } else { d.v(rd, 2, q); d.c(); d.v(rn, 3, true) }
+                return true
+            }
+            if scalar || size == 3 { return false }
+            d.s(if size == 2 { "bfcvtn" } else { "fcvtn" }); d.m(suffix)
+            let from: u32 = if size == 1 { 3 } else { 2 }
+            d.v(rd, from - 1, q); d.c(); d.v(rn, from, true)
+            return true
+        },
+        23 => {
+            if scalar || u == 1 || size > 1 { return false }
+            d.s("fcvtl"); d.m(suffix); d.v(rd, size + 2, true); d.c(); d.v(rn, size + 1, q)
+            return true
+        },
+        2 | 6 => {
+            if scalar || size == 3 { return false }
+            d.m(if op == 2 { if u == 1 { "uaddlp" } else { "saddlp" } } else { if u == 1 { "uadalp" } else { "sadalp" } })
+            d.s("v"); d.n(rd); d.s(ARR[((size + 1) * 2 + (if q { 1 } else { 0 })).to_u64()]); d.c(); d.v(rn, size, q)
+            return true
+        },
+        _ => {},
+    }
+    let name: str = match (u << 5) | op {
+        0 if size < 3 => "rev64", 1 if size == 0 => "rev16", 3 => "suqadd", 4 if size < 3 => "cls", 5 if size == 0 => "cnt", 7 => "sqabs",
+        8 => "cmgt", 9 => "cmeq", 10 => "cmlt", 11 => "abs",
+        32 if size < 2 => "rev32", 35 => "usqadd", 36 if size < 3 => "clz", 37 if size == 0 => "mvn", 37 if size == 1 => "rbit", 39 => "sqneg",
+        40 => "cmge", 41 => "cmle", 43 => "neg", _ => return false,
+    }
+    if scalar {
+        let any = op == 3 || op == 7
+        if op < 3 || op == 4 || op == 5 || !any && size != 3 { return false }
+        d.m(name); d.fr(rd, size); d.c(); d.fr(rn, size)
+    } else {
+        if size == 3 && !q { return false }
+        let vs: u32 = if op == 5 { 0 } else { size }
+        d.m(name); d.v(rd, vs, q); d.c(); d.v(rn, vs, q)
+    }
+    if op >= 8 && op < 11 { d.s(", #0") }
+    true
+}
+
+priv fn across(mut d: A64) -> bool {
+    let u = d.f(29, 1)
+    let q = d.bit(30)
+    let size = d.f(22, 2)
+    let op = d.f(12, 5)
+    let rd = d.f(0, 5)
+    let rn = d.f(5, 5)
+    if op == 12 || op == 15 {
+        let lo = (size & 1) == 1
+        if lo || u == 1 && !q { return false }
+        d.m(match op * 2 + (size >> 1) { 24 => "fmaxnmv", 25 => "fminnmv", 30 => "fmaxv", _ => "fminv" })
+        let fs: u32 = if u == 1 { 2 } else { 1 }
+        d.fr(rd, fs); d.c(); d.v(rn, fs, q)
+        return true
+    }
+    if size == 3 || size == 2 && !q { return false }
+    d.m(match (u << 5) | op {
+        3 => "saddlv", 10 => "smaxv", 26 => "sminv", 27 => "addv", 35 => "uaddlv", 42 => "umaxv", 58 => "uminv", _ => return false,
+    })
+    d.fr(rd, if op == 3 { size + 1 } else { size }); d.c(); d.v(rn, size, q)
+    true
+}
+
+priv fn pairwise(mut d: A64) -> bool {
+    let u = d.f(29, 1)
+    let size = d.f(22, 2)
+    let op = d.f(12, 5)
+    let rd = d.f(0, 5)
+    let rn = d.f(5, 5)
+    if op == 27 {
+        if u == 1 || size != 3 { return false }
+        d.m("addp"); d.fr(rd, 3); d.c(); d.v(rn, 3, true)
+        return true
+    }
+    let hi = size >> 1
+    d.m(match op * 2 + hi { 24 => "fmaxnmp", 25 => "fminnmp", 26 => "faddp", 30 => "fmaxp", 31 => "fminp", _ => return false })
+    if u == 0 && (size & 1) == 1 { return false }
+    let fs: u32 = if u == 0 { 1 } else { 2 + (size & 1) }
+    d.fr(rd, fs); d.c()
+    if fs == 1 { half_h(mut d, rn, false) } else { d.v(rn, fs, fs == 3) }
+    true
+}
+
+priv fn copy(mut d: A64, scalar: bool) -> bool {
+    let q = d.bit(30)
+    let imm5 = d.f(16, 5)
+    let imm4 = d.f(11, 4)
+    let rd = d.f(0, 5)
+    let rn = d.f(5, 5)
+    if (imm5 & 15) == 0 { return false }
+    let size: u32 = 0
+    while ((imm5 >> size) & 1) == 0 { size += 1 }
+    let index = imm5 >> (size + 1)
+    if scalar { d.m("mov"); d.fr(rd, size); d.c(); d.ve(rn, size, index); return true }
+    if d.bit(29) {
+        if !q { return false }
+        d.m("mov"); d.ve(rd, size, index); d.c(); d.ve(rn, size, imm4 >> size)
+        return true
+    }
+    match imm4 {
+        0 | 1 => {
+            if size == 3 && !q { return false }
+            d.m("dup"); d.v(rd, size, q); d.c()
+            if imm4 == 0 { d.ve(rn, size, index) } else { d.r(rn, size == 3) }
+        },
+        3 => { if !q { return false }; d.m("mov"); d.ve(rd, size, index); d.c(); d.r(rn, size == 3) },
+        5 => { if size == 3 || size == 2 && !q { return false }; d.m("smov"); d.r(rd, q); d.c(); d.ve(rn, size, index) },
+        7 => {
+            if q != (size == 3) { return false }
+            d.m(if size >= 2 { "mov" } else { "umov" }); d.r(rd, q); d.c(); d.ve(rn, size, index)
+        },
+        _ => return false,
+    }
+    true
+}
+
+priv fn reg_list(mut d: A64, first: u32, count: u32, size: u32, q: bool) {
+    d.s("{ ")
+    for k in 0u32..count { if k > 0 { d.c() }; d.v((first + k) & 31, size, q) }
+    d.s(" }")
+}
+
+priv fn table(mut d: A64) -> bool {
+    let q = d.bit(30)
+    d.m(if d.bit(12) { "tbx" } else { "tbl" }); d.v(d.f(0, 5), 0, q); d.c()
+    reg_list(mut d, d.f(5, 5), d.f(13, 2) + 1, 0, true); d.c(); d.v(d.f(16, 5), 0, q)
+    true
+}
+
+priv fn permute(mut d: A64) -> bool {
+    let q = d.bit(30)
+    let size = d.f(22, 2)
+    if size == 3 && !q { return false }
+    d.m(match d.f(12, 3) { 1 => "uzp1", 2 => "trn1", 3 => "zip1", 5 => "uzp2", 6 => "trn2", 7 => "zip2", _ => return false })
+    v3(mut d, size, q)
+    true
+}
+
+priv fn mod_imm(mut d: A64) -> bool {
+    let q = d.bit(30)
+    let op = d.bit(29)
+    let cmode = d.f(12, 4)
+    let imm = (d.f(16, 3) << 5) | d.f(5, 5)
+    let rd = d.f(0, 5)
+    if d.bit(11) {
+        if op || cmode != 15 { return false }
+        d.m("fmov"); d.v(rd, 1, q); d.c(); d.fimm(imm)
+        return true
+    }
+    if cmode == 15 {
+        if op && !q { return false }
+        d.m("fmov"); d.v(rd, if op { 3 } else { 2 }, q); d.c(); d.fimm(imm)
+        return true
+    }
+    if cmode == 14 {
+        if !op { d.m("movi"); d.v(rd, 0, q); d.c(); d.i(imm.to_u64()); return true }
+        let wide: u64 = 0
+        for k in 0u32..8 { if ((imm >> k) & 1) == 1 { wide = wide | (0xffu64 << (k * 8).to_u64()) } }
+        d.m("movi"); if q { d.v(rd, 3, true) } else { d.fr(rd, 3) }
+        d.c(); d.i(wide)
+        return true
+    }
+    let reg_form = cmode < 12 && (cmode & 1) == 1
+    d.m(if reg_form { if op { "bic" } else { "orr" } } else { if op { "mvni" } else { "movi" } })
+    let shift: u32 = if cmode < 8 { (cmode >> 1) * 8 } else if cmode < 12 { ((cmode >> 1) & 1) * 8 } else { ((cmode & 1) + 1) * 8 }
+    d.v(rd, if cmode < 8 || cmode >= 12 { 2 } else { 1 }, q); d.c(); d.i(imm.to_u64())
+    if cmode >= 12 { d.s(", msl "); d.dec(shift) } else if shift > 0 { d.s(", lsl "); d.dec(shift) }
+    true
+}
+
+priv fn sha3reg(mut d: A64) -> bool {
+    if d.f(22, 2) != 0 { return false }
+    let op = d.f(12, 3)
+    d.m(match op { 0 => "sha1c", 1 => "sha1p", 2 => "sha1m", 3 => "sha1su0", 4 => "sha256h", 5 => "sha256h2", 6 => "sha256su1", _ => return false })
+    let rd = d.f(0, 5)
+    let rn = d.f(5, 5)
+    if op == 3 || op == 6 { v3(mut d, 2, true); return true }
+    d.fr(rd, 4); d.c(); d.fr(rn, if op < 3 { 2 } else { 4 }); d.c(); d.v(d.f(16, 5), 2, true)
+    true
+}
+
+priv fn sha2reg(mut d: A64) -> bool {
+    if d.f(22, 2) != 0 { return false }
+    let op = d.f(12, 5)
+    if op == 0 { d.m("sha1h"); d.fr(d.f(0, 5), 2); d.c(); d.fr(d.f(5, 5), 2); return true }
+    d.m(match op { 1 => "sha1su1", 2 => "sha256su0", _ => return false }); d.v(d.f(0, 5), 2, true); d.c(); d.v(d.f(5, 5), 2, true)
+    true
+}
+
+/// SHA-512, SHA-3: words that start 0xce.
+priv fn simd_crypto(mut d: A64) -> bool {
+    if d.f(24, 8) != 0xce { return false }
+    let rd = d.f(0, 5)
+    let rn = d.f(5, 5)
+    let rm = d.f(16, 5)
+    match d.f(21, 3) {
+        0 | 1 => {
+            if d.bit(15) { return false }
+            d.m(if d.bit(21) { "bcax" } else { "eor3" }); v3(mut d, 0, true); d.c(); d.v(d.f(10, 5), 0, true)
+            true
+        },
+        4 => { d.m("xar"); v3(mut d, 3, true); d.c(); d.i(d.f(10, 6).to_u64()); true },
+        3 => {
+            match d.f(10, 6) {
+                32 | 33 => { d.m(if d.bit(10) { "sha512h2" } else { "sha512h" }); d.fr(rd, 4); d.c(); d.fr(rn, 4); d.c(); d.v(rm, 3, true) },
+                34 => { d.m("sha512su1"); v3(mut d, 3, true) },
+                35 => { d.m("rax1"); v3(mut d, 3, true) },
+                _ => return false,
+            }
+            true
+        },
+        6 => {
+            if rm != 0 || d.f(10, 6) != 32 { return false }
+            d.m("sha512su0"); d.v(rd, 3, true); d.c(); d.v(rn, 3, true)
+            true
+        },
+        _ => false,
+    }
+}
+
+/// `ld1` to `st4`, whole registers or one lane.
+pub fn A64.simd_mem(mut d: A64) -> bool {
+    if d.bit(31) { return false }
+    let q = d.bit(30)
+    let post = d.bit(23)
+    let load = d.bit(22)
+    let rt = d.f(0, 5)
+    let rm = d.f(16, 5)
+    let size = d.f(10, 2)
+    let bytes: u32 = 0
+    if !d.bit(24) {
+        if d.bit(21) || !post && rm != 0 { return false }
+        let (n, regs): (u32, u32) = match d.f(12, 4) {
+            0 => (4, 4), 2 => (1, 4), 4 => (3, 3), 6 => (1, 3), 7 => (1, 1), 8 => (2, 2), 10 => (1, 2), _ => return false,
+        }
+        if n != 1 && size == 3 && !q { return false }
+        d.s(if load { "ld" } else { "st" }); d.n(n); d.s(" "); reg_list(mut d, rt, regs, size, q)
+        bytes = regs * (if q { 16 } else { 8 })
+    } else {
+        if !post && rm != 0 { return false }
+        let op = d.f(13, 3)
+        let n: u32 = ((op & 1) << 1) + d.f(21, 1) + 1
+        let s = d.f(12, 1)
+        if op >= 6 {
+            if !load || s == 1 { return false }
+            d.s("ld"); d.n(n); d.m("r"); reg_list(mut d, rt, n, size, q)
+            bytes = n << size
+        } else {
+            let sel = op >> 1
+            let qb: u32 = if q { 1 } else { 0 }
+            let (es, index): (u32, u32) = match sel {
+                0 => (0, (qb << 3) | (s << 2) | size),
+                1 => { if (size & 1) == 1 { return false }; (1, (qb << 2) | (s << 1) | (size >> 1)) },
+                _ => { if size == 0 { (2, (qb << 1) | s) } else { if size != 1 || s == 1 { return false }; (3, qb) } },
+            }
+            d.s(if load { "ld" } else { "st" }); d.n(n); d.s(" { ")
+            for k in 0u32..n {
+                if k > 0 { d.c() }
+                d.s("v"); d.n((rt + k) & 31); d.s(match es { 0 => ".b", 1 => ".h", 2 => ".s", _ => ".d" })
+            }
+            d.s(" }["); d.n(index); d.s("]")
+            bytes = n << es
+        }
+    }
+    d.s(", ["); d.rs(d.f(5, 5), true); d.s("]")
+    if post { d.c(); if rm == 31 { d.dec(bytes) } else { d.r(rm, true) } }
+    true
+}

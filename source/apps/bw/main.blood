@@ -270,6 +270,19 @@ priv fn json_text(text: str) -> str {
     out.to_str() ?? "{\"text\":\"\"}\n"
 }
 
+/// `bw a64-words FILE`: every 32-bit word of a raw file as text, for the differential harness.
+priv fn raw_words(command: str, path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let data = std.sys.Fs.read(path)?
+        let out = std.bytes.Bytes.with_capacity(data.len() * 8)
+        if command == "a64-words" { list_words(data.view_of(), 0, mut out) }
+        else if command == "x86-slots" { list_x86_slots(data.view_of(), mut out) }
+        else { list_x86(data.view_of(), 0, mut out) }
+        std.sys.Stdio.write_out(out)?
+        0
+    } catch { e => { std.sys.Stdio.eprintln("bw: ${e.kind.message()}: ${path}"); 2 } }
+}
+
 pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let json: bool = args.len() >= 1u64 && args[0] == "--json"
     let cmd_index: u64 = if json { 1u64 } else { 0u64 }
@@ -280,6 +293,7 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     }
     let command: str = args[cmd_index]
     let path: str = args[path_index]
+    if command == "a64-words" || command == "x86-slots" || command == "x86-raw" { return raw_words(command, path) }
     if command != "info" && command != "symbols" && command != "disasm" {
         std.sys.Stdio.eprintln("usage: bw [--json] info|symbols|disasm FILE")
         return 2u8

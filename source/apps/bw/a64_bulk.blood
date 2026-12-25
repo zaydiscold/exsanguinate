@@ -1,0 +1,16 @@
+/// Bulk listing used by the differential harness and by `bw disasm`.
+namespace bw
+
+/// One line per word: the text, or `<unknown>`. `base` is the address of the first word.
+pub fn list_words(code: [u8], base: u64, mut out: std.bytes.Bytes) {
+    let d = A64.new(0, base)
+    let at: u64 = 0
+    while at + 4 <= code.len {
+        d.w = std.bytes.load_u32_le(code, at)
+        d.pc = base + at
+        d.o.clear()
+        if d.decode() { out.push_bytes(d.o.view_of()) } else { out.push_str("<unknown>") }
+        out.push_byte('\n')
+        at += 4
+    }
+}
