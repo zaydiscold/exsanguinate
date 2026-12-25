@@ -1,8 +1,8 @@
 /// The PE32/PE32+ reader behind the Windows release gate: `MZ` and `PE\0\0`, the COFF header, the
 /// optional header (both `0x010B` and `0x020B`), the section table, the RVA-to-file-offset resolver,
-/// the `.idata` import directory with its ILT/IAT thunk walk, the documented DLL allowlist, and the
-/// optional-header checksum. A malformed image answers `None`; a header that parses but cannot ship
-/// answers a typed [[PeValidation.Invalid]] reason.
+/// the `.idata` import directory with its ILT/IAT thunk walk, the delay-load directory, the
+/// documented DLL allowlist, and the optional-header checksum. A malformed image answers `None`; a
+/// header that parses but cannot ship answers a typed [[PeValidation.Invalid]] reason.
 namespace binfmt
 
 /// `MZ` as a little-endian word.
@@ -23,6 +23,8 @@ pub const PE_MACHINE_ARM64: u16 = 0xAA64
 pub const PE_DIR_EXPORT: u64 = 0
 /// `IMAGE_DIRECTORY_ENTRY_IMPORT`.
 pub const PE_DIR_IMPORT: u64 = 1
+/// `IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT`.
+pub const PE_DIR_DELAY_IMPORT: u64 = 13
 
 /// `IMAGE_SCN_MEM_EXECUTE`.
 pub const PE_SCN_MEM_EXECUTE: u32 = 0x2000_0000
@@ -81,6 +83,8 @@ pub struct PeFile {
     pub import_size: u32
     pub export_rva: u32
     pub export_size: u32
+    pub delay_import_rva: u32 = 0
+    pub delay_import_size: u32 = 0
     /// The length of the image buffer the file was parsed from.
     pub file_len: u64
     /// The exclusive end of the header-mapping fast path: the minimum of SizeOfHeaders, the
@@ -95,11 +99,14 @@ pub struct PeImport {
     pub ordinals: Vec<u16>
 }
 
-/// One named PE export, including its ordinal, target RVA, and optional forwarder string.
+/// One entry of the PE export directory.
+@derive(Eq, Show)
 pub struct PeExport {
-    pub name: str
+    /// `None` for a function exported by ordinal only.
+    pub name: Option<str>
     pub ordinal: u32
-    pub address_rva: u32
+    pub rva: u32
+    /// `DLL.name` or `DLL.#ordinal` when the export stands for a function in another DLL.
     pub forwarder: Option<str>
 }
 
@@ -225,6 +232,8 @@ pub fn parse_pe(bytes: [u8]) -> Option<PeFile> {
     let import_size: u32 = 0
     let export_rva: u32 = 0
     let export_size: u32 = 0
+    let delay_import_rva: u32 = 0
+    let delay_import_size: u32 = 0
     if header.number_of_rva_and_sizes.to_u64() > PE_DIR_IMPORT {
         import_rva = u32_le(bytes, header.dirs_offset + PE_DIR_IMPORT * 8) ?? 0
         import_size = u32_le(bytes, header.dirs_offset + PE_DIR_IMPORT * 8 + 4) ?? 0
@@ -233,6 +242,10 @@ pub fn parse_pe(bytes: [u8]) -> Option<PeFile> {
         export_rva = u32_le(bytes, header.dirs_offset + PE_DIR_EXPORT * 8) ?? 0
         export_size = u32_le(bytes, header.dirs_offset + PE_DIR_EXPORT * 8 + 4) ?? 0
     }
+    if header.number_of_rva_and_sizes.to_u64() > PE_DIR_DELAY_IMPORT {
+        delay_import_rva = u32_le(bytes, header.dirs_offset + PE_DIR_DELAY_IMPORT * 8) ?? 0
+        delay_import_size = u32_le(bytes, header.dirs_offset + PE_DIR_DELAY_IMPORT * 8 + 4) ?? 0
+    }
     .Some(PeFile {
         header: header
         sections: sections
@@ -240,6 +253,8 @@ pub fn parse_pe(bytes: [u8]) -> Option<PeFile> {
         import_size: import_size
         export_rva: export_rva
         export_size: export_size
+        delay_import_rva: delay_import_rva
+        delay_import_size: delay_import_size
         file_len: bytes.len
         header_limit: header_limit
     })
@@ -572,12 +587,15 @@ priv fn rva_to_offset_cached(file: view PeFile, sorted: [PeRvaSpan], mut slot: P
     .Some(off)
 }
 
+/// `ImgDelayDescr`: eight 32-bit fields.
+priv const PE_DELAY_DESCRIPTOR_LEN: u64 = 32
 priv const PE_MAX_IMPORT_DESCRIPTORS: u64 = 4096
 priv const PE_MAX_IMPORT_THUNKS: u64 = 65_536
 priv const PE_MAX_IMPORT_STRING_BYTES: u64 = 4 * 1024 * 1024
 priv const PE_MAX_IMPORT_NAME_BYTES: u64 = 4096
-priv const PE_MAX_EXPORT_ROWS: u64 = 65_536
-priv const PE_MAX_EXPORT_STRING_BYTES: u64 = 4 * 1024 * 1024
+priv const PE_EXPORT_DIR_LEN: u64 = 40
+/// An export's position in the address table is a 16-bit number.
+priv const PE_MAX_EXPORT_FUNCTIONS: u64 = 65_536
 
 /// Reads a NUL-terminated import name capped at `PE_MAX_IMPORT_NAME_BYTES` without exceeding
 /// `remaining` decoded UTF-8 bytes. Sets `exhausted` and returns `None` when the budget is full,
@@ -726,22 +744,78 @@ priv fn next_import_descriptor(bytes: [u8], file: view PeFile, mut cursor: PeImp
     .Entry { dll_name: dll_name, thunk_rva: thunk_rva }
 }
 
-/// Every imported DLL name and its symbols, in descriptor order, matching `llvm-readobj
-/// --coff-imports`. Bounded to at most 4096 descriptors, 65,536 decoded thunks total, 4 MiB of
-/// decoded DLL-name bytes, and a separate 4 MiB of decoded function-name bytes so aliased tables
-/// cannot trigger unbounded allocation. Exhausting the function-name budget stops decoding further
-/// thunks while continuing to enumerate subsequent DLL descriptors; exhausting the DLL-name budget
-/// stops the descriptor walk and returns a partial result. Callers that need fail-closed DLL
-/// enumeration must use [[try_imported_dlls]].
+/// How much of the thunk and function-name budgets one image has used.
+@derive(Copy)
+priv struct PeThunkBudget {
+    priv thunks: u64
+    priv string_bytes: u64
+    priv full: bool
+}
+
+/// Decodes the thunk table at `thunk_rva` into `functions` and `ordinals`, up to its zero entry or
+/// until `budget` runs out.
+priv fn read_thunks(
+    bytes: [u8],
+    file: view PeFile,
+    sorted: [PeRvaSpan],
+    mut slot: PeRvaSlot,
+    thunk_rva: u32,
+    mut budget: PeThunkBudget,
+    mut functions: Vec<str>,
+    mut ordinals: Vec<u16>,
+) {
+    if thunk_rva == 0 || budget.full { return }
+    // A PE32 thunk is four bytes with bit 31 as the ordinal flag; PE32+ widens it to
+    // eight bytes and moves the flag to bit 63. One stride for both decodes every PE32
+    // import as a 64-bit value straddling two entries.
+    let wide: bool = file.header.pe32_plus
+    let stride: u64 = if wide { 8 } else { 4 }
+    let j: u64 = 0
+    while budget.thunks < PE_MAX_IMPORT_THUNKS {
+        let rva: u32 = match checked_add(thunk_rva.to_u64(), j * stride) {
+            .Some(v) => if v > 0xFFFF_FFFFu64 { break } else { v.to_u32() },
+            .None => break,
+        }
+        let entry_off: Option<u64> = rva_to_offset_cached(file, sorted, mut slot, rva)
+        if entry_off is .None { break }
+        let off: u64 = entry_off ?? 0
+        let thunk: u64 = if wide { u64_le(bytes, off) ?? 0 } else { (u32_le(bytes, off) ?? 0).to_u64() }
+        if thunk == 0 { break }
+        budget.thunks += 1
+        let by_ordinal: bool = if wide { (thunk & 0x8000_0000_0000_0000) != 0 } else { (thunk & 0x8000_0000) != 0 }
+        if by_ordinal {
+            ordinals.push((thunk & 0xFFFF).to_u16())
+        } else {
+            let hint_rva: u32 = (thunk & 0x7FFF_FFFF).to_u32()
+            if hint_rva != 0u32 && rva_to_offset_cached(file, sorted, mut slot, hint_rva) is .Some(name_at) {
+                if checked_add(name_at, 2) is .Some(str_at) {
+                    if read_import_name(bytes, str_at, PE_MAX_IMPORT_STRING_BYTES - budget.string_bytes, mut budget.full) is .Some(fn_name) {
+                        budget.string_bytes += fn_name.len
+                        functions.push(fn_name)
+                    }
+                    if budget.full { break }
+                }
+            }
+        }
+        j += 1
+    }
+}
+
+/// Every imported DLL name and its symbols, in descriptor order, matching the `Import` entries of
+/// `llvm-readobj --coff-imports`; [[parse_delay_imports]] reads the `DelayImport` ones. Bounded to at
+/// most 4096 descriptors, 65,536 decoded thunks total, 4 MiB of decoded DLL-name bytes, and a
+/// separate 4 MiB of decoded function-name bytes so aliased tables cannot trigger unbounded
+/// allocation. Exhausting the function-name budget stops decoding further thunks while continuing to
+/// enumerate subsequent DLL descriptors; exhausting the DLL-name budget stops the descriptor walk and
+/// returns a partial result. Callers that need fail-closed DLL enumeration must use
+/// [[try_imported_dlls]].
 pub fn parse_imports(bytes: [u8], file: view PeFile) -> Vec<PeImport> {
     let out: Vec<PeImport> = []
     let cursor: PeImportCursor = match open_import_cursor(file) {
         .Some(c) => c,
         .None => return out,
     }
-    let total_thunks: u64 = 0
-    let fn_string_bytes: u64 = 0
-    let fn_budget_full: bool = false
+    let budget: PeThunkBudget = PeThunkBudget { thunks: 0, string_bytes: 0, full: false }
     loop {
         let (dll_name, thunk_rva): (str, u32) = match next_import_descriptor(bytes, file, mut cursor) {
             .Entry { dll_name, thunk_rva } => (dll_name, thunk_rva),
@@ -750,99 +824,63 @@ pub fn parse_imports(bytes: [u8], file: view PeFile) -> Vec<PeImport> {
         }
         let functions: Vec<str> = []
         let ordinals: Vec<u16> = []
-        if thunk_rva != 0 && total_thunks < PE_MAX_IMPORT_THUNKS && !fn_budget_full {
-            // A PE32 thunk is four bytes with bit 31 as the ordinal flag; PE32+ widens it to
-            // eight bytes and moves the flag to bit 63. One stride for both decodes every PE32
-            // import as a 64-bit value straddling two entries.
-            let wide: bool = file.header.pe32_plus
-            let stride: u64 = if wide { 8 } else { 4 }
-            let j: u64 = 0
-            while total_thunks < PE_MAX_IMPORT_THUNKS {
-                let rva: u32 = match checked_add(thunk_rva.to_u64(), j * stride) {
-                    .Some(v) => if v > 0xFFFF_FFFFu64 { break } else { v.to_u32() },
-                    .None => break,
-                }
-                let entry_off: Option<u64> = rva_to_offset_cached(file, cursor.sorted_secs.view_of(), mut cursor.rva_slot, rva)
-                if entry_off is .None { break }
-                let off: u64 = entry_off ?? 0
-                let thunk: u64 = if wide { u64_le(bytes, off) ?? 0 } else { (u32_le(bytes, off) ?? 0).to_u64() }
-                if thunk == 0 { break }
-                total_thunks += 1
-                let by_ordinal: bool = if wide { (thunk & 0x8000_0000_0000_0000) != 0 } else { (thunk & 0x8000_0000) != 0 }
-                if by_ordinal {
-                    ordinals.push((thunk & 0xFFFF).to_u16())
-                } else {
-                    let hint_rva: u32 = (thunk & 0x7FFF_FFFF).to_u32()
-                    if hint_rva != 0u32 && rva_to_offset_cached(file, cursor.sorted_secs.view_of(), mut cursor.rva_slot, hint_rva) is .Some(name_at) {
-                        if checked_add(name_at, 2) is .Some(str_at) {
-                            if read_import_name(bytes, str_at, PE_MAX_IMPORT_STRING_BYTES - fn_string_bytes, mut fn_budget_full) is .Some(fn_name) {
-                                fn_string_bytes += fn_name.len
-                                functions.push(fn_name)
-                            }
-                            if fn_budget_full { break }
-                        }
-                    }
-                }
-                j += 1
-            }
-        }
+        read_thunks(bytes, file, cursor.sorted_secs.view_of(), mut cursor.rva_slot, thunk_rva, mut budget, mut functions, mut ordinals)
         out.push(PeImport { dll: dll_name, functions: functions, ordinals: ordinals })
     }
     out
 }
 
-/// Reads named exports from the PE export directory in name-table order. It refuses truncated or
-/// unmapped tables, invalid ordinal indexes, overflowing ordinals, and output beyond the row and
-/// string budgets. Ordinal-only exports have no name-table row and are not included.
+/// A table of `count` entries of `size` bytes at `rva`, or `None` when it is not wholly in one place in the file.
+priv fn export_table(bytes: [u8], file: view PeFile, rva: u32, count: u64, size: u64) -> Option<[u8]> {
+    if count == 0 { return .Some(bytes[0..0]) }
+    let at: u64 = rva_to_offset(file, rva)?
+    if at > bytes.len || count > (bytes.len - at) / size { return .None }
+    .Some(bytes[at..at + count * size])
+}
+
+/// The NUL-terminated text at `rva`. Takes its length from `budget`; `None` when it does not fit.
+priv fn export_text(bytes: [u8], file: view PeFile, rva: u32, mut budget: u64) -> Option<str> {
+    let at: u64 = rva_to_offset(file, rva)?
+    if at >= bytes.len { return .None }
+    let end: u64 = at + std.num.min(bytes.len - at, budget)
+    let nul: u64 = std.bytes.find_byte(bytes, at, end, 0u8)
+    if nul >= end { return .None }
+    budget -= nul - at
+    .Some(std.text.from_utf8_lossy(bytes[at..nul]))
+}
+
+/// Every export: first the named ones in name-table order, then those exported by ordinal only.
+/// A function with two names is listed twice, an unused ordinal not at all. An empty list when the
+/// image has no export directory. Answers `None`, never a partial list, when a table or a name lies
+/// outside the file, an entry points past the address table, or the names together are longer than
+/// the file.
 pub fn parse_exports(bytes: [u8], file: view PeFile) -> Option<Vec<PeExport>> {
-    if file.export_rva == 0u32 || file.export_size == 0u32 { return .Some([]) }
-    if file.export_size < 40u32 { return .None }
-    let dir_at: u64 = rva_to_offset(file, file.export_rva)?
-    if dir_at > bytes.len || bytes.len - dir_at < 40u64 { return .None }
-    let base: u32 = u32_le(bytes, dir_at + 16u64)?
-    let function_count: u32 = u32_le(bytes, dir_at + 20u64)?
-    let name_count: u32 = u32_le(bytes, dir_at + 24u64)?
-    let functions_rva: u32 = u32_le(bytes, dir_at + 28u64)?
-    let names_rva: u32 = u32_le(bytes, dir_at + 32u64)?
-    let ordinals_rva: u32 = u32_le(bytes, dir_at + 36u64)?
-    if name_count.to_u64() > PE_MAX_EXPORT_ROWS || function_count.to_u64() > PE_MAX_EXPORT_ROWS { return .None }
-    if name_count == 0u32 { return .Some([]) }
-    let functions_at: u64 = rva_to_offset(file, functions_rva)?
-    let names_at: u64 = rva_to_offset(file, names_rva)?
-    let ordinals_at: u64 = rva_to_offset(file, ordinals_rva)?
-    let names_bytes: u64 = name_count.to_u64() * 4u64
-    let ordinals_bytes: u64 = name_count.to_u64() * 2u64
-    let functions_bytes: u64 = function_count.to_u64() * 4u64
-    if functions_at > bytes.len || functions_bytes > bytes.len - functions_at
-        || names_at > bytes.len || names_bytes > bytes.len - names_at
-        || ordinals_at > bytes.len || ordinals_bytes > bytes.len - ordinals_at { return .None }
-    let out: Vec<PeExport> = []
-    let string_bytes: u64 = 0u64
-    let i: u64 = 0u64
-    while i < name_count.to_u64() {
-        let name_rva: u32 = u32_le(bytes, names_at + i * 4u64)?
-        let index: u16 = u16_le(bytes, ordinals_at + i * 2u64)?
-        if index.to_u64() >= function_count.to_u64() { return .None }
-        let target_rva: u32 = u32_le(bytes, functions_at + index.to_u64() * 4u64)?
-        let ordinal64: u64 = base.to_u64() + index.to_u64()
-        if ordinal64 > 0xFFFF_FFFFu64 { return .None }
-        let name_at: u64 = rva_to_offset(file, name_rva)?
-        let remaining: u64 = PE_MAX_EXPORT_STRING_BYTES - string_bytes
-        let exhausted: bool = false
-        let name: str = read_import_name(bytes, name_at, remaining, mut exhausted)?
-        if exhausted { return .None }
-        string_bytes += name.len
-        if string_bytes > PE_MAX_EXPORT_STRING_BYTES { return .None }
-        let export_end: u64 = file.export_rva.to_u64() + file.export_size.to_u64()
-        let forwarder: Option<str> = if target_rva != 0u32 && target_rva.to_u64() >= file.export_rva.to_u64() && target_rva.to_u64() < export_end {
-            let forward_at: u64 = rva_to_offset(file, target_rva)?
-            let forward: str = read_import_name(bytes, forward_at, PE_MAX_EXPORT_STRING_BYTES - string_bytes, mut exhausted)?
-            if exhausted { return .None }
-            string_bytes += forward.len
-            .Some(forward)
+    if file.export_rva == 0 || file.export_size == 0 { return .Some([]) }
+    let dir: [u8] = export_table(bytes, file, file.export_rva, 1, PE_EXPORT_DIR_LEN)?
+    let base: u32 = std.bytes.load_u32_le(dir, 16)
+    let function_count: u64 = std.bytes.load_u32_le(dir, 20).to_u64()
+    let name_count: u64 = std.bytes.load_u32_le(dir, 24).to_u64()
+    if function_count > PE_MAX_EXPORT_FUNCTIONS { return .None }
+    if function_count > 0 && base.to_u64() + function_count - 1 > 0xFFFF_FFFF { return .None }
+    let functions: [u8] = export_table(bytes, file, std.bytes.load_u32_le(dir, 28), function_count, 4)?
+    let names: [u8] = export_table(bytes, file, std.bytes.load_u32_le(dir, 32), name_count, 4)?
+    let ordinals: [u8] = export_table(bytes, file, std.bytes.load_u32_le(dir, 36), name_count, 2)?
+    let dir_start: u64 = file.export_rva.to_u64()
+    let dir_end: u64 = dir_start + file.export_size.to_u64()
+    let budget: u64 = bytes.len
+    let named: Vec<bool> = Vec.filled(function_count, false)
+    let out: Vec<PeExport> = Vec.with_capacity(name_count)
+    for i in 0u64..name_count + function_count {
+        let index: u64 = if i < name_count { std.bytes.load_u16_le(ordinals, i * 2).to_u64() } else { i - name_count }
+        if index >= function_count { return .None }
+        let rva: u32 = std.bytes.load_u32_le(functions, index * 4)
+        if i >= name_count && (rva == 0 || named[index]) { continue }
+        let name: Option<str> = if i < name_count {
+            named[index] = true
+            .Some(export_text(bytes, file, std.bytes.load_u32_le(names, i * 4), mut budget)?)
         } else { .None }
-        out.push(PeExport { name: name, ordinal: ordinal64.to_u32(), address_rva: target_rva, forwarder: forwarder })
-        i += 1u64
+        let forwarder: Option<str> = if rva.to_u64() >= dir_start && rva.to_u64() < dir_end { .Some(export_text(bytes, file, rva, mut budget)?) } else { .None }
+        out.push(PeExport { name: name, ordinal: base + index.to_u32(), rva: rva, forwarder: forwarder })
     }
     .Some(out)
 }
@@ -850,12 +888,13 @@ pub fn parse_exports(bytes: [u8], file: view PeFile) -> Option<Vec<PeExport>> {
 /// Walks only the import descriptors (without decoding thunks or function names) and returns the
 /// decoded DLL names in descriptor order together with `complete`. `complete` is `false` when the
 /// `PE_MAX_IMPORT_STRING_BYTES` DLL-name budget is exhausted or a non-zero descriptor sits at
-/// index `PE_MAX_IMPORT_DESCRIPTORS` within the import directory.
+/// index `PE_MAX_IMPORT_DESCRIPTORS` within the import directory. The delay-loaded names follow, and
+/// `complete` is also `false` when their directory cannot be read to its end.
 priv fn scan_imported_dlls(bytes: [u8], file: view PeFile) -> (Vec<str>, bool) {
     let out: Vec<str> = []
     let cursor: PeImportCursor = match open_import_cursor(file) {
         .Some(c) => c,
-        .None => return (out, true),
+        .None => return add_delay_dlls(bytes, file, move out),
     }
     loop {
         match next_import_descriptor(bytes, file, mut cursor) {
@@ -870,12 +909,71 @@ priv fn scan_imported_dlls(bytes: [u8], file: view PeFile) -> (Vec<str>, bool) {
         && read_import_descriptor(bytes, file, cursor.sorted_secs.view_of(), mut cursor.rva_slot, cursor.import_rva, PE_MAX_IMPORT_DESCRIPTORS) is .Some {
         return (out, false)
     }
+    add_delay_dlls(bytes, file, move out)
+}
+
+/// Appends the delay-loaded DLL names to `out`, with `false` when they cannot all be read.
+priv fn add_delay_dlls(bytes: [u8], file: view PeFile, move out: Vec<str>) -> (Vec<str>, bool) {
+    let .Some(delayed) = delay_descriptors(bytes, file) else { return (out, false) }
+    for (dll, _) in delayed { out.push(dll.clone()) }
     (out, true)
 }
 
-/// Every imported DLL name in descriptor order, or `None` when the descriptor cap or the
-/// `PE_MAX_IMPORT_STRING_BYTES` DLL-name budget is exhausted. Does not decode thunk tables or
-/// function names; call [[parse_imports]] when symbol names are required.
+/// The DLL name and the name-table RVA of every delay-load descriptor. `None` when a descriptor or a
+/// name lies outside the file, a descriptor has no name or holds addresses instead of RVAs (the form
+/// linkers wrote before Visual C++ 7), or the import budgets run out.
+priv fn delay_descriptors(bytes: [u8], file: view PeFile) -> Option<Vec<(str, u32)>> {
+    let out: Vec<(str, u32)> = []
+    if file.delay_import_rva == 0 { return .Some(out) }
+    let size: u64 = file.delay_import_size.to_u64()
+    let string_bytes: u64 = 0
+    let i: u64 = 0
+    while size == 0 || (i + 1) * PE_DELAY_DESCRIPTOR_LEN <= size {
+        let rva: u64 = file.delay_import_rva.to_u64() + i * PE_DELAY_DESCRIPTOR_LEN
+        if rva + PE_DELAY_DESCRIPTOR_LEN > PE_RVA_LIMIT { return .None }
+        let at: u64 = rva_to_offset(file, rva.to_u32())?
+        // Both ends must map, and to one run of the file.
+        let last: u64 = rva_to_offset(file, (rva + PE_DELAY_DESCRIPTOR_LEN - 1).to_u32())?
+        if last < at || last - at != PE_DELAY_DESCRIPTOR_LEN - 1 || last >= bytes.len { return .None }
+        let entry: [u8] = bytes[at..last + 1]
+        let used: u64 = std.bytes.load_u64_le(entry, 0) | std.bytes.load_u64_le(entry, 8)
+            | std.bytes.load_u64_le(entry, 16) | std.bytes.load_u64_le(entry, 24)
+        if used == 0 { return .Some(out) }
+        let name_rva: u32 = std.bytes.load_u32_le(entry, 4)
+        if (std.bytes.load_u32_le(entry, 0) & 1) == 0 || name_rva == 0 || i >= PE_MAX_IMPORT_DESCRIPTORS { return .None }
+        let name_at: u64 = rva_to_offset(file, name_rva)?
+        let full: bool = false
+        let name: str = read_import_name(bytes, name_at, PE_MAX_IMPORT_STRING_BYTES - string_bytes, mut full)?
+        string_bytes += name.len
+        out.push((name, std.bytes.load_u32_le(entry, 16)))
+        i += 1
+    }
+    .Some(out)
+}
+
+/// Every DLL the image loads on first use (`/DELAYLOAD`) and its symbols, in descriptor order. An
+/// empty list when the image has no delay-load directory, `None` when the directory cannot be read to
+/// its end. Function names share the bounds of [[parse_imports]].
+pub fn parse_delay_imports(bytes: [u8], file: view PeFile) -> Option<Vec<PeImport>> {
+    let descriptors: Vec<(str, u32)> = delay_descriptors(bytes, file)?
+    let out: Vec<PeImport> = Vec.with_capacity(descriptors.len())
+    if descriptors.len() == 0 { return .Some(out) }
+    let sorted: Vec<PeRvaSpan> = build_sorted_pe_sections(file)
+    let slot: PeRvaSlot = make_pe_rva_slot(file)
+    let budget: PeThunkBudget = PeThunkBudget { thunks: 0, string_bytes: 0, full: false }
+    for (dll, thunk_rva) in descriptors {
+        let functions: Vec<str> = []
+        let ordinals: Vec<u16> = []
+        read_thunks(bytes, file, sorted.view_of(), mut slot, thunk_rva, mut budget, mut functions, mut ordinals)
+        out.push(PeImport { dll: dll.clone(), functions: functions, ordinals: ordinals })
+    }
+    .Some(out)
+}
+
+/// Every imported DLL name in descriptor order, then every delay-loaded one, or `None` when the
+/// descriptor cap or the `PE_MAX_IMPORT_STRING_BYTES` DLL-name budget is exhausted or the delay-load
+/// directory cannot be read to its end. Does not decode thunk tables or function names; call
+/// [[parse_imports]] when symbol names are required.
 pub fn try_imported_dlls(bytes: [u8], file: view PeFile) -> Option<Vec<str>> {
     match scan_imported_dlls(bytes, file) {
         (dlls, true) => .Some(dlls),
@@ -883,8 +981,10 @@ pub fn try_imported_dlls(bytes: [u8], file: view PeFile) -> Option<Vec<str>> {
     }
 }
 
-/// Every imported DLL name in descriptor order. Returns the prefix decoded before exhaustion when
-/// the descriptor cap or DLL-name budget is exceeded; use [[try_imported_dlls]] to fail closed.
+/// Every imported DLL name in descriptor order, then every delay-loaded one. Returns the prefix
+/// decoded before exhaustion when the descriptor cap or DLL-name budget is exceeded, and no
+/// delay-loaded name when that directory cannot be read to its end; use [[try_imported_dlls]] to
+/// fail closed.
 pub fn imported_dlls(bytes: [u8], file: PeFile) -> Vec<str> {
     scan_imported_dlls(bytes, file).0
 }

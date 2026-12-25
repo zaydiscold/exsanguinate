@@ -1701,33 +1701,51 @@ test "pe reads .idata imports by name and by ordinal" {
     assert forbidden_dll_imports(bytes.view_of(), file).len() == 0
 }
 
-/// The export name table links a named export to its function RVA and base-relative ordinal.
-test "pe reads named exports and refuses an invalid ordinal index" {
+/// Three functions from ordinal 10 on: 10 has no name, 11 is `run`, 12 is `go` and lives in another DLL.
+priv fn pe_export_fixture() -> Vec<u8> {
     let bytes: Vec<u8> = pe_fixture("KERNEL32.dll")
     set_u32_le(mut bytes, 0xC8, 0x2100)
     set_u32_le(mut bytes, 0xCC, 0x100)
-    set_u32_le(mut bytes, 0x500 + 16u64, 10u32)
-    set_u32_le(mut bytes, 0x500 + 20u64, 2u32)
-    set_u32_le(mut bytes, 0x500 + 24u64, 1u32)
-    set_u32_le(mut bytes, 0x500 + 28u64, 0x2160u32)
-    set_u32_le(mut bytes, 0x500 + 32u64, 0x2168u32)
-    set_u32_le(mut bytes, 0x500 + 36u64, 0x2170u32)
-    set_u32_le(mut bytes, 0x560, 0x1000u32)
-    set_u32_le(mut bytes, 0x564, 0x1010u32)
-    set_u32_le(mut bytes, 0x568, 0x2180u32)
-    set_u16_le(mut bytes, 0x570, 1u16)
-    set_text(mut bytes, 0x580, "run")
-    let file: PeFile = pe_ok(bytes.view_of())?
-    let exports: Vec<PeExport> = parse_exports(bytes.view_of(), file) ?? (fail TestError.Bad)
-    assert exports.len() == 1
-    let export: PeExport = exports.get(0) ?? (fail TestError.Bad)
-    assert export.name == "run"
-    assert export.ordinal == 11u32
-    assert export.address_rva == 0x1010u32
-    assert export.forwarder is .None
-    set_u16_le(mut bytes, 0x570, 2u16)
-    let bad: PeFile = pe_ok(bytes.view_of())?
-    assert parse_exports(bytes.view_of(), bad) is .None
+    set_u32_le(mut bytes, 0x510, 10)
+    set_u32_le(mut bytes, 0x514, 4)
+    set_u32_le(mut bytes, 0x518, 2)
+    set_u32_le(mut bytes, 0x51C, 0x2140)
+    set_u32_le(mut bytes, 0x520, 0x2150)
+    set_u32_le(mut bytes, 0x524, 0x2158)
+    set_u32_le(mut bytes, 0x540, 0x1000)
+    set_u32_le(mut bytes, 0x544, 0x1010)
+    set_u32_le(mut bytes, 0x548, 0x2170)
+    set_u32_le(mut bytes, 0x550, 0x2160)
+    set_u32_le(mut bytes, 0x554, 0x2164)
+    set_u16_le(mut bytes, 0x558, 2)
+    set_u16_le(mut bytes, 0x55A, 1)
+    set_text(mut bytes, 0x560, "go\0\0run")
+    set_text(mut bytes, 0x570, "NTDLL.RtlGo")
+    bytes
+}
+
+test "pe reads named, forwarded and ordinal-only exports" {
+    let bytes: Vec<u8> = pe_export_fixture()
+    let exports: Vec<PeExport> = parse_exports(bytes.view_of(), pe_ok(bytes.view_of())?) ?? (fail TestError.Bad)
+    assert exports.len() == 3
+    assert exports[0] == PeExport { name: .Some("go"), ordinal: 12, rva: 0x2170, forwarder: .Some("NTDLL.RtlGo") }
+    assert exports[1] == PeExport { name: .Some("run"), ordinal: 11, rva: 0x1010, forwarder: .None }
+    assert exports[2] == PeExport { name: .None, ordinal: 10, rva: 0x1000, forwarder: .None }
+    let without: Vec<u8> = pe_fixture("KERNEL32.dll")
+    assert (parse_exports(without.view_of(), pe_ok(without.view_of())?) ?? (fail TestError.Bad)).len() == 0
+}
+
+test "pe refuses malformed export directories" {
+    // (file offset, value): each one alone makes the directory wrong.
+    let faults: Vec<(u64, u32)> = [
+        (0xC8, 0x00F0_0000), (0x510, 0xFFFF_FFFE), (0x514, 65_537), (0x514, 0xFFFF_FFFF), (0x518, 0x4000_0000), (0x518, 0xFFFF_FFFF),
+        (0x51C, 0x00F0_0000), (0x520, 0), (0x524, 0xFFFF_FFFF), (0x550, 0x00F0_0000), (0x558, 4),
+    ]
+    for f in faults {
+        let bytes: Vec<u8> = pe_export_fixture()
+        set_u32_le(mut bytes, f.0, f.1)
+        assert parse_exports(bytes.view_of(), pe_ok(bytes.view_of())?) is .None
+    }
 }
 
 /// A PE32 image's four-byte thunks name their function and ordinal exactly as the PE32+ fixture's
@@ -3381,7 +3399,6 @@ test "macho64 dyld_exported_symbols walks valid tries and rejects malformed ones
         [0u8],
         [0u8, 1u8, 97u8],
         [0u8, 1u8, 97u8, 0u8, 0x80u8],
-        [0u8, 1u8, 0u8, 4u8, 0u8, 0u8],
         [0u8, 1u8, 97u8, 0u8, 99u8],
         [5u8, 0u8, 0u8],
         [1u8, 0u8, 0u8],
@@ -3402,6 +3419,47 @@ test "macho64 dyld_exported_symbols walks valid tries and rejects malformed ones
     let deep_v: Vec<u8> = deep.into_vec()
     let deep_img: Vec<u8> = export_trie_fixture(LC_DYLD_EXPORTS_TRIE, 16, deep_v.view_of(), deep_v.len().to_u32())
     assert dyld_exported_symbols(deep_img.view_of(), macho_ok(deep_img.view_of())?) is .None
+}
+
+/// `_f` is the start of `_fast`, and its edge below the shared `_f` node has an empty label.
+test "macho64 dyld_exported_symbols follows an edge with an empty label" {
+    let trie: Vec<u8> = [0u8, 1u8, 95u8, 102u8, 0u8, 6u8, 0u8, 2u8, 97u8, 115u8, 116u8, 0u8, 15u8, 0u8, 19u8, 2u8, 0u8, 0x10u8, 0u8, 2u8, 0u8, 0x20u8, 0u8]
+    let img: Vec<u8> = export_trie_fixture(LC_DYLD_EXPORTS_TRIE, 16, trie.view_of(), trie.len().to_u32())
+    assert dyld_exported_symbols(img.view_of(), macho_ok(img.view_of())?) == .Some(["_fast", "_f"])
+    // Leading back to a node on the way is still refused.
+    trie[14] = 6u8
+    let cycle: Vec<u8> = export_trie_fixture(LC_DYLD_EXPORTS_TRIE, 16, trie.view_of(), trie.len().to_u32())
+    assert dyld_exported_symbols(cycle.view_of(), macho_ok(cycle.view_of())?) is .None
+}
+
+/// Large libraries have more than 65,536 trie nodes and more than 4 MiB of names.
+test "macho64 dyld_exported_symbols reads tries larger than the fixed limits" {
+    // Three levels of 41 children each: 68,921 names of three bytes, 70,644 nodes.
+    let fan: u64 = 41
+    let inner: u64 = 2 + fan * 5
+    let t: ByteSink = ByteSink.new()
+    let level: u64 = 1
+    for _ in 0u64..3 {
+        let next: u64 = t.len() + level * inner
+        let child: u64 = if level == fan * fan { 4 } else { inner }
+        for k in 0u64..level {
+            t.push_u8(0); t.push_u8(fan.to_u8())
+            for c in 0u64..fan { t.push_u8((65 + c).to_u8()); t.push_u8(0); push_uleb128_3(mut t, next + (k * fan + c) * child) }
+        }
+        level *= fan
+    }
+    for _ in 0u64..level { t.push_u8(2); t.push_u8(0); t.push_u8(0x10); t.push_u8(0) }
+    let wide: Vec<u8> = t.into_vec()
+    let img: Vec<u8> = export_trie_fixture(LC_DYLD_EXPORTS_TRIE, 16, wide.view_of(), wide.len().to_u32())
+    let names: Vec<str> = dyld_exported_symbols(img.view_of(), macho_ok(img.view_of())?) ?? (fail TestError.Bad)
+    assert names.len() == 68_921 && names[0] == "AAA" && names[68_920] == "iii"
+    // 1100 names of 4098 bytes are 4.5 MB: too much for a trie of 10 KB, read from one of 600 KB.
+    let small: Vec<u8> = broom_export_trie(4096, 5, 220)
+    let small_img: Vec<u8> = export_trie_fixture(LC_DYLD_EXPORTS_TRIE, 16, small.view_of(), small.len().to_u32())
+    assert dyld_exported_symbols(small_img.view_of(), macho_ok(small_img.view_of())?) is .None
+    for _ in 0u64..600_000 { small.push(0) }
+    let padded: Vec<u8> = export_trie_fixture(LC_DYLD_EXPORTS_TRIE, 16, small.view_of(), small.len().to_u32())
+    assert (dyld_exported_symbols(padded.view_of(), macho_ok(padded.view_of())?) ?? (fail TestError.Bad)).len() == 1100
 }
 
 /// `parse_macho64` rejects duplicate singleton load commands (`LC_SYMTAB`, `LC_CODE_SIGNATURE`,
@@ -4040,7 +4098,7 @@ test "dynamic_info enforces DT_STRSZ, name length, and DT_NEEDED entry cap" {
     assert dynamic_info(raw.view_of(), f) is .None
 }
 
-test "defined_external_symbols rejects oversized symbol name and cumulative alias overflow" {
+test "defined_external_symbols reads a long symbol name and rejects cumulative alias overflow" {
     // 1 nlist_64 (16B) at offset 0 + 4098B strtab (NUL + 4097 's' + NUL) at offset 16
     let b = std.bytes.Bytes.with_capacity(4200u64)
     b.push_u32_le(1u32)  // n_strx = 1
@@ -4056,7 +4114,8 @@ test "defined_external_symbols rejects oversized symbol name and cumulative alia
     f.slice_offset = 0u64
     f.slice_size = b.len()
     f.symtab = .Some(Symtab { symoff: 0u32, nsyms: 1u32, stroff: 16u32, strsize: 4099u32 })
-    assert defined_external_symbols(b.view_of(), f) is .None
+    let long: Vec<str> = defined_external_symbols(b.view_of(), f) ?? (fail TestError.Bad)
+    assert long.len() == 1 && long[0].len == 4097
 
     // 1025 aliased entries pointing to a 4096-byte symbol (> 4 MiB total)
     let a = std.bytes.Bytes.with_capacity(21_000u64)

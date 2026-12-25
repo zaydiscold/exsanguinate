@@ -7,6 +7,8 @@ pub struct A64 {
     pub w: u32
     pub pc: u64
     pub o: std.bytes.Bytes
+    /// Decode without writing the text.
+    pub silent: bool = false
 }
 
 pub fn A64.new(w: u32, pc: u64) -> A64 { A64 { w: w, pc: pc, o: std.bytes.Bytes.with_capacity(64) } }
@@ -18,49 +20,55 @@ pub fn A64.f(d: A64, lo: u32, n: u32) -> u32 { (d.w >> lo) & ((1u32 << n) - 1) }
 @inline
 pub fn A64.bit(d: A64, at: u32) -> bool { ((d.w >> at) & 1) == 1 }
 
-pub fn A64.s(mut d: A64, text: str) { d.o.push_str(text) }
+pub fn A64.s(mut d: A64, text: str) { if !d.silent { d.o.push_str(text) } }
+
+pub fn A64.ch(mut d: A64, c: u8) { if !d.silent { d.o.push_byte(c) } }
+
+pub fn A64.num(mut d: A64, x: u64) { if !d.silent { d.o.push_u64(x) } }
+
+pub fn A64.digits(mut d: A64, x: u64) { if !d.silent { push_hex_min(mut d.o, x) } }
 
 /// Mnemonic, then the space before the operands.
-pub fn A64.m(mut d: A64, name: str) { d.o.push_str(name); d.o.push_byte(' ') }
+pub fn A64.m(mut d: A64, name: str) { d.s(name); d.ch(' ') }
 
-pub fn A64.c(mut d: A64) { d.o.push_str(", ") }
+pub fn A64.c(mut d: A64) { d.s(", ") }
 
-pub fn A64.n(mut d: A64, x: u32) { d.o.push_u64(x.to_u64()) }
+pub fn A64.n(mut d: A64, x: u32) { d.num(x.to_u64()) }
 
 /// A general register, 31 meaning the zero register.
 pub fn A64.r(mut d: A64, n: u32, x: bool) {
-    if n == 31 { d.o.push_str(if x { "xzr" } else { "wzr" }); return }
-    d.o.push_byte(if x { 'x' } else { 'w' })
-    d.o.push_u64(n.to_u64())
+    if n == 31 { d.s(if x { "xzr" } else { "wzr" }); return }
+    d.ch(if x { 'x' } else { 'w' })
+    d.num(n.to_u64())
 }
 
 /// A general register, 31 meaning the stack pointer.
 pub fn A64.rs(mut d: A64, n: u32, x: bool) {
-    if n == 31 { d.o.push_str(if x { "sp" } else { "wsp" }) } else { d.r(n, x) }
+    if n == 31 { d.s(if x { "sp" } else { "wsp" }) } else { d.r(n, x) }
 }
 
 /// A scalar floating point or vector register, `size` 0 to 4 for b, h, s, d, q.
 pub fn A64.fr(mut d: A64, n: u32, size: u32) {
-    d.o.push_byte(match size { 0 => 'b', 1 => 'h', 2 => 's', 3 => 'd', _ => 'q' })
-    d.o.push_u64(n.to_u64())
+    d.ch(match size { 0 => 'b', 1 => 'h', 2 => 's', 3 => 'd', _ => 'q' })
+    d.num(n.to_u64())
 }
 
 pub fn A64.hex(mut d: A64, x: u64) {
-    d.o.push_str("0x")
-    push_hex_min(mut d.o, x)
+    d.s("0x")
+    d.digits(x)
 }
 
 /// `#0x1f`
-pub fn A64.i(mut d: A64, x: u64) { d.o.push_byte('#'); d.hex(x) }
+pub fn A64.i(mut d: A64, x: u64) { d.ch('#'); d.hex(x) }
 
 /// `#-0x8`
 pub fn A64.si(mut d: A64, x: i64) {
-    d.o.push_byte('#')
-    if x < 0 { d.o.push_byte('-'); d.hex(0u64.wrapping_sub(x.to_u64())) } else { d.hex(x.to_u64()) }
+    d.ch('#')
+    if x < 0 { d.ch('-'); d.hex(0u64.wrapping_sub(x.to_u64())) } else { d.hex(x.to_u64()) }
 }
 
 /// `#12` in decimal
-pub fn A64.dec(mut d: A64, x: u32) { d.o.push_byte('#'); d.o.push_u64(x.to_u64()) }
+pub fn A64.dec(mut d: A64, x: u32) { d.ch('#'); d.num(x.to_u64()) }
 
 /// Lowercase hex without leading zeros.
 pub fn push_hex_min(mut o: std.bytes.Bytes, x: u64) {

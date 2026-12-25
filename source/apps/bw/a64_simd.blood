@@ -18,11 +18,11 @@ pub fn A64.fimm(mut d: A64, imm: u32) {
     let exp: u32 = ((imm >> 4) & 7) ^ 4
     let scaled: u64 = ((16 + (imm & 15)) << exp).to_u64() * 781250
     d.s(if (imm & 128) != 0 { "#-" } else { "#" })
-    d.o.push_u64(scaled / 100_000_000)
+    d.num(scaled / 100_000_000)
     d.s(".")
     let rest: u64 = scaled % 100_000_000
     let unit: u64 = 10_000_000
-    while unit > 0 { d.o.push_byte((rest / unit % 10).to_u8() + 48); unit = unit / 10 }
+    while unit > 0 { d.ch((rest / unit % 10).to_u8() + 48); unit = unit / 10 }
 }
 
 /// Register size (1 h, 2 s, 3 d) from the two-bit type field; 0 when reserved.

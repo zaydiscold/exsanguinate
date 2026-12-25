@@ -172,14 +172,34 @@ priv fn can_return(p: Program, flow: Flow) -> bool {
 
 /// Adds functions that end only in calls that never return, until nothing changes.
 pub fn Program.find_quiet(mut p: Program, bytes: [u8]) {
-    let again = true
-    while again {
-        again = false
-        let fresh: Vec<u64> = []
-        for i in 0u64..p.funcs.len() {
-            if p.returns(p.funcs[i].addr) && !can_return(p, build_flow(p, bytes, p.funcs[i], [])) { fresh.push(p.funcs[i].addr) }
+    // Who calls or jumps to whom, by target. Only a function that reaches a newly found one can change.
+    let refs: Vec<(u64, u64)> = []
+    let fresh: Vec<u64> = []
+    for i in 0u64..p.funcs.len() {
+        if !p.returns(p.funcs[i].addr) { continue }
+        let flow = build_flow(p, bytes, p.funcs[i], [])
+        if !can_return(p, flow) { fresh.push(p.funcs[i].addr); continue }
+        for op in flow.ops {
+            if op.k == Il.Call || op.k == Il.Jump || op.k == Il.CJump { if op.a is Arg.Const(to) { if to != p.funcs[i].addr && p.function_at(to) is .Some(_) { refs.push((to, i)) } } }
         }
-        for a in fresh { p.quiet.push(a); again = true }
+    }
+    refs.sort_unstable()
+    while fresh.len() > 0 {
+        for a in fresh { p.quiet.push(a) }
         p.quiet.sort_unstable()
+        let look: Vec<u64> = []
+        for a in fresh {
+            let lo: u64 = 0
+            let hi: u64 = refs.len()
+            while lo < hi { let mid = (lo + hi) / 2; if refs[mid].0 < a { lo = mid + 1 } else { hi = mid } }
+            while lo < refs.len() && refs[lo].0 == a { look.push(refs[lo].1); lo += 1 }
+        }
+        look.sort_unstable()
+        fresh.clear()
+        for k in 0u64..look.len() {
+            if k > 0 && look[k] == look[k - 1] { continue }
+            let f = p.funcs[look[k]]
+            if p.returns(f.addr) && !can_return(p, build_flow(p, bytes, f, [])) { fresh.push(f.addr) }
+        }
     }
 }

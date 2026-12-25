@@ -126,8 +126,9 @@ priv fn load_elf(bytes: [u8]) -> Option<Image> {
     if binfmt.elf64_symbols(bytes, file) is .Some(symbols) {
         for s in symbols {
             let kind = s.info & 15
-            if s.section_index == 0 || s.section_index >= 0xFF00 || kind == 3 || kind == 4 || s.name.len == 0 || s.name.starts_with("$") { continue }
-            let at: u64 = s.value + (if rel && s.section_index.to_u64() < file.shdrs.len() { file.shdrs[s.section_index.to_u64()].sh_offset } else { 0 })
+            let .Some(home) = s.section else { continue }
+            if kind == 3 || kind == 4 || s.name.len == 0 || s.name.starts_with("$") { continue }
+            let at: u64 = s.value + (if rel && home < file.shdrs.len() { file.shdrs[home].sh_offset } else { 0 })
             if kind == 2 { im.starts.push(at) }
             im.syms.push(Sym { addr: at, name: s.name.clone() })
         }
@@ -296,7 +297,7 @@ priv fn load_pe(bytes: [u8]) -> Option<Image> {
         })
     }
     if binfmt.parse_exports(bytes, file) is .Some(exports) {
-        for e in exports { if e.forwarder is .None { im.syms.push(Sym { addr: base + e.address_rva.to_u64(), name: e.name.clone() }) } }
+        for e in exports { if e.forwarder is .None && e.name is .Some(name) { im.syms.push(Sym { addr: base + e.rva.to_u64(), name: name.clone() }) } }
     }
     let table = file.header.pointer_to_symbol_table.to_u64()
     if table != 0 {

@@ -6,6 +6,13 @@ pub struct Lifter { pub a: A64, pub x: X86 }
 
 pub fn Lifter.new() -> Lifter { Lifter { a: A64.new(0, 0), x: X86.new() } }
 
+/// A lifter that does not write the text of the instructions.
+pub fn Lifter.silent() -> Lifter {
+    let t = Lifter.new()
+    t.a.silent = true; t.x.silent = true
+    t
+}
+
 /// Appends the operations of the instruction at `at`. Returns its length, 0 if it does not decode, and
 /// whether it was translated.
 pub fn Lifter.step(mut t: Lifter, arch: Arch, code: [u8], at: u64, pc: u64, mut l: Lifted) -> (u64, bool) {

@@ -3,6 +3,8 @@ namespace bw
 
 /// Decoder state for one instruction.
 pub struct X86 {
+    /// Decode without writing the text.
+    pub silent: bool = false
     pub start: u64
     /// The first opcode byte, and where a relative jump or call goes.
     pub op: u8
@@ -65,12 +67,20 @@ priv fn X86.imm(mut d: X86, code: [u8], n: u64) -> i64 {
 
 pub fn X86.w(d: X86) -> bool { (d.rex & 8) != 0 }
 
-priv fn X86.s(mut d: X86, t: str) { d.o.push_str(t) }
+priv fn X86.s(mut d: X86, text: str) { if !d.silent { d.o.push_str(text) } }
 
-priv fn X86.hex(mut d: X86, x: u64) { d.o.push_str("0x"); push_hex_min(mut d.o, x) }
+priv fn X86.ch(mut d: X86, c: u8) { if !d.silent { d.o.push_byte(c) } }
+
+priv fn X86.num(mut d: X86, x: u64) { if !d.silent { d.o.push_u64(x) } }
+
+priv fn X86.digits(mut d: X86, x: u64) { if !d.silent { push_hex_min(mut d.o, x) } }
+
+priv fn X86.raw(mut d: X86, b: [u8]) { if !d.silent { d.o.push_bytes(b) } }
+
+priv fn X86.hex(mut d: X86, x: u64) { d.s("0x"); d.digits(x) }
 
 priv fn X86.signed(mut d: X86, x: i64) {
-    if x < 0 { d.o.push_byte('-'); d.hex(0u64.wrapping_sub(x.to_u64())) } else { d.hex(x.to_u64()) }
+    if x < 0 { d.ch('-'); d.hex(0u64.wrapping_sub(x.to_u64())) } else { d.hex(x.to_u64()) }
 }
 
 /// An immediate of `n` bytes: 16 and 32 bits print unsigned, as LLVM does, the others signed.
@@ -106,7 +116,7 @@ priv fn X86.gpr(mut d: X86, n: u8, bits: u64) {
     })
 }
 
-priv fn X86.vreg(mut d: X86, n: u8, wide: bool) { d.o.push_byte(if wide { 'y' } else { 'x' }); d.s("mm"); d.o.push_u64(n.to_u64()) }
+priv fn X86.vreg(mut d: X86, n: u8, wide: bool) { d.ch(if wide { 'y' } else { 'x' }); d.s("mm"); d.num(n.to_u64()) }
 
 /// Bits of a `v` operand.
 pub fn X86.vbits(d: X86) -> u64 { if d.w() { 64 } else if d.opsize { 16 } else { 32 } }
@@ -135,12 +145,12 @@ priv fn X86.mem(mut d: X86, code: [u8], bytes: u64) {
         if index != 4 {
             if !first { d.s(" + ") }
             let scale: u64 = 1u64 << (sib >> 6).to_u64()
-            if scale > 1 || first { d.o.push_u64(scale); d.s("*") }
+            if scale > 1 || first { d.num(scale); d.s("*") }
             d.gpr_addr(index, bits); first = false
         } else if (sib >> 6) != 0 {
             if !first { d.s(" + ") }
             let scale: u64 = 1u64 << (sib >> 6).to_u64()
-            if scale > 1 { d.o.push_u64(scale); d.s("*") }
+            if scale > 1 { d.num(scale); d.s("*") }
             d.s(if d.addr32 { "eiz" } else { "riz" }); first = false
         } else if !first && base != 4 {
             d.s(if d.addr32 { " + eiz" } else { " + riz" })
@@ -205,10 +215,10 @@ priv fn X86.operand(mut d: X86, code: [u8], place: u8, size: u8) {
             if d.is_reg() { d.vreg(d.rm_field(), wide) }
             else { if place == 'U' { d.bad = true; return }; d.mem(code, if size == 'y' { 32 } else { d.size_of(size) }) }
         },
-        'P' => { d.need_modrm(code); d.s("mm"); d.o.push_u64(((d.modrm >> 3) & 7).to_u64()) },
+        'P' => { d.need_modrm(code); d.s("mm"); d.num(((d.modrm >> 3) & 7).to_u64()) },
         'Q' | 'N' => {
             d.need_modrm(code)
-            if d.is_reg() { d.s("mm"); d.o.push_u64((d.modrm & 7).to_u64()) }
+            if d.is_reg() { d.s("mm"); d.num((d.modrm & 7).to_u64()) }
             else { if place == 'N' { d.bad = true; return }; d.mem(code, d.size_of(size)) }
         },
         'B' => d.gpr(d.vvvv, if d.w() { 64 } else { 32 }),
@@ -249,7 +259,7 @@ priv fn X86.run(mut d: X86, code: [u8], entry: [u8]) {
     let sp = i
     while sp < entry.len && entry[sp] != ' ' { sp += 1 }
     d.need_operands(code, entry, sp)
-    if d.vex && !d.gpr_vex(entry, sp) { d.o.push_byte('v') }
+    if d.vex && !d.gpr_vex(entry, sp) { d.ch('v') }
     let pred: u8 = 255
     while i < sp {
         let c = entry[i]
@@ -261,7 +271,7 @@ priv fn X86.run(mut d: X86, code: [u8], entry: [u8]) {
                 if d.at < code.len { pred = code[d.at] } else { d.bad = true }
                 if pred < (if d.vex { 32 } else { 8 }) { d.s(X86_CMP[pred.to_u64()]) } else { pred = 254 }
             },
-            _ => d.o.push_byte(c),
+            _ => d.ch(c),
         }
         i += 1
     }
@@ -280,7 +290,7 @@ priv fn X86.run(mut d: X86, code: [u8], entry: [u8]) {
                 'r' => { d.gpr(0, if b == 'A' { d.vbits() } else { 64 }) },
                 'e' => { d.gpr(0, if d.opsize && !d.w() { 16 } else { 32 }) },
                 'x' => d.s("xmm0"),
-                _ => { d.o.push_byte(a); d.o.push_byte(b) },
+                _ => { d.ch(a); d.ch(b) },
             }
         } else { d.operand(code, a, match b { 'r' => 'o', 'p' => 'u', _ => b }) }
         i += len + 1
@@ -604,7 +614,7 @@ priv fn X86.x87(mut d: X86, code: [u8], k: u8) {
         let t = X87_MEM[(k * 8 + reg).to_u64()]
         if t.len() == 0 { d.bad = true; return }
         let b: [u8] = t
-        d.o.push_bytes(b[0..b.len - 1])
+        d.raw(b[0..b.len - 1])
         d.mem(code, match b[b.len - 1] { 'w' => 2, 'd' => 4, 'q' => 8, 't' => 10, _ => 0 })
         return
     }

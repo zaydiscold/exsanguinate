@@ -1,6 +1,6 @@
 # Bloodwork status
 
-Updated: 2026-12-25, 09:10 PST
+Updated: 2026-12-25, 10:27 PST
 
 The decompiler works. Recompiled with clang, its C behaves like the original function in 1,069 of 1,072 cases. See "Decompiler checks" for what that does and does not show.
 
@@ -8,7 +8,7 @@ The decompiler works. Recompiled with clang, its C behaves like the original fun
 
 | Stage | State |
 |---|---|
-| 1. Loaders | Works for ELF64, thin and fat Mach-O 64, PE: headers, sections, symbols, relocations, imports, exports. Missing: arm64e chained fixups, export addresses for Mach-O, typed JSON (it is a text envelope today). |
+| 1. Loaders | Works for ELF64, thin and fat Mach-O 64, PE: headers, sections, symbols, relocations, imports, exports. PE exports and delay-loaded DLLs are read too. Missing: arm64e chained fixups, export addresses for Mach-O, typed JSON (it is a text envelope today). |
 | 2. AArch64 decoder | Done as a decoder. Text is identical to LLVM 23.1.8 (`--mcpu=apple-m3`) on 4,500,000 of 4,500,000 real instruction words, and on 3,199,999 of 3,200,000 random words. The one difference, a reserved field in `xaflag`, was fixed; 600,000 fresh random words then gave none. |
 | 2. x86-64 decoder | Done for everything up to AVX2, FMA and BMI. Text is identical to LLVM (Intel syntax) on 23,982 of 23,982 freshly compiled instructions and 1,364,768 instructions of system tools. |
 | 2. `bw disasm` | ELF, Mach-O and PE, whole program or one function by name or address. Checked on Mach-O, ELF and one small PE file. |
@@ -98,8 +98,31 @@ A name taken from a damaged or hostile file cannot break out of its comment in t
 
 - `hunt/r4-bw/01-while-true-body`, posted as #5743.
 - `hunt/r4-bw/02-later-read-four-errors`, posted as #5832.
-- `hunt/r4-bw/03-profile-trap-advice`: `blood profile` labels all traps of a loop after the first one and advises slicing even for overflow checks. With a patch.
+- `hunt/r4-bw/03-profile-trap-advice`, posted as #5971: `blood profile` labels all traps of a loop after the first one and advises slicing even for overflow checks. With a patch.
 - `hunt/r4-bw/04-macos-four-tls-calls`, posted as #5952: on macOS a small allocation makes four thread-local lookups. With one, an allocation loop runs 1.24 times as fast and `bw names` 1.06; `bw decomp` does not change. Prototype only, no source patch.
+- `hunt/r4-bw/05-binfmt-elf-symbols`, posted as #5990: symbols and relocations of ELF files. With a patch.
+- `hunt/r4-bw/06-binfmt-pe-exports`, posted as #5991: exports of Windows DLLs. With a patch.
+- `hunt/r4-bw/07-binfmt-macho-limits`, posted as #6010: fixed limits refuse valid large Mach-O libraries. With a patch.
+- `hunt/r4-bw/08-binfmt-delay-imports`, handed over 10:22: the release check misses delay-loaded DLLs. With a patch.
+- Looked at and dropped: a faster `Bytes.push_hex` (2.1 to 2.3 times as fast at 16 digits, 1.3 at 8, but 1.4 times slower at 2).
+
+## Many files, large files
+
+| Check | Result |
+|---|---|
+| `info` and `symbols` on 1,578 system programs | no crash, nothing refused |
+| `info`, `symbols`, `strings`, `functions` on 14 large files | no crash; `functions` took 3 to 33 s before the change below |
+| `functions disasm cfg xrefs decomp analyze ssa sigs` on 220 files under 1 MB (Mach-O, ELF, PE) | 1,760 runs, no crash or timeout; the 14 refusals are two 32-bit files |
+| Mach-O export names against `dyld_info` and `nm`, 7,101 files | 1,809,304 of 1,809,304 agree (with the patch of #6010) |
+| Archive members against `llvm-ar`, 5,309 archives | 486,213 of 486,213 agree |
+| ELF libraries, soname, GLIBC versions against `llvm-readelf` | 215 of 215 files agree |
+| PE imports, normal and delay-loaded, against `llvm-readobj` | 112 of 112 files agree |
+
+Against LLVM on `libclang-cpp` (72 MB), user time and peak memory: listing the code 0.49 s and 104 MB against 5.86 s and 121 MB; names 0.00 s and 90 MB against 0.17 s and 98 MB; strings 0.29 s and 181 MB against 0.12 s and 93 MB (ours also looks for UTF-16).
+
+`bw functions` on `qsv` went from 13.7 s to 6.0 s (medians of 3, on a busy machine): the analysis no longer writes the text of each instruction, and later rounds look only at callers of newly found functions. Memory went from 195 to 231 MB. All 1,760 outputs above are byte for byte the same.
+
+Known weak spot: one function with 1,177 blocks in a 330 KB Python library makes `cfg` use 640 MB and `decomp` 900 MB, because every call adds about 80 result values.
 
 ## Files
 
@@ -129,7 +152,7 @@ From a Blood checkout at `49c5ff1` with `source/` copied over it:
 python3 harness/a64_diff.py /tmp/bw 1 800000
 ```
 
-Last package runs: `apps/bw` 21 of 21, `pkg/binfmt` 179 of 179, both with the verdict cache off.
+Last package runs: `apps/bw` 21 of 21, `pkg/binfmt` 186 of 186 (all four patches), both with the verdict cache off.
 
 ## Next
 

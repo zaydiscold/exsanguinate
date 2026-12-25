@@ -1,0 +1,109 @@
+/// The ELF64 symbol and relocation table readers, on small images made by hand.
+namespace binfmt
+
+priv fn tables_shdr(kind: u32, offset: u64, size: u64, link: u32, info: u32, entsize: u64) -> Shdr {
+    Shdr { sh_name: 0, sh_type: kind, sh_flags: 0, sh_addr: 0, sh_offset: offset, sh_size: size, sh_link: link, sh_info: info, sh_addralign: 0, sh_entsize: entsize }
+}
+
+priv fn tables_file(shdrs: Vec<Shdr>) -> Elf64File {
+    Elf64File {
+        ehdr: Ehdr { e_type: ET_DYN, e_machine: EM_X86_64, e_version: 1, e_entry: 0, e_phoff: 0, e_shoff: 0, e_flags: 0, e_ehsize: 64, e_phentsize: 56, e_phnum: 0, e_shentsize: 64, e_shnum: shdrs.len(), e_shstrndx: 0 }
+        phdrs: []
+        shdrs: shdrs.clone()
+    }
+}
+
+/// Sections: 1 strings "\0foo\0bar\0", 2 symbols (empty, `foo` defined, `bar` undefined, one absolute),
+/// 3 one RELA row for `bar`, 4 one REL row without a symbol.
+priv fn tables_image() -> (Vec<u8>, Vec<Shdr>) {
+    let b: ByteSink = ByteSink.with_capacity(0x100)
+    b.zeros(0x100)
+    patch_text(mut b, 0x00, "\0foo\0bar\0")
+    let _ = b.patch_u32_le(0x28, 1)
+    let _ = b.patch_u8(0x2C, 0x12)
+    let _ = b.patch_u8(0x2D, 2)
+    let _ = b.patch_u16_le(0x2E, 3)
+    let _ = b.patch_u64_le(0x30, 0x400100)
+    let _ = b.patch_u64_le(0x38, 5)
+    let _ = b.patch_u32_le(0x40, 5)
+    let _ = b.patch_u16_le(0x5E, 0xFFF1)
+    let _ = b.patch_u64_le(0x70, 0x400200)
+    let _ = b.patch_u64_le(0x78, (2u64 << 32) | 7)
+    let _ = b.patch_u64_le(0x80, 0xFFFF_FFFF_FFFF_FFFC)
+    let _ = b.patch_u64_le(0x88, 0x400208)
+    let _ = b.patch_u64_le(0x90, 37)
+    let shdrs: Vec<Shdr> = [
+        tables_shdr(0, 0, 0, 0, 0, 0),
+        tables_shdr(3, 0x00, 9, 0, 0, 0),
+        tables_shdr(SHT_DYNSYM, 0x10, 96, 1, 1, 24),
+        tables_shdr(SHT_RELA, 0x70, 24, 2, 0, 24),
+        tables_shdr(SHT_REL, 0x88, 16, 0, 2, 16),
+    ]
+    (b.into_vec(), shdrs)
+}
+
+test "ELF64 reads every field of symbol and relocation rows" {
+    let (bytes, shdrs) = tables_image()
+    let file: Elf64File = tables_file(shdrs)
+    let symbols: Vec<Elf64Symbol> = elf64_symbols(bytes.view_of(), file) ?? (fail TestError.Bad)
+    assert symbols.len() == 4
+    assert symbols[0] == Elf64Symbol { name: "", info: 0, other: 0, shndx: 0, section: .None, value: 0, size: 0, table: 2 }
+    assert symbols[1] == Elf64Symbol { name: "foo", info: 0x12, other: 2, shndx: 3, section: .Some(3), value: 0x400100, size: 5, table: 2 }
+    assert symbols[2].name == "bar" && symbols[2].section is .None
+    assert symbols[3].shndx == 0xFFF1 && symbols[3].section is .None
+    let relocs: Vec<Elf64Relocation> = elf64_relocations(bytes.view_of(), file) ?? (fail TestError.Bad)
+    assert relocs.len() == 2
+    assert relocs[0] == Elf64Relocation { offset: 0x400200, kind: 7, symbol: 2, addend: .Some(0xFFFF_FFFF_FFFF_FFFC), target: 0, table: 3 }
+    // A static program's relocations have no symbol table: `sh_link` is 0.
+    assert relocs[1] == Elf64Relocation { offset: 0x400208, kind: 37, symbol: 0, addend: .None, target: 2, table: 4 }
+}
+
+/// With 65,280 or more sections the index is in a table of its own.
+test "ELF64 reads a symbol's section index from SHT_SYMTAB_SHNDX" {
+    let (bytes, shdrs) = tables_image()
+    set_u16_le(mut bytes, 0x2E, SHN_XINDEX)
+    assert elf64_symbols(bytes.view_of(), tables_file(shdrs)) is .None
+    set_u32_le(mut bytes, 0xA4, 70_000)
+    shdrs.push(tables_shdr(SHT_SYMTAB_SHNDX, 0xA0, 16, 2, 0, 4))
+    let symbols: Vec<Elf64Symbol> = elf64_symbols(bytes.view_of(), tables_file(shdrs)) ?? (fail TestError.Bad)
+    assert symbols[1].shndx == SHN_XINDEX && symbols[1].section == .Some(70_000)
+}
+
+/// C++ template names can be much longer than 4096 bytes.
+test "ELF64 reads a symbol name of 20,000 bytes" {
+    let bytes: Vec<u8> = Vec.filled(20_050, 'a')
+    for i in 0u64..49 { bytes[i] = 0 }
+    bytes[24] = 48
+    bytes[48] = 'b'
+    bytes[20_048] = 0
+    let file: Elf64File = tables_file([tables_shdr(0, 0, 0, 0, 0, 0), tables_shdr(3, 0, 20_050, 0, 0, 0), tables_shdr(SHT_SYMTAB, 0, 48, 1, 0, 24)])
+    let symbols: Vec<Elf64Symbol> = elf64_symbols(bytes.view_of(), file) ?? (fail TestError.Bad)
+    assert symbols.len() == 2 && symbols[1].name.len == 20_000 && symbols[1].name.starts_with("baaa")
+}
+
+/// Whether the symbols are read when section `i` is `s` instead.
+priv fn symbols_with(bytes: Vec<u8>, shdrs: Vec<Shdr>, i: u64, s: Shdr) -> bool { let x = shdrs.clone(); x[i] = s; elf64_symbols(bytes.view_of(), tables_file(x)) is .Some(_) }
+priv fn relocs_with(bytes: Vec<u8>, shdrs: Vec<Shdr>, i: u64, s: Shdr) -> bool { let x = shdrs.clone(); x[i] = s; elf64_relocations(bytes.view_of(), tables_file(x)) is .Some(_) }
+
+test "ELF64 refuses malformed symbol and relocation tables" {
+    let (bytes, shdrs) = tables_image()
+    assert symbols_with(bytes, shdrs, 2, shdrs[2]) && relocs_with(bytes, shdrs, 3, shdrs[3])
+    assert !symbols_with(bytes, shdrs, 2, tables_shdr(SHT_DYNSYM, 0x10, 96, 1, 1, 0))
+    assert !symbols_with(bytes, shdrs, 2, tables_shdr(SHT_DYNSYM, 0x10, 95, 1, 1, 24))
+    assert !symbols_with(bytes, shdrs, 2, tables_shdr(SHT_DYNSYM, 0x10, 96, 9, 1, 24))
+    assert !symbols_with(bytes, shdrs, 2, tables_shdr(SHT_DYNSYM, 0xFFFF_FFFF_FFFF_FFF0, 96, 1, 1, 24))
+    assert !symbols_with(bytes, shdrs, 1, tables_shdr(3, 0, 8, 0, 0, 0))
+    assert !symbols_with(bytes, shdrs, 1, tables_shdr(3, 0, 5, 0, 0, 0))
+    assert !relocs_with(bytes, shdrs, 3, tables_shdr(SHT_RELA, 0x70, 24, 0, 0, 24))
+    assert !relocs_with(bytes, shdrs, 3, tables_shdr(SHT_RELA, 0x70, 24, 2, 9, 24))
+    assert !relocs_with(bytes, shdrs, 3, tables_shdr(SHT_RELA, 0x70, 24, 1, 0, 24))
+    assert !relocs_with(bytes, shdrs, 2, tables_shdr(SHT_DYNSYM, 0x10, 48, 1, 1, 24))
+    // Many sections over the same bytes do not multiply the output.
+    let copies: Vec<Shdr> = shdrs.clone()
+    for _ in 0u64..100 { copies.push(shdrs[2]); copies.push(shdrs[3]) }
+    assert elf64_symbols(bytes.view_of(), tables_file(copies)) is .None
+    assert elf64_relocations(bytes.view_of(), tables_file(copies)) is .None
+    // Every shorter file is refused, never read past its end.
+    for n in 0u64..0x70 { assert elf64_symbols(bytes.view_of()[0..n], tables_file(shdrs)) is .None }
+    for n in 0u64..0x98 { assert elf64_relocations(bytes.view_of()[0..n], tables_file(shdrs)) is .None }
+}

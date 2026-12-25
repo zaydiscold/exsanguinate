@@ -62,10 +62,12 @@ pub const DT_RELR: i64 = 36
 pub const SHT_NOTE: u32 = 7
 /// `SHT_NOBITS`: a section occupying no bytes in the file image (e.g. `.bss`).
 priv const SHT_NOBITS: u32 = 8
-/// `SHT_RELA`: ELF64 relocations with explicit addends.
+/// `SHT_RELA`: relocations with explicit addends.
 pub const SHT_RELA: u32 = 4
-/// `SHT_REL`: ELF64 relocations whose addends are stored at the relocation target.
+/// `SHT_REL`: relocations whose addends are stored at the place they apply to.
 pub const SHT_REL: u32 = 9
+/// `SHT_SYMTAB_SHNDX`: section indices of a symbol table that do not fit in 16 bits.
+priv const SHT_SYMTAB_SHNDX: u32 = 18
 /// `SHT_GNU_VERNEED`: the `.gnu.version_r` section.
 pub const SHT_GNU_VERNEED: u32 = 0x6FFF_FFFE
 /// `SHT_LLVM_DEPENDENT_LIBRARIES` (`LOOS+0xfff4c04`): the NUL-separated library names a Clang
@@ -73,6 +75,8 @@ pub const SHT_GNU_VERNEED: u32 = 0x6FFF_FFFE
 pub const SHT_LLVM_DEPENDENT_LIBRARIES: u32 = 0x6FFF_4C04
 /// `SHN_XINDEX`: the real index lives in section 0's `sh_link` / `sh_info` / `sh_size`.
 pub const SHN_XINDEX: u16 = 0xFFFF
+/// `SHN_LORESERVE`: from here on `st_shndx` holds special values such as `SHN_ABS`, not section indices.
+priv const SHN_LORESERVE: u16 = 0xFF00
 
 /// `NT_GNU_PROPERTY_TYPE_0`.
 pub const NT_GNU_PROPERTY_TYPE_0: u32 = 5
@@ -131,29 +135,35 @@ pub struct Shdr {
     pub sh_entsize: u64
 }
 
-/// One ELF64 symbol-table row from `SHT_SYMTAB` or `SHT_DYNSYM`.
+/// One row of an `SHT_SYMTAB` or `SHT_DYNSYM` table.
 @derive(Eq, Show)
 pub struct Elf64Symbol {
     pub name: str
     pub info: u8
     pub other: u8
-    pub section_index: u16
+    /// `st_shndx` as stored: `0` for an undefined symbol, [[SHN_XINDEX]] when the index is elsewhere.
+    pub shndx: u16
+    /// The section that defines the symbol; `None` for undefined, absolute and common symbols.
+    pub section: Option<u64>
     pub value: u64
     pub size: u64
-    pub table_section: u64
+    /// The section index of the table this row came from.
+    pub table: u64
 }
 
-/// One ELF64 `REL` or `RELA` row. `addend` is the raw two's-complement bit pattern when present.
+/// One row of an `SHT_REL` or `SHT_RELA` table, with `r_info` split as the generic ELF64 ABI does.
 @derive(Eq, Show, Copy)
 pub struct Elf64Relocation {
     pub offset: u64
-    pub info: u64
-    pub symbol_index: u32
     pub kind: u32
-    pub addend: u64
-    pub has_addend: bool
-    pub target_section: u32
-    pub table_section: u64
+    /// The row in the symbol table named by the relocation section's `sh_link`; `0` for none.
+    pub symbol: u32
+    /// The two's-complement bits of `r_addend`; `None` in an `SHT_REL` table.
+    pub addend: Option<u64>
+    /// `sh_info`: the section the relocations apply to, or `0` in a linked image.
+    pub target: u32
+    /// The section index of the table this row came from.
+    pub table: u64
 }
 
 /// One decoded ELF64 image: its header plus owned program and section header tables.
@@ -401,91 +411,98 @@ pub fn vaddr_to_offset(file: Elf64File, addr: u64) -> Option<u64> {
     .None
 }
 
-priv const ELF64_SYM_LEN: u64 = 24u64
-priv const ELF64_RELA_LEN: u64 = 24u64
-priv const ELF64_REL_LEN: u64 = 16u64
-priv const ELF64_MAX_ROWS: u64 = 1_000_000u64
-priv const ELF64_MAX_SYMBOL_NAME_BYTES: u64 = 16_777_216u64
+priv const ELF64_SYM_LEN: u64 = 24
+priv const ELF64_RELA_LEN: u64 = 24
+priv const ELF64_REL_LEN: u64 = 16
 
-/// Reads all `SHT_SYMTAB` and `SHT_DYNSYM` rows in section order. A malformed linked string table,
-/// entry size, row span, or name refuses the whole result instead of returning a partial list.
-/// Symbol names are capped at 4096 bytes each and 16 MiB total; tables are capped at one million rows.
+/// The rows of a table section with entries of at least `row_len` bytes, or `None` for a bad shape.
+/// Takes the table's size from `budget`, so overlapping sections cannot multiply the output.
+priv fn elf64_table(bytes: [u8], table: Shdr, row_len: u64, mut budget: u64) -> Option<[u8]> {
+    if table.sh_size == 0 { return .Some(bytes[0..0]) }
+    if table.sh_entsize < row_len || table.sh_size % table.sh_entsize != 0 || table.sh_size > budget { return .None }
+    budget -= table.sh_size
+    span(bytes, table.sh_offset, table.sh_size)
+}
+
+/// Every row of every `SHT_SYMTAB` and `SHT_DYNSYM` section, in section order, including the empty
+/// first row of each table. Answers `None`, never a partial list, when a table, its string table or
+/// its `SHT_SYMTAB_SHNDX` table is malformed or truncated, a name has no NUL, the tables together are
+/// larger than the file, or the names together are longer than four times the file.
 pub fn elf64_symbols(bytes: [u8], file: Elf64File) -> Option<Vec<Elf64Symbol>> {
     let out: Vec<Elf64Symbol> = []
-    let total_names: u64 = 0u64
-    for table_index in 0u64..file.shdrs.len() {
-        let table: Shdr = file.shdrs[table_index]
+    let table_budget: u64 = bytes.len
+    let name_budget: u64 = std.num.min(bytes.len, std.u64.MAX / 4) * 4
+    let wide_tables: Map<u64, u64> = Map.new()
+    for x in 0u64..file.shdrs.len() { if file.shdrs[x].sh_type == SHT_SYMTAB_SHNDX { wide_tables.insert(file.shdrs[x].sh_link.to_u64(), x) } }
+    for t in 0u64..file.shdrs.len() {
+        let table: Shdr = file.shdrs[t]
         if table.sh_type != SHT_SYMTAB && table.sh_type != SHT_DYNSYM { continue }
-        if table.sh_link.to_u64() >= file.shdrs.len() || table.sh_entsize < ELF64_SYM_LEN || table.sh_size % table.sh_entsize != 0u64 {
-            return .None
-        }
-        let count: u64 = table.sh_size / table.sh_entsize
-        if count > ELF64_MAX_ROWS || out.len() > ELF64_MAX_ROWS - count { return .None }
-        let symtab: [u8] = span(bytes, table.sh_offset, table.sh_size)?
+        let rows: [u8] = elf64_table(bytes, table, ELF64_SYM_LEN, mut table_budget)?
+        if rows.len == 0 { continue }
+        if table.sh_link.to_u64() >= file.shdrs.len() { return .None }
         let strings: Shdr = file.shdrs[table.sh_link.to_u64()]
         let strtab: [u8] = span(bytes, strings.sh_offset, strings.sh_size)?
-        for i in 0u64..count {
+        let wide: [u8] = bytes[0..0]
+        if wide_tables.lookup(t) is .Some(x) { wide = span(bytes, file.shdrs[x].sh_offset, file.shdrs[x].sh_size)? }
+        for i in 0u64..rows.len / table.sh_entsize {
             let at: u64 = i * table.sh_entsize
-            let name_off: u64 = std.bytes.load_u32_le(symtab, at).to_u64()
-            let name: str = if name_off == 0u64 {
-                ""
-            } else {
-                if name_off >= strtab.len { return .None }
-                let cap: u64 = std.num.min(strtab.len - name_off, MAX_ELF_NAME_BYTES + 1u64)
-                let end: u64 = std.bytes.find_byte(strtab, name_off, name_off + cap, 0u8)
-                if end >= name_off + cap || end - name_off > MAX_ELF_NAME_BYTES { return .None }
-                total_names += end - name_off
-                if total_names > ELF64_MAX_SYMBOL_NAME_BYTES { return .None }
-                std.text.from_utf8_lossy(strtab[name_off..end])
+            let name_at: u64 = std.bytes.load_u32_le(rows, at).to_u64()
+            let name: str = ""
+            if name_at != 0 {
+                if name_at >= strtab.len { return .None }
+                let end: u64 = name_at + std.num.min(strtab.len - name_at, name_budget)
+                let nul: u64 = std.bytes.find_byte(strtab, name_at, end, 0u8)
+                if nul >= end { return .None }
+                name_budget -= nul - name_at
+                name = std.text.from_utf8_lossy(strtab[name_at..nul])
             }
+            let shndx: u16 = std.bytes.load_u16_le(rows, at + 6)
+            let section: Option<u64> = if shndx == SHN_XINDEX {
+                if wide.len / 4 <= i { return .None }
+                .Some(std.bytes.load_u32_le(wide, i * 4).to_u64())
+            } else if shndx == 0 || shndx >= SHN_LORESERVE { .None } else { .Some(shndx.to_u64()) }
             out.push(Elf64Symbol {
                 name: name
-                info: symtab[at + 4u64]
-                other: symtab[at + 5u64]
-                section_index: std.bytes.load_u16_le(symtab, at + 6u64)
-                value: std.bytes.load_u64_le(symtab, at + 8u64)
-                size: std.bytes.load_u64_le(symtab, at + 16u64)
-                table_section: table_index
+                info: rows[at + 4]
+                other: rows[at + 5]
+                shndx: shndx
+                section: section
+                value: std.bytes.load_u64_le(rows, at + 8)
+                size: std.bytes.load_u64_le(rows, at + 16)
+                table: t
             })
         }
     }
     .Some(out)
 }
 
-/// Reads all `SHT_REL` and `SHT_RELA` rows in section order. It validates each linked symbol-table
-/// index and target section before returning. Addends remain raw two's-complement bits so callers
-/// can format them without host-dependent sign conversion.
+/// Every row of every `SHT_REL` and `SHT_RELA` section, in section order. A table without a symbol
+/// table (`sh_link` 0, as in statically linked programs) may only hold rows with symbol 0. Answers
+/// `None`, never a partial list, when a table is malformed or truncated, names a symbol or section
+/// that does not exist, or the tables together are larger than the file.
 pub fn elf64_relocations(bytes: [u8], file: Elf64File) -> Option<Vec<Elf64Relocation>> {
     let out: Vec<Elf64Relocation> = []
-    for table_index in 0u64..file.shdrs.len() {
-        let table: Shdr = file.shdrs[table_index]
+    let budget: u64 = bytes.len
+    for t in 0u64..file.shdrs.len() {
+        let table: Shdr = file.shdrs[t]
         if table.sh_type != SHT_REL && table.sh_type != SHT_RELA { continue }
-        let row_len: u64 = if table.sh_type == SHT_RELA { ELF64_RELA_LEN } else { ELF64_REL_LEN }
-        if table.sh_entsize < row_len || table.sh_size % table.sh_entsize != 0u64
-            || table.sh_link.to_u64() >= file.shdrs.len() || (table.sh_info.to_u64() >= file.shdrs.len() && table.sh_info != 0u32) {
-            return .None
-        }
+        let explicit: bool = table.sh_type == SHT_RELA
+        let rows: [u8] = elf64_table(bytes, table, if explicit { ELF64_RELA_LEN } else { ELF64_REL_LEN }, mut budget)?
+        if rows.len == 0 { continue }
+        if table.sh_link.to_u64() >= file.shdrs.len() || table.sh_info.to_u64() >= file.shdrs.len() { return .None }
         let symbols: Shdr = file.shdrs[table.sh_link.to_u64()]
-        if symbols.sh_entsize < ELF64_SYM_LEN || symbols.sh_size % symbols.sh_entsize != 0u64 { return .None }
-        let symbol_count: u64 = symbols.sh_size / symbols.sh_entsize
-        let count: u64 = table.sh_size / table.sh_entsize
-        if count > ELF64_MAX_ROWS || out.len() > ELF64_MAX_ROWS - count { return .None }
-        let relocs: [u8] = span(bytes, table.sh_offset, table.sh_size)?
-        for i in 0u64..count {
+        let symbol_count: u64 = if table.sh_link == 0 { 1 } else if symbols.sh_entsize < ELF64_SYM_LEN { return .None } else { span(bytes, symbols.sh_offset, symbols.sh_size)?.len / symbols.sh_entsize }
+        for i in 0u64..rows.len / table.sh_entsize {
             let at: u64 = i * table.sh_entsize
-            let offset: u64 = std.bytes.load_u64_le(relocs, at)
-            let info: u64 = std.bytes.load_u64_le(relocs, at + 8u64)
-            let symbol_index: u32 = (info >> 32u64).to_u32()
-            if symbol_index.to_u64() >= symbol_count { return .None }
+            let info: u64 = std.bytes.load_u64_le(rows, at + 8)
+            if (info >> 32) >= symbol_count { return .None }
             out.push(Elf64Relocation {
-                offset: offset
-                info: info
-                symbol_index: symbol_index
-                kind: (info & 0xFFFF_FFFFu64).to_u32()
-                addend: if table.sh_type == SHT_RELA { std.bytes.load_u64_le(relocs, at + 16u64) } else { 0u64 }
-                has_addend: table.sh_type == SHT_RELA
-                target_section: table.sh_info
-                table_section: table_index
+                offset: std.bytes.load_u64_le(rows, at)
+                kind: (info & 0xFFFF_FFFF).to_u32()
+                symbol: (info >> 32).to_u32()
+                addend: if explicit { .Some(std.bytes.load_u64_le(rows, at + 16)) } else { .None }
+                target: table.sh_info
+                table: t
             })
         }
     }

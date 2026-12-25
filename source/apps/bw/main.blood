@@ -138,7 +138,7 @@ priv fn inspect_symbols_elf(bytes: [u8], mut out: std.bytes.Bytes) {
     out.push_str("ELF64 symbols and imports\n")
     for symbol in symbols {
         if symbol.name.len > 0u64 {
-            if symbol.section_index == 0u16 { out.push_str("  import "); out.push_str(symbol.name); out.push_byte('\n') }
+            if symbol.shndx == 0u16 { out.push_str("  import "); out.push_str(symbol.name); out.push_byte('\n') }
             else { symbol_line(symbol.name, symbol.value, mut out) }
         }
     }
@@ -151,7 +151,7 @@ priv fn inspect_symbols_elf(bytes: [u8], mut out: std.bytes.Bytes) {
                 out.push_str(" kind ")
                 out.push_u64(reloc.kind.to_u64())
                 out.push_str(" symbol ")
-                out.push_u64(reloc.symbol_index.to_u64())
+                out.push_u64(reloc.symbol.to_u64())
                 out.push_byte('\n')
             }
         },
@@ -182,14 +182,22 @@ priv fn inspect_symbols_macho(bytes: [u8], mut out: std.bytes.Bytes) {
     } else { out.push_str("no supported Mach-O slice\n") }
 }
 
+priv fn list_pe_imports(imports: Vec<binfmt.PeImport>, mut out: std.bytes.Bytes) {
+    for import in imports {
+        out.push_str("  "); out.push_str(import.dll); out.push_byte('\n')
+        for name in import.functions { out.push_str("    "); out.push_str(name); out.push_byte('\n') }
+        for ordinal in import.ordinals { out.push_str("    ordinal "); out.push_u64(ordinal.to_u64()); out.push_byte('\n') }
+    }
+}
+
 @overflow(wrap)
 priv fn inspect_symbols_pe(bytes: [u8], mut out: std.bytes.Bytes) {
     let .Some(file) = binfmt.parse_pe(bytes) else { out.push_str("invalid PE image\n"); return }
     out.push_str("PE imports\n")
-    for import in binfmt.parse_imports(bytes, file) {
-        out.push_str("  "); out.push_str(import.dll); out.push_byte('\n')
-        for name in import.functions { out.push_str("    "); out.push_str(name); out.push_byte('\n') }
-        for ordinal in import.ordinals { out.push_str("    ordinal "); out.push_u64(ordinal.to_u64()); out.push_byte('\n') }
+    list_pe_imports(binfmt.parse_imports(bytes, file), mut out)
+    match binfmt.parse_delay_imports(bytes, file) {
+        .Some(late) => if late.len() > 0 { out.push_str("PE delay-loaded imports\n"); list_pe_imports(late, mut out) },
+        .None => out.push_str("malformed delay-load directory\n"),
     }
     out.push_str("PE exports\n")
     match binfmt.parse_exports(bytes, file) {
@@ -198,9 +206,9 @@ priv fn inspect_symbols_pe(bytes: [u8], mut out: std.bytes.Bytes) {
                 out.push_str("  ordinal ")
                 out.push_u64(export.ordinal.to_u64())
                 out.push_str(" RVA 0x")
-                out.push_hex(export.address_rva.to_u64(), 8u64, std.enc.Case.Lower)
+                out.push_hex(export.rva.to_u64(), 8u64, std.enc.Case.Lower)
                 out.push_byte(' ')
-                out.push_str(export.name)
+                out.push_str(export.name ?? "(no name)")
                 if export.forwarder is .Some(target) { out.push_str(" -> "); out.push_str(target) }
                 out.push_byte('\n')
             }

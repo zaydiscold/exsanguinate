@@ -95,7 +95,7 @@ pub fn build_flow(p: Program, bytes: [u8], f: Func, tables: Vec<Table>) -> Flow 
     // Per byte: 1 starts an instruction, 2 starts a block.
     let marks: Vec<u8> = std.Vec.filled(size, 0u8)
     let todo: Vec<u64> = [lo]
-    let t = Lifter.new()
+    let t = Lifter.silent()
     let l = Lifted.new()
     marks[0] = 2
     while todo.len() > 0 {
