@@ -1,5 +1,35 @@
 # Bloodwork versus Ghidra
 
+## Listing one million AArch64 instructions
+
+Input: the first 1,000,000 words of the code section of the Blood compiler (4,000,000 bytes, 1% of it zero words). Both tools decode every word and write its text to a file. Mac with an M4 Pro, macOS 27.2. The machine was busy with other builds (load average about 25), so read the times as rough.
+
+| | Bloodwork | Ghidra 12.0.3 |
+|---|---:|---:|
+| Decode and print, only the loop | not timed apart | 8.8 to 9.8 s (3 passes in one warm process) |
+| Whole process | 0.05 to 0.06 s (3 runs) | 39.2 s, start-up and all 3 passes |
+| Peak memory | 24 MB | 1,100 MB |
+
+Our whole process, start-up included, took under 1% of the time of Ghidra's best loop. Two things to keep in mind. Ghidra ran through `PseudoDisassembler`, the script interface for decoding without storing anything; it builds a full object for each instruction, which an analysis would go on to use, and ours builds only text. And this is a plain listing, not an analysis: it says nothing about finding functions or decompiling.
+
+Agreement on those words, after ignoring spelling (letter case, spaces, number base, `hs`/`cs`, `lo`/`cc`, a shift by zero):
+
+- 998,992 the same in mnemonic and operands.
+- 1,006 where the two pick a different name for the same instruction (`mov`/`orr` 466, `bfi`/`bfm` 256, `cmp`/`negs` 123, `ushll`/`uxtl` 74, `ushll2`/`uxtl2` 64, `mov`/`dup` 23).
+- 1 where Ghidra prints the raw bits of a floating-point constant and we print `-2.0`.
+- 1 where Ghidra's text is wrong: it prints `0x2f07b7e0` as `bic v0.4H,#0xff` and leaves out the `lsl #8`. LLVM prints the shift, as we do.
+
+Ghidra's `AppleSilicon` language was used. Commands:
+
+```sh
+analyzeHeadless DIR P1 -import words1m.bin -loader BinaryLoader -processor AARCH64:LE:64:AppleSilicon -noanalysis \
+  -scriptPath harness/ghidra -postScript ListWords.java gh_words.txt -deleteProject
+bw a64-words words1m.bin > bw_words.txt
+python3 harness/ghidra_diff.py bw_words.txt gh_words.txt
+```
+
+## Earlier set-up measurements
+
 The first shared input is a 2 KiB x86-64 ELF relocatable object compiled locally from a small C function. Its symbol and relocation rows were also checked against LLVM. Ghidra performed its normal automatic analysis; Blood printed loader metadata only. These measurements are useful setup evidence, not a direct performance comparison.
 
 | Measure | Bloodwork | Ghidra 12.0.3 | Reproduction command | State |
@@ -8,7 +38,8 @@ The first shared input is a 2 KiB x86-64 ELF relocatable object compiled locally
 | Blood loader listing time and memory | pending | pending | `/usr/bin/time -l /tmp/bw symbols /tmp/bw-fixture.o` plus matching Ghidra export script | Not measured |
 | Bloodwork binary size | 294 KiB | Not applicable | `ls -lh /tmp/bw` | Measured |
 | Functions found | pending | pending | Same x86-64 ELF and exported function inventory | Not measured |
-| Instruction decode agreement | pending | pending | Differential harness against Capstone and LLVM | Not measured |
+| Instruction decode agreement (AArch64) | 998,992 of 1,000,000 real words the same as Ghidra, mnemonic and operands | same | `harness/ghidra_diff.py` | Measured, see below |
+| Instruction decode agreement (x86-64) | pending | pending | | Not measured |
 | Functions decompiled | pending | pending | Same input with Blood decompiler and Ghidra `DecompileAll.java` | Not measured |
 
 The ELF object was produced with:

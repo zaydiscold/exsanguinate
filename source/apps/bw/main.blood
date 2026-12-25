@@ -271,12 +271,23 @@ priv fn json_text(text: str) -> str {
 }
 
 /// `bw a64-words FILE`: every 32-bit word of a raw file as text, for the differential harness.
+/// The library ISA scanner's length for each 16-byte slot, to check it against another decoder.
+priv fn list_isa_lengths(code: [u8], mut out: std.bytes.Bytes) {
+    let at: u64 = 0
+    while at + 16 <= code.len {
+        out.push_u64(binfmt.decode_instruction(code[at..at + 16], 0).len)
+        out.push_str(" x\n")
+        at += 16
+    }
+}
+
 priv fn raw_words(command: str, path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     try {
         let data = std.sys.Fs.read(path)?
         let out = std.bytes.Bytes.with_capacity(data.len() * 8)
         if command == "a64-words" { list_words(data.view_of(), 0, mut out) }
         else if command == "x86-slots" { list_x86_slots(data.view_of(), mut out) }
+        else if command == "isa-len" { list_isa_lengths(data.view_of(), mut out) }
         else { list_x86(data.view_of(), 0, mut out) }
         std.sys.Stdio.write_out(out)?
         0
@@ -293,7 +304,7 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     }
     let command: str = args[cmd_index]
     let path: str = args[path_index]
-    if command == "a64-words" || command == "x86-slots" || command == "x86-raw" { return raw_words(command, path) }
+    if command == "a64-words" || command == "x86-slots" || command == "x86-raw" || command == "isa-len" { return raw_words(command, path) }
     if command != "info" && command != "symbols" && command != "disasm" {
         std.sys.Stdio.eprintln("usage: bw [--json] info|symbols|disasm FILE")
         return 2u8

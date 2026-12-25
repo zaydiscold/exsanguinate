@@ -50,16 +50,20 @@ for line in open(d+'/ll.txt'):
 if len(ours) != count or len(theirs) != count: sys.exit(f'counts: ours {len(ours)} llvm {len(theirs)}')
 for i in rng.sample(range(count), plant): ours[i] += '!'
 odd = {'data16','addr32','rex64','cs','ds','es','ss','fs','gs','notrack','xacquire','xrelease'}
-bad = collections.defaultdict(list); same = unk = prefix = n = lendiff = 0
+bad = collections.defaultdict(list); same = unk = prefix = n = lendiff = only = br66 = 0; extra = collections.defaultdict(list)
 for i,o in enumerate(ours):
     l,t = o.split(' ',1); L,T = theirs[i]
     if '<unknown>' in T: T = '<unknown>'; L = 0
     if int(l)==L and t==T: same += T!='<unknown>'; unk += T=='<unknown>'; continue
     if T.split(' ')[0] in odd | {'rep','repne','repe'} and int(l) == L: prefix += 1; continue   # LLVM prints an unused prefix as its own word
+    if T == '<unknown>' and l != '0': only += 1; extra[t.split(' ')[0]].append((slots[i].hex(), t)); continue   # we accept, LLVM refuses
+    if re.match(r'(66|f[23])*66(66|f[23]|4.)*(0f8|e8|e9)', slots[i].hex()): br66 += 1; continue   # Intel ignores 66 on a near branch, AMD and LLVM do not
     n += 1; lendiff += int(l) != L and l != '0' and L != 0
     bad[(t.split(' ')[0], T.split(' ')[0], int(l)==L)].append((slots[i].hex(), l, t, L, T))
-print(f'seed {seed}: {count} slots, {same} the same, {unk} invalid to both, {prefix} differ only in how an unused prefix prints, {n} DIFFERENT ({lendiff} in length)')
+print(f'seed {seed}: {count} slots, {same} the same, {unk} invalid to both, {prefix} differ only in how an unused prefix prints, {only} only we accept, {br66} branches with a 66 prefix (Intel and AMD differ), {n} DIFFERENT ({lendiff} in length)')
 for k,v in sorted(bad.items(), key=lambda kv:-len(kv[1]))[:int(os.environ.get('TOP','60'))]:
     h,l,t,L,T = v[0]; print(f'{len(v):5} {h[:22]}  ours: {l} {t:55} llvm: {L} {T}')
+if os.environ.get('EXTRA'):
+    for k,v in sorted(extra.items(), key=lambda kv:-len(kv[1]))[:int(os.environ['EXTRA'])]: print('only ours', len(v), k, v[0][0][:24], v[0][1])
 for f in os.listdir(d): os.unlink(d+'/'+f)
 os.rmdir(d)

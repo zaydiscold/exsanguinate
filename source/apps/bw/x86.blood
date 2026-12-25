@@ -48,6 +48,7 @@ priv fn X86.byte(mut d: X86, code: [u8]) -> u8 {
 
 /// A little-endian signed immediate of 1, 2, 4 or 8 bytes.
 priv fn X86.imm(mut d: X86, code: [u8], n: u64) -> i64 {
+    if n == 0 { return 0 }
     if d.at + n > code.len || d.at + n - d.start > 15 { d.bad = true; return 0 }
     let x: u64 = 0
     for k in 0u64..n { x = x | (code[d.at + k].to_u64() << (k * 8)) }
@@ -64,6 +65,11 @@ priv fn X86.hex(mut d: X86, x: u64) { d.o.push_str("0x"); push_hex_min(mut d.o, 
 
 priv fn X86.signed(mut d: X86, x: i64) {
     if x < 0 { d.o.push_byte('-'); d.hex(0u64.wrapping_sub(x.to_u64())) } else { d.hex(x.to_u64()) }
+}
+
+/// An immediate of `n` bytes: 16 and 32 bits print unsigned, as LLVM does, the others signed.
+priv fn X86.sized(mut d: X86, x: i64, n: u64) {
+    if n == 2 { d.hex(x.to_u64() & 0xFFFF) } else if n == 4 { d.hex(x.to_u64() & 0xFFFF_FFFF) } else { d.signed(x) }
 }
 
 priv fn X86.need_modrm(mut d: X86, code: [u8]) {
@@ -124,9 +130,9 @@ priv fn X86.mem(mut d: X86, code: [u8], bytes: u64) {
         if index != 4 {
             if !first { d.s(" + ") }
             let scale: u64 = 1u64 << (sib >> 6).to_u64()
-            if scale > 1 { d.o.push_u64(scale); d.s("*") }
+            if scale > 1 || first { d.o.push_u64(scale); d.s("*") }
             d.gpr_addr(index, bits); first = false
-        } else if (sib >> 6) != 0 || first && false {
+        } else if (sib >> 6) != 0 {
             if !first { d.s(" + ") }
             let scale: u64 = 1u64 << (sib >> 6).to_u64()
             if scale > 1 { d.o.push_u64(scale); d.s("*") }
@@ -210,10 +216,15 @@ priv fn X86.operand(mut d: X86, code: [u8], place: u8, size: u8) {
         'L' => { let b = d.imm(code, 1); d.vreg(((b >> 4) & 15).to_u8(), size == 'x' && d.vl) },
         'I' => match size {
             'b' | 'u' => { let x = d.imm(code, 1); if size == 'u' { d.hex((x & 255).to_u64()) } else { d.signed(x) } },
+            'n' => { let x = d.imm(code, 2); d.signed(x) },
             's' | 'j' => { let x = d.imm(code, 1); d.signed(x) },
-            'w' => { let x = d.imm(code, 2); d.hex((x & 65535).to_u64()) },
-            'q' => { let x = d.imm(code, if d.opsize { 2 } else { 4 }); d.signed(x) },
-            _ => { let x = d.imm(code, if d.opsize && !d.w() { 2 } else { 4 }); d.signed(x) },
+            'w' => { let x = d.imm(code, 2); if d.opsize { d.sized(x, 2) } else { d.signed(x) } },
+            'q' => { let n: u64 = if d.opsize && !d.w() { 2 } else { 4 }; let x = d.imm(code, n); if n == 2 { d.sized(x, 2) } else { d.signed(x) } },
+            _ => {
+                let n: u64 = d.vbits() / 8
+                let x = d.imm(code, if n == 8 { 4 } else { n })
+                d.sized(x, n)
+            },
         },
         'J' => {
             let x = d.imm(code, if size == 'b' { 1 } else { 4 })
@@ -261,7 +272,7 @@ priv fn X86.run(mut d: X86, code: [u8], entry: [u8]) {
         if a >= 'a' {
             match a {
                 'r' => { d.gpr(0, if b == 'A' { d.vbits() } else { 64 }) },
-                'e' => { d.gpr(0, if d.opsize { 16 } else { 32 }) },
+                'e' => { d.gpr(0, if d.opsize && !d.w() { 16 } else { 32 }) },
                 'x' => d.s("xmm0"),
                 _ => { d.o.push_byte(a); d.o.push_byte(b) },
             }
@@ -308,10 +319,12 @@ priv fn X86.run_table(mut d: X86, code: [u8], t: str) {
     let (a, z) = d.pick(t)
     let b: [u8] = t
     if a < z { d.run(code, b[a..z]); return }
-    // A legacy instruction with one form keeps it under 66 (operand size) or an ignored repeat prefix.
-    if b[0] == '!' && !d.vex {
+    // Without VEX a prefix that selects nothing is ignored: F2 or F3 falls back to 66 if present, then to the plain form.
+    if !d.vex {
+        if d.pp > 1 && d.opsize { d.pp = 1; let (c, y) = d.pick(t); if c < y { d.run(code, b[c..y]); return } }
         let e: u64 = 0
         while e < b.len && b[e] != '|' { e += 1 }
+            if e == 0 { d.bad = true; return }
         d.run(code, b[0..e])
         return
     }
@@ -373,8 +386,26 @@ priv fn X86.vex_prefix(mut d: X86, code: [u8], op: u8) {
     }
     if map == 2 && code_op >= 0x96 && code_op <= 0xBF && (code_op & 15) >= 6 { d.fma(code, code_op); return }
     if map == 1 && (code_op == 0x12 || code_op == 0x16) && d.pp == 0 { d.move_high(code, code_op); return }
+    if vex_reserved(map, code_op, d.pp, d.w(), d.vl) { d.bad = true; return }
     let three = d.run_checked(code, t)
     if !three && d.vvvv != 0 { d.bad = true }
+}
+
+/// Whether the encoding fixes VEX.W or VEX.L to a value this one does not have.
+priv fn vex_reserved(map: u8, op: u8, pp: u8, w: bool, l: bool) -> bool {
+    if map == 1 {
+        return l && match op { 0x12 | 0x16 => pp < 2, 0x13 | 0x17 | 0x6E | 0x7E | 0xC4 | 0xC5 | 0xD6 | 0xF7 => true, _ => false }
+    }
+    if map == 2 {
+        let w0 = match op {
+            0x0C | 0x0D | 0x0E | 0x0F | 0x13 | 0x16 | 0x18 | 0x19 | 0x1A | 0x2C | 0x2D | 0x2E | 0x2F | 0x36 | 0x46 | 0x58 | 0x59 | 0x5A | 0x78 | 0x79 => true, _ => false,
+        }
+        let l0 = match op { 0x41 | 0xDB | 0xF2 | 0xF5 | 0xF6 | 0xF7 => true, _ => false }
+        return w && w0 || l && l0
+    }
+    let w0 = match op { 0x02 | 0x04 | 0x05 | 0x06 | 0x18 | 0x19 | 0x1D | 0x38 | 0x39 | 0x46 | 0x4A | 0x4B | 0x4C => true, _ => false }
+    let l0 = match op { 0x14 | 0x15 | 0x16 | 0x17 | 0x20 | 0x21 | 0x22 | 0x41 | 0x60 | 0x61 | 0x62 | 0x63 | 0xDF | 0xF0 => true, _ => false }
+    w && w0 || l && l0 || !w && op < 2
 }
 
 /// Runs a VEX entry and says whether it used `vvvv`.
@@ -442,19 +473,19 @@ priv fn X86.one_byte(mut d: X86, code: [u8], op: u8) {
         d.run(code, match low { 0 => " Eb,Gb", 1 => " Ev,Gv", 2 => " Gb,Eb", 3 => " Gv,Ev", 4 => " al,Ib", _ => " rA,Iz" })
         return
     }
-    if op >= 0x50 && op < 0x60 { d.s(if op < 0x58 { "push " } else { "pop " }); d.gpr(zreg, if d.opsize { 16 } else { 64 }); return }
+    if op >= 0x50 && op < 0x60 { d.s(if op < 0x58 { "push " } else { "pop " }); d.gpr(zreg, if d.opsize && !d.w() { 16 } else { 64 }); return }
     if op >= 0x70 && op < 0x80 { d.s("j"); d.s(X86_CC[(op & 15).to_u64()]); d.run(code, " Jb"); return }
     if op >= 0xB0 && op < 0xB8 { d.s("mov "); d.gpr(zreg, 8); d.s(", "); d.operand(code, 'I', 'b'); return }
     if op >= 0xB8 && op < 0xC0 {
         let n: u64 = d.vbits()
         d.s(if n == 64 { "movabs " } else { "mov " }); d.gpr(zreg, n); d.s(", ")
         let x = d.imm(code, n / 8)
-        d.signed(x)
+        d.sized(x, n / 8)
         return
     }
     if op >= 0x90 && op < 0x98 {
-        if op == 0x90 && (d.rex & 1) == 0 { d.s(if d.rep == 2 { "pause" } else if d.w() && false { "xchg rax, rax" } else { "nop" }); return }
-        d.s("xchg "); d.gpr(zreg, d.vbits()); d.s(", "); d.gpr(0, d.vbits())
+        if op == 0x90 && (d.rex & 1) == 0 { d.s(if d.rep == 2 { "pause" } else { "nop" }); return }
+        d.s("xchg "); d.gpr(0, d.vbits()); d.s(", "); d.gpr(zreg, d.vbits())
         return
     }
     if op >= 0xD8 && op < 0xE0 { d.x87(code, op & 7); return }
@@ -474,7 +505,7 @@ priv fn X86.one_byte(mut d: X86, code: [u8], op: u8) {
 /// A 64-bit (or 66-prefixed 16-bit) register or memory operand, as push, pop, call and jmp take.
 priv fn X86.stack_rm(mut d: X86, code: [u8]) {
     d.need_modrm(code)
-    let n: u64 = if d.opsize { 2 } else { 8 }
+    let n: u64 = if d.opsize && !d.w() { 2 } else { 8 }
     if d.is_reg() { d.gpr(d.rm_field(), n * 8) } else { d.mem(code, n) }
 }
 
@@ -491,7 +522,7 @@ priv fn X86.string_op(mut d: X86, op: u8) {
     d.s(match op {
         0x6C | 0x6D => "ins", 0x6E | 0x6F => "outs", 0xA4 | 0xA5 => "movs", 0xA6 | 0xA7 => "cmps", 0xAA | 0xAB => "stos", 0xAC | 0xAD => "lods", _ => "scas",
     })
-    d.s(" ")
+    d.s(match n { 1 => "b ", 2 => "w ", 4 => "d ", _ => "q " })
     let acc: u64 = n * 8
     match op {
         0x6C | 0x6D => { d.s(ptr_name(n)); d.s(dst); d.s(", dx") },
@@ -514,24 +545,28 @@ priv fn X86.one_byte_rest(mut d: X86, code: [u8], op: u8) {
         0xA0 | 0xA1 | 0xA2 | 0xA3 => {
             let bits: u64 = if (op & 1) == 0 { 8 } else { d.vbits() }
             let a = d.imm(code, if d.addr32 { 4 } else { 8 })
-            d.s("movabs ")
+            d.s(if d.addr32 { "mov " } else { "movabs " })
             if op < 0xA2 { d.s(acc_name(bits)); d.s(", ") }
             d.s(ptr_name(bits / 8))
             if d.seg != 255 { d.s(X86_SEG[d.seg.to_u64()]); d.s(":") }
             d.s("["); d.signed(a); d.s("]")
             if op >= 0xA2 { d.s(", "); d.s(acc_name(bits)) }
         },
+        0x86 | 0x87 => { d.need_modrm(code); d.run(code, if d.is_reg() { if op == 0x86 { "xchg Gb,Eb" } else { "xchg Gv,Ev" } } else { x86_map1(op) }) },
         0xC0 | 0xC1 | 0xD0 | 0xD1 | 0xD2 | 0xD3 => {
             d.need_modrm(code)
             d.s(X86_ROT[((d.modrm >> 3) & 7).to_u64()]); d.s(" ")
             d.operand(code, 'E', if (op & 1) == 0 { 'b' } else { 'v' })
-            if op < 0xD0 { d.s(", "); d.operand(code, 'I', 'u') } else if op < 0xD2 { d.s(", 0x1") } else { d.s(", cl") }
+            if op < 0xD0 { d.s(", "); d.operand(code, 'I', 'u') } else if op < 0xD2 {} else { d.s(", cl") }
         },
         0xC6 | 0xC7 => {
             d.need_modrm(code)
             if (d.modrm & 0x38) != 0 { d.bad = true; return }
             d.run(code, if op == 0xC6 { "mov Eb,Ib" } else { "mov Ev,Iz" })
         },
+        0xE3 => { d.s(if d.addr32 { "jecxz " } else { "jrcxz " }); d.operand(code, 'J', 'b') },
+        0x9C | 0x9D => { d.s(if op == 0x9C { "pushf" } else { "popf" }); if !d.opsize || d.w() { d.s("q") } },
+        0xCA | 0xCB => { d.s(if d.w() { "retfq" } else { "retf" }); if op == 0xCA { d.s(" "); d.operand(code, 'I', 'w') } },
         0xCF => d.s(if d.w() { "iretq" } else if d.opsize { "iret" } else { "iretd" }),
         0xF6 | 0xF7 => {
             d.need_modrm(code)
@@ -545,7 +580,8 @@ priv fn X86.one_byte_rest(mut d: X86, code: [u8], op: u8) {
             d.need_modrm(code)
             match (d.modrm >> 3) & 7 {
                 0 => d.run(code, "inc Ev"), 1 => d.run(code, "dec Ev"),
-                2 => { d.s("call "); d.stack_rm(code) }, 4 => { d.s("jmp "); d.stack_rm(code) }, 6 => { d.s("push "); d.stack_rm(code) },
+                2 => { d.s("call "); d.stack_rm(code) }, 4 => { d.s("jmp "); d.stack_rm(code) },
+                3 | 5 => { if d.is_reg() { d.bad = true; return }; if d.w() { d.s("l") }; d.s(if (d.modrm & 0x38) == 0x18 { "call " } else { "jmp " }); d.mem(code, 0) }, 6 => { d.s("push "); d.stack_rm(code) },
                 _ => d.bad = true,
             }
         },
@@ -596,6 +632,7 @@ priv fn X86.x87(mut d: X86, code: [u8], k: u8) {
         },
         _ => {
             if d.modrm == 0xE0 { d.s("fnstsw ax"); return }
+            if reg == 0 { d.s("ffreep "); d.s(st); return }
             if reg != 5 && reg != 6 { d.bad = true; return }
             d.s(if reg == 5 { "fucompi st, " } else { "fcompi st, " }); d.s(st)
         },
@@ -633,10 +670,11 @@ priv fn X86.two_byte(mut d: X86, code: [u8]) {
         0x18 => {
             d.need_modrm(code)
             let k = (d.modrm >> 3) & 7
-            if k > 3 || d.is_reg() { d.run(code, "nop Ev"); return }
-            d.s(match k { 0 => "prefetchnta ", 1 => "prefetcht0 ", 2 => "prefetcht1 ", _ => "prefetcht2 " }); d.mem(code, 1)
+            if k == 5 || d.is_reg() { d.run(code, "nop Ev"); return }
+            d.s(match k { 0 => "prefetchnta ", 1 => "prefetcht0 ", 2 => "prefetcht1 ", 3 => "prefetcht2 ", 4 => "prefetchrst2 ", 6 => "prefetchit1 ", _ => "prefetchit0 " }); d.mem(code, 1)
         },
-        0x19 | 0x1A | 0x1B | 0x1C | 0x1D | 0x1F => d.run(code, "nop Ev"),
+        0x1C => { d.need_modrm(code); if !d.is_reg() && (d.modrm & 0x38) == 0 && d.pp == 0 { d.s("cldemote "); d.mem(code, 1) } else { d.run(code, "nop Ev") } },
+        0x19 | 0x1A | 0x1B | 0x1D | 0x1F => d.run(code, "nop Ev"),
         0x1E => {
             d.need_modrm(code)
             if d.rep == 2 && d.modrm == 0xFA { d.s("endbr64") } else if d.rep == 2 && d.modrm == 0xFB { d.s("endbr32") }
@@ -647,6 +685,7 @@ priv fn X86.two_byte(mut d: X86, code: [u8]) {
             d.need_modrm(code)
             d.s("mov ")
             let n = d.reg_field()
+            if (op & 1) == 0 { if n != 0 && n != 2 && n != 3 && n != 4 && n != 8 { d.bad = true; return } } else if n > 7 { d.bad = true; return }
             let name = if (op & 1) == 0 { "cr${n}" } else { "dr${n}" }
             if op < 0x22 { d.gpr(d.rm_field(), 64); d.s(", "); d.s(name) } else { d.s(name); d.s(", "); d.gpr(d.rm_field(), 64) }
         },
@@ -654,7 +693,7 @@ priv fn X86.two_byte(mut d: X86, code: [u8]) {
             d.need_modrm(code)
             if d.is_reg() { d.bad = true; return }
             d.s(match op { 0xB2 => "lss ", 0xB4 => "lfs ", _ => "lgs " }); d.operand(code, 'G', 'v'); d.s(", ")
-            d.s(match d.vbits() { 16 => "dword ptr ", 32 => "fword ptr ", _ => "tbyte ptr " }); d.mem(code, 0)
+            d.mem(code, 0)
         },
         0xB9 => d.run(code, "ud1 Gv,Ev"), 0xFF => d.run(code, "ud0 Gv,Ev"),
         0xBA => {
@@ -662,6 +701,15 @@ priv fn X86.two_byte(mut d: X86, code: [u8]) {
             let k = (d.modrm >> 3) & 7
             if k < 4 { d.bad = true; return }
             d.s(match k { 4 => "bt", 5 => "bts", 6 => "btr", _ => "btc" }); d.run(code, " Ev,Iu")
+        },
+        0x07 => d.s(if d.w() { "sysretq" } else { "sysret" }),
+        0x35 => d.s(if d.w() { "sysexitq" } else { "sysexit" }),
+        0x78 | 0x79 => {
+            if d.pp != 0 { d.bad = true; return }
+            d.need_modrm(code)
+            let reg = d.reg_field()
+            if op == 0x78 { d.s("vmread "); d.operand(code, 'E', 'q'); d.s(", "); d.gpr(reg, 64) }
+            else { d.s("vmwrite "); d.gpr(reg, 64); d.s(", "); d.operand(code, 'E', 'q') }
         },
         0xAE => d.group15(code),
         0xC7 => {
@@ -671,6 +719,11 @@ priv fn X86.two_byte(mut d: X86, code: [u8]) {
                 if k == 7 && d.rep == 2 { d.s("rdpid "); d.gpr(d.rm_field(), 64); return }
                 if k < 6 { d.bad = true; return }
                 d.s(if k == 6 { "rdrand " } else { "rdseed " }); d.operand(code, 'E', 'v')
+                return
+            }
+            if k > 5 {
+                d.s(if k == 7 { "vmptrst " } else if d.rep == 2 { "vmxon " } else if d.opsize { "vmclear " } else { "vmptrld " })
+                d.mem(code, 8)
                 return
             }
             let name: str = match k { 1 => if d.w() { "cmpxchg16b " } else { "cmpxchg8b " }, 3 => "xrstors", 4 => "xsavec", 5 => "xsaves", _ => { d.bad = true; return } }
