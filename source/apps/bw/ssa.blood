@@ -1,0 +1,479 @@
+/// Static single assignment over the intermediate language, one function at a time.
+///
+/// Every value is a `Node` named by its index. A node replaced by a simpler one forwards to it with `to`.
+namespace bw
+
+@derive(Eq, Copy)
+pub enum Tag { Const, Param, Phi, Op, Call, Result, Undef }
+
+pub struct Node {
+    pub tag: Tag
+    pub k: Il
+    pub w: u8
+    /// A constant's value, a parameter's or result's slot.
+    pub x: u64
+    pub a: u32
+    pub b: u32
+    pub c: u32
+    /// Arguments of a phi (one per predecessor) or a call.
+    pub args: Vec<u32>
+    pub block: u32
+    pub to: u32
+    pub at: u64
+}
+
+pub const NIL: u32 = 0xFFFF_FFFF
+
+pub struct SsaBlock {
+    pub preds: Vec<u64>
+    pub next: Vec<u64>
+    pub phis: Vec<u32>
+    /// Loads, stores, calls and other operations whose order matters.
+    pub body: Vec<u32>
+    /// The last operation if it ends the block: a jump, return or trap node, or `NIL`.
+    pub last: u32
+    pub start: u64
+    sealed: bool
+    filled: bool
+    defs: Vec<u32>
+    open: Vec<(u32, u32)>
+}
+
+pub struct Ssa {
+    pub arch: Arch
+    pub nodes: Vec<Node>
+    pub blocks: Vec<SsaBlock>
+    /// Blocks in reverse postorder; unreachable ones are missing.
+    pub order: Vec<u64>
+    params: Vec<u32>
+    consts: Map<u64, u32>
+}
+
+priv const TRACKED: u64 = 104
+
+pub fn Ssa.add(mut s: Ssa, move n: Node) -> u32 { let id = s.nodes.len().to_u32(); s.nodes.push(move n); id }
+
+priv fn blank(tag: Tag, k: Il, w: u8, block: u64) -> Node { Node { tag: tag, k: k, w: w, x: 0, a: NIL, b: NIL, c: NIL, args: [], block: block.to_u32(), to: NIL, at: 0 } }
+
+pub fn Ssa.constant(mut s: Ssa, x: u64) -> u32 {
+    if s.consts.get(x) is .Some(id) { return id }
+    let n = blank(Tag.Const, Il.Copy, 8, 0)
+    n.x = x
+    let id = s.add(move n)
+    s.consts.insert(x, id)
+    id
+}
+
+/// The node `id` stands for after replacements.
+pub fn Ssa.real(s: Ssa, id: u32) -> u32 {
+    let x = id
+    while x != NIL && s.nodes[x.to_u64()].to != NIL { x = s.nodes[x.to_u64()].to }
+    x
+}
+
+priv fn Ssa.param(mut s: Ssa, slot: u32) -> u32 {
+    if s.params[slot.to_u64()] != NIL { return s.params[slot.to_u64()] }
+    let n = blank(Tag.Param, Il.Copy, 8, 0)
+    n.x = slot.to_u64()
+    let id = s.add(move n)
+    s.params[slot.to_u64()] = id
+    id
+}
+
+priv fn Ssa.read(mut s: Ssa, slot: u32, b: u64) -> u32 {
+    let have = s.blocks[b].defs[slot.to_u64()]
+    if have != NIL { return s.real(have) }
+    let v = NIL
+    if !s.blocks[b].sealed {
+        let n = blank(Tag.Phi, Il.Copy, 8, b); n.x = slot.to_u64()
+        v = s.add(move n)
+        s.blocks[b].open.push((slot, v)); s.blocks[b].phis.push(v)
+    } else if s.blocks[b].preds.len() == 0 { v = s.param(slot) }
+    else if s.blocks[b].preds.len() == 1 && b != 0 { let p = s.blocks[b].preds[0]; v = s.read(slot, p) }
+    else {
+        let n = blank(Tag.Phi, Il.Copy, 8, b); n.x = slot.to_u64()
+        v = s.add(move n)
+        s.blocks[b].phis.push(v)
+        s.blocks[b].defs[slot.to_u64()] = v
+        v = s.fill_phi(slot, v, b)
+    }
+    s.blocks[b].defs[slot.to_u64()] = v
+    v
+}
+
+priv fn Ssa.fill_phi(mut s: Ssa, slot: u32, phi: u32, b: u64) -> u32 {
+    let args: Vec<u32> = []
+    if b == 0 { args.push(s.param(slot)) }
+    for i in 0u64..s.blocks[b].preds.len() { let p = s.blocks[b].preds[i]; args.push(s.read(slot, p)) }
+    s.nodes[phi.to_u64()].args = move args
+    s.trivial(phi)
+}
+
+/// Replaces a phi whose arguments are all one value (or itself) by that value.
+pub fn Ssa.trivial(mut s: Ssa, phi: u32) -> u32 {
+    let same = NIL
+    for i in 0u64..s.nodes[phi.to_u64()].args.len() {
+        let x = s.real(s.nodes[phi.to_u64()].args[i])
+        if x == phi || x == same { continue }
+        if same != NIL { return phi }
+        same = x
+    }
+    if same == NIL { let n = blank(Tag.Undef, Il.Copy, 8, 0); same = s.add(move n) }
+    s.nodes[phi.to_u64()].to = same
+    same
+}
+
+/// General registers a call may change: everything the platform does not promise to keep.
+pub fn clobbered(arch: Arch, slot: u32) -> bool {
+    if slot >= SLOT_N { return true }
+    if arch == Arch.A64 { if slot < 32 { return slot < 18 || slot == 30 }; let v = (slot - 32) / 2; return v < 8 || v > 15 || (slot & 1) == 1 }
+    slot >= 32 || slot < 3 || slot >= 6 && slot < 12
+}
+
+/// The order a function's integer arguments travel in.
+pub fn arg_slot(arch: Arch, i: u64) -> u32 {
+    if arch == Arch.A64 { return i.to_u32() }
+    match i { 0 => 7, 1 => 6, 2 => 2, 3 => 1, 4 => 8, _ => 9 }
+}
+
+pub fn arg_count(arch: Arch) -> u64 { if arch == Arch.A64 { 8 } else { 6 } }
+
+pub fn build_ssa(arch: Arch, flow: Flow) -> Ssa {
+    let s = Ssa { arch: arch, nodes: [], blocks: [], order: [], params: std.Vec.filled(TRACKED, NIL), consts: Map.new() }
+    if flow.blocks.len() == 0 { return s }
+    // Reverse postorder from the entry, which is the block that starts at the function's address.
+    let first: u64 = 0
+    for i in 0u64..flow.blocks.len() { if flow.blocks[i].start == flow.entry && flow.blocks[i].end != flow.entry { first = i } }
+    let order = postorder(flow, first)
+    let place: Vec<u64> = std.Vec.filled(flow.blocks.len(), NO_BLOCK)
+    for i in 0u64..order.len() { place[order[i]] = i }
+    for i in 0u64..order.len() {
+        let b = flow.blocks[order[i]]
+        let next: Vec<u64> = []
+        for n in b.next { next.push(place[n]) }
+        s.blocks.push(SsaBlock { preds: [], next: move next, phis: [], body: [], last: NIL, start: b.start, sealed: false, filled: false, defs: std.Vec.filled(TRACKED, NIL), open: [] })
+        s.order.push(i)
+    }
+    for i in 0u64..s.blocks.len() { for j in 0u64..s.blocks[i].next.len() { let n = s.blocks[i].next[j]; s.blocks[n].preds.push(i) } }
+    let temps: Vec<u32> = std.Vec.filled(flow.temps.to_u64(), NIL)
+    for i in 0u64..s.blocks.len() {
+        s.try_seal(i)
+        let b = order[i]
+        for o in flow.blocks[b].from..flow.blocks[b].to { s.lower(flow.ops[o], flow.at[o], i, mut temps) }
+        s.blocks[i].filled = true
+        for j in 0u64..s.blocks[i].next.len() { let n = s.blocks[i].next[j]; s.try_seal(n) }
+    }
+    s
+}
+
+priv fn postorder(flow: Flow, first: u64) -> Vec<u64> {
+    let seen: Vec<bool> = std.Vec.filled(flow.blocks.len(), false)
+    let out: Vec<u64> = []
+    let stack: Vec<(u64, u64)> = [(first, 0)]
+    seen[first] = true
+    while stack.len() > 0 {
+        let top = stack.len() - 1
+        let (b, i) = stack[top]
+        // Visit the fall-through side last, so that it comes first in the reversed order.
+        if i < flow.blocks[b].next.len() {
+            stack[top] = (b, i + 1)
+            let n = flow.blocks[b].next[i]
+            if !seen[n] { seen[n] = true; stack.push((n, 0)) }
+        } else { out.push(b); let _ = stack.pop() }
+    }
+    out.reverse()
+    out
+}
+
+priv fn Ssa.try_seal(mut s: Ssa, b: u64) {
+    if s.blocks[b].sealed { return }
+    for i in 0u64..s.blocks[b].preds.len() { let p = s.blocks[b].preds[i]; if !s.blocks[p].filled { return } }
+    s.blocks[b].sealed = true
+    let open: Vec<(u32, u32)> = s.blocks[b].open.clone()
+    for (slot, phi) in open { let _ = s.fill_phi(slot, phi, b) }
+}
+
+priv fn Ssa.arg(mut s: Ssa, a: Arg, b: u64, temps: Vec<u32>) -> u32 {
+    match a {
+        Arg.None => NIL, Arg.Const(x) => s.constant(x),
+        Arg.Slot(n) => if n >= SLOT_TEMP { s.real(temps[n.to_u64()]) } else { s.read(n, b) },
+    }
+}
+
+priv fn Ssa.write(mut s: Ssa, slot: u32, v: u32, b: u64, mut temps: Vec<u32>) {
+    if slot == SLOT_NONE { return }
+    if slot >= SLOT_TEMP { temps[slot.to_u64()] = v } else { s.blocks[b].defs[slot.to_u64()] = v }
+}
+
+/// Adds one operation to block `b`.
+priv fn Ssa.lower(mut s: Ssa, p: Op, at: u64, b: u64, mut temps: Vec<u32>) {
+    let n = blank(Tag.Op, p.k, p.w, b)
+    n.at = at
+    n.a = s.arg(p.a, b, temps); n.b = s.arg(p.b, b, temps); n.c = s.arg(p.c, b, temps)
+    match p.k {
+        Il.Call => {
+            n.tag = Tag.Call
+            // Every argument register for now; the caller trims them once it knows the callee.
+            for i in 0u64..arg_count(s.arch) { n.args.push(s.read(arg_slot(s.arch, i), b)) }
+            for i in 0u32..8 { n.args.push(s.read(SLOT_VEC + i * 2, b)) }
+            let id = s.add(move n)
+            s.blocks[b].body.push(id)
+            for slot in 0u32..SLOT_TEMP {
+                if !clobbered(s.arch, slot) { continue }
+                let r = blank(Tag.Result, Il.Copy, 8, b)
+                r.x = slot.to_u64(); r.a = id; r.at = at
+                let v = s.add(move r)
+                s.blocks[b].defs[slot.to_u64()] = v
+            }
+            // The return address is popped by the callee on x86-64.
+            if s.arch == Arch.X64 { let sp = s.read(4, b); let eight = s.constant(8); let up = s.op(Il.Add, 8, sp, eight, NIL, b, at); s.blocks[b].defs[4] = up }
+        },
+        Il.Jump | Il.CJump | Il.Return | Il.Trap => {
+            if p.k == Il.Return || p.k == Il.Jump { for i in 0u32..32 { n.args.push(s.read(i, b)) }; for i in 0u32..8 { n.args.push(s.read(SLOT_VEC + i * 2, b)) } }
+            let id = s.add(move n)
+            s.blocks[b].last = id
+        },
+        Il.Load | Il.Store | Il.Unknown => {
+            let id = s.add(move n)
+            s.blocks[b].body.push(id)
+            s.write(p.out, id, b, mut temps)
+        },
+        _ => { let v = s.op(p.k, p.w, n.a, n.b, n.c, b, at); s.write(p.out, v, b, mut temps) },
+    }
+}
+
+/// A pure operation, simplified on the way in.
+pub fn Ssa.op(mut s: Ssa, k: Il, w: u8, a: u32, b: u32, c: u32, block: u64, at: u64) -> u32 {
+    let r = s.simplify(k, w, a, b, c, block, at)
+    if r != NIL { return r }
+    let n = blank(Tag.Op, k, w, block)
+    n.a = a; n.b = b; n.c = c; n.at = at
+    s.add(move n)
+}
+
+pub fn Ssa.value(s: Ssa, id: u32) -> Option<u64> { if id == NIL { return .None }; let n = s.nodes[s.real(id).to_u64()]; if n.tag == Tag.Const { .Some(n.x) } else { .None } }
+
+pub fn Ssa.is_op(s: Ssa, id: u32, k: Il) -> bool { id != NIL && s.nodes[id.to_u64()].tag == Tag.Op && s.nodes[id.to_u64()].k == k }
+
+/// How many bytes of the value can be non-zero.
+pub fn Ssa.width(s: Ssa, id: u32) -> u8 {
+    let n = s.nodes[id.to_u64()]
+    match n.tag {
+        Tag.Const => if n.x < 256 { 1 } else if n.x < 65536 { 2 } else if n.x < 0x1_0000_0000 { 4 } else { 8 },
+        Tag.Op => match n.k {
+            Il.Eq | Il.Ne | Il.LtU | Il.LeU | Il.LtS | Il.LeS | Il.Carry | Il.OverAdd | Il.OverSub | Il.FEq | Il.FLt | Il.FLe | Il.FUnordered | Il.Clz | Il.Popcount => 1,
+            Il.Sext => 8,
+            Il.FToS | Il.FToU | Il.FToX => match s.value(n.b) { .Some(x) => x.to_u8(), .None => 8 },
+            Il.And => { let x = s.width(s.real(n.a)); let y = s.width(s.real(n.b)); let m = if x < y { x } else { y }; if m < n.w { m } else { n.w } },
+            _ => n.w,
+        },
+        _ => 8,
+    }
+}
+
+/// Whether the value is always 0 or 1.
+pub fn Ssa.is_flag(s: Ssa, id: u32) -> bool {
+    let n = s.nodes[id.to_u64()]
+    if n.tag == Tag.Const { return n.x < 2 }
+    if n.tag != Tag.Op { return false }
+    match n.k {
+        Il.Eq | Il.Ne | Il.LtU | Il.LeU | Il.LtS | Il.LeS | Il.Carry | Il.OverAdd | Il.OverSub | Il.FEq | Il.FLt | Il.FLe | Il.FUnordered => true,
+        Il.And => s.is_flag(s.real(n.a)) || s.is_flag(s.real(n.b)),
+        Il.Or | Il.Xor => s.is_flag(s.real(n.a)) && s.is_flag(s.real(n.b)),
+        Il.Select => s.is_flag(s.real(n.b)) && s.is_flag(s.real(n.c)),
+        _ => false,
+    }
+}
+
+priv fn commutes(k: Il) -> bool { match k { Il.Add | Il.Mul | Il.And | Il.Or | Il.Xor | Il.Eq | Il.Ne | Il.Carry | Il.OverAdd | Il.MulHiU | Il.MulHiS | Il.FAdd | Il.FMul | Il.FEq => true, _ => false } }
+
+/// The opposite comparison, for integers.
+priv fn opposite(k: Il) -> Option<(Il, bool)> {
+    match k { Il.Eq => .Some((Il.Ne, false)), Il.Ne => .Some((Il.Eq, false)), Il.LtU => .Some((Il.LeU, true)), Il.LeU => .Some((Il.LtU, true)), Il.LtS => .Some((Il.LeS, true)), Il.LeS => .Some((Il.LtS, true)), _ => .None }
+}
+
+/// `!x` for a value that is 0 or 1.
+pub fn Ssa.negate(mut s: Ssa, x: u32, block: u64, at: u64) -> u32 {
+    let n = s.nodes[x.to_u64()]
+    if n.tag == Tag.Const { return s.constant(n.x ^ 1) }
+    if n.tag == Tag.Op {
+        let k = n.k; let w = n.w; let a = s.real(n.a); let b = if n.b == NIL { NIL } else { s.real(n.b) }
+        if opposite(k) is .Some((o, swap)) { return if swap { s.op(o, w, b, a, NIL, block, at) } else { s.op(o, w, a, b, NIL, block, at) } }
+        if k == Il.Xor && s.value(b) == .Some(1) { return a }
+    }
+    let one = s.constant(1)
+    let y = blank(Tag.Op, Il.Xor, 1, block)
+    y.a = x; y.b = one; y.at = at
+    s.add(move y)
+}
+
+/// A simpler node for the operation, or `NIL`.
+@overflow(wrap)
+priv fn Ssa.simplify(mut s: Ssa, k: Il, w: u8, a0: u32, b0: u32, c: u32, block: u64, at: u64) -> u32 {
+    let a = if a0 == NIL { NIL } else { s.real(a0) }
+    let b = if b0 == NIL { NIL } else { s.real(b0) }
+    let ca = s.value(a); let cb = s.value(b); let cc = s.value(c)
+    if ca is .Some(x) && (b == NIL || cb is .Some(_)) && (c == NIL || cc is .Some(_)) && k != Il.Unknown {
+        if eval(k, w, x, cb ?? 0, cc ?? 0) is .Some(r) { return s.constant(r) }
+    }
+    if ca is .Some(_) && cb is .None && b != NIL && commutes(k) { return s.op(k, w, b, a, NIL, block, at) }
+    let m = mask_of(w)
+    let n = s.nodes[a.to_u64()].clone()
+    let aop = n.tag == Tag.Op
+    // Bits an operand gets rid of itself do not matter when it is used at a smaller width.
+    if w < 8 && k != Il.Copy && k != Il.Select && k != Il.Sext || w == 8 && k == Il.Copy || k == Il.Sext {
+        let na = s.narrow(a, w); let nb = if b == NIL || cb is .Some(_) || k == Il.Shl || k == Il.Shr || k == Il.Sar || is_float(k) { b } else { s.narrow(b, w) }
+        if k != Il.Copy && !is_float(k) && (na != a || nb != b) { return s.op(k, w, na, nb, c, block, at) }
+    }
+    match k {
+        Il.Copy => {
+            if s.width(a) <= w { return a }
+            if aop && n.k == Il.Copy { return s.op(Il.Copy, if n.w < w { n.w } else { w }, s.real(n.a), NIL, NIL, block, at) }
+            let y = s.narrow(a, w)
+            if y != a { return s.op(Il.Copy, w, y, NIL, NIL, block, at) }
+            // The low part of 64-bit arithmetic is the arithmetic on the low parts.
+            if aop && n.w > w { match n.k { Il.Add | Il.Sub | Il.Mul | Il.And | Il.Or | Il.Xor => return s.op(n.k, w, s.real(n.a), s.real(n.b), NIL, block, at), _ => {} } }
+        },
+        Il.Add => {
+            if cb == .Some(0) { return s.op(Il.Copy, w, a, NIL, NIL, block, at) }
+            if cb is .Some(y) && aop && n.k == Il.Add && n.w == w { if s.value(n.b) is .Some(z) { let sum = s.constant((y + z) & m); return s.op(Il.Add, w, s.real(n.a), sum, NIL, block, at) } }
+            if cb is .Some(y) && aop && n.k == Il.Sub && n.w == w { if s.value(n.b) is .Some(z) { let sum = s.constant((y - z) & m); return s.op(Il.Add, w, s.real(n.a), sum, NIL, block, at) } }
+        },
+        Il.Sub => {
+            if a == b { return s.constant(0) }
+            if cb is .Some(y) { let minus = s.constant((0 - y) & m); return s.op(Il.Add, w, a, minus, NIL, block, at) }
+        },
+        Il.Mul => { if cb == .Some(1) { return s.op(Il.Copy, w, a, NIL, NIL, block, at) }; if cb == .Some(0) { return b } },
+        Il.And => {
+            if a == b { return s.op(Il.Copy, w, a, NIL, NIL, block, at) }
+            if cb is .Some(y) {
+                if (y & m) == 0 { return s.constant(0) }
+                if (y & m) == m { return s.op(Il.Copy, w, a, NIL, NIL, block, at) }
+                if (y & m) == 0xFF { return s.op(Il.Copy, 1, a, NIL, NIL, block, at) }
+                if (y & m) == 0xFFFF { return s.op(Il.Copy, 2, a, NIL, NIL, block, at) }
+                if (y & m) == 0xFFFF_FFFF { return s.op(Il.Copy, 4, a, NIL, NIL, block, at) }
+                if y == 1 && s.is_flag(a) { return a }
+                let na = s.width(a)
+                if (y & mask_of(na)) == mask_of(na) { return a }
+                // Mask of an `or` of parts that were masked apart: partial register writes on x86-64.
+                if aop && n.k == Il.Or && n.w >= w {
+                    let l0 = s.op(Il.And, w, s.real(n.a), b, NIL, block, at); let r0 = s.op(Il.And, w, s.real(n.b), b, NIL, block, at)
+                    if s.value(l0) == .Some(0) { return r0 }
+                    if s.value(r0) == .Some(0) { return l0 }
+                }
+                if aop && n.k == Il.And { if s.value(n.b) is .Some(z) { let both = s.constant(y & z & m); return s.op(Il.And, w, s.real(n.a), both, NIL, block, at) } }
+            }
+        },
+        Il.Or => {
+            if cb == .Some(0) || a == b { return s.op(Il.Copy, w, a, NIL, NIL, block, at) }
+            if s.is_flag(a) && s.is_flag(b) { let r = s.join_flags(a, b, block, at); if r != NIL { return r } }
+        },
+        Il.Xor => {
+            if a == b { return s.constant(0) }
+            if cb == .Some(0) { return s.op(Il.Copy, w, a, NIL, NIL, block, at) }
+            if cb == .Some(1) && s.is_flag(a) {
+                if aop && opposite(n.k) is .Some(_) { return s.negate(a, block, at) }
+                if aop && n.k == Il.Xor && s.value(n.b) == .Some(1) { return s.real(n.a) }
+            }
+        },
+        Il.Shl | Il.Shr | Il.Sar => {
+            if cb == .Some(0) { return s.op(Il.Copy, w, a, NIL, NIL, block, at) }
+            if k == Il.Shr && cb is .Some(y) && y < 64 && aop && n.k == Il.Or && w == 8 {
+                let l0 = s.op(Il.Shr, w, s.real(n.a), b, NIL, block, at); let r0 = s.op(Il.Shr, w, s.real(n.b), b, NIL, block, at)
+                if s.value(l0) == .Some(0) { return r0 }
+                if s.value(r0) == .Some(0) { return l0 }
+            }
+            if k == Il.Shr && cb is .Some(y) && y >= s.width(a).to_u64() * 8 { return s.constant(0) }
+            // `(x << n) >> n` keeps the low bits.
+            if cb is .Some(y) && aop && n.k == Il.Shl && n.w == w && s.value(n.b) == cb && y < w.to_u64() * 8 {
+                let keep = w.to_u64() * 8 - y
+                if k == Il.Shr { let low = s.constant((1u64 << keep) - 1); return s.op(Il.And, w, s.real(n.a), low, NIL, block, at) }
+                if k == Il.Sar && (keep == 8 || keep == 16 || keep == 32) { let e = s.op(Il.Sext, (keep / 8).to_u8(), s.real(n.a), NIL, NIL, block, at); return s.op(Il.Copy, w, e, NIL, NIL, block, at) }
+            }
+        },
+        Il.Sext => { if s.width(a) < w { return a }; if aop && n.k == Il.Sext && n.w <= w { return a } },
+        Il.Eq | Il.Ne => {
+            if a == b { return s.constant(if k == Il.Eq { 1 } else { 0 }) }
+            if s.is_flag(a) && cb is .Some(y) && y < 2 { return if (k == Il.Eq) == (y == 1) { a } else { s.negate(a, block, at) } }
+            // `a - b == 0`, and `a & -1`.
+            if cb == .Some(0) && aop && n.k == Il.Sub && n.w == w { return s.op(k, w, s.real(n.a), s.real(n.b), NIL, block, at) }
+            if cb is .Some(y) && aop && n.k == Il.Add && n.w == w { if s.value(n.b) is .Some(z) { let d = s.constant((y - z) & m); return s.op(k, w, s.real(n.a), d, NIL, block, at) } }
+            // N == V after a compare is a signed comparison.
+            if w == 1 { let r = s.signed_compare(a, b, block, at); if r != NIL { return if k == Il.Ne { r } else { s.negate(r, block, at) } } }
+            if s.is_flag(a) && s.is_flag(b) && cb is .None { return s.op(Il.Xor, 1, a, if k == Il.Ne { b } else { s.negate(b, block, at) }, NIL, block, at) }
+        },
+        Il.LtU => { if a == b || cb == .Some(0) { return s.constant(0) }; if cb == .Some(1) { let z = s.constant(0); return s.op(Il.Eq, w, a, z, NIL, block, at) }; if ca == .Some(0) { return s.op(Il.Ne, w, b, a, NIL, block, at) } },
+        Il.LeU => { if a == b || ca == .Some(0) { return s.constant(1) }; if cb == .Some(0) { return s.op(Il.Eq, w, a, b, NIL, block, at) }; if ca == .Some(1) { let z = s.constant(0); return s.op(Il.Ne, w, b, z, NIL, block, at) } },
+        Il.LtS => { if a == b { return s.constant(0) }; if cb == .Some(0) && s.width(a) < w { return b } },
+        Il.LeS => { if a == b { return s.constant(1) } },
+        Il.Carry => { if cb == .Some(0) { return b }; if cb is .Some(y) { let lim = s.constant((0 - y) & m); return s.op(Il.LeU, w, lim, a, NIL, block, at) } },
+        Il.OverAdd | Il.OverSub => { if cb == .Some(0) { return b } },
+        Il.Select => {
+            if ca is .Some(x) { return s.op(Il.Copy, w, if x != 0 { b } else { s.real(c) }, NIL, NIL, block, at) }
+            let y = s.real(c)
+            if b == y { return s.op(Il.Copy, w, b, NIL, NIL, block, at) }
+            if s.is_flag(a) && cb is .Some(p) && s.value(y) is .Some(q) { if p == 1 && q == 0 { return a }; if p == 0 && q == 1 { return s.negate(a, block, at) } }
+        },
+        _ => {},
+    }
+    NIL
+}
+
+priv fn is_float(k: Il) -> bool { match k { Il.FAdd | Il.FSub | Il.FMul | Il.FDiv | Il.FSqrt | Il.FMulAdd | Il.FMin | Il.FMax | Il.FMinNum | Il.FMaxNum | Il.FEq | Il.FLt | Il.FLe | Il.FUnordered | Il.FRound | Il.FFromS | Il.FFromU | Il.FFromF | Il.FToS | Il.FToU | Il.FToX => true, _ => false } }
+
+/// Looks through a copy, mask or partial write that does not change the low `w` bytes.
+priv fn Ssa.narrow(s: Ssa, id: u32, w: u8) -> u32 {
+    let x = id
+    while true {
+        let n = s.nodes[x.to_u64()]
+        if n.tag != Tag.Op { return x }
+        if (n.k == Il.Copy || n.k == Il.Sext) && n.w >= w { x = s.real(n.a); continue }
+        if n.k == Il.And { if s.value(n.b) is .Some(m) { if (m & mask_of(w)) == mask_of(w) && n.w >= w { x = s.real(n.a); continue } } }
+        // `(old & ~0xff) | new`
+        if n.k == Il.Or && n.w == 8 {
+            let l = s.nodes[s.real(n.a).to_u64()]
+            if l.tag == Tag.Op && l.k == Il.And { if s.value(l.b) is .Some(m) { if (m & mask_of(w)) == 0 { x = s.real(n.b); continue } } }
+        }
+        return x
+    }
+    x
+}
+
+/// `n != v` where `n` is the sign of `a - b` and `v` its overflow: `a < b`, signed.
+priv fn Ssa.signed_compare(mut s: Ssa, x: u32, y: u32, block: u64, at: u64) -> u32 {
+    let n = x; let v = y
+    if s.is_op(n, Il.OverSub) || s.is_op(n, Il.OverAdd) { n = y; v = x }
+    if !s.is_op(n, Il.LtS) { return NIL }
+    let sign = s.nodes[n.to_u64()].clone()
+    if s.value(sign.b) != .Some(0) { return NIL }
+    // Overflow of a comparison with zero is always 0, so the sign alone decides.
+    if s.value(v) == .Some(0) { return n }
+    if !s.is_op(v, Il.OverSub) && !s.is_op(v, Il.OverAdd) { return NIL }
+    let over = s.nodes[v.to_u64()].clone()
+    if over.w != sign.w { return NIL }
+    let a = s.real(over.a); let b = s.real(over.b)
+    let d = s.nodes[s.real(sign.a).to_u64()].clone()
+    if d.tag != Tag.Op || d.w != over.w || s.real(d.a) != a { return NIL }
+    if over.k == Il.OverSub {
+        if d.k == Il.Sub && s.real(d.b) == b { return s.op(Il.LtS, over.w, a, b, NIL, block, at) }
+        if d.k == Il.Add && s.value(d.b) is .Some(p) && s.value(b) is .Some(q) { if (p.wrapping_add(q) & mask_of(d.w)) == 0 { return s.op(Il.LtS, over.w, a, b, NIL, block, at) } }
+        return NIL
+    }
+    // `cmn`: a + b compared with zero is a against -b, unless b is the lowest value.
+    if d.k == Il.Add && s.real(d.b) == b && s.value(b) is .Some(q) {
+        let minus = 0u64.wrapping_sub(q) & mask_of(d.w)
+        if minus != q { let z = s.constant(minus); return s.op(Il.LtS, over.w, a, z, NIL, block, at) }
+    }
+    NIL
+}
+
+/// `x < y || x == y` and the like.
+priv fn Ssa.join_flags(mut s: Ssa, a: u32, b: u32, block: u64, at: u64) -> u32 {
+    let x = s.nodes[a.to_u64()].clone(); let y = s.nodes[b.to_u64()].clone()
+    if x.tag != Tag.Op || y.tag != Tag.Op || x.w != y.w { return NIL }
+    if y.k != Il.Eq { return if x.k == Il.Eq && (y.k == Il.LtU || y.k == Il.LtS) { s.join_flags(b, a, block, at) } else { NIL } }
+    if x.k != Il.LtU && x.k != Il.LtS { return NIL }
+    let p = s.real(x.a); let q = s.real(x.b); let u = s.real(y.a); let v = s.real(y.b)
+    if p == u && q == v || p == v && q == u { return s.op(if x.k == Il.LtU { Il.LeU } else { Il.LeS }, x.w, p, q, NIL, block, at) }
+    NIL
+}

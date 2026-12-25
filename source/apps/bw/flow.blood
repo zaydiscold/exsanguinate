@@ -1,0 +1,185 @@
+/// Control flow of one function: basic blocks over the intermediate language.
+namespace bw
+
+/// Marks a missing block.
+pub const NO_BLOCK: u64 = 0xFFFF_FFFF
+
+pub struct Block {
+    pub start: u64
+    pub end: u64
+    /// Range of operations in `Flow.ops`.
+    pub from: u64
+    pub to: u64
+    /// Following blocks. After a conditional jump the first is the taken one.
+    pub next: Vec<u64>
+}
+
+pub struct Flow {
+    pub entry: u64
+    pub ops: Vec<Op>
+    pub temps: u32
+    pub blocks: Vec<Block>
+    /// Address of the instruction each operation came from.
+    pub at: Vec<u64>
+    /// Instructions with no translation.
+    pub missed: u64
+    pub count: u64
+}
+
+/// Targets of one indirect jump: the instruction's address, then the blocks it can reach in table order.
+pub struct Table { pub at: u64, pub targets: Vec<u64> }
+
+/// What the analysis of one program shares between functions.
+pub struct Program {
+    pub im: Image
+    pub funcs: Vec<Func>
+    /// Addresses of functions that never return, sorted.
+    pub quiet: Vec<u64>
+}
+
+pub fn Program.new(im: Image, bytes: [u8]) -> Program {
+    let funcs = functions(im, bytes)
+    let quiet: Vec<u64> = []
+    for s in im.syms { if never_returns(s.name) { quiet.push(s.addr) } }
+    quiet.sort_unstable()
+    Program { im: im.clone(), funcs: move funcs, quiet: move quiet }
+}
+
+priv fn never_returns(name: str) -> bool {
+    match name {
+        "_abort" | "abort" | "_exit" | "exit" | "__exit" | "___stack_chk_fail" | "__stack_chk_fail" | "_err" | "_errx" | "_errc" | "_verr" | "_verrx" | "err" | "errx"
+        | "___assert_rtn" | "__assert_fail" | "_longjmp" | "__longjmp" | "_siglongjmp" | "longjmp" | "___cxa_throw" | "__cxa_throw" | "___cxa_rethrow" | "__ZSt9terminatev" | "_objc_exception_throw"
+        | "_pthread_exit" | "__Unwind_Resume" | "_Unwind_Resume" | "_quick_exit" | "__Exit" | "___chk_fail_overlap" | "___cxa_bad_cast" | "ExitProcess" => true,
+        _ => false,
+    }
+}
+
+/// The function that starts at `addr`.
+pub fn Program.function_at(p: Program, addr: u64) -> Option<u64> {
+    let lo: u64 = 0
+    let hi: u64 = p.funcs.len()
+    while lo < hi { let mid = (lo + hi) / 2; if p.funcs[mid].addr < addr { lo = mid + 1 } else { hi = mid } }
+    if lo < p.funcs.len() && p.funcs[lo].addr == addr { .Some(lo) } else { .None }
+}
+
+pub fn Program.name_of(p: Program, addr: u64) -> str {
+    if p.function_at(addr) is .Some(i) { if p.funcs[i].sym is .Some(k) { return p.im.syms[k].name.clone() } }
+    let o = std.bytes.Bytes.with_capacity(24)
+    o.push_str("sub_"); push_hex_min(mut o, addr)
+    o.to_str() ?? "sub"
+}
+
+pub fn Program.returns(p: Program, addr: u64) -> bool {
+    let lo: u64 = 0
+    let hi: u64 = p.quiet.len()
+    while lo < hi { let mid = (lo + hi) / 2; if p.quiet[mid] < addr { lo = mid + 1 } else { hi = mid } }
+    !(lo < p.quiet.len() && p.quiet[lo] == addr)
+}
+
+/// Builds the blocks of `f`. Jumps that leave the function stay as `Jump` operations without a following block.
+pub fn build_flow(p: Program, bytes: [u8], f: Func, tables: Vec<Table>) -> Flow {
+    let flow = Flow { entry: f.addr, ops: [], temps: SLOT_TEMP, blocks: [], at: [], missed: 0, count: 0 }
+    let .Some(g) = p.im.exec_region(f.addr) else { return flow }
+    let base = p.im.regions[g].addr
+    let code = p.im.code(bytes, g)
+    let lo = f.addr - base
+    let hi: u64 = if f.end - base < code.len { f.end - base } else { code.len }
+    if lo >= hi { return flow }
+    let size = hi - lo
+    // Per byte: 1 starts an instruction, 2 starts a block.
+    let marks = std.buf.zeroed<u8>(size)
+    let todo: Vec<u64> = [lo]
+    let t = Lifter.new()
+    let l = Lifted.new()
+    marks[0] = 2
+    while todo.pop() is .Some(start) {
+        let at = start
+        while at < hi {
+            if (marks[at - lo] & 1) != 0 { break }
+            l.ops.clear()
+            let (n, _) = t.step(p.im.arch, code, at, base + at, mut l)
+            if n == 0 { break }
+            marks[at - lo] = marks[at - lo] | 1
+            let next = at + n
+            let (stop, target) = ending(p, l)
+            if target is .Some(to) { if to >= f.addr && to < base + hi { leader(mut marks, mut todo, to - base, lo) } }
+            if stop == Stop.Indirect { for j in tables { if j.at == base + at { for to in j.targets { if to >= f.addr && to < base + hi { leader(mut marks, mut todo, to - base, lo) } } } } }
+            if stop == Stop.Branch && next < hi { leader(mut marks, mut todo, next, lo) }
+            if stop != Stop.No { break }
+            at = next
+        }
+    }
+    // Second pass in address order: one run of operations per block.
+    let out = Lifted.new()
+    let ids: Vec<u32> = std.Vec.filled(size, 0xFFFF_FFFFu32)
+    let ends: Vec<(u64, Stop, Option<u64>)> = []
+    let at = lo
+    while at < hi {
+        if (marks[at - lo] & 1) == 0 { at += 1; continue }
+        let from = out.ops.len()
+        ids[at - lo] = flow.blocks.len().to_u32()
+        let start = at
+        let stop = Stop.Fall
+        let target: Option<u64> = .None
+        while at < hi && (marks[at - lo] & 1) != 0 && (at == start || (marks[at - lo] & 2) == 0) {
+            let first = out.ops.len()
+            let (n, ok) = t.step(p.im.arch, code, at, base + at, mut out)
+            flow.count += 1
+            if !ok { flow.missed += 1 }
+            while flow.at.len() < out.ops.len() { flow.at.push(base + at) }
+            l.ops.clear()
+            for i in first..out.ops.len() { l.ops.push(out.ops[i]) }
+            let (s, to) = ending(p, l)
+            at += n
+            if s != Stop.No { stop = s; target = to; break }
+        }
+        flow.blocks.push(Block { start: base + start, end: base + at, from: from, to: out.ops.len(), next: [] })
+        ends.push((at, stop, target))
+    }
+    let count = flow.blocks.len()
+    for b in 0u64..count {
+        let (after, stop, target) = ends[b]
+        let next: Vec<u64> = []
+        if stop == Stop.Branch || stop == Stop.Jump {
+            if target is .Some(to) {
+                if to >= f.addr && to < base + hi && ids[to - f.addr] != 0xFFFF_FFFF { next.push(ids[to - f.addr].to_u64()) }
+                else if stop == Stop.Branch {
+                    // A conditional jump out of the function gets a block of its own with the plain jump.
+                    next.push(flow.blocks.len())
+                    flow.blocks.push(Block { start: to, end: to, from: out.ops.len(), to: out.ops.len() + 1, next: [] })
+                    out.act(Il.Jump, 8, Arg.Const(to), Arg.None)
+                    flow.at.push(flow.blocks[b].end)
+                }
+            }
+        }
+        if stop == Stop.Indirect { for j in tables { if j.at == flow.at[flow.blocks[b].to - 1] { for to in j.targets { if to >= f.addr && to < base + hi && ids[to - f.addr] != 0xFFFF_FFFF { next.push(ids[to - f.addr].to_u64()) } } } } }
+        if stop == Stop.Branch || stop == Stop.Fall { if after < hi && ids[after - lo] != 0xFFFF_FFFF { next.push(ids[after - lo].to_u64()) } }
+        flow.blocks[b].next = move next
+    }
+    flow.ops = move out.ops
+    flow.temps = out.temps
+    flow
+}
+
+@derive(Eq, Copy)
+pub enum Stop { No, Fall, Jump, Branch, Indirect, End }
+
+/// How the instruction in `l` ends its block, and its direct target.
+priv fn ending(p: Program, l: Lifted) -> (Stop, Option<u64>) {
+    let n = l.ops.len()
+    if n == 0 { return (Stop.No, .None) }
+    let op = l.ops[n - 1]
+    match op.k {
+        Il.Jump => match op.a { Arg.Const(to) => (Stop.Jump, .Some(to)), _ => (Stop.Indirect, .None) },
+        Il.CJump => match op.a { Arg.Const(to) => (Stop.Branch, .Some(to)), _ => (Stop.Indirect, .None) },
+        Il.Return | Il.Trap => (Stop.End, .None),
+        Il.Call => match op.a { Arg.Const(to) if !p.returns(to) => (Stop.End, .None), _ => (Stop.No, .None) },
+        _ => (Stop.No, .None),
+    }
+}
+
+priv fn leader(mut marks: buf<u8>, mut todo: Vec<u64>, at: u64, lo: u64) {
+    if (marks[at - lo] & 2) != 0 { return }
+    marks[at - lo] = marks[at - lo] | 2
+    todo.push(at)
+}
