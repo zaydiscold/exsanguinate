@@ -25,7 +25,7 @@ From the Blood checkout:
 /Users/zaydk/Developer/blood-contributions/hunt/blood-dev test pkg/binfmt/
 ```
 
-The full package run reported `listed=0 picked=179 executed=28 passed=179 failed=0 skipped=0 refused=0 cached=151`. The app built successfully and emitted parseable JSON. `/bin/ls` produced its three Mach-O 64 slices. A locally compiled x86-64 ELF relocatable object showed the same relocation offsets and numeric kinds as `llvm-objdump -t -r`.
+The full package run reported `listed=0 picked=179 executed=28 passed=179 failed=0 skipped=0 refused=0 cached=151`. The app built successfully and emitted parseable JSON. `/bin/ls` produced its three Mach-O 64 slices. A locally compiled x86-64 ELF relocatable object showed the same relocation offsets and numeric kinds as `llvm-objdump -t -r`. `blood-dev check pkg/binfmt/` passed.
 
 ## Ghidra observation
 
