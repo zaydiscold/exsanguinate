@@ -1,0 +1,60 @@
+/// Direct fixtures for ELF64 symbol and relocation table readers.
+namespace binfmt
+
+priv fn metadata_image() -> (Vec<u8>, Elf64File) {
+    let b: ByteSink = ByteSink.with_capacity(0x300u64)
+    b.zeros(0x300u64)
+    patch_text(mut b, 0x200u64, "\0foo\0bar\0")
+    let _ = b.patch_u32_le(0x220u64, 0u32)
+    let _ = b.patch_u32_le(0x238u64, 1u32)
+    let _ = b.patch_u8(0x23Cu64, 0x12u8)
+    let _ = b.patch_u16_le(0x23Eu64, 2u16)
+    let _ = b.patch_u64_le(0x240u64, 0x400100u64)
+    let _ = b.patch_u64_le(0x248u64, 5u64)
+    let _ = b.patch_u32_le(0x250u64, 5u32)
+    let _ = b.patch_u8(0x254u64, 0x12u8)
+    let _ = b.patch_u64_le(0x280u64, 0x400200u64)
+    let _ = b.patch_u64_le(0x288u64, (2u64 << 32u64) | 7u64)
+    let _ = b.patch_u64_le(0x290u64, 0xFFFF_FFFF_FFFF_FFFCu64)
+    let null: Shdr = Shdr { sh_name: 0u32, sh_type: 0u32, sh_flags: 0u64, sh_addr: 0u64, sh_offset: 0u64, sh_size: 0u64, sh_link: 0u32, sh_info: 0u32, sh_addralign: 0u64, sh_entsize: 0u64 }
+    let strings: Shdr = Shdr { sh_name: 0u32, sh_type: 3u32, sh_flags: 0u64, sh_addr: 0u64, sh_offset: 0x200u64, sh_size: 9u64, sh_link: 0u32, sh_info: 0u32, sh_addralign: 1u64, sh_entsize: 0u64 }
+    let symbols: Shdr = Shdr { sh_name: 0u32, sh_type: SHT_DYNSYM, sh_flags: 0u64, sh_addr: 0u64, sh_offset: 0x220u64, sh_size: 72u64, sh_link: 1u32, sh_info: 1u32, sh_addralign: 8u64, sh_entsize: 24u64 }
+    let relocations: Shdr = Shdr { sh_name: 0u32, sh_type: SHT_RELA, sh_flags: 0u64, sh_addr: 0u64, sh_offset: 0x280u64, sh_size: 24u64, sh_link: 2u32, sh_info: 0u32, sh_addralign: 8u64, sh_entsize: 24u64 }
+    let file: Elf64File = Elf64File {
+        ehdr: Ehdr { e_type: ET_DYN, e_machine: EM_X86_64, e_version: 1u32, e_entry: 0x400100u64, e_phoff: 0u64, e_shoff: 0u64, e_flags: 0u32, e_ehsize: 64u16, e_phentsize: 56u16, e_phnum: 0u16, e_shentsize: 64u16, e_shnum: 4u64, e_shstrndx: 0u64 },
+        phdrs: [],
+        shdrs: [null, strings, symbols, relocations],
+    }
+    (b.into_vec(), file)
+}
+
+/// ELF64 symbol rows preserve the definition/import distinction and RELA addend bits.
+test "ELF64 reads dynamic symbols and relocation metadata" {
+    let (bytes, file) = metadata_image()
+    let symbols: Vec<Elf64Symbol> = elf64_symbols(bytes.view_of(), file) ?? (fail TestError.Bad)
+    assert symbols.len() == 3u64
+    assert symbols[1].name == "foo"
+    assert symbols[1].section_index == 2u16
+    assert symbols[1].value == 0x400100u64
+    assert symbols[2].name == "bar"
+    assert symbols[2].section_index == 0u16
+    let relocs: Vec<Elf64Relocation> = elf64_relocations(bytes.view_of(), file) ?? (fail TestError.Bad)
+    assert relocs.len() == 1u64
+    assert relocs[0].offset == 0x400200u64
+    assert relocs[0].symbol_index == 2u32
+    assert relocs[0].kind == 7u32
+    assert relocs[0].addend == 0xFFFF_FFFF_FFFF_FFFCu64
+    assert relocs[0].has_addend
+}
+
+/// Malformed entries and invalid symbol indices refuse the table rather than returning a prefix.
+test "ELF64 refuses malformed symbol and relocation table dimensions" {
+    let (bytes, file) = metadata_image()
+    let bad_symbols: Elf64File = file
+    bad_symbols.shdrs[2].sh_entsize = 0u64
+    assert elf64_symbols(bytes.view_of(), bad_symbols) is .None
+    let bad_reloc: Vec<u8> = bytes.clone()
+    bad_reloc[0x28Cu64] = 0xFFu8
+    let bad_file: Elf64File = file
+    assert elf64_relocations(bad_reloc.view_of(), bad_file) is .None
+}

@@ -1,0 +1,8 @@
+Package {
+    name: "bw"
+    src: "."
+    entry: "bw.main"
+    deps: [Dep { name: "binfmt", caps: [] }]
+    caps: [.Fs, .Env, .Stdio]
+    ffi: Ffi {}
+}
