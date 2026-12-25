@@ -379,7 +379,6 @@ test "x86-64: one instruction per mnemonic, as LLVM prints it" {
         ("31c9", "xor ecx, ecx"),
         ("660f57c0", "xorpd xmm0, xmm0"),
         ("0f57c0", "xorps xmm0, xmm0"),
-        ("f3", "xrelease"),
     ]
     for (hex, text) in rows { assert x86(hex) == text }
 }

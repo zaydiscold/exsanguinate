@@ -122,14 +122,13 @@ priv fn X86.mem(mut d: X86, code: [u8], bytes: u64) {
     let rm = d.modrm & 7
     let first = true
     let disp: i64 = 0
-    let has_disp = m != 0
     if rm == 4 {
         if p >= code.len { d.bad = true; return }
         let sib = code[p]
         p += 1
         let base = sib & 7
         let index = ((sib >> 3) & 7) | ((d.rex & 2) << 2)
-        if base == 5 && m == 0 { has_disp = true } else { d.gpr_addr(base | ((d.rex & 1) << 3), bits); first = false }
+        if base != 5 || m != 0 { d.gpr_addr(base | ((d.rex & 1) << 3), bits); first = false }
         if index != 4 {
             if !first { d.s(" + ") }
             let scale: u64 = 1u64 << (sib >> 6).to_u64()
@@ -145,7 +144,7 @@ priv fn X86.mem(mut d: X86, code: [u8], bytes: u64) {
         }
         if base == 5 && m == 0 { disp = d.disp_at(code, p, 4) }
     } else if rm == 5 && m == 0 {
-        disp = d.disp_at(code, p, 4); has_disp = true
+        disp = d.disp_at(code, p, 4)
         d.s(if d.addr32 { "eip" } else { "rip" }); first = false
         d.rip = .Some(disp)
     } else { d.gpr_addr(rm | ((d.rex & 1) << 3), bits); first = false }
