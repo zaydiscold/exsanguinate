@@ -62,36 +62,67 @@ priv fn word_at(data: [u8], i: u64) -> u64 { std.bytes.load_u64_le(data, i * 8) 
 
 priv fn both_nan(a: u64, b: u64) -> bool {
     let f = std.f64.from_bits(a).is_nan() && std.f64.from_bits(b).is_nan()
-    f || (a >> 32) == 0 && (b >> 32) == 0 && std.f32.from_bits(a.to_u32()).is_nan() && std.f32.from_bits(b.to_u32()).is_nan()
+    f || (a >> 32) == (b >> 32) && std.f32.from_bits(a.to_u32()).is_nan() && std.f32.from_bits(b.to_u32()).is_nan()
 }
 
-/// `bw lift-check FILE`: each record has the state before one AArch64 instruction and what changed when the
-/// real processor ran it. Prints every difference and a summary.
+/// The flags Intel leaves undefined after the instruction in `d`, as a mask over N Z C V P.
+priv fn undefined_flags(d: X86, code: [u8], n: u64, m: Machine) -> u8 {
+    let field = (d.modrm >> 3) & 7
+    if d.op == 0x0F {
+        return match d.op2 {
+            0xAF => 0b10011, 0xBC | 0xBD => if d.rep == 2 { 0b11001 } else { 0b11101 }, 0xA3 | 0xAB | 0xB3 | 0xBB | 0xBA => 0b11001,
+            0xA4 | 0xAC => if (code[n - 1] & 63) != 1 { 0b01000 } else { 0 }, 0xA5 | 0xAD => 0b01000, _ => 0,
+        }
+    }
+    match d.op {
+        0x69 | 0x6B => 0b10011,
+        0xF6 | 0xF7 => if field >= 6 { 0b11111 } else if field >= 4 { 0b10011 } else { 0 },
+        0xC0 | 0xC1 | 0xD2 | 0xD3 => {
+            let count: u64 = (if d.op < 0xD0 { code[n - 1].to_u64() } else { m.slots[1] }) & (if d.w() { 63 } else { 31 })
+            let bits: u64 = if (d.op & 1) == 0 { 8 } else { d.vbits() }
+            (if count != 1 { 0b01000 } else { 0 }) | (if count > bits || count == bits && field < 4 { 0b00100 } else { 0 })
+        },
+        _ => 0,
+    }
+}
+
+/// `bw lift-check FILE`: each record has the state before one instruction and what changed when a real
+/// processor or an emulator ran it. Prints every difference and a summary.
 pub fn lift_check(data: [u8], mut out: std.bytes.Bytes) {
-    let words: u64 = 133
-    let count = (data.len / 8 - 2) / words
+    let words: u64 = 137
+    let count = (data.len / 8 - 3) / words
     let bad: u64 = 0; let unknown: u64 = 0; let skipped: u64 = 0; let nans: u64 = 0
+    let x86 = word_at(data, 2) == 1
     let m = Machine { slots: [], base: word_at(data, 0), size: word_at(data, 1), at: [], byte: [], went: .None, unknown: false }
     while m.slots.len() < SLOT_TEMP.to_u64() { m.slots.push(0) }
     let text = A64.new(0, 0)
+    let dec = X86.new()
     for r in 0u64..count {
-        let p = 2 + r * words
-        let word = word_at(data, p).to_u32()
-        let taken = (word_at(data, p) >> 32) != 0
+        let p = 3 + r * words
         let pc = word_at(data, p + 1)
+        let word = word_at(data, p).to_u32()
         for s in 0u64..96 { m.slots[s] = word_at(data, p + 2 + s) }
-        let nzcv = word_at(data, p + 98)
-        for f in 0u64..4 { m.slots[96 + f] = (nzcv >> (3 - f)) & 1 }
+        let flags = word_at(data, p + 98)
+        for f in 0u64..5 { m.slots[96 + f] = (flags >> f) & 1 }
         m.at.clear(); m.byte.clear(); m.went = .None; m.unknown = false
         let l = Lifted.new()
-        let _ = lift_a64(word, pc, mut l)
+        let len: u64 = 4
+        let free: u8 = 0
+        let code = data[(p + 133) * 8..(p + 135) * 8]
+        if x86 {
+            len = dec.decode(code, 0, pc)
+            if len == 0 { skipped += 1; continue }
+            let _ = lift_x86(dec, code, 0, len, mut l)
+            free = undefined_flags(dec, code, len, m)
+        } else { let _ = lift_a64(word, pc, mut l) }
         let ran = m.run(l)
         if m.unknown { unknown += 1; continue }
         if !ran { skipped += 1; continue }
         let wrong = std.bytes.Bytes.with_capacity(64)
         let changed = word_at(data, p + 99)
-        for s in 0u64..100 {
-            let want: u64 = if s < 96 { word_at(data, p + 2 + s) } else { (nzcv >> (99 - s)) & 1 }
+        for s in 0u64..101 {
+            if s >= 96 && ((free >> (s - 96).to_u8()) & 1) == 1 { continue }
+            let want: u64 = if s < 96 { word_at(data, p + 2 + s) } else { (flags >> (s - 96)) & 1 }
             for q in 0u64..changed { if word_at(data, p + 100 + q * 2) == s { want = word_at(data, p + 101 + q * 2) } }
             let got = m.slots[s]
             if got == want { continue }
@@ -100,9 +131,8 @@ pub fn lift_check(data: [u8], mut out: std.bytes.Bytes) {
         }
         let cells = word_at(data, p + 116)
         for q in 0u64..cells {
-            let a = word_at(data, p + 117 + q * 2)
             let want = word_at(data, p + 118 + q * 2)
-            let got = m.load(a, 8) ?? 0
+            let got = m.load(word_at(data, p + 117 + q * 2), 8) ?? 0
             if got != want { wrong.push_str(" mem got 0x"); push_hex_min(mut wrong, got); wrong.push_str(" want 0x"); push_hex_min(mut wrong, want) }
         }
         for j in 0u64..m.at.len() {
@@ -111,14 +141,20 @@ pub fn lift_check(data: [u8], mut out: std.bytes.Bytes) {
             for q in 0u64..cells { if word_at(data, p + 117 + q * 2) == a { listed = true } }
             if !listed && (m.load(a, 8) ?? 0) != pattern((a - m.base) / 8) { wrong.push_str(" stray store"); break }
         }
-        if (m.went is .Some(_)) != taken { wrong.push_str(if taken { " should branch" } else { " should not branch" }) }
-        if m.went is .Some(t) { if t != pc + 8 { wrong.push_str(" wrong target") } }
+        let to = m.went ?? pc + len
+        if to != word_at(data, p + 135) { wrong.push_str(" next got 0x"); push_hex_min(mut wrong, to); wrong.push_str(" want 0x"); push_hex_min(mut wrong, word_at(data, p + 135)) }
         if wrong.len() == 0 { continue }
         bad += 1
         if bad > 200 { continue }
-        text.w = word; text.pc = pc; text.o.clear()
-        let _ = text.decode()
-        out.push_hex(word.to_u64(), 8, std.enc.Case.Lower); out.push_byte(' '); out.push_bytes(text.o.view_of()); out.push_str(" |"); out.push_bytes(wrong.view_of()); out.push_byte('\n')
+        if x86 {
+            for i in 0u64..len { out.push_hex(code[i].to_u64(), 2, std.enc.Case.Lower) }
+            out.push_byte(' '); out.push_bytes(dec.o.view_of())
+        } else {
+            text.w = word; text.pc = pc; text.o.clear()
+            let _ = text.decode()
+            out.push_hex(word.to_u64(), 8, std.enc.Case.Lower); out.push_byte(' '); out.push_bytes(text.o.view_of())
+        }
+        out.push_str(" |"); out.push_bytes(wrong.view_of()); out.push_byte('\n')
     }
     out.push_str("checked "); out.push_u64(count); out.push_str(" wrong "); out.push_u64(bad); out.push_str(" unknown "); out.push_u64(unknown)
     out.push_str(" skipped "); out.push_u64(skipped); out.push_str(" nan-payload "); out.push_u64(nans); out.push_byte('\n')

@@ -6,6 +6,9 @@ pub struct X86 {
     pub start: u64
     /// The first opcode byte, and where a relative jump or call goes.
     pub op: u8
+    /// The byte after 0F, and the one after 0F 38 or 0F 3A.
+    pub op2: u8
+    pub op3: u8
     pub dest: u64
     pub at: u64
     pub pc: u64
@@ -31,7 +34,7 @@ pub struct X86 {
 
 pub fn X86.new() -> X86 {
     X86 {
-        start: 0, op: 0, dest: 0, at: 0, pc: 0, rex: 0, vex: false, vl: false, vvvv: 0, pp: 0, opsize: false, addr32: false, seg: 255, rep: 0, lock: false,
+        start: 0, op: 0, op2: 0, op3: 0, dest: 0, at: 0, pc: 0, rex: 0, vex: false, vl: false, vvvv: 0, pp: 0, opsize: false, addr32: false, seg: 255, rep: 0, lock: false,
         modrm: 0, has_modrm: false, mem_end: 0, bad: false, rip: .None, o: std.bytes.Bytes.with_capacity(96),
     }
 }
@@ -60,7 +63,7 @@ priv fn X86.imm(mut d: X86, code: [u8], n: u64) -> i64 {
     (x << up).to_i64() >> up.to_i64()
 }
 
-priv fn X86.w(d: X86) -> bool { (d.rex & 8) != 0 }
+pub fn X86.w(d: X86) -> bool { (d.rex & 8) != 0 }
 
 priv fn X86.s(mut d: X86, t: str) { d.o.push_str(t) }
 
@@ -79,9 +82,9 @@ priv fn X86.need_modrm(mut d: X86, code: [u8]) {
     if !d.has_modrm { d.modrm = d.byte(code); d.has_modrm = true; d.mem_end = d.at; if d.modrm < 0xC0 { d.skip_mem(code) } }
 }
 
-priv fn X86.reg_field(d: X86) -> u8 { ((d.modrm >> 3) & 7) | ((d.rex & 4) << 1) }
-priv fn X86.rm_field(d: X86) -> u8 { (d.modrm & 7) | ((d.rex & 1) << 3) }
-priv fn X86.is_reg(d: X86) -> bool { d.modrm >= 0xC0 }
+pub fn X86.reg_field(d: X86) -> u8 { ((d.modrm >> 3) & 7) | ((d.rex & 4) << 1) }
+pub fn X86.rm_field(d: X86) -> u8 { (d.modrm & 7) | ((d.rex & 1) << 3) }
+pub fn X86.is_reg(d: X86) -> bool { d.modrm >= 0xC0 }
 
 /// Moves past the SIB byte and displacement, so immediates can be read in any order.
 priv fn X86.skip_mem(mut d: X86, code: [u8]) {
@@ -106,7 +109,7 @@ priv fn X86.gpr(mut d: X86, n: u8, bits: u64) {
 priv fn X86.vreg(mut d: X86, n: u8, wide: bool) { d.o.push_byte(if wide { 'y' } else { 'x' }); d.s("mm"); d.o.push_u64(n.to_u64()) }
 
 /// Bits of a `v` operand.
-priv fn X86.vbits(d: X86) -> u64 { if d.w() { 64 } else if d.opsize { 16 } else { 32 } }
+pub fn X86.vbits(d: X86) -> u64 { if d.w() { 64 } else if d.opsize { 16 } else { 32 } }
 
 priv fn ptr_name(bytes: u64) -> str {
     match bytes { 1 => "byte ptr ", 2 => "word ptr ", 4 => "dword ptr ", 8 => "qword ptr ", 10 => "tbyte ptr ", 16 => "xmmword ptr ", 32 => "ymmword ptr ", _ => "" }
@@ -157,7 +160,7 @@ priv fn X86.mem(mut d: X86, code: [u8], bytes: u64) {
 
 priv fn X86.gpr_addr(mut d: X86, n: u8, bits: u64) { d.s(if bits == 32 { X86_R32[n.to_u64()] } else { X86_R64[n.to_u64()] }) }
 
-priv fn X86.disp_at(mut d: X86, code: [u8], p: u64, n: u64) -> i64 {
+pub fn X86.disp_at(mut d: X86, code: [u8], p: u64, n: u64) -> i64 {
     if p + n > code.len { d.bad = true; return 0 }
     let x: u64 = 0
     for k in 0u64..n { x = x | (code[p + k].to_u64() << (k * 8)) }
@@ -645,6 +648,7 @@ priv fn X86.x87(mut d: X86, code: [u8], k: u8) {
 
 priv fn X86.two_byte(mut d: X86, code: [u8]) {
     let op = d.byte(code)
+    d.op2 = op
     if d.bad { return }
     if op >= 0x40 && op < 0x50 { d.s("cmov"); d.s(X86_CC[(op & 15).to_u64()]); d.run(code, " Gv,Ev"); return }
     if op >= 0x80 && op < 0x90 { d.s("j"); d.s(X86_CC[(op & 15).to_u64()]); d.run(code, " Jz"); return }
@@ -654,14 +658,14 @@ priv fn X86.two_byte(mut d: X86, code: [u8]) {
     if (op == 0x12 || op == 0x16) && d.pp == 0 { d.move_high(code, op); return }
     match op {
         0x38 => {
-            let b = d.byte(code)
+            let b = d.byte(code); d.op3 = b
             if d.pp == 3 && (b & 0xFE) == 0xF0 {
                 d.s("crc32 "); d.operand(code, 'G', 'y'); d.s(", "); d.operand(code, 'E', if b == 0xF0 { 'b' } else { 'v' })
                 return
             }
             d.run_table(code, x86_map38(b))
         },
-        0x3A => { let b = d.byte(code); d.run_table(code, x86_map3a(b)) },
+        0x3A => { let b = d.byte(code); d.op3 = b; d.run_table(code, x86_map3a(b)) },
         0x00 => {
             d.need_modrm(code)
             let k = (d.modrm >> 3) & 7

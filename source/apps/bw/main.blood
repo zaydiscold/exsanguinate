@@ -263,7 +263,7 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         if a == "--json" { json = true } else if a == "--arm64" { want = Arch.A64 } else if a == "--x86-64" { want = Arch.X64 } else { rest.push(a.clone()) }
     }
     if rest.len() < 2 {
-        std.sys.Stdio.eprintln("usage: bw [--json] [--arm64|--x86-64] info|symbols|strings|functions|disasm FILE [ADDRESS or NAME]")
+        std.sys.Stdio.eprintln("usage: bw [--json] [--arm64|--x86-64] info|symbols|strings|functions|disasm|lift FILE [ADDRESS or NAME]")
         return 2
     }
     let command: str = rest[0].clone()
@@ -278,9 +278,9 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
                 std.sys.Stdio.write_out(if json { json_text(text) } else { text })?
             },
             "strings" => print_strings(bytes, 4)?,
-            "functions" | "disasm" => {
+            "functions" | "disasm" | "lift" => {
                 let .Some(im) = load(bytes, want) else { std.sys.Stdio.eprintln("bw: not a program this tool can read: ${path}"); return 2 }
-                if command == "functions" { print_functions(im, bytes)? } else { return disasm(im, bytes, if rest.len() > 2 { rest[2].clone() } else { "" })? }
+                if command == "functions" { print_functions(im, bytes)? } else if command == "lift" { return lift_listing(im, bytes, if rest.len() > 2 { rest[2].clone() } else { "" })? } else { return disasm(im, bytes, if rest.len() > 2 { rest[2].clone() } else { "" })? }
             },
             _ => { std.sys.Stdio.eprintln("bw: unknown command: ${command}"); return 2 },
         }

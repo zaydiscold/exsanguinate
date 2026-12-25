@@ -21,6 +21,8 @@ pub enum Il {
     FRound,
     /// From an integer of `b` bytes, from a float of `b` bytes, to an integer of `b` bytes (saturating).
     FFromS, FFromU, FFromF, FToS, FToU,
+    /// To a signed integer of `b` bytes the x86 way: anything out of range gives the lowest integer.
+    FToX,
     /// Control flow. `a` is the target; `CJump` has the condition in `b`.
     Jump, CJump, Call, Return, Trap,
     /// An instruction with no translation: `out` gets an unknown value that depends on `a`, `b` and `c`.
@@ -83,7 +85,7 @@ pub fn il_name(k: Il) -> str {
         Il.Load => "load", Il.Store => "store", Il.FAdd => "fadd", Il.FSub => "fsub", Il.FMul => "fmul", Il.FDiv => "fdiv", Il.FSqrt => "fsqrt",
         Il.FMulAdd => "fmuladd", Il.FMin => "fmin", Il.FMax => "fmax", Il.FMinNum => "fminnum", Il.FMaxNum => "fmaxnum", Il.FEq => "feq", Il.FLt => "flt",
         Il.FLe => "fle", Il.FUnordered => "funord", Il.FRound => "fround", Il.FFromS => "ffroms", Il.FFromU => "ffromu", Il.FFromF => "ffromf",
-        Il.FToS => "ftos", Il.FToU => "ftou", Il.Jump => "jump", Il.CJump => "cjump", Il.Call => "call", Il.Return => "return", Il.Trap => "trap",
+        Il.FToS => "ftos", Il.FToU => "ftou", Il.FToX => "ftox", Il.Jump => "jump", Il.CJump => "cjump", Il.Call => "call", Il.Return => "return", Il.Trap => "trap",
         Il.Unknown => "unknown",
     }
 }
@@ -216,6 +218,7 @@ priv fn eval_f32(k: Il, a: u64, b: u64, c: u64) -> u64 {
         Il.FFromF => std.f64.from_bits(a).to_f32(),
         Il.FToS => return if x.is_nan() { 0 } else if b == 4 { x.to_i32().to_u32().to_u64() } else { x.to_i64().to_u64() },
         Il.FToU => return if x.is_nan() { 0 } else if b == 4 { x.to_u32().to_u64() } else { x.to_u64() },
+        Il.FToX => return to_int_x86(x.to_f64(), b),
         _ => return 0,
     }
     if r.is_nan() { F32_NAN } else { r.to_bits().to_u64() }
@@ -240,7 +243,15 @@ priv fn eval_f64(k: Il, a: u64, b: u64, c: u64) -> u64 {
         Il.FFromF => std.f32.from_bits(a.to_u32()).to_f64(),
         Il.FToS => return if x.is_nan() { 0 } else if b == 4 { x.to_i32().to_u32().to_u64() } else { x.to_i64().to_u64() },
         Il.FToU => return if x.is_nan() { 0 } else if b == 4 { x.to_u32().to_u64() } else { x.to_u64() },
+        Il.FToX => return to_int_x86(x, b),
         _ => return 0,
     }
     if r.is_nan() { F64_NAN } else { r.to_bits() }
+}
+
+priv fn to_int_x86(x: f64, bytes: u64) -> u64 {
+    let limit: f64 = if bytes == 4 { 2147483648.0 } else { 9223372036854775808.0 }
+    let t = x.trunc()
+    if t >= -limit && t < limit { return if bytes == 4 { t.to_i32().to_u32().to_u64() } else { t.to_i64().to_u64() } }
+    if bytes == 4 { 0x8000_0000 } else { 0x8000_0000_0000_0000 }
 }

@@ -83,7 +83,7 @@ int main(int c, char **a) {
   struct sigaction sa = {0}; sa.sa_handler = onsig; sa.sa_flags = SA_ONSTACK | SA_NODEFER; int sg[] = {SIGILL, SIGSEGV, SIGBUS, SIGTRAP, SIGFPE, SIGSYS}; for (int i = 0; i < 6; i++) sigaction(sg[i], &sa, 0);
   pthread_jit_write_protect_np(0); for (int i = 0; i < 10; i++) memcpy(jit + i * 4096, Ts[i], Es[i] - Ts[i]); pthread_jit_write_protect_np(1); sys_icache_invalidate(jit, 65536);
   for (u64 i = 0; i < SIZE / 8; i++) cells[i] = pattern(i);
-  u64 head[2] = {(u64)mem, SIZE}; fwrite(head, 8, 2, o);
+  u64 head[3] = {(u64)mem, SIZE, 0}; fwrite(head, 8, 3, o);
   static State s, before;
   u64 tries = 0;
   while (done < want && tries++ < want * 40) {
@@ -129,17 +129,17 @@ int main(int c, char **a) {
     before = s;
     int sig = sigsetjmp(jb, 1);
     if (sig == 0) ((void (*)(State *))(jit + t * 4096))(&s);
-    u64 rec[133] = {0}; int nm = 0, over = 0;
+    u64 rec[137] = {0}; int nm = 0, over = 0;
     for (u64 i = 0; i < SIZE / 8; i++) if (cells[i] != pattern(i)) { if (nm < 8) { rec[117 + 2 * nm] = (u64)&cells[i]; rec[118 + 2 * nm] = cells[i]; nm++; } else over = 1; cells[i] = pattern(i); }
     if (sig) { faults++; continue; }
     if (over || memcmp(&before, &s, 776)) continue;
-    rec[0] = w | (branch ? s.taken << 32 : 0); rec[1] = (u64)slot; memcpy(rec + 2, before.x, 256); memcpy(rec + 34, before.v, 512); rec[98] = before.nzcv >> 28;
+    rec[0] = w; rec[135] = (u64)slot + (branch && s.taken ? 8 : 4); rec[1] = (u64)slot; memcpy(rec + 2, before.x, 256); memcpy(rec + 34, before.v, 512); for (int i = 0; i < 4; i++) rec[98] |= ((before.nzcv >> (31 - i)) & 1) << i;
     int nr = 0;
     for (int i = 0; i < 32; i++) if (i != 18 && s.ox[i] != before.x[i]) { if (nr < 8) { rec[100 + 2 * nr] = i; rec[101 + 2 * nr] = s.ox[i]; } nr++; }
     for (int i = 0; i < 64; i++) if (s.ov[i] != before.v[i]) { if (nr < 8) { rec[100 + 2 * nr] = 32 + i; rec[101 + 2 * nr] = s.ov[i]; } nr++; }
     for (int i = 0; i < 4; i++) { u64 n = (s.onzcv >> (31 - i)) & 1; if (n != ((before.nzcv >> (31 - i)) & 1)) { if (nr < 8) { rec[100 + 2 * nr] = 96 + i; rec[101 + 2 * nr] = n; } nr++; } }
     if (nr > 8) continue;
-    rec[99] = nr; rec[116] = nm; fwrite(rec, 8, 133, o); done++;
+    rec[99] = nr; rec[116] = nm; fwrite(rec, 8, 137, o); done++;
   }
   fclose(o); fprintf(stderr, "recorded %llu, faulted %llu\n", done, faults); return 0;
 }

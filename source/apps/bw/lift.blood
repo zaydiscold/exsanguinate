@@ -1,0 +1,72 @@
+/// Lifting whole ranges of a program, and `bw lift`.
+namespace bw
+
+/// Decoders kept between instructions so their buffers are reused.
+pub struct Lifter { pub a: A64, pub x: X86 }
+
+pub fn Lifter.new() -> Lifter { Lifter { a: A64.new(0, 0), x: X86.new() } }
+
+/// Appends the operations of the instruction at `at`. Returns its length, 0 if it does not decode, and
+/// whether it was translated.
+pub fn Lifter.step(mut t: Lifter, arch: Arch, code: [u8], at: u64, pc: u64, mut l: Lifted) -> (u64, bool) {
+    if arch == Arch.A64 {
+        if at + 4 > code.len { return (0, false) }
+        let w = std.bytes.load_u32_le(code, at)
+        t.a.w = w; t.a.pc = pc; t.a.o.clear()
+        if !t.a.decode() { return (0, false) }
+        return (4, lift_a64(w, pc, mut l))
+    }
+    let n = t.x.decode(code, at, pc)
+    if n == 0 { return (0, false) }
+    (n, lift_x86(t.x, code, at, n, mut l))
+}
+
+/// `bw lift FILE [PLACE]`: every instruction with its operations. Without a place, only a count of
+/// instructions and of those with no translation, by mnemonic.
+pub fn lift_listing(im: Image, bytes: [u8], place: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if im.arch == Arch.Other { std.sys.Stdio.eprintln("bw: this processor is not supported"); return 2 }
+    let t = Lifter.new()
+    let l = Lifted.new()
+    let out = std.bytes.Bytes.with_capacity(1 << 16)
+    let from: u64 = 0; let to: u64 = 0; let which: Option<u64> = .None
+    if place.len > 0 {
+        let .Some(addr) = im.find(place) else { std.sys.Stdio.eprintln("bw: no such symbol or address: $place"); return 2 }
+        let .Some(i) = im.exec_region(addr) else { std.sys.Stdio.eprintln("bw: not in executable code: $place"); return 2 }
+        from = addr; to = im.end_of(addr, i); which = .Some(i)
+    }
+    let total: u64 = 0; let missed: u64 = 0; let ops: u64 = 0
+    let names: Map<str, u64> = Map.new()
+    for i in 0u64..im.regions.len() {
+        let g = im.regions[i]
+        if !g.exec || (which is .Some(j) && j != i) { continue }
+        let code = im.code(bytes, i)
+        let at: u64 = if which is .Some(_) { from - g.addr } else { 0 }
+        let end: u64 = if which is .Some(_) && to - g.addr < code.len { to - g.addr } else { code.len }
+        while at < end {
+            l.ops.clear(); l.temps = SLOT_TEMP
+            let (n, ok) = t.step(im.arch, code, at, g.addr + at, mut l)
+            if n == 0 { at += if im.arch == Arch.A64 { 4 } else { 1 }; continue }
+            total += 1; ops += l.ops.len()
+            let text = if im.arch == Arch.A64 { t.a.o.view_of() } else { t.x.o.view_of() }
+            if !ok {
+                missed += 1
+                let name = std.text.from_utf8_lossy(text[0..std.bytes.find_byte(text, 0, text.len, ' ')])
+                names.insert(name.clone(), (names.get(name) ?? 0) + 1)
+            }
+            if which is .Some(_) {
+                out.push_str("0x"); push_hex_min(mut out, g.addr + at); out.push_str("  "); out.push_bytes(text); out.push_byte('\n')
+                for p in l.ops { out.push_str("        "); push_op(mut out, p); out.push_byte('\n') }
+            }
+            at += n
+        }
+    }
+    if which is .None {
+        let rows: Vec<(str, u64)> = []
+        for (name, n) in names.entries() { rows.push((name.clone(), n)) }
+        rows.sort_by(|a: (str, u64), b: (str, u64)| -> Ordering { b.1.cmp(a.1) })
+        out.push_str("instructions "); out.push_u64(total); out.push_str(" operations "); out.push_u64(ops); out.push_str(" untranslated "); out.push_u64(missed); out.push_byte('\n')
+        for (name, n) in rows { out.push_str("  "); out.push_u64(n); out.push_byte(' '); out.push_str(name); out.push_byte('\n') }
+    }
+    std.sys.Stdio.write_out(out)?
+    0
+}

@@ -3,7 +3,7 @@
 namespace bw
 
 
-priv fn k(x: u64) -> Arg { Arg.Const(x) }
+pub fn k(x: u64) -> Arg { Arg.Const(x) }
 priv fn zr(n: u32) -> Arg { if n == 31 { Arg.Const(0) } else { Arg.Slot(n) } }
 priv fn sp(n: u32) -> Arg { Arg.Slot(n) }
 priv fn lo(n: u32) -> u32 { SLOT_VEC + n * 2 }
