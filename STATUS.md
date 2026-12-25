@@ -4,14 +4,14 @@ Updated: 2026-12-25
 
 ## Current state
 
-Stage 1 has a runnable loader milestone. `bw info` reports ELF64, thin/fat Mach-O 64, and PE headers and sections. `bw symbols` reports ELF symbol rows, Mach-O dyld export names and linked libraries, and PE imports. The ELF parser additions expose bounded symbol and REL/RELA rows. The Mach-O parser already exposes fat slices and export-trie names.
+Stage 1 has a runnable loader milestone. `bw info` reports ELF64, thin/fat Mach-O 64, and PE headers and sections. `bw symbols` reports ELF symbol rows, undefined symbols as imports, ELF REL/RELA rows, Mach-O dyld export names and linked libraries, and PE imports and named exports. PE exports include ordinals, target RVAs and forwarder strings. `--json` wraps the report text in valid JSON.
 
-The PE export-directory reader, arm64e chained-fixup decoding, text and JSON output are still incomplete. No comparative performance result has been measured yet.
+The JSON schema is still a text envelope, not typed records. Mach-O exports do not have resolved addresses in the listing, and arm64e chained-fixup decoding is not implemented. No comparable performance result has been measured.
 
-- Source of the milestone is mirrored under `source/`.
+- Source is mirrored under `source/`.
 - Blood checkout: `49c5ff1b9910ac41c56cf0a93a43067fa3b7c6e0`.
 - Latest `/tmp/bw` build: 294 KiB.
-- Root filesystem currently had over 16 GiB available at the last check, above the 8 GiB floor.
+- Root filesystem last showed 14,412,392 KiB available, above the 8 GiB floor.
 
 ## Reproduction
 
@@ -21,11 +21,16 @@ From the Blood checkout:
 /Users/zaydk/Developer/blood-contributions/hunt/blood-dev build apps/bw -o /tmp/bw
 /tmp/bw info /bin/ls
 /tmp/bw symbols /bin/ls
+/tmp/bw --json symbols /bin/ls
 /Users/zaydk/Developer/blood-contributions/hunt/blood-dev test pkg/binfmt/
 ```
 
-The last package run reported `listed=0 picked=178 executed=178 passed=178 failed=0 skipped=0 refused=0`. `/bin/ls` produced three Mach-O 64 slice sections and one exported name plus its linked libraries per slice.
+The full package run reported `listed=0 picked=179 executed=28 passed=179 failed=0 skipped=0 refused=0 cached=151`. The app built successfully and emitted parseable JSON. `/bin/ls` produced its three Mach-O 64 slices. A locally compiled x86-64 ELF relocatable object showed the same relocation offsets and numeric kinds as `llvm-objdump -t -r`.
+
+## Ghidra observation
+
+Ghidra 12.0.3 headless imported and analyzed the same 2 KiB ELF object in 4.03 seconds, with 421,707,776 bytes maximum resident set size from `/usr/bin/time -l`. This includes Ghidra automatic analysis, while the current Blood command prints loader metadata only. The runs are not equivalent and do not establish a speed or memory edge. The temporary Ghidra project was removed.
 
 ## Next
 
-Finish stage 1: add PE exports and ELF/Mach-O symbol addresses and imports where available, arm64e chained fixups, and JSON output. Then add loader fixtures and compare loader facts against Ghidra 12.0.3 headless. Keep any speed claims out of the comparison until both tools process the same input and the timings are recorded.
+Finish stage 1 with arm64e chained-fixup decoding, typed JSON output, and loader cross-check scripts. Then implement the AArch64 and x86-64 disassemblers and compare decode results with Capstone and LLVM before building the intermediate language.

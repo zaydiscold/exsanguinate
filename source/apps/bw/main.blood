@@ -18,8 +18,9 @@ priv fn detect(bytes: [u8]) -> Format {
     }
 }
 
-priv fn section_line(name: str, address: u64, size: u64, mut out: std.bytes.Bytes) {
-    out.push_str("  $name @ 0x")
+priv fn section_line(name: str, address: u64, size: u64, file_offset: bool, mut out: std.bytes.Bytes) {
+    out.push_str("  $name ")
+    out.push_str(if file_offset { "file+0x" } else { "@ 0x" })
     out.push_hex(address, 16u64, std.enc.Case.Lower)
     out.push_str(" size 0x")
     out.push_hex(size, 16u64, std.enc.Case.Lower)
@@ -36,9 +37,9 @@ priv fn inspect_elf(bytes: [u8]) -> str {
     out.push_hex(file.ehdr.e_entry, 16u64, std.enc.Case.Lower)
     out.push_byte('\n')
     for i in 0u64..file.shdrs.len() {
-        if binfmt.section_name(bytes, file, i) is .Some(name) {
+        if binfmt.section_name(bytes, file, i) is .Some(name) && name.len > 0u64 {
             let section: binfmt.Shdr = file.shdrs[i]
-            section_line(name, section.sh_addr, section.sh_size, mut out)
+            section_line(name, if file.ehdr.e_type == binfmt.ET_REL { section.sh_offset } else { section.sh_addr }, section.sh_size, file.ehdr.e_type == binfmt.ET_REL, mut out)
         }
     }
     out.to_str() ?? "ELF64\n"
@@ -97,7 +98,7 @@ priv fn inspect_pe(bytes: [u8]) -> str {
     out.push_hex(file.header.image_base + file.header.address_of_entry_point.to_u64(), 16u64, std.enc.Case.Lower)
     out.push_byte('\n')
     for sec in file.sections {
-        section_line(sec.name(), (file.header.image_base + sec.virtual_address.to_u64()), sec.virtual_size.to_u64(), mut out)
+        section_line(sec.name(), (file.header.image_base + sec.virtual_address.to_u64()), sec.virtual_size.to_u64(), false, mut out)
     }
     out.to_str() ?? "PE\n"
 }
@@ -128,9 +129,27 @@ priv fn export_line(name: str, mut out: std.bytes.Bytes) {
 priv fn inspect_symbols_elf(bytes: [u8], mut out: std.bytes.Bytes) {
     let .Some(file) = binfmt.parse_elf64(bytes) else { out.push_str("invalid ELF64 image\n"); return }
     let .Some(symbols) = binfmt.elf64_symbols(bytes, file) else { out.push_str("malformed ELF symbol table\n"); return }
-    out.push_str("ELF64 symbols\n")
+    out.push_str("ELF64 symbols and imports\n")
     for symbol in symbols {
-        if symbol.name.len > 0u64 { symbol_line(symbol.name, symbol.value, mut out) }
+        if symbol.name.len > 0u64 {
+            if symbol.section_index == 0u16 { out.push_str("  import "); out.push_str(symbol.name); out.push_byte('\n') }
+            else { symbol_line(symbol.name, symbol.value, mut out) }
+        }
+    }
+    match binfmt.elf64_relocations(bytes, file) {
+        .Some(relocs) => {
+            out.push_str("ELF64 relocations\n")
+            for reloc in relocs {
+                out.push_str("  RVA 0x")
+                out.push_hex(reloc.offset, 16u64, std.enc.Case.Lower)
+                out.push_str(" kind ")
+                out.push_u64(reloc.kind.to_u64())
+                out.push_str(" symbol ")
+                out.push_u64(reloc.symbol_index.to_u64())
+                out.push_byte('\n')
+            }
+        },
+        .None => out.push_str("malformed relocation table\n"),
     }
 }
 
@@ -163,6 +182,22 @@ priv fn inspect_symbols_pe(bytes: [u8], mut out: std.bytes.Bytes) {
         for name in import.functions { out.push_str("    "); out.push_str(name); out.push_byte('\n') }
         for ordinal in import.ordinals { out.push_str("    ordinal "); out.push_u64(ordinal.to_u64()); out.push_byte('\n') }
     }
+    out.push_str("PE exports\n")
+    match binfmt.parse_exports(bytes, file) {
+        .Some(exports) => {
+            for export in exports {
+                out.push_str("  ordinal ")
+                out.push_u64(export.ordinal.to_u64())
+                out.push_str(" RVA 0x")
+                out.push_hex(export.address_rva.to_u64(), 8u64, std.enc.Case.Lower)
+                out.push_byte(' ')
+                out.push_str(export.name)
+                if export.forwarder is .Some(target) { out.push_str(" -> "); out.push_str(target) }
+                out.push_byte('\n')
+            }
+        },
+        .None => out.push_str("malformed export directory\n"),
+    }
 }
 
 priv fn inspect_symbols(bytes: [u8]) -> str {
@@ -176,23 +211,48 @@ priv fn inspect_symbols(bytes: [u8]) -> str {
     out.to_str() ?? "symbols\n"
 }
 
+priv fn json_text(text: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(text.len + 32u64)
+    out.push_str("{\"text\":\"")
+    let raw: Vec<u8> = std.bytes.of_str(text)
+    for byte in raw {
+        match byte {
+            0x22u8 => out.push_str("\\\""),
+            0x5Cu8 => out.push_str("\\\\"),
+            0x0Au8 => out.push_str("\\n"),
+            0x0Du8 => out.push_str("\\r"),
+            0x09u8 => out.push_str("\\t"),
+            b if b < 0x20u8 => { out.push_str("\\u00"); out.push_hex(b.to_u64(), 2u64, std.enc.Case.Lower) },
+            b => out.push_byte(b),
+        }
+    }
+    out.push_str("\"}\n")
+    out.to_str() ?? "{\"text\":\"\"}\n"
+}
+
 pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
-    if args.len() < 2u64 {
-        std.sys.Stdio.eprintln("usage: bw info FILE")
+    let json: bool = args.len() >= 1u64 && args[0] == "--json"
+    let cmd_index: u64 = if json { 1u64 } else { 0u64 }
+    let path_index: u64 = cmd_index + 1u64
+    if args.len() <= path_index {
+        std.sys.Stdio.eprintln("usage: bw [--json] info|symbols FILE")
         return 2u8
     }
-    if args[0] != "info" && args[0] != "symbols" {
-        std.sys.Stdio.eprintln("usage: bw info|symbols FILE")
+    let command: str = args[cmd_index]
+    let path: str = args[path_index]
+    if command != "info" && command != "symbols" {
+        std.sys.Stdio.eprintln("usage: bw [--json] info|symbols FILE")
         return 2u8
     }
     let bytes: Vec<u8> = try {
-        std.sys.Fs.read(args[1])?
+        std.sys.Fs.read(path)?
     } catch {
-        e => { std.sys.Stdio.eprintln("bw: ${e.kind.message()}: ${args[1]}"); return 2u8 },
+        e => { std.sys.Stdio.eprintln("bw: ${e.kind.message()}: ${path}"); return 2u8 },
     }
-    let text: str = if args[0] == "info" { inspect(bytes.view_of()) } else { inspect_symbols(bytes.view_of()) }
+    let text: str = if command == "info" { inspect(bytes.view_of()) } else { inspect_symbols(bytes.view_of()) }
+    let output: str = if json { json_text(text) } else { text }
     try {
-        std.sys.Stdio.write_out(text)?
+        std.sys.Stdio.write_out(output)?
         0u8
     } catch {
         std.sys.IoError { .. } => 2u8,
