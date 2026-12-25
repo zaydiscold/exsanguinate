@@ -329,7 +329,6 @@ priv fn branch(p: Program, s: Ssa, mut cx: Cx, mut h: Shape, from: u64, to: u64,
     edge(p, s, mut cx, mut h, from, to, mut out)
     if to == follow { return out }
     let top = h.ctx.len()
-    let in_switch = top > 0 && h.ctx[top - 1].0 == NO_BLOCK
     let i = top
     while i > 0 && h.ctx[i - 1].0 == NO_BLOCK { i = i - 1 }
     if i > 0 && h.ctx[i - 1].0 == to { let c = h.add(Sk.Continue, ""); h.st[c.to_u64()].to = to; out.push(c); return out }

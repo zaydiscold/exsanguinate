@@ -46,6 +46,22 @@ Ghidra 12.0.3 ran its normal automatic analysis on each thin file; its function 
 
 Ghidra's whole run took 7.2 to 23.6 s and 506 to 1,115 MB. Those runs also build cross-references, stack frames and types, which `bw` does not do yet, so they are not set against our time.
 
+## Basic blocks and jump tables on whole programs
+
+The same four files and the same Ghidra runs. A function counts as identical when every block start, block end and edge is the same. Blocks were split the same way on both sides before comparing.
+
+| File | Functions in both | Identical | Jump tables, Ghidra | Same targets |
+|---|---:|---:|---:|---:|
+| `ls`, arm64e | 133 | 127 | 0 | 0 |
+| `ls`, x86-64 | 134 | 126 | 3 | 3 |
+| `bash`, x86-64 | 1,807 | 1,765 | 60 | 60 |
+| `bw`, arm64 | 589 | 524 | 16 | 15 |
+
+- One table in the arm64e `ls` (`0x100000960`, 92 entries) is found by us and not by Ghidra. One in `bw` (`0x1000007f4`) is found by Ghidra and not by us.
+- Many of the differing functions come from calls that never return. The nine such callees that were opened by hand were all cases where Ghidra had it wrong. The remaining differences have not all been opened, so this is not a claim that we are right in every one.
+- No times are given: Ghidra's analysis does more than `bw cfg`.
+- Its decompiler has not been compared with ours yet.
+
 ## Earlier set-up measurements
 
 The first shared input is a 2 KiB x86-64 ELF relocatable object compiled locally from a small C function. Its symbol and relocation rows were also checked against LLVM. Ghidra performed its normal automatic analysis; Blood printed loader metadata only. These measurements are useful setup evidence, not a direct performance comparison.
@@ -58,7 +74,7 @@ The first shared input is a 2 KiB x86-64 ELF relocatable object compiled locally
 | Functions found | see above | see above | `harness/functions_diff.py` | Measured on four files |
 | Instruction decode agreement (AArch64) | 998,992 of 1,000,000 real words the same as Ghidra, mnemonic and operands | same | `harness/ghidra_diff.py` | Measured, see below |
 | Instruction decode agreement (x86-64) | pending | pending | | Not measured |
-| Functions decompiled | pending | pending | Same input with Blood decompiler and Ghidra `DecompileAll.java` | Not measured |
+| Functions decompiled | see `STATUS.md` | not measured | Ghidra `DecompileAll.java` on the same input | Not compared |
 
 The ELF object was produced with:
 

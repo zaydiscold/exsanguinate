@@ -71,6 +71,16 @@ priv fn limits(s: Ssa, cond: u32, yes: bool, mut out: Vec<(u32, u64)>) {
     }
 }
 
+/// Values inside `id` that a mask alone keeps between zero and its low bits.
+priv fn masks(s: Ssa, id0: u32, depth: u64, mut out: Vec<(u32, u64)>) {
+    if id0 == NIL || depth == 0 { return }
+    let id = s.real(id0)
+    let n = s.nodes[id.to_u64()]
+    if n.tag != Tag.Op { return }
+    if n.k == Il.And && s.value(n.b) is .Some(m) && m > 0 && m <= 4095 && (m & (m + 1)) == 0 { out.push((id, m)) }
+    masks(s, n.a, depth - 1, mut out); masks(s, n.b, depth - 1, mut out)
+}
+
 /// The targets of the indirect jump that ends block `b`.
 pub fn table_targets(s: Ssa, im: Image, bytes: [u8], dom: Vec<u64>, b: u64, f: Func) -> (u32, Vec<u64>) {
     let jump = s.nodes[s.blocks[b].last.to_u64()]
@@ -88,6 +98,7 @@ pub fn table_targets(s: Ssa, im: Image, bytes: [u8], dom: Vec<u64>, b: u64, f: F
         }
         at = dom[at]; steps += 1
     }
+    masks(s, jump.a, 12, mut known)
     for (v0, top) in known {
         if top > 4095 { continue }
         let v = v0

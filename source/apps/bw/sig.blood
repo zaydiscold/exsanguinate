@@ -26,6 +26,18 @@ pub struct Sig {
     pub over: u64
 }
 
+priv fn through_pointer(s: Ssa, target: u32) -> bool {
+    let id = s.real(target)
+    for hop in 0u64..4 {
+        let n = s.nodes[id.to_u64()]
+        if n.tag != Tag.Op { return false }
+        if n.k == Il.Load { return s.value(n.a) is .Some(_) }
+        if n.k != Il.Copy { return false }
+        id = s.real(n.a)
+    }
+    false
+}
+
 priv fn sig(ints: u64, ret: Ret, more: u8) -> Sig { Sig { ints: ints, floats: [], ret: ret, more: more, known: true, extra: 0, writes: std.u32.MAX, pair: false, stub: false, over: 0 } }
 
 priv fn fsig(n: u64, w: u8) -> Sig { let g = sig(0, if w == 4 { Ret.F32 } else { Ret.F64 }, 0); g.floats = std.Vec.filled(n, w); g }
@@ -470,7 +482,7 @@ pub fn signatures(p: Program, bytes: [u8]) -> Vec<Sig> {
     for i in 0u64..all.len() {
         if all[i].blocks.len() != 1 || all[i].blocks[0].last == NIL { continue }
         let last = all[i].nodes[all[i].blocks[0].last.to_u64()]
-        if last.k == Il.Jump && all[i].value(last.a) is .None { sigs[i].stub = true }
+        if last.k == Il.Jump && through_pointer(all[i], last.a) { sigs[i].stub = true }
     }
     for s in all {
         for i in 0u64..s.nodes.len() {

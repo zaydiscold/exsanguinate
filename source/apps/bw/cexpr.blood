@@ -48,7 +48,7 @@ priv fn c_literal(x0: u64, t: Ct) -> str {
         let d = std.f64.from_bits(x0)
         if d == d.trunc() && d.abs() < 1000000000.0 && !(d == 0.0 && x0 != 0) { let n = d.to_i64(); return "${n}.0" }
         let q = d * 1024.0
-        if q == q.trunc() && q.abs() < 1000000000.0 && x0 != 0x8000_0000_0000_0000 { let n = q.to_i64(); let r = "$n"; if d.abs() >= 0.001 && d.abs() < 1000000.0 { return exact_decimal(n) } }
+        if q == q.trunc() && q.abs() < 1000000000.0 && x0 != 0x8000_0000_0000_0000 { let n = q.to_i64(); if d.abs() >= 0.001 && d.abs() < 1000000.0 { return exact_decimal(n) } }
         let h = hex_text(x0); return "bits_f64($h)"
     }
     let x = x0 & mask_of(t.w)

@@ -33,7 +33,7 @@ def build(n):
     t=funcs[n]; body=t.split('\n',1)[1]
     head,rest=body.split('\n',1); head=head.replace(' '+n+'(',' bw_'+n+'(',1)
     if plant:
-        cut=rest.find('sizeof frame;'); cut=rest.index('\n',cut) if cut>=0 else 0
+        cut=rest.find('uint8_t *frame_end ='); cut=rest.index('\n',cut) if cut>=0 else 0
         new,k=re.subn(r'(?<!frame_end) (\+|-|<|>|==|!=|&|\^|\*) (?=[\w(])',lambda m:{'+':' - ','-':' + ','<':' >= ','>':' <= ','==':' != ','!=':' == ','&':' | ','^':' | ','*':' + '}[m[1]],rest[cut:],count=1)
         if not k: return n,'nothing to change'
         rest=rest[:cut]+new
@@ -42,7 +42,8 @@ def build(n):
     open(f'{d}/{n}.c','w').write('#include "%s/decomp_rt.h"\n'%here+pre+head+'\n'+rest)
     r=subprocess.run(base+['-O1','-c',f'{d}/{n}.c','-o',f'{d}/{n}.o'],capture_output=True,text=True)
     return n,'' if r.returncode==0 else r.stderr.strip().split('\n')[0]
-todo=[n for n in protos if n in funcs]; ok=[]; bad={}
+assert all(sum(c in 'pi' for c in ps)<=12 and sum(c not in 'pi' for c in ps)<=4 for r,ps in protos.values()), 'more arguments than the caller passes'
+todo=[n for n in protos if n in funcs]; ok=[]; bad={n:'missing from the output' for n in protos if n not in funcs}
 for n in todo:
     if why[n]: bad[n]='gave up: '+why[n]
 with cf.ThreadPoolExecutor(6) as ex:
@@ -55,12 +56,12 @@ main.append('''static const int plant=PLANT; static sigjmp_buf jb; static void h
 #define N 16384
 static _Alignas(64) unsigned char A[N],R[N]; static unsigned char*B; static unsigned char *G; static unsigned long GN; static unsigned char G0[65536],G1[65536];
 static uint64_t seed=88172645463325252ull; static uint64_t rnd(void){seed^=seed<<13;seed^=seed>>7;seed^=seed<<17;return seed;}
-typedef uint64_t (*fi)(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,double,double,double,double);
-typedef double (*fd)(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,double,double,double,double);
+typedef uint64_t (*fi)(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,double,double,double,double);
+typedef double (*fd)(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,double,double,double,double);
 struct T{const char*n;void*o;void*w;const char*p;int size;int real;};
 static int go(void*f,struct T*t,uint64_t*a,double*d,uint64_t*r,int ms){
   struct itimerval v={{0,0},{0,ms*1000}},z={{0,0},{0,0}}; int s=sigsetjmp(jb,1);
-  if(s==0){setitimer(ITIMER_REAL,&v,0); if(t->real){double x=((fd)f)(a[0],a[1],a[2],a[3],a[4],a[5],d[0],d[1],d[2],d[3]);memcpy(r,&x,8);}else *r=((fi)f)(a[0],a[1],a[2],a[3],a[4],a[5],d[0],d[1],d[2],d[3]);}
+  if(s==0){setitimer(ITIMER_REAL,&v,0); if(t->real){double x=((fd)f)(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a[8],a[9],a[10],a[11],d[0],d[1],d[2],d[3]);memcpy(r,&x,8);}else *r=((fi)f)(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a[8],a[9],a[10],a[11],d[0],d[1],d[2],d[3]);}
   setitimer(ITIMER_REAL,&z,0); return s;}
 int main(int c,char**v){ void*L=dlopen(v[1],RTLD_NOW); if(!L){puts(dlerror());return 2;}
  const struct mach_header_64*mh=0; for(uint32_t i=0;i<_dyld_image_count();i++)if(strstr(_dyld_get_image_name(i),v[2])){mh=(void*)_dyld_get_image_header(i);image=(unsigned char*)_dyld_get_image_vmaddr_slide(i);}
@@ -76,7 +77,7 @@ main.append('''}; int trials=atoi(v[3]);
   for(int k=0;k<trials;k++){ int mode=rnd()%4; int ptrs=strchr(t->p,'p')!=0;
    for(int i=0;i<N;i++)A[i]=mode==0?rnd():mode==1?"ab cdeiou\\"#\\\\\\n-19 7"[rnd()%20]:0; if(mode>=2)for(int i=0;i<N;i+=4)*(int*)(A+i)=mode==2?(int)(rnd()%64)-16:(int)(rnd()%2000)-1000; if(k%5==4)for(int i=0;i<N;i+=8)*(double*)(A+i)=(double)((int)(rnd()%2000)-1000)/8;
    for(int i=0;i<N;i+=512+(int)(rnd()%64)*8)memset(A+i+(mode==1?rnd()%60:0),0,mode==1?1:4); A[N-1]=0; for(int i=4000;i<N;i+=4096)memset(A+i,0,64);
-   uint64_t a[6]={0};double d[4]={0};int ni=0,nd=0,np=0;
+   uint64_t a[12]={0};double d[4]={0};int ni=0,nd=0,np=0;
    for(const char*p=t->p;*p;p++){ if(*p=='p')a[ni++]=(uint64_t)(B+1024+4096*np++); else if(*p=='i'){int z=rnd()%10; a[ni++]=!ptrs&&k%4==1?rnd()%128:!ptrs&&k%4==2?rnd()%8:z<6||ptrs&&z<9?(uint64_t)(int64_t)((int)(rnd()%44)-4):ptrs?(uint64_t)(rnd()%100):z<8?(uint64_t)(int64_t)(int)rnd():z==8?(uint64_t)rnd():(uint64_t[]){0x7fffffff,0xffffffff80000000ull,0xffffffffffffffffull,0,1,255,256,65535}[rnd()%8];}
     else {double x=rnd()%8==0?(double[]){0.0,-0.0,1e9,-1e9}[rnd()%4]:(double)((int)(rnd()%4000)-2000)/16; if(*p=='f'){float f=x;uint32_t b;memcpy(&b,&f,4);uint64_t w=b;memcpy(&d[nd++],&w,8);}else d[nd++]=x;}}
    uint64_t r0=0,r1=0; memcpy(B,A,N); memcpy(G,G0,GN); int s0=go(t->o,t,a,d,&r0,90); memcpy(R,B,N); memcpy(G1,G,GN);
