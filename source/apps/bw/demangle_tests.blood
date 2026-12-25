@@ -1,0 +1,58 @@
+/// Checks for the readable names. Every expected text comes from LLVM 23.1.8 (`llvm-cxxfilt`).
+namespace bw
+
+test "readable names match LLVM" {
+    let rows: Vec<(str, str)> = [
+        ("__ZN5clang6interp15AddSubMulHelperINS0_10FixedPointETnPFbT_S3_jPS3_EXadL_ZNS2_3addES2_S2_jPS2_EENSt3__14plusEEEbRNS0_11InterpStateENS0_7CodePtrEjRKS3_SE_", "bool clang::interp::AddSubMulHelper<clang::interp::FixedPoint, &clang::interp::FixedPoint::add(clang::interp::FixedPoint, clang::interp::FixedPoint, unsigned int, clang::interp::FixedPoint*), std::__1::plus>(clang::interp::InterpState&, clang::interp::CodePtr, unsigned int, clang::interp::FixedPoint const&, clang::interp::FixedPoint const&)"),
+        ("__ZNSt3__127__insertion_sort_incompleteB9nqn220106INS_17_ClassicAlgPolicyERZN13PrefixMatcherC1EN4llvm8ArrayRefINS3_9StringRefEEES6_S5_EUlT_T0_E_PNS_4pairIS5_mEEEEbT1_SE_S8_", "bool std::__1::__insertion_sort_incomplete[abi:nqn220106]<std::__1::_ClassicAlgPolicy, PrefixMatcher::PrefixMatcher(llvm::ArrayRef<llvm::StringRef>, llvm::ArrayRef<llvm::StringRef>, llvm::StringRef)::'lambda'(auto, auto)&, std::__1::pair<llvm::StringRef, unsigned long>*>(std::__1::pair<llvm::StringRef, unsigned long>*, std::__1::pair<llvm::StringRef, unsigned long>*, auto)"),
+        ("__ZN4llvmlsINS_18OptimizationRemarkEEEDcOT_NSt3__19enable_ifIXsr3stdE12is_base_of_vINS_30DiagnosticInfoOptimizationBaseEu20__remove_reference_tIS2_EEENS6_8ArgumentEE4typeE", "decltype(auto) llvm::operator<<<llvm::OptimizationRemark>(llvm::OptimizationRemark&&, std::__1::enable_if<std::is_base_of_v<llvm::DiagnosticInfoOptimizationBase, __remove_reference_t(llvm::OptimizationRemark)>, llvm::DiagnosticInfoOptimizationBase::Argument>::type)"),
+        ("__ZNSt3__16threadC2B9nqn220106IN4llvm15unique_functionIFvvEEEJETnNS_9enable_ifIXntsr7is_sameIu14__remove_cvrefIT_ES0_EE5valueEiE4typeELi0EEEOS7_DpOT0_", "std::__1::thread::thread[abi:nqn220106]<llvm::unique_function<void ()>, 0>(llvm::unique_function<void ()>&&)"),
+        ("_ZN6duckdb13JoinHashTableUt_D1Ev", "duckdb::JoinHashTable::'unnamed'::~()"),
+        ("_ZTAXtlN2v84base3tmp13StringLiteralILm11EEEtlNSt3__15arrayIcLm11EEEtlA11_cLc103ELc114ELc97ELc112ELc104ELc45ELc122ELc111ELc110ELc101EEEEE", "template parameter object for v8::base::tmp::StringLiteral<11ul>{std::__1::array<char, 11ul>{\"graph-zone\"}}"),
+        ("_Z1fPFivEPA3_iRA2_KcM1SFvvEM1SKd", "f(int (*)(), int (*) [3], char const (&) [2], void (S::*)(), double const S::*)"),
+        ("_ZNKSt6vectorIiSaIiEE4sizeEv", "std::vector<int, std::allocator<int>>::size() const"),
+        ("_ZNSsC1Ev", "std::basic_string<char, std::char_traits<char>, std::allocator<char>>::basic_string()"),
+        ("_ZThn16_N1A1fEv", "non-virtual thunk to A::f()"),
+        ("_ZTV1AIiE", "vtable for A<int>"),
+        ("_ZZ1fvE1x_0", "f()::x"),
+        ("_ZN1AcviEv", "A::operator int()"),
+        ("_ZplRK1AS1_", "operator+(A const&, A const&)"),
+        ("_Z1gIJidEEvDpRKT_", "void g<int, double>(int const&, double const&)"),
+        ("_Z1gIJEEvDpT_", "void g<>()"),
+        ("_Z1hILb1EEDTcmcvv_ELi0EEv", "decltype((void)(), 0) h<true>()"),
+        ("_Z1fIiEvT_.isra.0", "void f<int>(int) (.isra.0)"),
+        ("___Z4mainv_block_invoke_2", "invocation function for block in main()"),
+        ("_RNvCs6sqwEoPVQbh_3log5STATE", "log::STATE"),
+        ("_RINvNtC3std3mem8align_ofjE", "std::mem::align_of::<usize>"),
+        ("_RNvMs_C1aINtB4_1SKj3_E1f", "<a::S<3>>::f"),
+        ("_RNCNvC1a1f0B3_", "a::f::{closure#0}"),
+        ("_RINvC1a1fFG_RL0_hEuKcffb_E", "a::f::<for<'a> fn(&'a u8), '\\u{ffb}'>"),
+        ("_RNvC1au9bcher_kva", "a::bücher"),
+    ]
+    for (name, want) in rows { assert (demangle(name) ?? "") == want }
+}
+
+test "names that are not mangled or not whole are left alone" {
+    let rows: Vec<str> = ["", "_", "main", "_Z", "_R", "_ZN", "_ZN1A", "_Z1fv junk", "_Z99f", "_Z1fS_", "_Z1fT_", "_ZNIE", "_RNvC1a", "_RB_", "_RNvB0_1f", "_RYB_B_", "_Z1fv\\", "_Z1fv.\ninjected"]
+    for name in rows { assert demangle(name) is .None }
+}
+
+test "names made to explode are given up on" {
+    // Each level names the last one twice.
+    let text = std.bytes.Bytes.with_capacity(256)
+    text.push_str("_Z1f1XIS_S_E")
+    for i in 0u64..30 { text.push_str("S_I"); for k in 0u64..2 { if i == 0 { text.push_str("S0_") } else { text.push_str("S"); push_base36(mut text, i); text.push_str("_") } }; text.push_str("E") }
+    let long = text.to_str() ?? ""
+    assert demangle(long) is .None
+    let deep = std.bytes.Bytes.with_capacity(4096)
+    deep.push_str("_Z1f")
+    for _ in 0u64..5000 { deep.push_str("P") }
+    deep.push_str("i")
+    assert demangle(deep.to_str() ?? "") is .None
+}
+
+priv fn push_base36(mut out: std.bytes.Bytes, v: u64) {
+    if v >= 36 { push_base36(mut out, v / 36) }
+    let d = (v % 36).to_u8()
+    out.push_byte(if d < 10 { d + '0' } else { d - 10 + 'A' })
+}

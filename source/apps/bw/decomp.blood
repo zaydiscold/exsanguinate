@@ -614,7 +614,9 @@ pub fn decomp_listing(im: Image, bytes: [u8], place: str) -> u8 needs { std.sys.
         let (text, bad) = decompile(p, bytes, sigs, i)
         out.push_str("// 0x"); push_hex_min(mut out, p.funcs[i].addr)
         if bad.len > 0 { out.push_str(" not complete: "); out.push_str(bad) }
-        out.push_byte('\n'); out.push_str(text); out.push_byte('\n')
+        out.push_byte('\n')
+        if p.funcs[i].sym is .Some(q) && demangle(p.im.syms[q].name) is .Some(readable) { out.push_str("// "); out.push_str(readable); out.push_byte('\n') }
+        out.push_str(text); out.push_byte('\n')
     }
     std.sys.Stdio.write_out(out)?
     0

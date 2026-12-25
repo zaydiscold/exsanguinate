@@ -1,0 +1,983 @@
+/// Readable names for C++ symbols (`_Z...`, the Itanium scheme), worded as LLVM's demangler words them.
+/// Reads the name into a tree, then prints it: a C++ type has a part before the name and a part after it.
+namespace bw
+
+@derive(Copy, std.Eq)
+priv enum Nk {
+    Name, Nested, Local, Args, With, Qual, Ptr, Ref, MemPtr, Arr, Func, Enc, Pack, List, Expand, Fwd, Before, After, Closure, Special,
+    Vector, Bin, Prefix, Postfix, Call, New, Cast, Enclose, Member, Index, Cond, Lit, Conversion, Init, Thunk2,
+}
+
+/// `a` and `b` are children, `l` a list of them, `t` text, `n` flags, `pr` how loosely an operator binds.
+priv struct Dn { k: Nk, a: u32, b: u32, c: u32, l: Vec<u32>, t: str, n: u8, pr: u8 }
+
+priv const Q_CONST: u8 = 1
+priv const Q_VOLATILE: u8 = 2
+priv const Q_RESTRICT: u8 = 4
+priv const Q_LREF: u8 = 8
+priv const Q_RREF: u8 = 16
+priv const NO_PACK: u64 = 0xFFFF_FFFF
+priv const P_COMMA: u8 = 18
+
+priv struct Cpp {
+    s: Vec<u8>, at: u64, bad: bool, depth: u64, nodes: Vec<Dn>, subs: Vec<u32>,
+    /// Template arguments of the function being read, and whether there are any yet.
+    params: Vec<u32>, tagged: bool, forward: bool, fwds: Vec<u32>, lambda: u64, args_ok: bool,
+    /// What the last name read was: a constructor, destructor or conversion; ending in template arguments; its qualifiers.
+    is_ctor: bool, ends_args: bool, quals: u8,
+    out: std.bytes.Bytes, pack_at: u64, pack_n: u64, gt: u64, steps: u64,
+}
+
+priv fn Cpp.peek(d: Cpp, k: u64) -> u8 { if d.bad || d.at + k >= d.s.len() { 0 } else { d.s[d.at + k] } }
+priv fn Cpp.eat(mut d: Cpp, t: str) -> bool {
+    let want = std.bytes.of_str(t)
+    for i in 0u64..want.len() { if d.peek(i) != want[i] { return false } }
+    d.at += want.len()
+    true
+}
+priv fn Cpp.fail(mut d: Cpp) -> u32 { d.bad = true; 0 }
+priv fn Cpp.node(mut d: Cpp, k: Nk, a: u32, b: u32, t: str) -> u32 { d.add(Dn { k, a, b, c: NIL, l: [], t: t.clone(), n: 0, pr: 0 }) }
+priv fn Cpp.add(mut d: Cpp, move n: Dn) -> u32 { d.nodes.push(n); if d.nodes.len() > 20000 { d.bad = true }; (d.nodes.len() - 1).to_u32() }
+priv fn Cpp.name(mut d: Cpp, t: str) -> u32 { d.node(Nk.Name, NIL, NIL, t) }
+priv fn Cpp.list(mut d: Cpp, k: Nk, a: u32, move l: Vec<u32>, t: str) -> u32 { d.add(Dn { k, a, b: NIL, c: NIL, l, t: t.clone(), n: 0, pr: 0 }) }
+priv fn Cpp.expr(mut d: Cpp, k: Nk, a: u32, b: u32, t: str, pr: u8) -> u32 { d.add(Dn { k, a, b, c: NIL, l: [], t: t.clone(), n: 0, pr }) }
+priv fn Cpp.deeper(mut d: Cpp) -> bool { d.depth += 1; if d.depth > 300 { d.bad = true }; !d.bad }
+
+/// A number as it is written, with `n` for minus kept when `sign` allows it.
+priv fn Cpp.digits(mut d: Cpp, sign: bool) -> str {
+    let from = d.at
+    if sign && d.peek(0) == 'n' { d.at += 1 }
+    if !is_digit(d.peek(0)) { d.at = from; return "" }
+    while is_digit(d.peek(0)) { d.at += 1 }
+    std.bytes.to_str(d.s[from..d.at]) ?? ""
+}
+
+priv fn Cpp.count(mut d: Cpp) -> u64 {
+    if !is_digit(d.peek(0)) { d.bad = true; return 0 }
+    let v: u64 = 0
+    while is_digit(d.peek(0)) && v < 100_000_000 { v = v * 10 + (d.peek(0) - '0').to_u64(); d.at += 1 }
+    v
+}
+
+/// `_` is 0, `0_` is 1, `A_` is 11.
+priv fn Cpp.seq(mut d: Cpp) -> u64 {
+    if d.eat("_") { return 0 }
+    let v: u64 = 0
+    loop {
+        let c = d.peek(0)
+        if c == '_' { d.at += 1; return v + 1 }
+        if !is_digit(c) && !is_upper(c) || v > 100_000_000 { d.bad = true; return 0 }
+        v = v * 36 + (if is_digit(c) { c - '0' } else { c - 'A' + 10 }).to_u64()
+        d.at += 1
+    }
+}
+
+priv fn Cpp.source(mut d: Cpp) -> str {
+    let n = d.count()
+    if d.bad || n == 0 || n > d.s.len() - d.at { d.bad = true; return "" }
+    let t = std.bytes.to_str(d.s[d.at..d.at + n]) ?? ""
+    d.at += n
+    if t.starts_with("_GLOBAL__N") { return "(anonymous namespace)" }
+    t
+}
+
+priv fn Cpp.tags(mut d: Cpp, id0: u32) -> u32 {
+    let id = id0
+    while !d.bad && d.eat("B") { let t = d.source(); id = d.node(Nk.After, id, NIL, "[abi:$t]") }
+    id
+}
+
+/// What an operator code stands for: its form, how loosely it binds, and its text.
+@derive(Copy, std.Eq)
+priv enum Of { Bin, Prefix, Postfix, Member, Index, Call, NamedCast, OfType, OfExpr, New, Del, Cond, NameOnly, None }
+
+priv fn op_info(key: str) -> (Of, u8, str) {
+    match key {
+        "aN" => (Of.Bin, 17, "&="), "aS" => (Of.Bin, 17, "="), "aa" => (Of.Bin, 14, "&&"), "ad" => (Of.Prefix, 2, "&"), "an" => (Of.Bin, 11, "&"),
+        "at" => (Of.OfType, 2, "alignof "), "aw" => (Of.NameOnly, 0, "co_await"), "az" => (Of.OfExpr, 2, "alignof "), "cc" => (Of.NamedCast, 1, "const_cast"),
+        "cl" => (Of.Call, 1, "()"), "cm" => (Of.Bin, 18, ","), "co" => (Of.Prefix, 2, "~"), "dV" => (Of.Bin, 17, "/="), "da" => (Of.Del, 2, "delete[]"),
+        "dc" => (Of.NamedCast, 1, "dynamic_cast"), "de" => (Of.Prefix, 2, "*"), "dl" => (Of.Del, 2, "delete"), "ds" => (Of.Member, 4, ".*"), "dt" => (Of.Member, 1, "."),
+        "dv" => (Of.Bin, 5, "/"), "eO" => (Of.Bin, 17, "^="), "eo" => (Of.Bin, 12, "^"), "eq" => (Of.Bin, 10, "=="), "ge" => (Of.Bin, 9, ">="), "gt" => (Of.Bin, 9, ">"),
+        "ix" => (Of.Index, 1, "[]"), "lS" => (Of.Bin, 17, "<<="), "le" => (Of.Bin, 9, "<="), "ls" => (Of.Bin, 7, "<<"), "lt" => (Of.Bin, 9, "<"), "mI" => (Of.Bin, 17, "-="),
+        "mL" => (Of.Bin, 17, "*="), "mi" => (Of.Bin, 6, "-"), "ml" => (Of.Bin, 5, "*"), "mm" => (Of.Postfix, 1, "--"), "na" => (Of.New, 2, "new[]"), "ne" => (Of.Bin, 10, "!="),
+        "ng" => (Of.Prefix, 2, "-"), "nt" => (Of.Prefix, 2, "!"), "nw" => (Of.New, 2, "new"), "oR" => (Of.Bin, 17, "|="), "oo" => (Of.Bin, 15, "||"), "or" => (Of.Bin, 13, "|"),
+        "pL" => (Of.Bin, 17, "+="), "pl" => (Of.Bin, 6, "+"), "pm" => (Of.Member, 4, "->*"), "pp" => (Of.Postfix, 1, "++"), "ps" => (Of.Prefix, 2, "+"), "pt" => (Of.Member, 1, "->"),
+        "qu" => (Of.Cond, 16, "?"), "rM" => (Of.Bin, 17, "%="), "rS" => (Of.Bin, 17, ">>="), "rc" => (Of.NamedCast, 1, "reinterpret_cast"), "rm" => (Of.Bin, 5, "%"),
+        "rs" => (Of.Bin, 7, ">>"), "sc" => (Of.NamedCast, 1, "static_cast"), "ss" => (Of.Bin, 8, "<=>"), "st" => (Of.OfType, 2, "sizeof "), "sz" => (Of.OfExpr, 2, "sizeof "),
+        "te" => (Of.OfExpr, 1, "typeid "), "ti" => (Of.OfType, 1, "typeid "),
+        _ => (Of.None, 0, ""),
+    }
+}
+
+priv fn Cpp.key(d: Cpp) -> str { let two: Vec<u8> = [d.peek(0), d.peek(1)]; if two[0] == 0 || two[1] == 0 { return "" }; two.to_str() ?? "" }
+
+priv fn Cpp.operator_name(mut d: Cpp) -> u32 {
+    let key = d.key()
+    if key == "cv" {
+        d.at += 2
+        let was_ok = d.args_ok; let was_fwd = d.forward
+        d.args_ok = false; d.forward = d.forward || d.is_enc_name()
+        let t = d.ty()
+        d.args_ok = was_ok; d.forward = was_fwd
+        d.is_ctor = true
+        return d.node(Nk.Before, t, NIL, "operator ")
+    }
+    if key == "li" { d.at += 2; let t = d.source(); return d.name("operator\"\" $t") }
+    let (of, _, t) = op_info(key)
+    if of == Of.None || of == Of.NamedCast || of == Of.OfType || of == Of.OfExpr || key == "dt" || key == "ds" { return d.fail() }
+    d.at += 2
+    if of == Of.New || of == Of.Del || of == Of.NameOnly { d.name("operator $t") } else { d.name("operator$t") }
+}
+
+/// Conversions in the name of a function may use template arguments that come later.
+priv fn Cpp.is_enc_name(d: Cpp) -> bool { d.lambda == NO_PACK }
+
+/// The last part of a name, without template arguments: what a constructor is called.
+priv fn Cpp.base(d: Cpp, id0: u32) -> str {
+    let id = id0
+    for step in 0u64..100 {
+        let n = d.nodes[id.to_u64()]
+        match n.k {
+            Nk.Name => {
+                // A type without a name of its own.
+                if n.t.starts_with("'") { return "" }
+                let cut: u64 = 0
+                if n.t.starts_with("std::") { cut = 5 }
+                return n.t[cut..n.t.len].clone()
+            },
+            Nk.Special => {
+                let t = special_full(n.t)
+                let end = t.find("<") ?? t.len
+                return t[5..end].clone()
+            },
+            Nk.Nested | Nk.Local => id = n.b,
+            Nk.With | Nk.After | Nk.Fwd => id = n.a,
+            _ => return "",
+        }
+    }
+    ""
+}
+
+priv fn special_full(t: str) -> str {
+    match t {
+        "std::string" => "std::basic_string<char, std::char_traits<char>, std::allocator<char>>",
+        "std::istream" => "std::basic_istream<char, std::char_traits<char>>",
+        "std::ostream" => "std::basic_ostream<char, std::char_traits<char>>",
+        "std::iostream" => "std::basic_iostream<char, std::char_traits<char>>",
+        _ => t.clone(),
+    }
+}
+
+/// One component of a name, joined to `scope` when there is one.
+priv fn Cpp.unqualified(mut d: Cpp, scope0: u32) -> u32 {
+    let scope = scope0
+    d.eat("L")
+    let c = d.peek(0)
+    let id: u32 = NIL
+    if c >= '1' && c <= '9' { let t = d.source(); id = d.name(t) }
+    else if c == 'U' {
+        if d.eat("Ut") { let n = d.digits(false); if !d.eat("_") { return d.fail() }; id = d.name("'unnamed$n'") }
+        else if d.eat("Ub") { d.digits(false); if !d.eat("_") { return d.fail() }; id = d.name("'block-literal'") }
+        else if d.eat("Ul") {
+            let was = d.lambda; let was_tagged = d.tagged
+            // In a lambda's own parameters `T_` is an `auto` of its own.
+            d.lambda = 0; d.tagged = false
+            let l: Vec<u32> = []
+            if d.peek(0) == 'T' && (d.peek(1) == 'y' || d.peek(1) == 'n' || d.peek(1) == 't' || d.peek(1) == 'p') { return d.fail() }
+            if !d.eat("vE") { while !d.bad && !d.eat("E") { let t = d.ty(); l.push(t) } }
+            d.lambda = was; d.tagged = was_tagged
+            let n = d.digits(false)
+            if !d.eat("_") { return d.fail() }
+            id = d.list(Nk.Closure, NIL, move l, n)
+        } else { return d.fail() }
+    }
+    else if c == 'D' && d.peek(1) == 'C' {
+        d.at += 2
+        let l: Vec<u32> = []
+        loop { let t = d.source(); let x = d.name(t); l.push(x); if d.bad || d.eat("E") { break } }
+        id = d.list(Nk.List, NIL, move l, "[]")
+    }
+    else if (c == 'C' || c == 'D') && scope != NIL {
+        d.at += 1
+        let inherit = c == 'C' && d.eat("I")
+        let k = d.peek(0)
+        if k < '0' || k > '5' { return d.fail() }
+        d.at += 1
+        if inherit { d.ty() }
+        if d.bad { return 0 }
+        d.is_ctor = true
+        if d.nodes[scope.to_u64()].k == Nk.Special { let t = special_full(d.nodes[scope.to_u64()].t); scope = d.name(t); let b = d.base_of_full(scope); id = d.name(if c == 'D' { "~$b" } else { b }) }
+        else { let b = d.base(scope); id = d.name(if c == 'D' { "~$b" } else { b }) }
+    }
+    else { id = d.operator_name() }
+    if d.bad { return 0 }
+    id = d.tags(id)
+    if scope != NIL { id = d.node(Nk.Nested, scope, id, "") }
+    id
+}
+
+priv fn Cpp.base_of_full(d: Cpp, id: u32) -> str { let t = d.nodes[id.to_u64()].t; let end = t.find("<") ?? t.len; t[5..end].clone() }
+
+priv fn Cpp.substitution(mut d: Cpp) -> u32 {
+    d.at += 1
+    let c = d.peek(0)
+    if is_lower(c) {
+        d.at += 1
+        let t = match c { 'a' => "std::allocator", 'b' => "std::basic_string", 's' => "std::string", 'i' => "std::istream", 'o' => "std::ostream", 'd' => "std::iostream", _ => "" }
+        if t == "" { return d.fail() }
+        let id = d.node(Nk.Special, NIL, NIL, t)
+        let with = d.tags(id)
+        if with != id { d.subs.push(with) }
+        return with
+    }
+    let i = d.seq()
+    if d.bad || i >= d.subs.len() { return d.fail() }
+    d.subs[i]
+}
+
+priv fn Cpp.template_param(mut d: Cpp) -> u32 {
+    d.at += 1
+    let level: u64 = 0
+    if d.eat("L") { level = d.count() + 1; if !d.eat("_") { return d.fail() } }
+    let index: u64 = 0
+    if !d.eat("_") { index = d.count() + 1; if !d.eat("_") { return d.fail() } }
+    if d.bad { return 0 }
+    if d.forward && level == 0 {
+        let id = d.list(Nk.Fwd, NIL, [], "")
+        d.nodes[id.to_u64()].b = index.to_u32()
+        d.fwds.push(id)
+        return id
+    }
+    if level == 0 && d.tagged && index < d.params.len() { return d.params[index] }
+    if d.lambda != NO_PACK && level == d.lambda { return d.name("auto") }
+    d.fail()
+}
+
+/// `I ... E`. When `tag` is set these are the arguments that `T_` refers to from now on.
+priv fn Cpp.template_args(mut d: Cpp, tag: bool) -> u32 {
+    if !d.eat("I") { return d.fail() }
+    if tag { d.params = []; d.tagged = true }
+    let l: Vec<u32> = []
+    while !d.bad && !d.eat("E") {
+        let id = d.template_arg()
+        if d.bad { return 0 }
+        l.push(id)
+        if tag {
+            let entry = id
+            if d.nodes[id.to_u64()].k == Nk.List && d.nodes[id.to_u64()].t == "J" { let inner = d.nodes[id.to_u64()].l.clone(); entry = d.list(Nk.Pack, NIL, move inner, "") }
+            d.params.push(entry)
+        }
+    }
+    d.list(Nk.Args, NIL, move l, "")
+}
+
+/// What kind of template parameter an argument stands for, where C++20 writes that down. It is read and not shown.
+priv fn Cpp.param_decl(mut d: Cpp) -> bool {
+    if !d.deeper() { return false }
+    let had = true
+    if d.eat("Ty") {}
+    else if d.eat("Tk") { d.any_name(false) }
+    else if d.eat("Tn") { d.ty() }
+    else if d.eat("Tt") { while !d.bad && !d.eat("E") { if !d.param_decl() { d.bad = true } } }
+    else if d.eat("Tp") { if !d.param_decl() { d.bad = true } }
+    else { had = false }
+    if d.depth > 0 { d.depth -= 1 }
+    had
+}
+
+priv fn Cpp.template_arg(mut d: Cpp) -> u32 {
+    if !d.deeper() { return 0 }
+    let id: u32 = 0
+    if d.eat("X") { id = d.expression(); if !d.eat("E") { d.bad = true } }
+    else if d.eat("J") {
+        let l: Vec<u32> = []
+        while !d.bad && !d.eat("E") { let x = d.template_arg(); l.push(x) }
+        id = d.list(Nk.List, NIL, move l, "J")
+    }
+    else if d.peek(0) == 'L' { id = d.literal() }
+    else if d.param_decl() { id = d.template_arg() }
+    else { id = d.ty() }
+    d.depth -= 1
+    id
+}
+
+priv fn Cpp.nested(mut d: Cpp, tag: bool) -> u32 {
+    d.at += 1
+    let q = d.cv()
+    if d.eat("O") { q = q | Q_RREF } else if d.eat("R") { q = q | Q_LREF }
+    if d.eat("H") { return d.fail() }
+    let so_far: u32 = NIL
+    let args = false
+    while !d.bad && !d.eat("E") {
+        let c = d.peek(0)
+        args = false
+        if c == 'S' && d.peek(1) == 't' && so_far == NIL { d.at += 2; so_far = d.name("std"); continue }
+        if c == 'S' { if so_far != NIL { return d.fail() }; so_far = d.substitution(); continue }
+        if c == 'T' { if so_far != NIL { return d.fail() }; so_far = d.template_param() }
+        else if c == 'I' {
+            if so_far == NIL { return d.fail() }
+            let a = d.template_args(tag)
+            so_far = d.node(Nk.With, so_far, a, "")
+            args = true
+        }
+        else if c == 'D' && (d.peek(1) == 't' || d.peek(1) == 'T') { if so_far != NIL { return d.fail() }; so_far = d.decltype() }
+        else { if tag { d.is_ctor = false }; so_far = d.unqualified(so_far) }
+        if d.bad { return 0 }
+        d.subs.push(so_far)
+        d.eat("M")
+    }
+    if d.bad || so_far == NIL || d.subs.len() == 0 { return d.fail() }
+    d.subs.truncate(d.subs.len() - 1)
+    if tag { d.quals = q; d.ends_args = args }
+    so_far
+}
+
+priv fn Cpp.cv(mut d: Cpp) -> u8 {
+    let q: u8 = 0
+    if d.eat("r") { q = q | Q_RESTRICT }
+    if d.eat("V") { q = q | Q_VOLATILE }
+    if d.eat("K") { q = q | Q_CONST }
+    q
+}
+
+/// A discriminator: `_0`, `__12_`, or nothing.
+priv fn Cpp.discriminator(mut d: Cpp) {
+    if d.peek(0) != '_' { return }
+    if d.peek(1) == '_' { d.at += 2; d.count(); if !d.eat("_") { d.bad = true } } else if is_digit(d.peek(1)) { d.at += 2 }
+}
+
+priv fn Cpp.local(mut d: Cpp, tag: bool) -> u32 {
+    d.at += 1
+    let f = d.encoding()
+    if !d.eat("E") { return d.fail() }
+    if d.eat("s") { d.discriminator(); let s = d.name("string literal"); return d.node(Nk.Local, f, s, "") }
+    if d.eat("d") { d.digits(true); if !d.eat("_") { return d.fail() } }
+    let e = d.any_name(tag)
+    if d.bad { return 0 }
+    d.discriminator()
+    d.node(Nk.Local, f, e, "")
+}
+
+/// A name. `tag` is set for the name of a function or variable itself, whose template arguments `T_` refers to.
+priv fn Cpp.any_name(mut d: Cpp, tag: bool) -> u32 {
+    if !d.deeper() { return 0 }
+    if tag { d.is_ctor = false; d.ends_args = false; d.quals = 0 }
+    let c = d.peek(0)
+    let id: u32 = 0
+    if c == 'N' { id = d.nested(tag) }
+    else if c == 'Z' { id = d.local(tag) }
+    else {
+        let sub = false
+        if c == 'S' && d.peek(1) != 't' { id = d.substitution(); sub = true }
+        else { let scope: u32 = NIL; if d.eat("St") { scope = d.name("std") }; id = d.unqualified(scope) }
+        if !d.bad && d.peek(0) == 'I' {
+            if !sub { d.subs.push(id) }
+            let a = d.template_args(tag)
+            id = d.node(Nk.With, id, a, "")
+            if tag { d.ends_args = true }
+        } else if sub { return d.fail() }
+    }
+    d.depth -= 1
+    id
+}
+
+priv fn Cpp.offset(mut d: Cpp) {
+    if d.eat("h") { d.digits(true); if !d.eat("_") { d.bad = true } }
+    else if d.eat("v") { d.digits(true); if !d.eat("_") { d.bad = true }; d.digits(true); if !d.eat("_") { d.bad = true } }
+    else { d.bad = true }
+}
+
+priv fn Cpp.special_name(mut d: Cpp) -> u32 {
+    let key = d.key()
+    if key == "TC" {
+        d.at += 2
+        let a = d.ty(); d.digits(true); if !d.eat("_") { return d.fail() }
+        let b = d.ty()
+        return d.node(Nk.Thunk2, b, a, "construction vtable for ")
+    }
+    if key == "Tc" { d.at += 2; d.offset(); d.offset(); let e = d.encoding(); return d.node(Nk.Before, e, NIL, "covariant return thunk to ") }
+    if key == "Th" || key == "Tv" { d.at += 1; d.offset(); let e = d.encoding(); return d.node(Nk.Before, e, NIL, if key == "Tv" { "virtual thunk to " } else { "non-virtual thunk to " }) }
+    let of_type = match key { "TV" => "vtable for ", "TT" => "VTT for ", "TI" => "typeinfo for ", "TS" => "typeinfo name for ", _ => "" }
+    if of_type != "" { d.at += 2; let t = d.ty(); return d.node(Nk.Before, t, NIL, of_type) }
+    if key == "TA" { d.at += 2; let t = d.template_arg(); return d.node(Nk.Before, t, NIL, "template parameter object for ") }
+    let of_name = match key { "TW" => "thread-local wrapper routine for ", "TH" => "thread-local initialization routine for ", "GV" => "guard variable for ", "GR" => "reference temporary for ", _ => "" }
+    if of_name == "" { return d.fail() }
+    d.at += 2
+    let n = d.any_name(true)
+    if key == "GR" { if !d.eat("_") { d.seq() } }
+    d.node(Nk.Before, n, NIL, of_name)
+}
+
+priv fn Cpp.encoding(mut d: Cpp) -> u32 {
+    if !d.deeper() { return 0 }
+    if d.peek(0) == 'T' || d.peek(0) == 'G' { let id = d.special_name(); d.depth -= 1; return id }
+    let was: Vec<u32> = d.params.clone(); let was_tagged = d.tagged; let was_lambda = d.lambda
+    let outer = (d.is_ctor, d.ends_args, d.quals)
+    d.params = []; d.tagged = false; d.lambda = NO_PACK
+    let first = d.fwds.len()
+    let id = d.any_name(true)
+    if d.bad { return 0 }
+    for i in first..d.fwds.len() {
+        let f = d.fwds[i].to_u64()
+        let index = d.nodes[f].b.to_u64()
+        if index >= d.params.len() { return d.fail() }
+        d.nodes[f].a = d.params[index]
+    }
+    d.fwds.truncate(first)
+    let c = d.peek(0)
+    if c != 0 && c != 'E' && c != '.' && c != '_' {
+        if c == 'U' || c == 'Q' { return d.fail() }
+        let q = d.quals
+        let ret: u32 = NIL
+        if !d.is_ctor && d.ends_args { ret = d.ty() }
+        let l: Vec<u32> = []
+        if !d.eat("v") {
+            loop { let t = d.ty(); l.push(t); let e = d.peek(0); if d.bad || e == 0 || e == 'E' || e == '.' || e == '_' { break } }
+        }
+        if d.peek(0) == 'Q' { return d.fail() }
+        id = d.add(Dn { k: Nk.Enc, a: ret, b: id, c: NIL, l: move l, t: "", n: q, pr: 0 })
+    }
+    d.params = move was; d.tagged = was_tagged; d.lambda = was_lambda
+    d.is_ctor = outer.0; d.ends_args = outer.1; d.quals = outer.2
+    d.depth -= 1
+    id
+}
+
+priv fn cpp_basic(c: u8) -> str {
+    match c {
+        'v' => "void", 'w' => "wchar_t", 'b' => "bool", 'c' => "char", 'a' => "signed char", 'h' => "unsigned char", 's' => "short", 't' => "unsigned short",
+        'i' => "int", 'j' => "unsigned int", 'l' => "long", 'm' => "unsigned long", 'x' => "long long", 'y' => "unsigned long long", 'n' => "__int128",
+        'o' => "unsigned __int128", 'f' => "float", 'd' => "double", 'e' => "long double", 'g' => "__float128", 'z' => "...", _ => "",
+    }
+}
+
+priv fn Cpp.decltype(mut d: Cpp) -> u32 {
+    d.at += 2
+    let e = d.expression()
+    if !d.eat("E") { return d.fail() }
+    d.node(Nk.Enclose, e, NIL, "decltype")
+}
+
+priv fn Cpp.function_type(mut d: Cpp) -> u32 {
+    let q = d.cv()
+    let spec: u32 = NIL
+    if d.eat("Do") { spec = d.name("noexcept") }
+    else if d.eat("DO") { let e = d.expression(); if !d.eat("E") { return d.fail() }; spec = d.node(Nk.Enclose, e, NIL, "noexcept") }
+    else if d.eat("Dw") { return d.fail() }
+    d.eat("Dx")
+    if !d.eat("F") { return d.fail() }
+    d.eat("Y")
+    let ret = d.ty()
+    let l: Vec<u32> = []
+    loop {
+        if d.bad { return 0 }
+        if d.eat("E") { break }
+        if d.eat("v") { continue }
+        if d.eat("RE") { q = q | Q_LREF; break }
+        if d.eat("OE") { q = q | Q_RREF; break }
+        let t = d.ty()
+        l.push(t)
+    }
+    d.add(Dn { k: Nk.Func, a: ret, b: NIL, c: spec, l: move l, t: "", n: q, pr: 0 })
+}
+
+pub fn Cpp.ty(mut d: Cpp) -> u32 {
+    if !d.deeper() { return 0 }
+    let id = d.ty_inner()
+    if d.depth > 0 { d.depth -= 1 }
+    id
+}
+
+priv fn Cpp.ty_inner(mut d: Cpp) -> u32 {
+    let c = d.peek(0)
+    let basic = cpp_basic(c)
+    if basic != "" { d.at += 1; return d.name(basic) }
+    let id: u32 = 0
+    match c {
+        'r' | 'V' | 'K' => {
+            let k: u64 = 0
+            if d.peek(k) == 'r' { k += 1 }
+            if d.peek(k) == 'V' { k += 1 }
+            if d.peek(k) == 'K' { k += 1 }
+            let e = d.peek(k + 1)
+            if d.peek(k) == 'F' || d.peek(k) == 'D' && (e == 'o' || e == 'O' || e == 'w' || e == 'x') { id = d.function_type() }
+            else {
+                let q = d.cv()
+                let t = d.ty()
+                id = d.node(Nk.Qual, t, NIL, "")
+                if !d.bad { d.nodes[id.to_u64()].n = q }
+            }
+        },
+        'u' => { d.at += 1; let t = d.source(); if d.eat("I") { let x = d.ty(); if !d.eat("E") { return d.fail() }; id = d.node(Nk.Enclose, x, NIL, t) } else { id = d.name(t) } },
+        'D' => {
+            let e = d.peek(1)
+            let t = match e {
+                'd' => "decimal64", 'e' => "decimal128", 'f' => "decimal32", 'h' => "half", 'i' => "char32_t", 's' => "char16_t", 'u' => "char8_t",
+                'a' => "auto", 'c' => "decltype(auto)", 'n' => "std::nullptr_t", _ => "",
+            }
+            if t != "" { d.at += 2; return d.name(t) }
+            match e {
+                'F' => { d.at += 2; let n = d.digits(false); if d.eat("b") { return d.name("std::bfloat${n}_t") }; if !d.eat("_") { return d.fail() }; return d.name("_Float$n") },
+                't' | 'T' => id = d.decltype(),
+                'p' => { d.at += 2; let t = d.ty(); id = d.node(Nk.Expand, t, NIL, "") },
+                'v' => {
+                    d.at += 2
+                    let n: u32 = NIL
+                    if d.peek(0) >= '1' && d.peek(0) <= '9' { let t = d.digits(false); n = d.name(t); if !d.eat("_") { return d.fail() } }
+                    else if d.eat("_") { return d.fail() }
+                    else { n = d.expression(); if !d.eat("_") { return d.fail() } }
+                    if d.eat("p") { return d.fail() }
+                    let t = d.ty(); id = d.node(Nk.Vector, t, n, "")
+                },
+                'o' | 'O' | 'w' | 'x' => id = d.function_type(),
+                _ => return d.fail(),
+            }
+        },
+        'F' => id = d.function_type(),
+        'A' => {
+            d.at += 1
+            let n: u32 = NIL
+            if is_digit(d.peek(0)) { let t = d.digits(false); n = d.name(t); if !d.eat("_") { return d.fail() } }
+            else if !d.eat("_") { n = d.expression(); if !d.eat("_") { return d.fail() } }
+            let t = d.ty(); id = d.node(Nk.Arr, t, n, "")
+        },
+        'M' => { d.at += 1; let a = d.ty(); let b = d.ty(); id = d.node(Nk.MemPtr, a, b, "") },
+        'T' => {
+            let e = d.peek(1)
+            if e == 's' || e == 'u' || e == 'e' {
+                d.at += 2
+                let n = d.any_name(false)
+                id = d.node(Nk.Before, n, NIL, if e == 's' { "struct " } else if e == 'u' { "union " } else { "enum " })
+            } else {
+                id = d.template_param()
+                if !d.bad && d.args_ok && d.peek(0) == 'I' {
+                    d.subs.push(id)
+                    let a = d.template_args(false)
+                    id = d.node(Nk.With, id, a, "")
+                }
+            }
+        },
+        'P' => { d.at += 1; let t = d.ty(); id = d.node(Nk.Ptr, t, NIL, "") },
+        'R' => { d.at += 1; let t = d.ty(); id = d.node(Nk.Ref, t, NIL, "&") },
+        'O' => { d.at += 1; let t = d.ty(); id = d.node(Nk.Ref, t, NIL, "&&") },
+        'C' => { d.at += 1; let t = d.ty(); id = d.node(Nk.After, t, NIL, " complex") },
+        'G' => { d.at += 1; let t = d.ty(); id = d.node(Nk.After, t, NIL, " imaginary") },
+        'S' => {
+            if d.peek(1) != 't' {
+                id = d.substitution()
+                if d.bad { return 0 }
+                if d.peek(0) != 'I' || !d.args_ok { return id }
+                let a = d.template_args(false)
+                id = d.node(Nk.With, id, a, "")
+            } else { id = d.any_name(false) }
+        },
+        'U' => {
+            d.at += 1
+            let t = d.source()
+            if d.peek(0) == 'I' || t.starts_with("objcproto") { return d.fail() }
+            let x = d.ty(); id = d.node(Nk.After, x, NIL, " $t")
+        },
+        0 => return d.fail(),
+        _ => id = d.any_name(false),
+    }
+    if !d.bad { d.subs.push(id) }
+    id
+}
+
+priv fn Cpp.literal(mut d: Cpp) -> u32 {
+    if !d.eat("L") { return d.fail() }
+    let c = d.peek(0)
+    if d.eat("_Z") { let e = d.encoding(); if !d.eat("E") { return d.fail() }; return e }
+    if d.eat("b0E") { return d.name("false") }
+    if d.eat("b1E") { return d.name("true") }
+    if d.eat("Dn0E") || d.eat("DnE") { return d.name("nullptr") }
+    if c == 'f' || c == 'd' || c == 'e' || c == 'T' { return d.fail() }
+    if c == 'A' { let t = d.ty(); if !d.eat("E") { return d.fail() }; return d.node(Nk.Lit, t, NIL, "\"") }
+    let short = match c { 'i' => "", 'j' => "u", 'l' => "l", 'm' => "ul", 'x' => "ll", 'y' => "ull", _ => "?" }
+    let t: u32 = NIL
+    if short != "?" { d.at += 1 } else { t = d.ty() }
+    let n = d.digits(true)
+    if n == "" || !d.eat("E") { return d.fail() }
+    let shown = if n.starts_with("n") { "-${n[1..n.len]}" } else { n }
+    if t == NIL { d.name("$shown$short") } else { d.node(Nk.Lit, t, NIL, shown) }
+}
+
+priv fn Cpp.exprs(mut d: Cpp, end: str) -> Vec<u32> {
+    let l: Vec<u32> = []
+    while !d.bad && !d.eat(end) { let e = d.expression(); l.push(e) }
+    l
+}
+
+/// A name inside an expression that depends on template arguments.
+priv fn Cpp.simple_id(mut d: Cpp) -> u32 {
+    let t = d.source()
+    let id = d.name(t)
+    if d.peek(0) == 'I' { let a = d.template_args(false); id = d.node(Nk.With, id, a, "") }
+    id
+}
+
+priv fn Cpp.base_unresolved(mut d: Cpp) -> u32 {
+    if is_digit(d.peek(0)) { return d.simple_id() }
+    if d.eat("dn") {
+        let id: u32 = 0
+        if is_digit(d.peek(0)) { id = d.simple_id() } else { id = d.unresolved_type() }
+        return d.node(Nk.Before, id, NIL, "~")
+    }
+    d.eat("on")
+    let id = d.operator_name()
+    if !d.bad && d.peek(0) == 'I' { let a = d.template_args(false); id = d.node(Nk.With, id, a, "") }
+    id
+}
+
+priv fn Cpp.unresolved_type(mut d: Cpp) -> u32 {
+    let c = d.peek(0)
+    if c == 'T' { let id = d.template_param(); if !d.bad { d.subs.push(id) }; return id }
+    if c == 'D' { let id = d.decltype(); if !d.bad { d.subs.push(id) }; return id }
+    if c == 'S' && d.peek(1) == 't' { d.at += 2; let s = d.name("std"); let id = d.unqualified(s); if !d.bad { d.subs.push(id) }; return id }
+    if c != 'S' { return d.fail() }
+    d.substitution()
+}
+
+priv fn Cpp.unresolved(mut d: Cpp, global: bool) -> u32 {
+    let id: u32 = NIL
+    if d.eat("srN") {
+        id = d.unresolved_type()
+        if d.peek(0) == 'I' { let a = d.template_args(false); id = d.node(Nk.With, id, a, "") }
+        while !d.bad && !d.eat("E") { let q = d.simple_id(); id = d.node(Nk.Nested, id, q, "") }
+        let b = d.base_unresolved()
+        return d.node(Nk.Nested, id, b, "")
+    }
+    if !d.eat("sr") { let b = d.base_unresolved(); return if global { d.node(Nk.Before, b, NIL, "::") } else { b } }
+    if is_digit(d.peek(0)) {
+        loop {
+            let q = d.simple_id()
+            id = if id != NIL { d.node(Nk.Nested, id, q, "") } else if global { d.node(Nk.Before, q, NIL, "::") } else { q }
+            if d.bad || d.eat("E") { break }
+        }
+    } else {
+        id = d.unresolved_type()
+        if !d.bad && d.peek(0) == 'I' { let a = d.template_args(false); id = d.node(Nk.With, id, a, ""); d.subs.push(id) }
+    }
+    if d.bad { return 0 }
+    let b = d.base_unresolved()
+    d.node(Nk.Nested, id, b, "")
+}
+
+pub fn Cpp.expression(mut d: Cpp) -> u32 {
+    if !d.deeper() { return 0 }
+    let id = d.expression_inner()
+    if d.depth > 0 { d.depth -= 1 }
+    id
+}
+
+priv fn Cpp.expression_inner(mut d: Cpp) -> u32 {
+    let global = d.eat("gs")
+    let c = d.peek(0)
+    if c == 'L' { return d.literal() }
+    if c == 'T' { return d.template_param() }
+    if is_digit(c) { return d.unresolved(global) }
+    let key = d.key()
+    if key == "fp" || key == "fL" {
+        d.at += 1
+        if d.eat("L") { d.count(); if !d.eat("p") { return d.fail() } } else { d.at += 1 }
+        if d.eat("T") { return d.name("this") }
+        d.cv()
+        let n = d.digits(false)
+        if !d.eat("_") { return d.fail() }
+        return d.name("fp$n")
+    }
+    if key == "fl" || key == "fr" || key == "fL" || key == "fR" { return d.fail() }
+    if key == "il" { d.at += 2; let l = d.exprs("E"); return d.list(Nk.Init, NIL, move l, "") }
+    if key == "tl" { d.at += 2; let t = d.ty(); let l = d.exprs("E"); return d.list(Nk.Init, t, move l, "") }
+    if key == "nx" { d.at += 2; let e = d.expression(); return d.expr(Nk.Enclose, e, NIL, "noexcept ", 2) }
+    if key == "tw" { d.at += 2; let e = d.expression(); return d.node(Nk.Before, e, NIL, "throw ") }
+    if key == "tr" { d.at += 2; return d.name("throw") }
+    if key == "sp" { d.at += 2; let e = d.expression(); return d.node(Nk.Expand, e, NIL, "") }
+    if key == "sZ" {
+        d.at += 2
+        if d.peek(0) == 'T' { let p = d.template_param(); let x = d.node(Nk.Expand, p, NIL, ""); return d.node(Nk.Enclose, x, NIL, "sizeof...") }
+        return d.fail()
+    }
+    if key == "cv" {
+        d.at += 2
+        let was = d.args_ok
+        d.args_ok = false
+        let t = d.ty()
+        d.args_ok = was
+        let l: Vec<u32> = []
+        if d.eat("_") { l = d.exprs("E") } else { let e = d.expression(); l.push(e) }
+        return d.add(Dn { k: Nk.Conversion, a: t, b: NIL, c: NIL, l: move l, t: "", n: 0, pr: 3 })
+    }
+    if key == "sr" || key == "on" || key == "dn" { return d.unresolved(global) }
+    let (of, pr, t) = op_info(key)
+    d.at += 2
+    if of == Of.New {
+        let place = d.exprs("_")
+        let ty = d.ty()
+        let inits: Vec<u32> = []
+        let has = d.eat("pi")
+        if has { inits = d.exprs("E") } else if !d.eat("E") { return d.fail() }
+        let args = d.list(Nk.List, NIL, move inits, "")
+        return d.add(Dn { k: Nk.New, a: ty, b: if has { args } else { NIL }, c: NIL, l: move place, t: if global { "::$t" } else { t }, n: 0, pr })
+    }
+    match of {
+        Of.Bin => { let a = d.expression(); let b = d.expression(); d.expr(Nk.Bin, a, b, t, pr) },
+        Of.Prefix => { let a = d.expression(); d.expr(Nk.Prefix, a, NIL, t, pr) },
+        Of.Postfix => { if d.eat("_") { let a = d.expression(); return d.expr(Nk.Prefix, a, NIL, t, pr) }; let a = d.expression(); d.expr(Nk.Postfix, a, NIL, t, pr) },
+        Of.Member => { let a = d.expression(); let b = d.expression(); d.expr(Nk.Member, a, b, t, pr) },
+        Of.Index => { let a = d.expression(); let b = d.expression(); d.expr(Nk.Index, a, b, t, pr) },
+        Of.Call => { let f = d.expression(); let l = d.exprs("E"); d.add(Dn { k: Nk.Call, a: f, b: NIL, c: NIL, l: move l, t: "", n: 0, pr }) },
+        Of.NamedCast => { let a = d.ty(); let b = d.expression(); d.expr(Nk.Cast, a, b, t, pr) },
+        Of.OfType => { let a = d.ty(); d.expr(Nk.Enclose, a, NIL, t, pr) },
+        Of.OfExpr => { let a = d.expression(); d.expr(Nk.Enclose, a, NIL, t, pr) },
+        Of.Cond => { let a = d.expression(); let b = d.expression(); let e = d.expression(); d.add(Dn { k: Nk.Cond, a, b, c: e, l: [], t: "", n: 0, pr }) },
+        _ => d.fail(),
+    }
+}
+
+// Printing.
+
+priv fn Cpp.put(mut d: Cpp, t: str) { if d.out.len() + t.len > MAX_NAME { d.bad = true } else { d.out.push_str(t) } }
+priv fn Cpp.open(mut d: Cpp, t: str) { d.gt += 1; d.put(t) }
+priv fn Cpp.close(mut d: Cpp, t: str) { d.gt -= 1; d.put(t) }
+
+/// The node that decides how `id` is written: past forward references and the current element of a pack.
+priv fn Cpp.shape(mut d: Cpp, id0: u32) -> u32 {
+    let id = id0
+    for step in 0u64..50 {
+        if d.nodes[id.to_u64()].k == Nk.Fwd { id = d.nodes[id.to_u64()].a; continue }
+        if d.nodes[id.to_u64()].k == Nk.Pack {
+            d.start_pack(d.nodes[id.to_u64()].l.len())
+            if d.pack_at < d.nodes[id.to_u64()].l.len() { id = d.nodes[id.to_u64()].l[d.pack_at]; continue }
+        }
+        return id
+    }
+    id
+}
+
+priv fn Cpp.start_pack(mut d: Cpp, n: u64) { if d.pack_n == NO_PACK { d.pack_n = n; d.pack_at = 0 } }
+
+/// Whether a type is an array (1) or a function (2), past its qualifiers.
+priv fn Cpp.bracket(mut d: Cpp, id0: u32) -> u8 {
+    let id = d.shape(id0)
+    for step in 0u64..50 { if d.nodes[id.to_u64()].k == Nk.Qual { id = d.shape(d.nodes[id.to_u64()].a) } else { break } }
+    match d.nodes[id.to_u64()].k { Nk.Arr => 1, Nk.Func => 2, _ => 0 }
+}
+
+/// Whether anything of a type is written after the name.
+priv fn Cpp.has_right(mut d: Cpp, id0: u32) -> bool {
+    let id = id0
+    for step in 0u64..100 {
+        id = d.shape(id)
+        match d.nodes[id.to_u64()].k {
+            Nk.Arr | Nk.Func | Nk.Enc => return true,
+            Nk.Ptr | Nk.Ref | Nk.Qual => id = d.nodes[id.to_u64()].a,
+            Nk.MemPtr => id = d.nodes[id.to_u64()].b,
+            _ => return false,
+        }
+    }
+    false
+}
+
+priv fn Cpp.show(mut d: Cpp, id: u32) { d.left(id); d.right(id) }
+
+priv fn Cpp.operand(mut d: Cpp, id: u32, pr: u8, worse: bool) {
+    let limit = pr + (if worse { 1u8 } else { 0u8 })
+    let paren = d.nodes[id.to_u64()].pr >= limit && d.nodes[id.to_u64()].pr != 0
+    if paren { d.open("(") }
+    d.show(id)
+    if paren { d.close(")") }
+}
+
+priv fn Cpp.commas(mut d: Cpp, l: Vec<u32>) {
+    let first = true
+    for id in l {
+        let before = d.out.len()
+        if !first { d.put(", ") }
+        let from = d.out.len()
+        d.operand(id, P_COMMA, false)
+        if d.out.len() == from { d.out.truncate(before) } else { first = false }
+    }
+}
+
+priv fn Cpp.put_quals(mut d: Cpp, q: u8) {
+    if q & Q_CONST != 0 { d.put(" const") }
+    if q & Q_VOLATILE != 0 { d.put(" volatile") }
+    if q & Q_RESTRICT != 0 { d.put(" restrict") }
+    if q & Q_LREF != 0 { d.put(" &") }
+    if q & Q_RREF != 0 { d.put(" &&") }
+}
+
+/// `& &&` is `&`: the reference kind and what it refers to.
+priv fn Cpp.collapse(mut d: Cpp, id: u32) -> (str, u32) {
+    let kind = d.nodes[id.to_u64()].t.clone()
+    let to = d.nodes[id.to_u64()].a
+    for step in 0u64..50 {
+        let s = d.shape(to)
+        if d.nodes[s.to_u64()].k != Nk.Ref { break }
+        if d.nodes[s.to_u64()].t == "&" { kind = "&" }
+        to = d.nodes[s.to_u64()].a
+    }
+    (kind, to)
+}
+
+/// A character array written element by element, as the string it is.
+priv fn Cpp.char_text(d: Cpp, id: u32) -> Option<str> {
+    let n = d.nodes[id.to_u64()]
+    if n.a == NIL { return .None }
+    let of = d.nodes[n.a.to_u64()]
+    if of.k != Nk.Arr || d.nodes[of.a.to_u64()].t != "char" { return .None }
+    let out: Vec<u8> = ['"']
+    for e in n.l {
+        let x = d.nodes[e.to_u64()]
+        let v: u64 = 0
+        if x.k != Nk.Lit { return .None }
+        for c in std.bytes.of_str(x.t) { if !is_digit(c) || v > 127 { return .None }; v = v * 10 + (c - '0').to_u64() }
+        if v < 32 || v > 126 { return .None }
+        out.push(v.to_u8())
+    }
+    out.push('"')
+    try { .Some(out.to_str()?) } catch { _ => .None }
+}
+
+priv fn Cpp.left(mut d: Cpp, id: u32) {
+    d.steps += 1; d.depth += 1
+    if d.bad || d.depth > 400 || d.steps > 200000 { d.bad = true; return }
+    let i = id.to_u64()
+    let a = d.nodes[i].a; let b = d.nodes[i].b
+    let t = d.nodes[i].t.clone()
+    match d.nodes[i].k {
+        Nk.Name | Nk.Special => d.put(t),
+        Nk.Nested | Nk.Local => { d.show(a); d.put("::"); d.show(b) },
+        Nk.Args => { let was = d.gt; d.gt = 0; d.put("<"); let l = d.nodes[i].l.clone(); d.commas(l); d.put(">"); d.gt = was },
+        Nk.With => { d.show(a); d.show(b) },
+        Nk.Qual => { d.left(a); d.put_quals(d.nodes[i].n) },
+        Nk.Ptr => {
+            d.left(a)
+            let k = d.bracket(a)
+            if k == 1 { d.put(" ") }
+            if k != 0 { d.put("(") }
+            d.put("*")
+        },
+        Nk.Ref => {
+            let (kind, to) = d.collapse(id)
+            d.left(to)
+            let k = d.bracket(to)
+            if k == 1 { d.put(" ") }
+            if k != 0 { d.put("(") }
+            d.put(kind)
+        },
+        Nk.MemPtr => {
+            d.left(b)
+            d.put(if d.bracket(b) != 0 { "(" } else { " " })
+            d.show(a); d.put("::*")
+        },
+        Nk.Arr => d.left(a),
+        Nk.Func => { d.left(a); d.put(" ") },
+        Nk.Enc => { if a != NIL { d.left(a); if !d.has_right(a) { d.put(" ") } }; d.show(b) },
+        Nk.Pack => { let s = d.nodes[i].l.len(); d.start_pack(s); if d.pack_at < s { d.left(d.nodes[i].l[d.pack_at]) } },
+        Nk.List => { if t == "[]" { d.put("[") }; let l = d.nodes[i].l.clone(); d.commas(l); if t == "[]" { d.put("]") } },
+        Nk.Expand => {
+            let was = (d.pack_at, d.pack_n)
+            d.pack_at = NO_PACK; d.pack_n = NO_PACK
+            let from = d.out.len()
+            d.show(a)
+            if d.pack_n == NO_PACK { d.put("...") }
+            else if d.pack_n == 0 { d.out.truncate(from) }
+            else { for k in 1u64..d.pack_n { d.put(", "); d.pack_at = k; d.show(a) } }
+            d.pack_at = was.0; d.pack_n = was.1
+        },
+        Nk.Fwd => { if a == NIL { d.bad = true } else { d.left(a) } },
+        Nk.Before => { d.put(t); d.show(a) },
+        Nk.After => { d.show(a); d.put(t) },
+        Nk.Closure => { d.put("'lambda$t'"); d.open("("); let l = d.nodes[i].l.clone(); d.commas(l); d.close(")") },
+        Nk.Vector => { d.show(a); d.put(" vector["); if b != NIL { d.show(b) }; d.put("]") },
+        Nk.Bin => {
+            let pr = d.nodes[i].pr
+            let all = d.gt == 0 && (t == ">" || t == ">>")
+            if all { d.open("(") }
+            let assign = pr == 17
+            d.operand(a, pr, !assign)
+            if t != "," { d.put(" ") }
+            d.put(t); d.put(" ")
+            d.operand(b, pr, assign)
+            if all { d.close(")") }
+        },
+        Nk.Prefix => { d.put(t); d.operand(a, d.nodes[i].pr, false) },
+        Nk.Postfix => { d.operand(a, d.nodes[i].pr, true); d.put(t) },
+        Nk.Member => { let pr = d.nodes[i].pr; d.operand(a, pr, true); d.put(t); d.operand(b, pr, false) },
+        Nk.Index => { d.operand(a, d.nodes[i].pr, false); d.open("["); d.operand(b, 19, false); d.close("]") },
+        Nk.Call => { d.show(a); d.open("("); let l = d.nodes[i].l.clone(); d.commas(l); d.close(")") },
+        Nk.New => {
+            d.put(t)
+            let l = d.nodes[i].l.clone()
+            if l.len() > 0 { d.open("("); d.commas(l); d.close(")") }
+            d.put(" "); d.show(a)
+            if b != NIL { d.open("("); d.show(b); d.close(")") }
+        },
+        Nk.Cast => { d.put(t); let was = d.gt; d.gt = 0; d.put("<"); d.left(a); d.right(a); d.put(">"); d.gt = was; d.open("("); d.operand(b, 19, false); d.close(")") },
+        Nk.Enclose => { d.put(t); d.open("("); d.show(a); d.close(")") },
+        Nk.Cond => { let pr = d.nodes[i].pr; let e = d.nodes[i].c; d.operand(a, pr, false); d.put(" ? "); d.operand(b, 19, false); d.put(" : "); d.operand(e, 17, true) },
+        Nk.Lit => { if t == "\"" { d.put("\"<"); d.show(a); d.put(">\"") } else { d.open("("); d.show(a); d.close(")"); d.put(t) } },
+        Nk.Conversion => { d.open("("); d.show(a); d.close(")"); d.open("("); let l = d.nodes[i].l.clone(); d.commas(l); d.close(")") },
+        Nk.Init => { if d.char_text(id) is .Some(text) { d.put(text); d.depth -= 1; return }; if a != NIL { d.show(a) }; d.put("{"); let l = d.nodes[i].l.clone(); d.commas(l); d.put("}") },
+        Nk.Thunk2 => { d.put(t); d.show(a); d.put("-in-"); d.show(b) },
+    }
+    if d.depth > 0 { d.depth -= 1 }
+}
+
+priv fn Cpp.right(mut d: Cpp, id: u32) {
+    d.steps += 1; d.depth += 1
+    if d.bad || d.depth > 400 || d.steps > 200000 { d.bad = true; return }
+    let i = id.to_u64()
+    let a = d.nodes[i].a; let b = d.nodes[i].b
+    match d.nodes[i].k {
+        Nk.Qual | Nk.Fwd => { if a != NIL { d.right(a) } },
+        Nk.Ptr => { if d.bracket(a) != 0 { d.put(")") }; d.right(a) },
+        Nk.Ref => { let (_, to) = d.collapse(id); if d.bracket(to) != 0 { d.put(")") }; d.right(to) },
+        Nk.MemPtr => { if d.bracket(b) != 0 { d.put(")") }; d.right(b) },
+        Nk.Arr => {
+            let n = d.out.len()
+            if n == 0 || d.out.byte(n - 1) != ']' { d.put(" ") }
+            d.put("[")
+            if b != NIL { d.show(b) }
+            d.put("]")
+            d.right(a)
+        },
+        Nk.Func | Nk.Enc => {
+            d.open("("); let l = d.nodes[i].l.clone(); d.commas(l); d.close(")")
+            if a != NIL { d.right(a) }
+            d.put_quals(d.nodes[i].n)
+            let spec = d.nodes[i].c
+            if spec != NIL { d.put(" "); d.show(spec) }
+        },
+        Nk.Pack => { let s = d.nodes[i].l.len(); d.start_pack(s); if d.pack_at < s { d.right(d.nodes[i].l[d.pack_at]) } },
+        _ => {},
+    }
+    if d.depth > 0 { d.depth -= 1 }
+}
+
+/// `_Z...` in readable form, or nothing when it is not a C++ name this can read.
+pub fn demangle_cpp(name: str) -> Option<str> {
+    let block = name.starts_with("___Z")
+    if !name.starts_with("_Z") && !block { return .None }
+    let d = Cpp { s: std.bytes.of_str(name), at: if block { 4 } else { 2 }, bad: false, depth: 0, nodes: [], subs: [], params: [], tagged: false, forward: false, fwds: [], lambda: NO_PACK, args_ok: true,
+        is_ctor: false, ends_args: false, quals: 0, out: std.bytes.Bytes.with_capacity(256), pack_at: NO_PACK, pack_n: NO_PACK, gt: 1, steps: 0 }
+    let id = d.encoding()
+    if d.bad { return .None }
+    let suffix = ""
+    if block {
+        if !d.eat("_block_invoke") { return .None }
+        let more = d.eat("_")
+        let n = d.digits(false)
+        if more && n == "" { return .None }
+    }
+    if d.peek(0) == '.' { suffix = std.bytes.to_str(d.s[d.at..d.s.len()]) ?? ""; d.at = d.s.len() }
+    if d.at != d.s.len() { return .None }
+    d.depth = 0
+    if block { d.put("invocation function for block in ") }
+    d.show(id)
+    if suffix != "" { d.put(" ($suffix)") }
+    if d.bad { return .None }
+    try { .Some(d.out.to_str()?) } catch { _ => .None }
+}

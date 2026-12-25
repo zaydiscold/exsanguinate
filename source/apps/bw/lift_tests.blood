@@ -288,3 +288,9 @@ test "a stripped file is split where code cannot be reached, and a call that nev
     // A file that lists its functions is believed.
     assert starts_of(bytes, true) == " 0 16"
 }
+
+test "an absurd stack offset is not a billion arguments" {
+    // mov x8, #0x7fff00000000; ldr x0, [sp, x8]; ret
+    let (_, why) = decompiled(Arch.A64, "e8ffcfd2e06b68f8c0035fd6")
+    assert why == "reads or writes its caller's stack"
+}

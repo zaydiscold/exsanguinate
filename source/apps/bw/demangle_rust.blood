@@ -1,0 +1,311 @@
+/// Readable names for Rust's v0 symbols (`_R...`), worded as LLVM's demangler words them.
+namespace bw
+
+priv struct Rs { s: Vec<u8>, at: u64, out: std.bytes.Bytes, bad: bool, quiet: bool, bound: u64, depth: u64 }
+
+priv fn Rs.put(mut r: Rs, t: str) { if !r.quiet && !r.bad { r.out.push_str(t); if r.out.len() > MAX_NAME { r.bad = true } } }
+priv fn Rs.peek(r: Rs) -> u8 { if r.bad || r.at >= r.s.len() { 0 } else { r.s[r.at] } }
+priv fn Rs.next(mut r: Rs) -> u8 { let c = r.peek(); if c == 0 { r.bad = true } else { r.at += 1 }; c }
+priv fn Rs.eat(mut r: Rs, c: u8) -> bool { if r.peek() == c { r.at += 1; true } else { false } }
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+priv fn is_lower(c: u8) -> bool { c >= 'a' && c <= 'z' }
+priv fn is_upper(c: u8) -> bool { c >= 'A' && c <= 'Z' }
+
+@overflow(wrap)
+priv fn Rs.base62(mut r: Rs) -> u64 {
+    if r.eat('_') { return 0 }
+    let v: u64 = 0
+    loop {
+        let c = r.next()
+        if r.bad { return 0 }
+        if c == '_' { return v + 1 }
+        let d: u8 = if is_digit(c) { c - '0' } else if is_lower(c) { c - 'a' + 10 } else if is_upper(c) { c - 'A' + 36 } else { r.bad = true; 0 }
+        if v > (std.u64.MAX - 61) / 62 { r.bad = true; return 0 }
+        v = v * 62 + d.to_u64()
+    }
+}
+
+priv fn Rs.tagged(mut r: Rs, tag: u8) -> u64 { if r.eat(tag) { r.base62() + 1 } else { 0 } }
+
+priv fn Rs.number(mut r: Rs) -> u64 {
+    if !is_digit(r.peek()) { r.bad = true; return 0 }
+    if r.eat('0') { return 0 }
+    let v: u64 = 0
+    while is_digit(r.peek()) && v < 1_000_000_000 { v = v * 10 + (r.next() - '0').to_u64() }
+    v
+}
+
+/// An identifier, and whether it is written in punycode.
+priv fn Rs.ident(mut r: Rs) -> (Vec<u8>, bool) {
+    let puny = r.eat('u')
+    let n = r.number()
+    r.eat('_')
+    let got: Vec<u8> = []
+    if r.bad || n > r.s.len() - r.at { r.bad = true; return (got, false) }
+    for i in 0u64..n { got.push(r.s[r.at + i]) }
+    r.at += n
+    (got, puny)
+}
+
+@overflow(wrap)
+priv fn unpuny(text: Vec<u8>) -> Option<str> {
+    let chars: Vec<u32> = []
+    let cut: u64 = 0
+    let has = false
+    for i in 0u64..text.len() { if text[i] == '_' { cut = i; has = true } }
+    if has { for i in 0u64..cut { chars.push(text[i].to_u32()) } }
+    let at = if has { cut + 1 } else { 0 }
+    let n: u64 = 0x80; let bias: u64 = 72; let i: u64 = 0; let damp: u64 = 700
+    while at < text.len() {
+        let old = i; let w: u64 = 1; let k: u64 = 36
+        loop {
+            if at >= text.len() { return .None }
+            let c = text[at]; at += 1
+            let d: u64 = if is_lower(c) { (c - 'a').to_u64() } else if is_digit(c) { (c - '0').to_u64() + 26 } else { return .None }
+            i += d * w
+            if i > 0xFFFF_FFFF { return .None }
+            let t: u64 = if k <= bias { 1 } else if k >= bias + 26 { 26 } else { k - bias }
+            if d < t { break }
+            w = w * (36 - t)
+            if w > 0xFFFF_FFFF { return .None }
+            k += 36
+        }
+        let count = chars.len() + 1
+        let delta = (i - old) / damp
+        damp = 2
+        delta += delta / count
+        k = 0
+        while delta > 455 { delta = delta / 35; k += 36 }
+        bias = k + 36 * delta / (delta + 38)
+        n += i / count
+        i = i % count
+        if n > 0x10FFFF || n >= 0xD800 && n < 0xE000 { return .None }
+        chars.insert(i, n.to_u32()) ?? return .None
+        i += 1
+    }
+    let out = std.bytes.Bytes.with_capacity(text.len() * 2)
+    for c in chars { push_utf8(mut out, c) }
+    try { .Some(out.to_str()?) } catch { _ => .None }
+}
+
+priv fn push_utf8(mut out: std.bytes.Bytes, c: u32) {
+    if c < 0x80 { out.push_byte(c.to_u8()) }
+    else if c < 0x800 { out.push_byte((0xC0 | c >> 6).to_u8()); out.push_byte((0x80 | c & 63).to_u8()) }
+    else if c < 0x10000 { out.push_byte((0xE0 | c >> 12).to_u8()); out.push_byte((0x80 | (c >> 6) & 63).to_u8()); out.push_byte((0x80 | c & 63).to_u8()) }
+    else { out.push_byte((0xF0 | c >> 18).to_u8()); out.push_byte((0x80 | (c >> 12) & 63).to_u8()); out.push_byte((0x80 | (c >> 6) & 63).to_u8()); out.push_byte((0x80 | c & 63).to_u8()) }
+}
+
+priv fn Rs.put_ident(mut r: Rs, id: (Vec<u8>, bool)) {
+    if r.quiet || r.bad { return }
+    if id.1 { if unpuny(id.0) is .Some(t) { r.put(t) } else { r.bad = true } } else { r.put(id.0.to_str() ?? "") }
+}
+
+/// Reads the position of a back reference and goes there. The caller comes back to the position returned.
+priv fn Rs.jump_back(mut r: Rs) -> u64 {
+    let start = r.at - 1
+    let to = r.base62()
+    let back = r.at
+    if to + 2 >= start { r.bad = true; return back }
+    r.at = to + 2
+    back
+}
+
+priv fn Rs.enter(mut r: Rs) -> bool { r.depth += 1; if r.depth > 200 { r.bad = true }; !r.bad }
+
+/// A path. True when it ended in generic arguments whose `>` the caller still has to write.
+priv fn Rs.path(mut r: Rs, in_type: bool, leave_open: bool) -> bool {
+    if !r.enter() { return false }
+    let open = false
+    let c = r.next()
+    match c {
+        'C' => { r.tagged('s'); let id = r.ident(); r.put_ident(id) },
+        'M' | 'X' | 'Y' => {
+            if c != 'Y' { let was = r.quiet; r.quiet = true; r.tagged('s'); r.path(in_type, false); r.quiet = was }
+            r.put("<"); r.ty()
+            if c != 'M' { r.put(" as "); r.path(true, false) }
+            r.put(">")
+        },
+        'N' => {
+            let ns = r.next()
+            if !is_lower(ns) && !is_upper(ns) { r.bad = true; return false }
+            r.path(in_type, false)
+            let nth = r.tagged('s')
+            let id = r.ident()
+            if is_upper(ns) {
+                r.put("::{")
+                if ns == 'C' { r.put("closure") } else if ns == 'S' { r.put("shim") } else { let one: Vec<u8> = [ns]; r.put(one.to_str() ?? "") }
+                if id.0.len() > 0 { r.put(":"); r.put_ident(id) }
+                r.put("#$nth}")
+            } else if id.0.len() > 0 { r.put("::"); r.put_ident(id) }
+        },
+        'I' => {
+            r.path(in_type, false)
+            if !in_type { r.put("::") }
+            r.put("<")
+            let first = true
+            while !r.bad && !r.eat('E') {
+                if !first { r.put(", ") }
+                first = false
+                if r.eat('L') { let l = r.base62(); r.lifetime(l) } else if r.eat('K') { r.constant() } else { r.ty() }
+            }
+            if leave_open { open = true } else { r.put(">") }
+        },
+        'B' => { let back = r.jump_back(); if !r.bad && !r.quiet { open = r.path(in_type, leave_open) }; r.at = back },
+        _ => r.bad = true,
+    }
+    r.depth -= 1
+    open
+}
+
+priv fn Rs.lifetime(mut r: Rs, index: u64) {
+    if index == 0 { r.put("'_"); return }
+    if index > r.bound { r.bad = true; return }
+    let d = r.bound - index
+    if d < 26 { let one: Vec<u8> = [0x27, d.to_u8() + 'a']; r.put(one.to_str() ?? "") } else { r.put("'z${d - 26 + 1}") }
+}
+
+priv fn Rs.binder(mut r: Rs) {
+    let n = r.tagged('G')
+    if n == 0 { return }
+    if n > r.s.len() { r.bad = true; return }
+    r.put("for<")
+    for i in 0u64..n { r.bound += 1; if i > 0 { r.put(", ") }; r.lifetime(1) }
+    r.put("> ")
+}
+
+priv fn rust_basic(c: u8) -> str {
+    match c {
+        'a' => "i8", 'b' => "bool", 'c' => "char", 'd' => "f64", 'e' => "str", 'f' => "f32", 'h' => "u8", 'i' => "isize", 'j' => "usize",
+        'l' => "i32", 'm' => "u32", 'n' => "i128", 'o' => "u128", 'p' => "_", 's' => "i16", 't' => "u16", 'u' => "()", 'v' => "...",
+        'x' => "i64", 'y' => "u64", 'z' => "!", _ => "",
+    }
+}
+
+priv fn Rs.ty(mut r: Rs) {
+    if !r.enter() { return }
+    let start = r.at
+    let c = r.next()
+    let basic = rust_basic(c)
+    if basic != "" { r.put(basic); r.depth -= 1; return }
+    match c {
+        'A' => { r.put("["); r.ty(); r.put("; "); r.constant(); r.put("]") },
+        'S' => { r.put("["); r.ty(); r.put("]") },
+        'T' => {
+            r.put("(")
+            let n: u64 = 0
+            while !r.bad && !r.eat('E') { if n > 0 { r.put(", ") }; r.ty(); n += 1 }
+            if n == 1 { r.put(",") }
+            r.put(")")
+        },
+        'R' | 'Q' => {
+            r.put("&")
+            if r.eat('L') { let l = r.base62(); if l != 0 { r.lifetime(l); r.put(" ") } }
+            if c == 'Q' { r.put("mut ") }
+            r.ty()
+        },
+        'P' => { r.put("*const "); r.ty() },
+        'O' => { r.put("*mut "); r.ty() },
+        'F' => {
+            let was = r.bound
+            r.binder()
+            if r.eat('U') { r.put("unsafe ") }
+            if r.eat('K') {
+                r.put("extern \"")
+                if r.eat('C') { r.put("C") } else {
+                    let id = r.ident()
+                    if id.1 { r.bad = true }
+                    let abi: Vec<u8> = []
+                    for b in id.0 { abi.push(if b == '_' { '-' } else { b }) }
+                    r.put(abi.to_str() ?? "")
+                }
+                r.put("\" ")
+            }
+            r.put("fn(")
+            let first = true
+            while !r.bad && !r.eat('E') { if !first { r.put(", ") }; first = false; r.ty() }
+            r.put(")")
+            if !r.eat('u') { r.put(" -> "); r.ty() }
+            r.bound = was
+        },
+        'D' => {
+            let was = r.bound
+            r.put("dyn "); r.binder()
+            let first = true
+            while !r.bad && !r.eat('E') {
+                if !first { r.put(" + ") }
+                first = false
+                let open = r.path(true, true)
+                while r.eat('p') {
+                    r.put(if open { ", " } else { "<" }); open = true
+                    let id = r.ident(); r.put_ident(id); r.put(" = "); r.ty()
+                }
+                if open { r.put(">") }
+            }
+            r.bound = was
+            if r.eat('L') { let l = r.base62(); if l != 0 { r.put(" + "); r.lifetime(l) } } else { r.bad = true }
+        },
+        'B' => { let back = r.jump_back(); if !r.bad && !r.quiet { r.ty() }; r.at = back },
+        _ => { r.at = start; r.path(true, false) },
+    }
+    if r.depth > 0 { r.depth -= 1 }
+}
+
+priv fn Rs.hex(mut r: Rs) -> (u64, str) {
+    let digits: Vec<u8> = []
+    let v: u64 = 0
+    loop {
+        let c = r.next()
+        if r.bad || c == '_' { break }
+        if !is_digit(c) && !(c >= 'a' && c <= 'f') { r.bad = true; break }
+        digits.push(c)
+        v = v << 4 | (if is_digit(c) { c - '0' } else { c - 'a' + 10 }).to_u64()
+    }
+    if digits.len() == 0 || digits.len() > 1 && digits[0] == '0' { r.bad = true }
+    (v, digits.to_str() ?? "")
+}
+
+priv fn Rs.constant(mut r: Rs) {
+    if !r.enter() { return }
+    let c = r.next()
+    match c {
+        'a' | 's' | 'l' | 'x' | 'n' | 'i' | 'h' | 't' | 'm' | 'y' | 'o' | 'j' => {
+            if r.eat('n') { r.put("-") }
+            let (v, digits) = r.hex()
+            if digits.len <= 16 { r.put("$v") } else { r.put("0x"); r.put(digits) }
+        },
+        'b' => { let (v, digits) = r.hex(); if digits == "0" { r.put("false") } else if v == 1 { r.put("true") } else { r.bad = true } },
+        'c' => {
+            let (v, digits) = r.hex()
+            if digits.len > 6 { r.bad = true }
+            r.put("'")
+            if v == 9 { r.put("\\t") } else if v == 13 { r.put("\\r") } else if v == 10 { r.put("\\n") } else if v == 0x22 { r.put("\"") } else if v == 0x27 { r.put("\\'") } else if v == 0x5C { r.put("\\\\") }
+            else if v >= 32 && v < 127 { let one: Vec<u8> = [v.to_u8()]; r.put(one.to_str() ?? "") }
+            else { r.put("\\u{"); r.put(digits); r.put("}") }
+            r.put("'")
+        },
+        'p' => r.put("_"),
+        'B' => { let back = r.jump_back(); if !r.bad && !r.quiet { r.constant() }; r.at = back },
+        _ => r.bad = true,
+    }
+    if r.depth > 0 { r.depth -= 1 }
+}
+
+/// `_R...` in readable form, or nothing when it is not a Rust v0 name.
+pub fn demangle_rust(name: str) -> Option<str> {
+    if !name.starts_with("_R") { return .None }
+    let all = std.bytes.of_str(name)
+    let dot = all.len()
+    for i in 0u64..all.len() { if all[i] == '.' { dot = i; break } }
+    let s: Vec<u8> = []
+    for i in 0u64..dot { s.push(all[i]) }
+    let r = Rs { s: move s, at: 2, out: std.bytes.Bytes.with_capacity(name.len * 2), bad: false, quiet: false, bound: 0, depth: 0 }
+    if is_digit(r.peek()) { return .None }
+    r.path(false, false)
+    // The crate that made the copy of a generic function.
+    if !r.bad && r.at != r.s.len() { r.quiet = true; r.path(false, false); r.quiet = false }
+    if r.bad || r.at != r.s.len() { return .None }
+    if dot < all.len() { r.put(" ("); let rest: Vec<u8> = []; for i in dot..all.len() { rest.push(all[i]) }; r.put(rest.to_str() ?? ""); r.put(")") }
+    if r.bad { return .None }
+    try { .Some(r.out.to_str()?) } catch { _ => .None }
+}

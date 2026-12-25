@@ -65,7 +65,7 @@ pub fn print_functions(im: Image, bytes: [u8]) needs { std.sys.Stdio } fails { s
         out.push_byte(' ')
         out.push_u64(f.end - f.addr)
         out.push_byte(' ')
-        match f.sym { .Some(k) => out.push_str(im.syms[k].name), .None => { out.push_str("sub_"); push_hex_min(mut out, f.addr) } }
+        match f.sym { .Some(k) => { out.push_str(im.syms[k].name); if demangle(im.syms[k].name) is .Some(t) { out.push_str("  "); out.push_str(t) } }, .None => { out.push_str("sub_"); push_hex_min(mut out, f.addr) } }
         out.push_byte('\n')
     }
     std.sys.Stdio.write_out(out)?

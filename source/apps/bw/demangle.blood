@@ -1,0 +1,27 @@
+/// Readable names for mangled symbols.
+namespace bw
+
+/// A readable name longer than this is given up on.
+pub const MAX_NAME: u64 = 65536
+
+/// The readable form of a symbol, or nothing when it is an ordinary name.
+pub fn demangle(name0: str) -> Option<str> {
+    // Mach-O puts one more underscore in front.
+    let name = if name0.starts_with("__Z") || name0.starts_with("__R") || name0.starts_with("____Z") { name0[1..name0.len] } else { name0 }
+    if !name.starts_with("_R") && !name.starts_with("_Z") && !name.starts_with("___Z") { return .None }
+    // A line break or a backslash could leave the comment the name is printed in.
+    for c in std.bytes.of_str(name) { if c < 32 || c == 0x5C || c == 0x7F { return .None } }
+    if name.starts_with("_R") { demangle_rust(name) } else { demangle_cpp(name) }
+}
+
+/// `bw names FILE`: every line of a text file in readable form, unchanged when it is not a mangled name.
+pub fn list_names(text: [u8], mut out: std.bytes.Bytes) {
+    let from: u64 = 0
+    for i in 0u64..text.len {
+        if text[i] != '\n' { continue }
+        let line = std.bytes.to_str(text[from..i]) ?? ""
+        out.push_str(demangle(line) ?? line)
+        out.push_byte('\n')
+        from = i + 1
+    }
+}

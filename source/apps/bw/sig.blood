@@ -38,6 +38,9 @@ priv fn through_pointer(s: Ssa, target: u32) -> bool {
     false
 }
 
+/// Bytes of stack arguments beyond which an offset is taken for something else.
+priv const MAX_STACK_ARGS: u64 = 1024
+
 priv fn sig(ints: u64, ret: Ret, more: u8) -> Sig { Sig { ints: ints, floats: [], ret: ret, more: more, known: true, extra: 0, writes: std.u32.MAX, pair: false, stub: false, over: 0 } }
 
 priv fn fsig(n: u64, w: u8) -> Sig { let g = sig(0, if w == 4 { Ret.F32 } else { Ret.F64 }, 0); g.floats = std.Vec.filled(n, w); g }
@@ -413,7 +416,7 @@ priv fn read_sig(p: Program, bytes: [u8], s0: Ssa, sigs: Vec<Sig>, float_used: b
         let x = s.nodes[i]
         if !live[i] || x.tag != Tag.Op && x.tag != Tag.Call && x.tag != Tag.Phi || x.tag == Tag.Op && x.k == Il.Return || s.stack_offset(i.to_u32()) is .Some(_) { continue }
         let touch = x.tag == Tag.Op && (x.k == Il.Load || x.k == Il.Store)
-        if touch && s.stack_offset(x.a) is .Some(o) && o >= first { let top = ((o - first).to_u64() + x.w.to_u64() + 7) / 8 * 8; if top > g.over && g.over != NO_LIMIT { g.over = top } }
+        if touch && s.stack_offset(x.a) is .Some(o) && o >= first { let top = ((o - first).to_u64() + x.w.to_u64() + 7) / 8 * 8; if top > MAX_STACK_ARGS { g.over = NO_LIMIT } else if top > g.over && g.over != NO_LIMIT { g.over = top } }
         let all: Vec<u32> = x.args.clone()
         if !touch { all.push(x.a) }
         all.push(x.b); all.push(x.c)
