@@ -513,8 +513,10 @@ priv fn tail_call(p: Program, bytes: [u8], s: Ssa, id: u32, f: Func) -> bool {
 }
 
 /// `f` as C. The second result says why the text cannot be trusted, or is empty.
-pub fn decompile(p: Program, bytes: [u8], sigs: Vec<Sig>, i: u64) -> (str, str) {
-    let work = analyse(p, bytes, p.funcs[i])
+pub fn decompile(p: Program, bytes: [u8], sigs: Vec<Sig>, i: u64) -> (str, str) { decompile_from(p, bytes, sigs, i, analyse(p, bytes, p.funcs[i])) }
+
+/// The same for a function that `analyse` has already been through.
+pub fn decompile_from(p: Program, bytes: [u8], sigs: Vec<Sig>, i: u64, work: Work) -> (str, str) {
     let s = promoted(p, bytes, work.flow, sigs)
     if s.blocks.len() == 0 { return ("", "has no code") }
     let own = sigs[i].clone()

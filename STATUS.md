@@ -149,13 +149,15 @@ The second run started with the build in the "before" columns. User time in seco
 | `rg`, 6.6 MB | 4.56 s, 789 MB | 2.78 s, 340 MB |
 | `nvim`, 4.4 MB | 10.45 s, 1,099 MB | 4.16 s, 409 MB |
 | `git`, 3.8 MB | 5.24 s, 1,056 MB | 3.22 s, 341 MB |
-| 220 files under 1 MB, together | 17.3 s | 10.6 s |
+| 220 files under 1 MB, together | 17.3 s | 10.3 s |
 
-What changed: the text of an instruction is only written when it is printed; whether a function returns is found in one walk; later rounds look only at functions whose callees changed; the signatures of the whole program are no longer copied for each decompiled function; the value graphs of a program are packed before they are kept.
+`bw analyze` on the same 220 files went from 24.4 s to 10.7 s, and its highest memory use from 905 to 122 MB.
+
+What changed: the text of an instruction is only written when it is printed; whether a function returns is found in one walk; later rounds look only at functions whose callees changed; the signatures of the whole program are no longer copied for each decompiled function; the value graphs of a program are packed before they are kept; `analyze` no longer analyses a function again for its C, its blocks and its references.
 
 The worst case was one function of 140 blocks in a 330 KB Python library, a loop unrolled 55 times. It made 2.7 million values, because a simplification that did not work out left its trial nodes behind and the next pass simplified those too. They are dropped now. For that library `decomp` went from 3.3 s and 901 MB to 0.34 s and 104 MB, `cfg` from 635 MB to 29 MB. (An earlier version of this file blamed the results of calls. That was wrong.)
 
-Every output was compared before and after, on the 220 files and on `rg`, `nvim` and `git`: the content is the same everywhere, and in some files the numbers in names like `v123` moved. The round trip through clang was not run again after these changes.
+Every output was compared before and after, on the 220 files and on `rg`, `nvim` and `git`: the content is the same everywhere, and in some files the numbers in names like `v123` moved. For the 32 builds of the round trip the C is the same as before, and 40 cases of `w.c` run again all agree.
 
 ## Files
 
