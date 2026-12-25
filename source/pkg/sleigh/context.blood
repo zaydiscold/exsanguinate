@@ -1,0 +1,88 @@
+/// Context values by address: which mode the processor is in, and where that changes.
+/// Port of `ContextInternal` (globalcontext.cc) for the code space.
+namespace sleigh
+
+/// A run of addresses with the same context: it starts at a change point and ends before the next.
+/// Run 0 covers what lies before the first point and holds the defaults.
+struct ContextMap {
+    words: u64
+    points: Vec<u64>
+    /// `words` values per run, and which bits were set on purpose at its start.
+    values: Vec<u32>
+    fixed: Vec<u32>
+    /// The run of the last lookup.
+    last: u64 = 0
+}
+
+fn ContextMap.new(words: u64) -> ContextMap {
+    ContextMap { words: words, points: [0], values: std.Vec.filled(words, 0u32), fixed: std.Vec.filled(words, 0u32) }
+}
+
+/// The run that holds `addr`: the last one that starts at or before it, or 0.
+priv fn ContextMap.run(m: ContextMap, addr: u64) -> u64 {
+    let lo: u64 = 1
+    let hi = m.points.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if m.points[mid] <= addr { lo = mid + 1 } else { hi = mid }
+    }
+    lo - 1
+}
+
+/// Where the values for `addr` start in `values`.
+fn ContextMap.find(mut m: ContextMap, addr: u64) -> u64 {
+    let k = m.last
+    let inside = k < m.points.len() && (k == 0 || m.points[k] <= addr) && (k + 1 >= m.points.len() || addr < m.points[k + 1])
+    if !inside { k = m.run(addr); m.last = k }
+    k * m.words
+}
+
+/// Makes `addr` a change point and returns its run.
+priv fn ContextMap.split(mut m: ContextMap, addr: u64) -> u64 {
+    let k = m.run(addr)
+    if k > 0 && m.points[k] == addr { return k }
+    let to = k + 1
+    insert_at(mut m.points, to, addr)
+    for w in 0u64..m.words {
+        let v = m.values[k * m.words + w]
+        let f = m.fixed[k * m.words + w]
+        insert_at(mut m.values, to * m.words + w, v)
+        insert_at(mut m.fixed, to * m.words + w, f)
+    }
+    to
+}
+
+/// Sets bits from `addr` up to the next place where one of them was set on purpose.
+fn ContextMap.set_from(mut m: ContextMap, addr: u64, word: u64, mask: u32, value: u32) {
+    let k = m.split(addr)
+    let at = k * m.words + word
+    m.values[at] = (m.values[at] & ~mask) | value
+    m.fixed[at] = m.fixed[at] | mask
+    k += 1
+    while k < m.points.len() {
+        at = k * m.words + word
+        if (m.fixed[at] & mask) != 0 { return }
+        m.values[at] = (m.values[at] & ~mask) | value
+        k += 1
+    }
+}
+
+/// Sets bits from `from` up to but not including `to`.
+fn ContextMap.set_range(mut m: ContextMap, from: u64, to: u64, word: u64, mask: u32, value: u32) {
+    let k = m.split(from)
+    let end = m.split(to)
+    while k < end {
+        let at = k * m.words + word
+        m.values[at] = (m.values[at] & ~mask) | value
+        m.fixed[at] = m.fixed[at] | mask
+        k += 1
+    }
+}
+
+/// Puts `x` at `at`, which is at most the length.
+priv fn insert_at<T: std.Copy>(mut v: Vec<T>, at: u64, move x: T) {
+    v.push(x.clone())
+    let i = v.len() - 1
+    while i > at { v[i] = v[i - 1].clone(); i -= 1 }
+    v[at] = x
+}

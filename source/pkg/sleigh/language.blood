@@ -1,0 +1,715 @@
+/// One processor description, decoded into flat tables. Port of `SleighBase`, `SymbolTable`,
+/// `Constructor`, `DecisionNode`, `PatternExpression` and the p-code templates of Ghidra's
+/// decompiler (sleighbase.cc, slghsymbol.cc, slghpatexpress.cc, slghpattern.cc, semantics.cc).
+///
+/// Where the original points at objects, a field here holds an index into the table of that kind.
+namespace sleigh
+
+/// No object: the null pointer of the original.
+pub const NIL: u32 = 0xFFFF_FFFF
+
+@derive(Eq, Copy)
+pub enum SpaceKind { Constant, Processor, Other, Unique }
+
+pub struct Space {
+    pub name: str
+    pub kind: SpaceKind
+    /// Bytes in an address.
+    pub size: u32
+    /// Bytes in one addressable unit.
+    pub unit: u64
+    pub delay: u32
+    pub big: bool
+    pub physical: bool
+    /// The last byte offset.
+    pub highest: u64
+}
+
+@derive(Eq, Copy)
+pub enum SymKind { Userop, Epsilon, Value, ValueMap, Name, Varnode, Context, VarList, Operand, Start, End, Next2, Subtable }
+
+@derive(Copy)
+pub struct Symbol {
+    pub kind: SymKind
+    pub scope: u32
+    /// Value kinds: the expression. Varnode: the space. Operand: its place in `operands`. Subtable: the root of its decision tree. Userop: its index.
+    pub a: u32 = NIL
+    /// Table kinds: where the table starts, and how many entries it has. Subtable: its constructors.
+    pub at: u32 = 0
+    pub n: u32 = 0
+    /// Table kinds: whether every value the expression can take has an entry.
+    pub filled: bool = false
+    pub offset: u64 = 0
+    pub size: u32 = 0
+    name_at: u32
+    name_len: u32
+}
+
+@derive(Copy)
+struct Operand {
+    /// Index of the symbol that defines it, or NIL when `expr` does.
+    triple: u32
+    kind: SymKind
+    expr: u32
+    /// The expression of the operand itself, used when another expression names it.
+    local: u32
+    hand: u32
+    /// The operand it comes after, or NIL when `rel` counts from the start of the constructor.
+    base: u32
+    rel: u32
+    min_len: u32
+}
+
+@derive(Eq, Copy)
+enum ExprOp { Token, Context, Const, Operand, Start, End, Next2, Add, Sub, Mul, Shl, Shr, And, Or, Xor, Div, Neg, Not }
+
+@derive(Copy)
+struct Expr {
+    op: ExprOp
+    /// Token fields: the byte order. Token and context fields: whether the top bit is a sign.
+    big: bool = false
+    signed: bool = false
+    shift: u8 = 0
+    /// Width of the field in bits, less one.
+    bits: u8 = 0
+    /// Operand: the constructor and the operand's place in it. Two-sided operations: the sides. Fields: first byte and byte count.
+    a: u32 = 0
+    b: u32 = 0
+    value: i64 = 0
+}
+
+@derive(Copy)
+struct Ctor {
+    parent: u32
+    ops: u32 = 0
+    n_ops: u32 = 0
+    print: u32 = 0
+    n_print: u32 = 0
+    /// The piece that ends the mnemonic, or NIL.
+    space: u32
+    /// The operand whose constructor prints in place of this one, or NIL.
+    through: u32 = NIL
+    min_len: u32
+    changes: u32 = 0
+    n_changes: u32 = 0
+    template: u32 = NIL
+    named: u32 = 0
+    n_named: u32 = 0
+}
+
+@derive(Copy)
+struct Piece {
+    /// The operand to print, or NIL for the text at `at`.
+    operand: u32
+    at: u32
+    len: u32
+}
+
+/// A change to the context: assigned while the instruction is read, or committed for later ones.
+@derive(Copy)
+struct Change {
+    commit: bool
+    /// Assignment: the expression. Commit: the symbol that says where.
+    what: u32
+    word: u32
+    mask: u32
+    shift: u32
+    flow: bool
+}
+
+@derive(Copy)
+struct Decision {
+    context: bool
+    /// Width of the field that picks the child, or 0 for a leaf.
+    bits: u32
+    start: u32
+    /// Children in `children`, or pairs in `pairs`.
+    at: u32
+    n: u32
+}
+
+@derive(Copy)
+struct Pattern {
+    offset: u32
+    nonzero: i32
+    at: u32
+    n: u32
+}
+
+@derive(Copy)
+struct Pair {
+    ctor: u32
+    code: u32
+    context: u32
+}
+
+@derive(Eq, Copy)
+enum ConstKind { Real, Handle, Start, Next, Next2, CurSpace, CurSpaceSize, Space, Relative, FlowRef, FlowRefSize, FlowDest, FlowDestSize }
+
+@derive(Copy)
+struct Const {
+    kind: ConstKind
+    /// Handle: 0 space, 1 offset, 2 size, 3 offset plus `value`.
+    field: u8 = 0
+    /// The handle or the space.
+    index: u32 = 0
+    value: u64 = 0
+}
+
+@derive(Copy)
+struct VarTpl { space: Const, offset: Const, size: Const }
+
+@derive(Copy)
+struct OpTpl {
+    code: u8
+    out: u32
+    ins: u32
+    n_ins: u32
+}
+
+struct HandleTpl { space: Const, size: Const, ptr_space: Const, ptr_offset: Const, ptr_size: Const, temp_space: Const, temp_offset: Const }
+
+@derive(Copy)
+struct Template {
+    delay: u32
+    labels: u32
+    ops: u32
+    n_ops: u32
+    /// The value the constructor stands for, or NIL.
+    result: u32
+}
+
+/// A named slice of a context word, counted from its top bit.
+pub struct ContextField {
+    pub name: str
+    pub word: u32
+    pub shift: u32
+    pub mask: u32
+}
+
+pub struct Language {
+    pub big: bool = false
+    pub align: u64 = 1
+    pub unique_base: u64 = 0
+    pub unique_mask: u64 = 0
+    pub max_delay: u64 = 0
+    pub spaces: Vec<Space>
+    pub code_space: u32 = 0
+    pub unique_space: u32 = 0
+    pub symbols: Vec<Symbol>
+    pub fields: Vec<ContextField>
+    pub context_words: u64 = 0
+    root: u32 = NIL
+    /// All text: symbol names and the fixed parts of instructions.
+    chars: Vec<u8>
+    operands: Vec<Operand>
+    exprs: Vec<Expr>
+    ctors: Vec<Ctor>
+    ctor_ops: Vec<Operand>
+    /// While loading: the operand symbols of `ctor_ops`.
+    ctor_syms: Vec<u32>
+    pieces: Vec<Piece>
+    changes: Vec<Change>
+    decisions: Vec<Decision>
+    children: Vec<u32>
+    pairs: Vec<Pair>
+    patterns: Vec<Pattern>
+    /// Mask and value.
+    words: Vec<(u32, u32)>
+    values: Vec<i64>
+    /// Name tables as ranges of `chars`; a missing name starts at NIL.
+    names: Vec<(u32, u32)>
+    registers: Vec<u32>
+    templates: Vec<Template>
+    named: Vec<u32>
+    ops: Vec<OpTpl>
+    vars: Vec<VarTpl>
+    handles: Vec<HandleTpl>
+    max_ops: u64 = 1
+}
+
+pub fn Language.name(l: view Language, symbol: u64) -> [u8] from { l } {
+    let s = l.symbols[symbol]
+    l.chars.view_range(s.name_at.to_u64(), (s.name_at + s.name_len).to_u64())
+}
+
+/// All bits of the low `size` bytes.
+@overflow(wrap)
+fn size_mask(size: u64) -> u64 { if size >= 8 { 0xFFFF_FFFF_FFFF_FFFF } else { (1u64 << (size * 8)) - 1 } }
+
+/// `offset` brought into the space, as addresses past the end start again at zero.
+@overflow(wrap)
+fn Space.wrap(s: Space, offset: u64) -> u64 {
+    if offset <= s.highest { return offset }
+    let size = (s.highest + 1).to_i64()
+    let r = offset.to_i64() % size
+    (if r < 0 { r + size } else { r }).to_u64()
+}
+
+struct Loader {
+    r: Reader
+    l: Language
+}
+
+priv fn Loader.bad(d: Loader) -> LoadError { LoadError.Malformed { at: d.r.at } }
+
+priv fn Loader.copy_text(mut d: Loader, id: u32) -> (u32, u32) fails { LoadError } {
+    let (from, to) = d.r.text(id)?
+    let at = d.l.chars.len()
+    d.l.chars.push_bytes(d.r.data.view_range(from, to))
+    (at.to_u32(), (to - from).to_u32())
+}
+
+priv fn Loader.text(d: Loader, id: u32) -> str fails { LoadError } {
+    let (from, to) = d.r.text(id)?
+    try { d.r.data.to_str_range(from, to)? } catch { _ => fail d.bad() }
+}
+
+priv fn Loader.space_attr(d: Loader, id: u32) -> u32 fails { LoadError } {
+    let s = d.r.attr(id)?
+    if s >= d.l.spaces.len() { fail d.bad() }
+    s.to_u32()
+}
+
+priv fn Loader.symbol_attr(d: Loader, id: u32) -> u32 fails { LoadError } {
+    let s = d.r.attr(id)?
+    if s >= d.l.symbols.len() { fail d.bad() }
+    s.to_u32()
+}
+
+@overflow(wrap)
+priv fn Loader.spaces(mut d: Loader) fails { LoadError } {
+    d.l.spaces.push(Space { name: "const", kind: SpaceKind.Constant, size: 8, unit: 1, delay: 0, big: false, physical: false, highest: size_mask(8) })
+    d.r.expect(ELEM_SPACES)?
+    let main = d.text(ATTR_DEFAULTSPACE)?
+    while d.r.peek() != 0 {
+        let kind = d.r.leaf()?
+        let index = d.r.attr(ATTR_INDEX)?
+        if index == 0 || index > 1000 { fail d.bad() }
+        let big = d.r.attr_or(ATTR_BIGENDIAN, 0) != 0
+        let s = match kind {
+            ELEM_SPACE_UNIQUE => Space { name: "unique", kind: SpaceKind.Unique, size: 4, unit: 1, delay: 0, big: d.l.big, physical: true, highest: size_mask(4) },
+            ELEM_SPACE_OTHER => Space { name: "OTHER", kind: SpaceKind.Other, size: 8, unit: 1, delay: 0, big: false, physical: false, highest: size_mask(8) },
+            _ => {
+                let size = d.r.attr32(ATTR_SIZE)?
+                let unit = d.r.attr_or(ATTR_WORDSIZE, 1)
+                if size == 0 || unit == 0 || unit > 256 { fail d.bad() }
+                Space {
+                    name: d.text(ATTR_NAME)?, kind: SpaceKind.Processor, size: size, unit: unit, delay: d.r.attr32(ATTR_DELAY)?, big: big,
+                    physical: d.r.attr_or(ATTR_PHYSICAL, 0) != 0, highest: size_mask(size.to_u64()) * unit + (unit - 1),
+                }
+            },
+        }
+        // Spaces come in index order, but an index may be skipped.
+        while d.l.spaces.len() <= index { d.l.spaces.push(Space { name: "", kind: SpaceKind.Other, size: 8, unit: 1, delay: 0, big: false, physical: false, highest: size_mask(8) }) }
+        if s.kind == SpaceKind.Unique { d.l.unique_space = index.to_u32() }
+        if s.name == main { d.l.code_space = index.to_u32() }
+        d.l.spaces[index] = s
+    }
+    d.r.close(ELEM_SPACES)?
+    if d.l.code_space == 0 { fail d.bad() }
+}
+
+priv fn Loader.field(mut d: Loader, op: ExprOp) -> Expr fails { LoadError } {
+    let first = d.r.attr(ATTR_STARTBYTE)?
+    let last = d.r.attr(ATTR_ENDBYTE)?
+    let low = d.r.attr(ATTR_STARTBIT)?
+    let high = d.r.attr(ATTR_ENDBIT)?
+    if last < first || last - first > 7 || last > 4096 || high < low || high - low > 63 { fail d.bad() }
+    Expr {
+        op: op, big: d.r.attr_or(ATTR_BIGENDIAN, 0) != 0, signed: d.r.attr(ATTR_SIGNBIT)? != 0, shift: (d.r.attr(ATTR_SHIFT)? & 63).to_u8(),
+        bits: (high - low).to_u8(), a: first.to_u32(), b: (last - first + 1).to_u32(),
+    }
+}
+
+priv fn Loader.expr(mut d: Loader) -> u32 fails { LoadError } {
+    let id = d.r.open()?
+    let e = match id {
+        ELEM_TOKENFIELD => d.field(ExprOp.Token)?,
+        ELEM_CONTEXTFIELD => d.field(ExprOp.Context)?,
+        ELEM_INTB => Expr { op: ExprOp.Const, value: d.r.attr(ATTR_VAL)?.to_i64() },
+        ELEM_OPERAND_EXP => {
+            // Constructors of one table are numbered from its first.
+            let table = d.l.symbols[d.symbol_attr(ATTR_TABLE)?.to_u64()]
+            let n = d.r.attr32(ATTR_CT)?
+            if table.kind != SymKind.Subtable || n >= table.n { fail d.bad() }
+            Expr { op: ExprOp.Operand, a: table.at + n, b: d.r.attr32(ATTR_INDEX)? }
+        },
+        ELEM_START_EXP => Expr { op: ExprOp.Start },
+        ELEM_END_EXP => Expr { op: ExprOp.End },
+        ELEM_NEXT2_EXP => Expr { op: ExprOp.Next2 },
+        ELEM_MINUS_EXP | ELEM_NOT_EXP => { let a = d.expr()?; Expr { op: if id == ELEM_NOT_EXP { ExprOp.Not } else { ExprOp.Neg }, a: a } },
+        _ => {
+            let op = match id {
+                ELEM_PLUS_EXP => ExprOp.Add, ELEM_SUB_EXP => ExprOp.Sub, ELEM_MULT_EXP => ExprOp.Mul, ELEM_LSHIFT_EXP => ExprOp.Shl, ELEM_RSHIFT_EXP => ExprOp.Shr,
+                ELEM_AND_EXP => ExprOp.And, ELEM_OR_EXP => ExprOp.Or, ELEM_XOR_EXP => ExprOp.Xor, ELEM_DIV_EXP => ExprOp.Div,
+                _ => fail d.bad(),
+            }
+            let a = d.expr()?
+            let b = d.expr()?
+            Expr { op: op, a: a, b: b }
+        },
+    }
+    d.r.close(id)?
+    d.l.exprs.push(e)
+    (d.l.exprs.len() - 1).to_u32()
+}
+
+priv fn Loader.pattern(mut d: Loader, id: u32) -> u32 fails { LoadError } {
+    d.r.expect(id)?
+    d.r.expect(ELEM_PAT_BLOCK)?
+    let p = Pattern { offset: d.r.attr32(ATTR_OFF)?, nonzero: d.r.attr32(ATTR_NONZERO)?.to_i32(), at: d.l.words.len().to_u32(), n: 0 }
+    while d.r.peek() != 0 {
+        if d.r.leaf()? != ELEM_MASK_WORD { fail d.bad() }
+        d.l.words.push((d.r.attr32(ATTR_MASK)?, d.r.attr32(ATTR_VAL)?))
+        p.n += 1
+    }
+    d.r.close(ELEM_PAT_BLOCK)?
+    d.r.close(id)?
+    d.l.patterns.push(p)
+    (d.l.patterns.len() - 1).to_u32()
+}
+
+priv fn Loader.decision(mut d: Loader, table: Symbol) -> u32 fails { LoadError } {
+    d.r.expect(ELEM_DECISION)?
+    let node = Decision { context: d.r.attr(ATTR_CONTEXT)? != 0, bits: d.r.attr32(ATTR_SIZE)?, start: d.r.attr32(ATTR_STARTBIT)?, at: 0, n: 0 }
+    if node.bits > 16 || node.start > 65536 { fail d.bad() }
+    let kids: Vec<u32> = []
+    let pairs: Vec<Pair> = []
+    while d.r.peek() != 0 {
+        if d.r.peek() == ELEM_DECISION { kids.push(d.decision(table)?); continue }
+        d.r.expect(ELEM_PAIR)?
+        let id = d.r.attr32(ATTR_ID)?
+        if id >= table.n { fail d.bad() }
+        let p = Pair { ctor: table.at + id, code: NIL, context: NIL }
+        match d.r.peek() {
+            ELEM_INSTRUCT_PAT => p.code = d.pattern(ELEM_INSTRUCT_PAT)?,
+            ELEM_CONTEXT_PAT => p.context = d.pattern(ELEM_CONTEXT_PAT)?,
+            _ => {
+                d.r.expect(ELEM_COMBINE_PAT)?
+                p.context = d.pattern(ELEM_CONTEXT_PAT)?
+                p.code = d.pattern(ELEM_INSTRUCT_PAT)?
+                d.r.close(ELEM_COMBINE_PAT)?
+            },
+        }
+        d.r.close(ELEM_PAIR)?
+        pairs.push(p)
+    }
+    d.r.close(ELEM_DECISION)?
+    if node.bits == 0 {
+        node.at = d.l.pairs.len().to_u32()
+        node.n = pairs.len().to_u32()
+        for p in pairs { d.l.pairs.push(p) }
+    } else {
+        if kids.len() != (1 << node.bits.to_u64()) { fail d.bad() }
+        node.at = d.l.children.len().to_u32()
+        node.n = kids.len().to_u32()
+        for k in kids { d.l.children.push(k) }
+    }
+    d.l.decisions.push(node)
+    (d.l.decisions.len() - 1).to_u32()
+}
+
+priv fn Loader.constant(mut d: Loader) -> Const fails { LoadError } {
+    match d.r.leaf()? {
+        ELEM_CONST_REAL => Const { kind: ConstKind.Real, value: d.r.attr(ATTR_VAL)? },
+        ELEM_CONST_HANDLE => {
+            let field = d.r.attr(ATTR_S)?
+            if field > 3 { fail d.bad() }
+            Const { kind: ConstKind.Handle, field: field.to_u8(), index: d.r.attr32(ATTR_VAL)?, value: if field == 3 { d.r.attr(ATTR_PLUS)? } else { 0 } }
+        },
+        ELEM_CONST_START => Const { kind: ConstKind.Start },
+        ELEM_CONST_NEXT => Const { kind: ConstKind.Next },
+        ELEM_CONST_NEXT2 => Const { kind: ConstKind.Next2 },
+        ELEM_CONST_CURSPACE => Const { kind: ConstKind.CurSpace },
+        ELEM_CONST_CURSPACE_SIZE => Const { kind: ConstKind.CurSpaceSize },
+        ELEM_CONST_SPACEID => { let s = d.space_attr(ATTR_SPACE)?; Const { kind: ConstKind.Space, index: s, value: s.to_u64() } },
+        ELEM_CONST_RELATIVE => Const { kind: ConstKind.Relative, value: d.r.attr(ATTR_VAL)? },
+        ELEM_CONST_FLOWREF => Const { kind: ConstKind.FlowRef },
+        ELEM_CONST_FLOWREF_SIZE => Const { kind: ConstKind.FlowRefSize },
+        ELEM_CONST_FLOWDEST => Const { kind: ConstKind.FlowDest },
+        ELEM_CONST_FLOWDEST_SIZE => Const { kind: ConstKind.FlowDestSize },
+        _ => fail d.bad(),
+    }
+}
+
+priv fn Loader.var_tpl(mut d: Loader) -> u32 fails { LoadError } {
+    d.r.expect(ELEM_VARNODE_TPL)?
+    let space = d.constant()?
+    let offset = d.constant()?
+    let size = d.constant()?
+    d.r.close(ELEM_VARNODE_TPL)?
+    d.l.vars.push(VarTpl { space: space, offset: offset, size: size })
+    (d.l.vars.len() - 1).to_u32()
+}
+
+/// Reads one p-code template. Returns its section, or NIL for the main one.
+priv fn Loader.template(mut d: Loader) -> (u32, u32) fails { LoadError } {
+    d.r.expect(ELEM_CONSTRUCT_TPL)?
+    let section = d.r.attr_or(ATTR_SECTION, NIL.to_u64()).to_u32()
+    let t = Template { delay: d.r.attr_or(ATTR_DELAY, 0).to_u32(), labels: d.r.attr_or(ATTR_LABELS, 0).to_u32(), ops: d.l.ops.len().to_u32(), n_ops: 0, result: NIL }
+    if d.r.peek() == ELEM_NULL { let _ = d.r.leaf()? } else {
+        d.r.expect(ELEM_HANDLE_TPL)?
+        let space = d.constant()?
+        let size = d.constant()?
+        let ptr_space = d.constant()?
+        let ptr_offset = d.constant()?
+        let ptr_size = d.constant()?
+        let temp_space = d.constant()?
+        let temp_offset = d.constant()?
+        d.r.close(ELEM_HANDLE_TPL)?
+        t.result = d.l.handles.len().to_u32()
+        d.l.handles.push(HandleTpl { space: space, size: size, ptr_space: ptr_space, ptr_offset: ptr_offset, ptr_size: ptr_size, temp_space: temp_space, temp_offset: temp_offset })
+    }
+    while d.r.peek() != 0 {
+        d.r.expect(ELEM_OP_TPL)?
+        let code = d.r.attr(ATTR_CODE)?
+        if code == 0 || code >= OP_MAX { fail d.bad() }
+        let out = NIL
+        if d.r.peek() == ELEM_NULL { let _ = d.r.leaf()? } else { out = d.var_tpl()? }
+        let o = OpTpl { code: code.to_u8(), out: out, ins: d.l.vars.len().to_u32(), n_ins: 0 }
+        while d.r.peek() != 0 { let _ = d.var_tpl()?; o.n_ins += 1 }
+        d.r.close(ELEM_OP_TPL)?
+        d.l.ops.push(o)
+        t.n_ops += 1
+    }
+    d.r.close(ELEM_CONSTRUCT_TPL)?
+    d.l.templates.push(t)
+    (section, (d.l.templates.len() - 1).to_u32())
+}
+
+priv fn Loader.change(mut d: Loader) -> Change fails { LoadError } {
+    let id = d.r.open()?
+    let c = if id == ELEM_COMMIT {
+        Change { commit: true, what: d.symbol_attr(ATTR_ID)?, word: d.r.attr32(ATTR_NUMBER)?, mask: d.r.attr32(ATTR_MASK)?, shift: 0, flow: d.r.attr(ATTR_FLOW)? != 0 }
+    } else {
+        let c = Change { commit: false, what: NIL, word: d.r.attr32(ATTR_I)?, mask: d.r.attr32(ATTR_MASK)?, shift: d.r.attr32(ATTR_SHIFT)? & 31, flow: false }
+        c.what = d.expr()?
+        c
+    }
+    d.r.close(id)?
+    c
+}
+
+priv fn Loader.constructor(mut d: Loader, index: u64) fails { LoadError } {
+    d.r.expect(ELEM_CONSTRUCTOR)?
+    let c = Ctor {
+        parent: d.symbol_attr(ATTR_PARENT)?, space: d.r.attr32(ATTR_FIRST)?, min_len: d.r.attr32(ATTR_LENGTH)?,
+        ops: d.l.ctor_syms.len().to_u32(), print: d.l.pieces.len().to_u32(), changes: d.l.changes.len().to_u32(),
+    }
+    let named: Vec<u32> = []
+    while d.r.peek() != 0 {
+        match d.r.peek() {
+            ELEM_OPER => { let _ = d.r.leaf()?; d.l.ctor_syms.push(d.symbol_attr(ATTR_ID)?); c.n_ops += 1 },
+            ELEM_PRINT => { let _ = d.r.leaf()?; let (at, len) = d.copy_text(ATTR_PIECE)?; d.l.pieces.push(Piece { operand: NIL, at: at, len: len }); c.n_print += 1 },
+            ELEM_OPPRINT => { let _ = d.r.leaf()?; d.l.pieces.push(Piece { operand: d.r.attr32(ATTR_ID)?, at: 0, len: 0 }); c.n_print += 1 },
+            ELEM_CONTEXT_OP | ELEM_COMMIT => { let x = d.change()?; d.l.changes.push(x); c.n_changes += 1 },
+            _ => {
+                let (section, t) = d.template()?
+                if section == NIL { if c.template != NIL { fail d.bad() }; c.template = t } else {
+                    if section > 4096 { fail d.bad() }
+                    while named.len() <= section.to_u64() { named.push(NIL) }
+                    named[section.to_u64()] = t
+                }
+            },
+        }
+    }
+    d.r.close(ELEM_CONSTRUCTOR)?
+    c.named = d.l.named.len().to_u32()
+    c.n_named = named.len().to_u32()
+    for t in named { d.l.named.push(t) }
+    if c.n_print == 1 { c.through = d.l.pieces[c.print.to_u64()].operand }
+    for i in 0u64..c.n_print.to_u64() {
+        let p = d.l.pieces[c.print.to_u64() + i]
+        if p.operand != NIL && p.operand >= c.n_ops { fail d.bad() }
+    }
+    if c.n_ops.to_u64() > d.l.max_ops { d.l.max_ops = c.n_ops.to_u64() }
+    d.l.ctors[index] = c
+}
+
+priv fn Loader.subtable(mut d: Loader, id: u64) fails { LoadError } {
+    let n = d.r.attr32(ATTR_NUMCT)?
+    if n > 1_000_000 { fail d.bad() }
+    let s = d.l.symbols[id]
+    s.at = d.l.ctors.len().to_u32()
+    s.n = n
+    d.l.symbols[id] = s
+    // Every constructor gets its place first: their expressions refer to each other.
+    for _ in 0u32..n { d.l.ctors.push(Ctor { parent: id.to_u32(), space: NIL, min_len: 0 }) }
+    let k: u64 = 0
+    while d.r.peek() != 0 {
+        if d.r.peek() == ELEM_CONSTRUCTOR {
+            if k >= n.to_u64() { fail d.bad() }
+            d.constructor(s.at.to_u64() + k)?
+            k += 1
+        } else { s.a = d.decision(s)? }
+    }
+    if k != n.to_u64() { fail d.bad() }
+    d.l.symbols[id] = s
+}
+
+/// Whether every value of the expression has an entry in a table of `n`.
+@overflow(wrap)
+priv fn Loader.covers(d: Loader, expr: u32, n: u64) -> bool {
+    let e = d.l.exprs[expr.to_u64()]
+    match e.op {
+        ExprOp.Token | ExprOp.Context => { let top = (size_mask(8) >> (63 - e.bits.to_u64())).to_i64(); top < n.to_i64() },
+        ExprOp.Const => e.value >= 0 && e.value < n.to_i64(),
+        _ => 0 < n,
+    }
+}
+
+priv fn Loader.symbol(mut d: Loader) fails { LoadError } {
+    let elem = d.r.open()?
+    let id = d.symbol_attr(ATTR_ID)?.to_u64()
+    let s = d.l.symbols[id]
+    match s.kind {
+        SymKind.Userop => s.a = d.r.attr32(ATTR_INDEX)?,
+        SymKind.Epsilon | SymKind.Start | SymKind.End | SymKind.Next2 => {},
+        SymKind.Varnode => { s.a = d.space_attr(ATTR_SPACE)?; s.offset = d.r.attr(ATTR_OFF)?; s.size = d.r.attr32(ATTR_SIZE)? },
+        SymKind.Value | SymKind.Context => s.a = d.expr()?,
+        SymKind.ValueMap => {
+            s.a = d.expr()?
+            s.at = d.l.values.len().to_u32()
+            let whole = true
+            while d.r.peek() != 0 {
+                let _ = d.r.leaf()?
+                let v = d.r.attr(ATTR_VAL)?.to_i64()
+                if v == NO_VALUE { whole = false }
+                d.l.values.push(v)
+                s.n += 1
+            }
+            s.filled = whole && d.covers(s.a, s.n.to_u64())
+        },
+        SymKind.Name => {
+            s.a = d.expr()?
+            s.at = d.l.names.len().to_u32()
+            let whole = true
+            while d.r.peek() != 0 {
+                let _ = d.r.leaf()?
+                let t: (u32, u32) = if d.r.has(ATTR_NAME) { d.copy_text(ATTR_NAME)? } else { (NIL, 0u32) }
+                let (at, len) = t
+                // An underscore or a tab stands for a missing name.
+                if len == 1 && (d.l.chars[at.to_u64()] == '_' || d.l.chars[at.to_u64()] == '\t') { t = (NIL, 0) }
+                if t.0 == NIL { whole = false }
+                d.l.names.push(t)
+                s.n += 1
+            }
+            s.filled = whole && d.covers(s.a, s.n.to_u64())
+        },
+        SymKind.VarList => {
+            s.a = d.expr()?
+            s.at = d.l.registers.len().to_u32()
+            let whole = true
+            while d.r.peek() != 0 {
+                let v = if d.r.leaf()? == ELEM_VAR { d.symbol_attr(ATTR_ID)? } else { NIL }
+                if v == NIL { whole = false } else if d.l.symbols[v.to_u64()].kind != SymKind.Varnode { fail d.bad() }
+                d.l.registers.push(v)
+                s.n += 1
+            }
+            s.filled = whole && d.covers(s.a, s.n.to_u64())
+        },
+        SymKind.Operand => {
+            let o = Operand {
+                triple: if d.r.has(ATTR_SUBSYM) { d.symbol_attr(ATTR_SUBSYM)? } else { NIL }, kind: SymKind.Epsilon, expr: NIL, local: NIL,
+                hand: d.r.attr32(ATTR_INDEX)?, base: d.r.attr32(ATTR_BASE)?, rel: d.r.attr32(ATTR_OFF)?, min_len: d.r.attr32(ATTR_MINLEN)?,
+            }
+            o.local = d.expr()?
+            if d.r.peek() != 0 { o.expr = d.expr()? }
+            if o.triple == NIL && o.expr == NIL { fail d.bad() }
+            if o.triple != NIL { o.kind = d.l.symbols[o.triple.to_u64()].kind }
+            s.a = d.l.operands.len().to_u32()
+            d.l.operands.push(o)
+        },
+        SymKind.Subtable => { d.subtable(id)?; s = d.l.symbols[id] },
+    }
+    d.r.close(elem)?
+    d.l.symbols[id] = s
+}
+
+priv fn Loader.symbol_header(mut d: Loader) fails { LoadError } {
+    let kind = match d.r.leaf()? {
+        ELEM_USEROP_HEAD => SymKind.Userop, ELEM_EPSILON_SYM_HEAD => SymKind.Epsilon, ELEM_VALUE_SYM_HEAD => SymKind.Value, ELEM_VALUEMAP_SYM_HEAD => SymKind.ValueMap,
+        ELEM_NAME_SYM_HEAD => SymKind.Name, ELEM_VARNODE_SYM_HEAD => SymKind.Varnode, ELEM_CONTEXT_SYM_HEAD => SymKind.Context, ELEM_VARLIST_SYM_HEAD => SymKind.VarList,
+        ELEM_OPERAND_SYM_HEAD => SymKind.Operand, ELEM_START_SYM_HEAD => SymKind.Start, ELEM_END_SYM_HEAD => SymKind.End, ELEM_NEXT2_SYM_HEAD => SymKind.Next2,
+        ELEM_SUBTABLE_SYM_HEAD => SymKind.Subtable,
+        _ => fail d.bad(),
+    }
+    let id = d.symbol_attr(ATTR_ID)?.to_u64()
+    let (at, len) = d.copy_text(ATTR_NAME)?
+    d.l.symbols[id] = Symbol { kind: kind, scope: d.r.attr32(ATTR_SCOPE)?, name_at: at, name_len: len }
+}
+
+/// What can only be settled once every symbol is known: operands get copied next to their constructor,
+/// and references to a symbol without its body are refused.
+priv fn Loader.finish(mut d: Loader) fails { LoadError } {
+    for id in d.l.ctor_syms {
+        let s = d.l.symbols[id.to_u64()]
+        if s.kind != SymKind.Operand || s.a == NIL { fail d.bad() }
+        d.l.ctor_ops.push(d.l.operands[s.a.to_u64()])
+    }
+    for e in d.l.exprs {
+        if e.op == ExprOp.Operand && e.b >= d.l.ctors[e.a.to_u64()].n_ops { fail d.bad() }
+    }
+    for c in d.l.ctors {
+        for i in 0u64..c.n_ops.to_u64() {
+            let o = d.l.ctor_ops[c.ops.to_u64() + i]
+            if o.base != NIL && o.base.to_u64() >= i { fail d.bad() }
+            if o.kind == SymKind.Subtable && d.l.symbols[o.triple.to_u64()].a == NIL { fail d.bad() }
+        }
+    }
+    for i in 0u64..d.l.symbols.len() {
+        let s = d.l.symbols[i]
+        if s.kind == SymKind.Subtable && s.scope == 0 && std.bytes.eq(d.l.name(i), b"instruction") { d.l.root = i.to_u32() }
+        if s.kind == SymKind.Context && s.a != NIL {
+            let e = d.l.exprs[s.a.to_u64()]
+            if e.op != ExprOp.Context { fail d.bad() }
+            // The field ends `shift` bits before the end of its last byte.
+            let end = (e.a + e.b).to_u64() * 8 - 1 - e.shift.to_u64()
+            let start = end - e.bits.to_u64()
+            let word = start / 32
+            if end / 32 != word { fail d.bad() }
+            if word + 1 > d.l.context_words { d.l.context_words = word + 1 }
+            let name = try { std.bytes.to_str(d.l.name(i))? } catch { _ => fail d.bad() }
+            d.l.fields.push(ContextField { name: name, word: word.to_u32(), shift: (31 - end % 32).to_u32(), mask: (0xFFFF_FFFFu64 >> (31 - e.bits.to_u64())).to_u32() })
+        }
+    }
+    for c in d.l.changes { if c.word.to_u64() >= d.l.context_words { fail d.bad() } }
+    if d.l.root == NIL || d.l.symbols[d.l.root.to_u64()].a == NIL { fail d.bad() }
+}
+
+/// Reads a whole `.sla` file.
+pub fn Language.read(file: [u8]) -> Language fails { LoadError } {
+    let d = Loader {
+        r: Reader.of_sla(file)?,
+        l: Language {
+            spaces: [], symbols: [], fields: [], chars: [], operands: [], exprs: [], ctors: [], ctor_ops: [], ctor_syms: [], pieces: [], changes: [], decisions: [], children: [],
+            pairs: [], patterns: [], words: [], values: [], names: [], registers: [], templates: [], named: [], ops: [], vars: [], handles: [],
+        },
+    }
+    d.r.expect(ELEM_SLEIGH)?
+    if d.r.attr(ATTR_VERSION)? != 4 { fail LoadError.Version }
+    d.l.big = d.r.attr(ATTR_BIGENDIAN)? != 0
+    d.l.align = d.r.attr(ATTR_ALIGN)?
+    d.l.unique_base = d.r.attr(ATTR_UNIQBASE)?
+    d.l.max_delay = d.r.attr_or(ATTR_MAXDELAY, 0)
+    d.l.unique_mask = d.r.attr_or(ATTR_UNIQMASK, 0)
+    if d.l.align == 0 || d.l.align > 4096 { fail d.bad() }
+    d.r.expect(ELEM_SOURCEFILES)?
+    while d.r.peek() != 0 { let _ = d.r.leaf()? }
+    d.r.close(ELEM_SOURCEFILES)?
+    d.spaces()?
+    d.r.expect(ELEM_SYMBOL_TABLE)?
+    let scopes = d.r.attr(ATTR_SCOPESIZE)?
+    let symbols = d.r.attr(ATTR_SYMBOLSIZE)?
+    if scopes > d.r.data.len() || symbols > d.r.data.len() { fail d.bad() }
+    for _ in 0u64..scopes { let _ = d.r.leaf()? }
+    d.l.symbols = std.Vec.filled(symbols, Symbol { kind: SymKind.Epsilon, scope: 0, name_at: 0, name_len: 0 })
+    for _ in 0u64..symbols { d.symbol_header()? }
+    while d.r.peek() != 0 { d.symbol()? }
+    d.r.close(ELEM_SYMBOL_TABLE)?
+    d.r.close(ELEM_SLEIGH)?
+    d.finish()?
+    let Loader { l, .. } = move d
+    l
+}

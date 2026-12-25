@@ -1,0 +1,152 @@
+/// The packed element format of a `.sla` file, after its zlib layer is removed. Port of Ghidra's
+/// `PackedDecode` (marshal.cc) and `FormatDecode` (slaformat.cc).
+namespace sleigh
+
+/// Why a processor file was refused.
+@derive(Eq, Show, Copy)
+pub enum LoadError {
+    NotSla,
+    Version,
+    Compressed,
+    /// Offset in the unpacked stream.
+    Malformed { at: u64 },
+}
+
+const MAX_UNPACKED: u64 = 1 << 28
+const MAX_DEPTH: u64 = 512
+
+@derive(Copy)
+struct Attr {
+    id: u32
+    /// The type code: 1 flag, 2 and 3 signed, 4 unsigned, 5 space, 6 special space, 7 text.
+    kind: u8
+    /// The value, or where the text starts.
+    value: u64
+    len: u64
+}
+
+struct Reader {
+    data: Vec<u8>
+    at: u64 = 0
+    attrs: Vec<Attr>
+    depth: u64 = 0
+}
+
+fn Reader.of_sla(file: [u8]) -> Reader fails { LoadError } {
+    if file.len < 4 || file[0] != 's' || file[1] != 'l' || file[2] != 'a' { fail LoadError.NotSla }
+    if file[3] != 4 { fail LoadError.Version }
+    let options = std.compress.deflate.Options { max_out: MAX_UNPACKED, size_hint: file.len * 8 }
+    let data = try { std.compress.deflate.inflate_zlib(file[4..file.len], options)? } catch { _ => fail LoadError.Compressed }
+    Reader { data: data, attrs: [] }
+}
+
+fn Reader.byte(mut r: Reader) -> u8 fails { LoadError } {
+    if r.at >= r.data.len() { fail LoadError.Malformed { at: r.at } }
+    let b = r.data[r.at]
+    r.at += 1
+    b
+}
+
+/// The record at the cursor: its class (bits 6 and 7) and id. Leaves the cursor behind it.
+fn Reader.header(mut r: Reader) -> (u8, u32) fails { LoadError } {
+    let h = r.byte()?
+    let id = (h & 0x1F).to_u32()
+    if (h & 0x20) != 0 { id = (id << 7) | (r.byte()? & 0x7F).to_u32() }
+    (h & 0xC0, id)
+}
+
+@overflow(wrap)
+fn Reader.number(mut r: Reader, len: u8) -> u64 fails { LoadError } {
+    let x: u64 = 0
+    for _ in 0u8..len { x = (x << 7) | (r.byte()? & 0x7F).to_u64() }
+    x
+}
+
+/// The id of the next element inside the current one, or 0 when there is none.
+fn Reader.peek(r: Reader) -> u32 {
+    if r.at >= r.data.len() { return 0 }
+    let h = r.data[r.at]
+    if (h & 0xC0) != 0x40 { return 0 }
+    let id = (h & 0x1F).to_u32()
+    if (h & 0x20) == 0 { return id }
+    if r.at + 1 >= r.data.len() { return 0 }
+    (id << 7) | (r.data[r.at + 1] & 0x7F).to_u32()
+}
+
+/// Opens the next element, reads its attributes into `attrs` and returns its id.
+@overflow(wrap)
+fn Reader.open(mut r: Reader) -> u32 fails { LoadError } {
+    if r.peek() == 0 || r.depth >= MAX_DEPTH { fail LoadError.Malformed { at: r.at } }
+    r.depth += 1
+    let (_, id) = r.header()?
+    r.attrs.clear()
+    while r.at < r.data.len() && (r.data[r.at] & 0xC0) == 0xC0 {
+        let (_, name) = r.header()?
+        let t = r.byte()?
+        let kind = t >> 4
+        let code = t & 15
+        let value: u64 = 0
+        let len: u64 = 0
+        match kind {
+            1 | 6 => value = code.to_u64(),
+            2 | 4 | 5 => value = r.number(code)?,
+            3 => value = 0 - r.number(code)?,
+            7 => {
+                len = r.number(code)?
+                value = r.at
+                if len > r.data.len() - r.at { fail LoadError.Malformed { at: r.at } }
+                r.at += len
+            },
+            _ => fail LoadError.Malformed { at: r.at },
+        }
+        r.attrs.push(Attr { id: name, kind: kind, value: value, len: len })
+    }
+    id
+}
+
+fn Reader.expect(mut r: Reader, id: u32) fails { LoadError } {
+    let at = r.at
+    if r.open()? != id { fail LoadError.Malformed { at: at } }
+}
+
+fn Reader.close(mut r: Reader, id: u32) fails { LoadError } {
+    let at = r.at
+    let (class, got) = r.header()?
+    if class != 0x80 || got != id { fail LoadError.Malformed { at: at } }
+    r.depth -= 1
+}
+
+/// Opens and closes an element that has no children, keeping its attributes.
+fn Reader.leaf(mut r: Reader) -> u32 fails { LoadError } {
+    let id = r.open()?
+    r.close(id)?
+    id
+}
+
+fn Reader.find(r: Reader, id: u32) -> Option<Attr> {
+    for a in r.attrs { if a.id == id { return .Some(a) } }
+    .None
+}
+
+fn Reader.has(r: Reader, id: u32) -> bool { r.find(id) is .Some(_) }
+
+fn Reader.attr(r: Reader, id: u32) -> u64 fails { LoadError } {
+    let .Some(a) = r.find(id) else { fail LoadError.Malformed { at: r.at } }
+    a.value
+}
+
+fn Reader.attr_or(r: Reader, id: u32, other: u64) -> u64 { if r.find(id) is .Some(a) { a.value } else { other } }
+
+fn Reader.attr32(r: Reader, id: u32) -> u32 fails { LoadError } {
+    let x = r.attr(id)?
+    // Negative numbers keep their low half, as the 32-bit fields of the original do.
+    if x > 0xFFFF_FFFF && x < 0xFFFF_FFFF_8000_0000 { fail LoadError.Malformed { at: r.at } }
+    (x & 0xFFFF_FFFF).to_u32()
+}
+
+/// A text attribute as a range of `data`.
+fn Reader.text(r: Reader, id: u32) -> (u64, u64) fails { LoadError } {
+    let .Some(a) = r.find(id) else { fail LoadError.Malformed { at: r.at } }
+    if a.kind != 7 { fail LoadError.Malformed { at: r.at } }
+    (a.value, a.value + a.len)
+}

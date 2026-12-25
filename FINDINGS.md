@@ -1,3 +1,4 @@
 # Where Blood made the port hard
 
 One line each: what Ghidra does, what Blood lacked or did, and the state. The eight reports made before the port are listed in `STATUS.md`.
+- To reduce: in a generic fn with `T: std.Copy`, `v[i] = v[i - 1]` in a loop leaves a "live view" that refuses a later `v[at] = x` (pkg/sleigh/context.blood insert_at, 2026-12-25). Check with a concrete type too.

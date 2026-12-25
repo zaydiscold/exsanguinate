@@ -1,0 +1,74 @@
+/// The text of an instruction. Port of the `print` methods in slghsymbol.cc.
+namespace sleigh
+
+pub fn push_hex(mut out: std.bytes.Bytes, x: u64) {
+    let shift = if x == 0 { 0u64 } else { (63 - x.leading_zeros()) & ~3u64 }
+    while true {
+        let d = ((x >> shift) & 15).to_u8()
+        out.push_byte(if d < 10 { '0' + d } else { 'a' + (d - 10) })
+        if shift == 0 { return }
+        shift -= 4
+    }
+}
+
+@overflow(wrap)
+priv fn push_number(mut out: std.bytes.Bytes, v: i64) {
+    if v < 0 { out.push_str("-0x"); push_hex(mut out, (0 - v).to_u64()) } else { out.push_str("0x"); push_hex(mut out, v.to_u64()) }
+}
+
+@overflow(wrap)
+priv fn Engine.print_operand(mut e: Engine, l: Language, o: Operand, part: u32, mut out: std.bytes.Bytes) fails { Fault } {
+    let offset = e.parts[part.to_u64()].offset.to_u64()
+    if o.triple == NIL { push_number(mut out, e.value(l, o.expr, part, offset)?); return }
+    if o.kind == SymKind.Subtable { let c = l.ctors[e.parts[part.to_u64()].ctor.to_u64()]; e.print_pieces(l, part, 0, c.n_print, mut out)?; return }
+    let s = l.symbols[o.triple.to_u64()]
+    match s.kind {
+        SymKind.Epsilon => out.push_byte('0'),
+        SymKind.Value | SymKind.Context => push_number(mut out, e.value(l, s.a, part, offset)?),
+        SymKind.ValueMap => { let v = e.value(l, s.a, part, offset)?; push_number(mut out, l.values[s.at.to_u64() + v.to_u64()]) },
+        SymKind.Name => {
+            let v = e.value(l, s.a, part, offset)?
+            let (at, len) = l.names[s.at.to_u64() + v.to_u64()]
+            out.push_bytes(l.chars.view_range(at.to_u64(), (at + len).to_u64()))
+        },
+        SymKind.Varnode => out.push_bytes(l.name(o.triple.to_u64())),
+        SymKind.VarList => { let v = e.value(l, s.a, part, offset)?; out.push_bytes(l.name(l.registers[s.at.to_u64() + v.to_u64()].to_u64())) },
+        SymKind.Start => { out.push_str("0x"); push_hex(mut out, e.slots[e.slot_of(part)].addr) },
+        SymKind.End => { out.push_str("0x"); push_hex(mut out, e.slots[e.slot_of(part)].next) },
+        SymKind.Next2 => { let a = e.after(l, e.slot_of(part))?; out.push_str("0x"); push_hex(mut out, a) },
+        SymKind.Operand | SymKind.Subtable | SymKind.Userop => fail Fault.Broken,
+    }
+}
+
+@overflow(wrap)
+priv fn Engine.print_pieces(mut e: Engine, l: Language, part: u32, from: u32, to: u32, mut out: std.bytes.Bytes) fails { Fault } {
+    let c = l.ctors[e.parts[part.to_u64()].ctor.to_u64()]
+    for i in from..to {
+        let p = l.pieces[(c.print + i).to_u64()]
+        if p.operand == NIL { out.push_bytes(l.chars.view_range(p.at.to_u64(), (p.at + p.len).to_u64())) }
+        else { e.print_operand(l, l.ctor_ops[(c.ops + p.operand).to_u64()], e.kid(part, p.operand), mut out)? }
+    }
+}
+
+/// The part whose constructor says how the instruction looks.
+priv fn Engine.printed_part(e: Engine, l: Language, root: u32) -> u32 {
+    let part = root
+    while true {
+        let c = l.ctors[e.parts[part.to_u64()].ctor.to_u64()]
+        if c.through == NIL || l.ctor_ops[(c.ops + c.through).to_u64()].kind != SymKind.Subtable { return part }
+        part = e.kid(part, c.through)
+    }
+    part
+}
+
+/// Writes the mnemonic, `gap`, and the operands of the instruction at `addr`. Returns its length.
+pub fn Engine.text(mut e: Engine, l: Language, addr: u64, gap: u8, mut out: std.bytes.Bytes) -> u64 fails { Fault } {
+    let k = e.fetch(l, addr)?
+    let part = e.printed_part(l, (k * MAX_PARTS).to_u32())
+    let c = l.ctors[e.parts[part.to_u64()].ctor.to_u64()]
+    let end = if c.space == NIL { c.n_print } else { c.space }
+    e.print_pieces(l, part, 0, end, mut out)?
+    out.push_byte(gap)
+    if c.space != NIL { e.print_pieces(l, part, end + 1, c.n_print, mut out)? }
+    e.parts[k * MAX_PARTS].len.to_u64()
+}

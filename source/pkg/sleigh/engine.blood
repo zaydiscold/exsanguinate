@@ -1,0 +1,796 @@
+/// Reads instructions with a `Language`. Port of `Sleigh`, `ParserContext`, `ParserWalker`,
+/// `SleighBuilder` and `PcodeCacher` (sleigh.cc, context.cc).
+namespace sleigh
+
+/// Why there is no instruction, or no p-code, at an address.
+@derive(Eq, Show, Copy)
+pub enum Fault {
+    /// The bytes are not an instruction.
+    Bad,
+    /// The instruction is known, but its processor file has no p-code for it.
+    Unimplemented,
+    /// The processor file asks for something that cannot be done here.
+    Broken,
+}
+
+/// Parts of one instruction, and how deep they nest. The C++ original has room for 75 and 31 and writes
+/// past both without a check, which the register lists of PowerPC and ARM can reach.
+const MAX_PARTS: u64 = 256
+const MAX_NESTING: u64 = 64
+const MAX_BYTES: u64 = 16
+
+@derive(Copy)
+struct Handle {
+    space: u32 = 0
+    size: u32 = 0
+    /// Where a pointer to the value is stored, or NIL when `offset` is the place itself.
+    ptr_space: u32 = NIL
+    offset: u64 = 0
+    ptr_size: u32 = 0
+    temp_space: u32 = 0
+    temp_offset: u64 = 0
+}
+
+/// One constructor or operand in the tree of an instruction.
+@derive(Copy)
+struct Part {
+    ctor: u32 = NIL
+    parent: u32 = NIL
+    offset: u32 = 0
+    len: u32 = 0
+    hand: Handle
+}
+
+@derive(Copy)
+struct Commit { what: u32, part: u32, word: u32, mask: u32, value: u32, flow: bool }
+
+@derive(Eq, Copy)
+enum Stage { Empty, Read, Ready }
+
+/// One instruction kept in the window. Its parts are `MAX_PARTS` entries of `Engine.parts`.
+struct Slot {
+    known: bool = false
+    addr: u64 = 0
+    stage: Stage = Stage.Empty
+    /// The 16 bytes at `addr`, first byte on top.
+    high: u64 = 0
+    low: u64 = 0
+    next: u64 = 0
+    after: Option<u64> = .None
+    delay: u32 = 0
+    used: u64 = 0
+    commits: Vec<Commit>
+}
+
+/// A place in memory, a register or a constant.
+@derive(Copy)
+pub struct Var { pub space: u32, pub size: u32, pub offset: u64 }
+
+@derive(Copy)
+pub struct Pcode {
+    pub code: u8
+    /// Index in `Engine.vars`, or NIL.
+    pub out: u32
+    pub ins: u32
+    pub n_ins: u32
+}
+
+pub struct Engine {
+    pub code: Vec<u8>
+    pub base: u64
+    context: ContextMap
+    slots: Vec<Slot>
+    /// Slot by low address bits.
+    window: Vec<u32>
+    next_slot: u64 = 0
+    parts: Vec<Part>
+    /// The operands of each part, `stride` for each.
+    kids: Vec<u32>
+    stride: u64
+    /// The context of each slot.
+    words: Vec<u32>
+    /// The p-code of the last instruction.
+    pub ops: Vec<Pcode>
+    pub vars: Vec<Var>
+    labels: Vec<u64>
+    /// Inputs that hold a label, and the operation they belong to.
+    label_refs: Vec<(u32, u64)>
+    label_base: u64 = 0
+    label_count: u64 = 0
+    unique: u64 = 0
+}
+
+/// Where an expression or a template is read from: a part, and the instruction whose addresses count.
+@derive(Copy)
+struct Place { slot: u32, part: u32 }
+
+pub fn Engine.new(l: Language, move code: Vec<u8>, base: u64) -> Engine {
+    let big = l.max_delay > 1 || l.unique_mask != 0
+    let n: u64 = if big { 8 } else { 2 }
+    let slots: Vec<Slot> = []
+    for _ in 0u64..n { slots.push(Slot { commits: [] }) }
+    Engine {
+        code: move code, base: base, context: ContextMap.new(l.context_words), slots: move slots, window: std.Vec.filled(if big { 256u64 } else { 32 }, 0u32),
+        parts: std.Vec.filled(n * MAX_PARTS, Part { hand: Handle {} }), kids: std.Vec.filled(n * MAX_PARTS * l.max_ops, 0u32), stride: l.max_ops,
+        words: std.Vec.filled(n * l.context_words, 0u32), ops: [], vars: [], labels: [], label_refs: [],
+    }
+}
+
+/// Sets the value a context field has wherever nothing else sets it. False when there is no such field.
+pub fn Engine.set_default(mut e: Engine, l: Language, name: str, value: u32) -> bool {
+    for f in l.fields {
+        if f.name == name {
+            let at = f.word.to_u64()
+            e.context.values[at] = (e.context.values[at] & ~(f.mask << f.shift)) | ((value & f.mask) << f.shift)
+            return true
+        }
+    }
+    false
+}
+
+@overflow(wrap)
+fn Engine.load(mut e: Engine, k: u64, addr: u64) {
+    let at = addr - e.base
+    let n = e.code.len()
+    if at < n && n - at >= MAX_BYTES {
+        let b = e.code.view_of()
+        let high = std.bytes.load_u64_be(b, at)
+        let low = std.bytes.load_u64_be(b, at + 8)
+        e.slots[k].high = high
+        e.slots[k].low = low
+        return
+    }
+    let high: u64 = 0
+    let low: u64 = 0
+    for i in 0u64..16 {
+        let b: u64 = if at + i < n { e.code[at + i].to_u64() } else { 0 }
+        if i < 8 { high = (high << 8) | b } else { low = (low << 8) | b }
+    }
+    e.slots[k].high = high
+    e.slots[k].low = low
+}
+
+/// `size` bits of the instruction, 1 to 64, from bit `at` on. Bits past the 16 bytes read as zero.
+@inline
+@overflow(wrap)
+priv fn Slot.bits(s: Slot, at: u64, size: u64) -> u64 {
+    let x = if at == 0 { s.high } else if at < 64 { (s.high << at) | (s.low >> (64 - at)) } else if at < 128 { s.low << (at - 64) } else { 0 }
+    x >> (64 - size)
+}
+
+/// `size` bits of the context, 1 to 32, from bit `at` on.
+@inline
+@overflow(wrap)
+fn Engine.context_bits(e: Engine, k: u64, at: u64, size: u64) -> u32 {
+    let n = e.context.words
+    let w = at / 32
+    let shift = at % 32
+    let first: u64 = if w < n { e.words[k * n + w].to_u64() } else { 0 }
+    let second: u64 = if w + 1 < n { e.words[k * n + w + 1].to_u64() } else { 0 }
+    ((((first << 32) | second) << shift) >> (64 - size)).to_u32()
+}
+
+@inline
+fn Engine.kid(e: Engine, part: u32, i: u32) -> u32 { e.kids[part.to_u64() * e.stride + i.to_u64()] }
+
+@inline
+fn Engine.slot_of(e: Engine, part: u32) -> u64 { part.to_u64() / MAX_PARTS }
+
+@overflow(wrap)
+fn Engine.after(mut e: Engine, l: Language, k: u64) -> u64 fails { Fault } {
+    if e.slots[k].after is .Some(a) { return a }
+    let next = e.slots[k].next
+    if e.slots[k].stage == Stage.Empty { fail Fault.Broken }
+    let len = e.length(l, next)?
+    let a = l.spaces[l.code_space.to_u64()].wrap(next + len)
+    e.slots[k].after = .Some(a)
+    a
+}
+
+/// The value of an expression at a part of an instruction, whose first byte is at `offset`.
+@overflow(wrap)
+fn Engine.value(mut e: Engine, l: Language, x: u32, part: u32, offset: u64) -> i64 fails { Fault } {
+    let q = l.exprs[x.to_u64()]
+    match q.op {
+        ExprOp.Token => {
+            let at = offset + q.a.to_u64()
+            let n = q.b.to_u64()
+            // The original reads four bytes at a time and refuses to start one past the sixteenth.
+            if at + ((n - 1) & ~3u64) >= MAX_BYTES { fail Fault.Bad }
+            let v = e.slots[e.slot_of(part)].bits(at * 8, n * 8)
+            if !q.big { v = v.swap_bytes() >> (64 - n * 8) }
+            v = v >> q.shift.to_u64()
+            let up = 63 - q.bits.to_u64()
+            if q.signed { (v << up).to_i64() >> up.to_i64() } else { ((v << up) >> up).to_i64() }
+        },
+        ExprOp.Context => {
+            let k = e.slot_of(part)
+            let v: u64 = 0
+            for i in 0u64..q.b.to_u64() { v = (v << 8) | e.context_bits(k, (q.a.to_u64() + i) * 8, 8).to_u64() }
+            v = v >> q.shift.to_u64()
+            let up = 63 - q.bits.to_u64()
+            if q.signed { (v << up).to_i64() >> up.to_i64() } else { ((v << up) >> up).to_i64() }
+        },
+        ExprOp.Const => q.value,
+        ExprOp.Start => (e.slots[e.slot_of(part)].addr / l.spaces[l.code_space.to_u64()].unit).to_i64(),
+        ExprOp.End => (e.slots[e.slot_of(part)].next / l.spaces[l.code_space.to_u64()].unit).to_i64(),
+        ExprOp.Next2 => (e.after(l, e.slot_of(part))? / l.spaces[l.code_space.to_u64()].unit).to_i64(),
+        ExprOp.Operand => {
+            let up = part
+            let from = offset
+            while e.parts[up.to_u64()].ctor != q.a {
+                up = e.parts[up.to_u64()].parent
+                if up == NIL { fail Fault.Broken }
+                from = e.parts[up.to_u64()].offset.to_u64()
+            }
+            let c = l.ctors[q.a.to_u64()]
+            let o = l.ctor_ops[(c.ops + q.b).to_u64()]
+            let what = o.expr
+            if what == NIL {
+                let s = l.symbols[o.triple.to_u64()]
+                match s.kind {
+                    SymKind.Value | SymKind.ValueMap | SymKind.Name | SymKind.Context | SymKind.VarList => what = s.a,
+                    SymKind.Varnode | SymKind.Epsilon => return 0,
+                    SymKind.Start => return (e.slots[e.slot_of(up)].addr / l.spaces[l.code_space.to_u64()].unit).to_i64(),
+                    SymKind.End => return (e.slots[e.slot_of(up)].next / l.spaces[l.code_space.to_u64()].unit).to_i64(),
+                    SymKind.Next2 => return (e.after(l, e.slot_of(up))? / l.spaces[l.code_space.to_u64()].unit).to_i64(),
+                    SymKind.Operand | SymKind.Subtable | SymKind.Userop => fail Fault.Broken,
+                }
+            }
+            let to = if o.base == NIL { from + o.rel.to_u64() } else { e.parts[e.kid(up, q.b).to_u64()].offset.to_u64() }
+            e.value(l, what, up, to)?
+        },
+        ExprOp.Neg => 0 - e.value(l, q.a, part, offset)?,
+        ExprOp.Not => ~e.value(l, q.a, part, offset)?,
+        _ => {
+            let a = e.value(l, q.a, part, offset)?
+            let b = e.value(l, q.b, part, offset)?
+            match q.op {
+                ExprOp.Add => a + b,
+                ExprOp.Sub => a - b,
+                ExprOp.Mul => a * b,
+                ExprOp.Shl => a << b,
+                ExprOp.Shr => a >> b,
+                ExprOp.And => a & b,
+                ExprOp.Or => a | b,
+                ExprOp.Xor => a ^ b,
+                // The arm64 divide of the original gives 0 for a zero divisor.
+                _ => if b == 0 { 0 } else if b == -1 { 0 - a } else { a / b },
+            }
+        },
+    }
+}
+
+@overflow(wrap)
+fn Engine.code_match(e: Engine, l: Language, k: u64, pattern: u32, offset: u64) -> bool fails { Fault } {
+    let p = l.patterns[pattern.to_u64()]
+    if p.nonzero <= 0 { return p.nonzero == 0 }
+    let at = offset + p.offset.to_u64()
+    for i in p.at.to_u64()..(p.at + p.n).to_u64() {
+        if at >= MAX_BYTES { fail Fault.Bad }
+        let (mask, value) = l.words[i]
+        if (e.slots[k].bits(at * 8, 32).to_u32() & mask) != value { return false }
+        at += 4
+    }
+    true
+}
+
+@overflow(wrap)
+fn Engine.context_match(e: Engine, l: Language, k: u64, pattern: u32) -> bool {
+    let p = l.patterns[pattern.to_u64()]
+    if p.nonzero <= 0 { return p.nonzero == 0 }
+    let at = p.offset.to_u64()
+    for i in p.at.to_u64()..(p.at + p.n).to_u64() {
+        let (mask, value) = l.words[i]
+        if (e.context_bits(k, at * 8, 32) & mask) != value { return false }
+        at += 4
+    }
+    true
+}
+
+/// The constructor of a table that matches the bytes at `offset`.
+@overflow(wrap)
+fn Engine.choose(e: Engine, l: Language, k: u64, root: u32, offset: u64) -> u32 fails { Fault } {
+    let d = l.decisions[root.to_u64()]
+    while d.bits != 0 {
+        let v = if d.context { e.context_bits(k, d.start.to_u64(), d.bits.to_u64()).to_u64() } else {
+            if offset + (d.start / 8).to_u64() >= MAX_BYTES { fail Fault.Bad }
+            e.slots[k].bits(offset * 8 + d.start.to_u64(), d.bits.to_u64())
+        }
+        d = l.decisions[l.children[d.at.to_u64() + v].to_u64()]
+    }
+    for i in d.at.to_u64()..(d.at + d.n).to_u64() {
+        let p = l.pairs[i]
+        if p.code != NIL && !e.code_match(l, k, p.code, offset)? { continue }
+        if p.context != NIL && !e.context_match(l, k, p.context) { continue }
+        return p.ctor
+    }
+    fail Fault.Bad
+}
+
+@overflow(wrap)
+fn Engine.apply_changes(mut e: Engine, l: Language, k: u64, c: Ctor, part: u32) fails { Fault } {
+    for i in c.changes.to_u64()..(c.changes + c.n_changes).to_u64() {
+        let x = l.changes[i]
+        let at = k * e.context.words + x.word.to_u64()
+        if x.commit {
+            let value = e.words[at] & x.mask
+            e.slots[k].commits.push(Commit { what: x.what, part: part, word: x.word, mask: x.mask, value: value, flow: x.flow })
+        } else {
+            let offset = e.parts[part.to_u64()].offset.to_u64()
+            let v = e.value(l, x.what, part, offset)?.to_u32() << x.shift
+            e.words[at] = (e.words[at] & ~x.mask) | (x.mask & v)
+        }
+    }
+}
+
+/// Whether the table behind an operand has an entry for the value read.
+@overflow(wrap)
+fn Engine.check_table(mut e: Engine, l: Language, s: Symbol, part: u32, offset: u64) fails { Fault } {
+    if s.filled { return }
+    let v = e.value(l, s.a, part, offset)?
+    if v < 0 || v >= s.n.to_i64() { fail Fault.Bad }
+    let at = s.at.to_u64() + v.to_u64()
+    let missing = match s.kind { SymKind.ValueMap => l.values[at] == NO_VALUE, SymKind.Name => l.names[at].0 == NIL, _ => l.registers[at] == NIL }
+    if missing { fail Fault.Bad }
+}
+
+/// Builds the tree below a part whose constructor is known.
+@overflow(wrap)
+fn Engine.read_part(mut e: Engine, l: Language, k: u64, part: u32, depth: u64) fails { Fault } {
+    let c = l.ctors[e.parts[part.to_u64()].ctor.to_u64()]
+    let start = e.parts[part.to_u64()].offset
+    e.apply_changes(l, k, c, part)?
+    let end = start + c.min_len
+    for i in 0u32..c.n_ops {
+        let o = l.ctor_ops[(c.ops + i).to_u64()]
+        let at = start
+        if o.base != NIL { let b = e.parts[e.kid(part, o.base).to_u64()]; at = b.offset + b.len }
+        at = at + o.rel
+        let used = e.slots[k].used
+        if used >= MAX_PARTS || depth >= MAX_NESTING { fail Fault.Broken }
+        e.slots[k].used = used + 1
+        let kid = (k * MAX_PARTS + used).to_u32()
+        e.kids[part.to_u64() * e.stride + i.to_u64()] = kid
+        e.parts[kid.to_u64()].parent = part
+        e.parts[kid.to_u64()].ctor = NIL
+        e.parts[kid.to_u64()].offset = at
+        match o.kind {
+            SymKind.Subtable => {
+                let next = e.choose(l, k, l.symbols[o.triple.to_u64()].a, at.to_u64())?
+                e.parts[kid.to_u64()].ctor = next
+                e.read_part(l, k, kid, depth + 1)?
+            },
+            SymKind.ValueMap | SymKind.Name | SymKind.VarList if o.triple != NIL => {
+                e.check_table(l, l.symbols[o.triple.to_u64()], kid, at.to_u64())?
+                e.parts[kid.to_u64()].len = o.min_len
+            },
+            _ => e.parts[kid.to_u64()].len = o.min_len,
+        }
+        let stop = at + e.parts[kid.to_u64()].len
+        if stop.to_i32() > end.to_i32() { end = stop }
+    }
+    e.parts[part.to_u64()].len = end - start
+    if c.template != NIL {
+        let delay = l.templates[c.template.to_u64()].delay
+        if delay > 0 { e.slots[k].delay = delay }
+    }
+}
+
+/// The slot for `addr`, emptied if it held something else.
+fn Engine.slot(mut e: Engine, addr: u64) -> u64 {
+    let h = addr & (e.window.len() - 1)
+    let k = e.window[h].to_u64()
+    if e.slots[k].known && e.slots[k].addr == addr { return k }
+    k = e.next_slot
+    e.next_slot = if k + 1 >= e.slots.len() { 0 } else { k + 1 }
+    e.slots[k].known = true
+    e.slots[k].addr = addr
+    e.slots[k].after = .None
+    e.slots[k].stage = Stage.Empty
+    e.window[h] = k.to_u32()
+    k
+}
+
+@overflow(wrap)
+fn Engine.fetch(mut e: Engine, l: Language, addr: u64) -> u64 fails { Fault } {
+    let k = e.slot(addr)
+    if e.slots[k].stage != Stage.Empty { return k }
+    e.load(k, addr)
+    let root = (k * MAX_PARTS).to_u32()
+    e.slots[k].used = 1
+    e.slots[k].delay = 0
+    e.slots[k].commits.clear()
+    e.parts[root.to_u64()].offset = 0
+    e.parts[root.to_u64()].parent = NIL
+    let n = e.context.words
+    if n > 0 {
+        let from = e.context.find(addr)
+        for w in 0u64..n { e.words[k * n + w] = e.context.values[from + w] }
+    }
+    let c = e.choose(l, k, l.symbols[l.root.to_u64()].a, 0)?
+    e.parts[root.to_u64()].ctor = c
+    e.read_part(l, k, root, 0)?
+    e.slots[k].next = l.spaces[l.code_space.to_u64()].wrap(addr + e.parts[root.to_u64()].len.to_u64())
+    e.slots[k].stage = Stage.Read
+    k
+}
+
+/// Bytes in the instruction at `addr`.
+pub fn Engine.length(mut e: Engine, l: Language, addr: u64) -> u64 fails { Fault } {
+    let k = e.fetch(l, addr)?
+    e.parts[k * MAX_PARTS].len.to_u64()
+}
+
+/// What a symbol stands for at a part.
+@overflow(wrap)
+fn Engine.symbol_handle(mut e: Engine, l: Language, id: u32, part: u32, mut h: Handle) fails { Fault } {
+    let s = l.symbols[id.to_u64()]
+    let offset = e.parts[part.to_u64()].offset.to_u64()
+    let k = e.slot_of(part)
+    match s.kind {
+        SymKind.Epsilon => { h.space = 0; h.ptr_space = NIL; h.offset = 0; h.size = 0 },
+        SymKind.Value | SymKind.Context | SymKind.Name => {
+            let v = e.value(l, s.a, part, offset)?
+            h.space = 0; h.ptr_space = NIL; h.offset = v.to_u64(); h.size = 0
+        },
+        SymKind.ValueMap => {
+            let v = e.value(l, s.a, part, offset)?
+            h.space = 0; h.ptr_space = NIL; h.offset = l.values[s.at.to_u64() + v.to_u64()].to_u64(); h.size = 0
+        },
+        SymKind.Varnode => { h.space = s.a; h.ptr_space = NIL; h.offset = s.offset; h.size = s.size },
+        SymKind.VarList => {
+            let v = e.value(l, s.a, part, offset)?
+            let r = l.symbols[l.registers[s.at.to_u64() + v.to_u64()].to_u64()]
+            h.space = r.a; h.ptr_space = NIL; h.offset = r.offset; h.size = r.size
+        },
+        SymKind.Operand => {
+            let o = l.operands[s.a.to_u64()]
+            h = e.parts[e.kid(part, o.hand).to_u64()].hand
+        },
+        SymKind.Start | SymKind.End | SymKind.Next2 => {
+            h.space = l.code_space
+            h.ptr_space = NIL
+            h.offset = match s.kind { SymKind.Start => e.slots[k].addr, SymKind.End => e.slots[k].next, _ => e.after(l, k)? }
+            h.size = l.spaces[l.code_space.to_u64()].size
+        },
+        SymKind.Subtable | SymKind.Userop => fail Fault.Broken,
+    }
+}
+
+@inline
+fn Engine.hand(e: Engine, part: u32, i: u32) -> Handle { e.parts[e.kid(part, i).to_u64()].hand }
+
+/// `ConstTpl::fix`: the number a template constant stands for at `p`.
+@overflow(wrap)
+fn Engine.fix(mut e: Engine, l: Language, c: Const, p: Place) -> u64 fails { Fault } {
+    match c.kind {
+        ConstKind.Real | ConstKind.Relative | ConstKind.Space => c.value,
+        ConstKind.Handle => {
+            let h = e.hand(p.part, c.index)
+            let direct = h.ptr_space == NIL
+            match c.field {
+                0 => (if direct { h.space } else { h.temp_space }).to_u64(),
+                1 => if direct { h.offset } else { h.temp_offset },
+                2 => h.size.to_u64(),
+                _ => {
+                    let v = if direct { h.offset } else { h.temp_offset }
+                    if h.space != 0 { v + (c.value & 0xFFFF) } else { v >> (8 * (c.value >> 16)) }
+                },
+            }
+        },
+        ConstKind.Start => e.slots[p.slot.to_u64()].addr,
+        ConstKind.Next => e.slots[p.slot.to_u64()].next,
+        ConstKind.Next2 => e.after(l, p.slot.to_u64())?,
+        ConstKind.CurSpace => l.code_space.to_u64(),
+        ConstKind.CurSpaceSize => l.spaces[l.code_space.to_u64()].size.to_u64(),
+        // These only have a value inside an injected call.
+        ConstKind.FlowRef | ConstKind.FlowRefSize | ConstKind.FlowDest | ConstKind.FlowDestSize => fail Fault.Broken,
+    }
+}
+
+fn Engine.fix_space(e: Engine, l: Language, c: Const, p: Place) -> u32 fails { Fault } {
+    match c.kind {
+        ConstKind.Space => c.index,
+        ConstKind.CurSpace | ConstKind.FlowRef => l.code_space,
+        ConstKind.Handle if c.field == 0 => { let h = e.hand(p.part, c.index); if h.ptr_space == NIL { h.space } else { h.temp_space } },
+        _ => fail Fault.Broken,
+    }
+}
+
+/// `HandleTpl::fix`: the value a constructor stands for.
+@overflow(wrap)
+fn Engine.export(mut e: Engine, l: Language, t: u32, part: u32) fails { Fault } {
+    let p = Place { slot: e.slot_of(part).to_u32(), part: part }
+    let t = t.to_u64()
+    let h = e.parts[part.to_u64()].hand
+    if l.handles[t].ptr_space.kind == ConstKind.Real {
+        h.space = match l.handles[t].space.kind {
+            ConstKind.CurSpace => l.code_space,
+            ConstKind.Space => l.handles[t].space.index,
+            ConstKind.Handle if l.handles[t].space.field == 0 => e.hand(part, l.handles[t].space.index).space,
+            _ => fail Fault.Broken,
+        }
+        h.size = e.fix(l, l.handles[t].size, p)?.to_u32()
+        if l.handles[t].ptr_offset.kind == ConstKind.Handle {
+            let o = e.hand(part, l.handles[t].ptr_offset.index)
+            h.ptr_space = o.ptr_space
+            h.offset = o.offset
+            h.ptr_size = o.ptr_size
+            h.temp_space = o.temp_space
+            h.temp_offset = o.temp_offset
+        } else {
+            h.ptr_space = NIL
+            h.offset = l.spaces[h.space.to_u64()].wrap(e.fix(l, l.handles[t].ptr_offset, p)?)
+        }
+    } else {
+        h.space = e.fix_space(l, l.handles[t].space, p)?
+        h.size = e.fix(l, l.handles[t].size, p)?.to_u32()
+        h.offset = e.fix(l, l.handles[t].ptr_offset, p)?
+        h.ptr_space = e.fix_space(l, l.handles[t].ptr_space, p)?
+        if h.ptr_space == 0 {
+            h.ptr_space = NIL
+            h.offset = l.spaces[h.space.to_u64()].wrap(h.offset * l.spaces[h.space.to_u64()].unit)
+        } else {
+            h.ptr_size = e.fix(l, l.handles[t].ptr_size, p)?.to_u32()
+            h.temp_space = e.fix_space(l, l.handles[t].temp_space, p)?
+            h.temp_offset = e.fix(l, l.handles[t].temp_offset, p)?
+        }
+    }
+    e.parts[part.to_u64()].hand = h
+}
+
+@overflow(wrap)
+fn Engine.resolve_part(mut e: Engine, l: Language, part: u32) fails { Fault } {
+    let c = l.ctors[e.parts[part.to_u64()].ctor.to_u64()]
+    for i in 0u32..c.n_ops {
+        let o = l.ctor_ops[(c.ops + i).to_u64()]
+        let kid = e.kid(part, i)
+        if o.triple == NIL {
+            let v = e.value(l, o.expr, kid, e.parts[kid.to_u64()].offset.to_u64())?
+            let h = e.parts[kid.to_u64()].hand
+            h.space = 0; h.ptr_space = NIL; h.offset = v.to_u64(); h.size = 0
+            e.parts[kid.to_u64()].hand = h
+        } else if o.kind == SymKind.Subtable { e.resolve_part(l, kid)? } else {
+            let h = e.parts[kid.to_u64()].hand
+            e.symbol_handle(l, o.triple, kid, mut h)?
+            e.parts[kid.to_u64()].hand = h
+        }
+    }
+    if c.template != NIL {
+        let r = l.templates[c.template.to_u64()].result
+        if r != NIL { e.export(l, r, part)? }
+    }
+}
+
+/// Reads the instruction at `addr` and works out what its operands stand for.
+fn Engine.ready(mut e: Engine, l: Language, addr: u64) -> u64 fails { Fault } {
+    let k = e.fetch(l, addr)?
+    if e.slots[k].stage != Stage.Ready {
+        e.resolve_part(l, (k * MAX_PARTS).to_u32())?
+        e.slots[k].stage = Stage.Ready
+    }
+    k
+}
+
+/// Puts the context changes of an instruction into effect for the addresses they name.
+@overflow(wrap)
+fn Engine.commit(mut e: Engine, l: Language, k: u64) fails { Fault } {
+    let code = l.code_space.to_u64()
+    for i in 0u64..e.slots[k].commits.len() {
+        let c = e.slots[k].commits[i]
+        let h = Handle {}
+        let s = l.symbols[c.what.to_u64()]
+        if s.kind == SymKind.Operand { h = e.hand(c.part, l.operands[s.a.to_u64()].hand) } else { e.symbol_handle(l, c.what, (k * MAX_PARTS).to_u32(), mut h)? }
+        let at = h.offset
+        if h.space == 0 { at = at * l.spaces[code].unit } else if h.space != l.code_space { continue }
+        let next = l.spaces[code].wrap(at + 1)
+        if c.flow || next < at { e.context.set_from(at, c.word.to_u64(), c.mask, c.value) } else { e.context.set_range(at, next, c.word.to_u64(), c.mask, c.value) }
+    }
+}
+
+@overflow(wrap)
+fn Engine.place_var(mut e: Engine, l: Language, t: VarTpl, p: Place) -> Var fails { Fault } {
+    let space = e.fix_space(l, t.space, p)?
+    let size = e.fix(l, t.size, p)?.to_u32()
+    let at = e.fix(l, t.offset, p)?
+    let offset = if space == 0 { at & size_mask(size.to_u64()) } else if space == l.unique_space { at | e.unique } else { l.spaces[space.to_u64()].wrap(at) }
+    Var { space: space, size: size, offset: offset }
+}
+
+/// The pointer behind a value that lives in memory, and the space it points into.
+@overflow(wrap)
+fn Engine.pointer(e: Engine, l: Language, t: VarTpl, p: Place) -> (u32, Var) {
+    let h = e.hand(p.part, t.offset.index)
+    let offset = if h.ptr_space == 0 { h.offset & size_mask(h.ptr_size.to_u64()) } else if h.ptr_space == l.unique_space { h.offset | e.unique } else { l.spaces[h.ptr_space.to_u64()].wrap(h.offset) }
+    (h.space, Var { space: h.ptr_space, size: h.ptr_size, offset: offset })
+}
+
+/// When only a later piece of the value is wanted, the last operation (a load or store) gets an addition in front of it.
+@overflow(wrap)
+fn Engine.pointer_add(mut e: Engine, l: Language, t: VarTpl) {
+    let plus = t.offset.value & 0xFFFF
+    if t.offset.field != 3 || plus == 0 { return }
+    let last = e.ops.len() - 1
+    let op = e.ops[last]
+    let ptr = (op.ins + 1).to_u64()
+    let old = e.vars[ptr]
+    let ins = e.vars.len().to_u32()
+    e.vars.push(old)
+    e.vars.push(Var { space: 0, size: old.size, offset: plus })
+    e.vars[ptr] = Var { space: l.unique_space, size: old.size, offset: (l.unique_base + 0x100) & 0xFFFF_FFFF }
+    e.ops[last] = Pcode { code: OP_INT_ADD, out: ptr.to_u32(), ins: ins, n_ins: 2 }
+    e.ops.push(op)
+}
+
+@inline
+fn Engine.is_pointer(e: Engine, t: VarTpl, p: Place) -> bool { t.offset.kind == ConstKind.Handle && e.hand(p.part, t.offset.index).ptr_space != NIL }
+
+@overflow(wrap)
+fn Engine.emit(mut e: Engine, l: Language, op: OpTpl, p: Place) fails { Fault } {
+    let ins = e.vars.len().to_u32()
+    for _ in 0u32..op.n_ins { e.vars.push(Var { space: 0, size: 0, offset: 0 }) }
+    for i in 0u32..op.n_ins {
+        let t = l.vars[(op.ins + i).to_u64()]
+        let v = e.place_var(l, t, p)?
+        e.vars[(ins + i).to_u64()] = v
+        if e.is_pointer(t, p) {
+            let (space, ptr) = e.pointer(l, t, p)
+            let at = e.vars.len().to_u32()
+            e.vars.push(Var { space: 0, size: 8, offset: space.to_u64() })
+            e.vars.push(ptr)
+            e.ops.push(Pcode { code: OP_LOAD, out: ins + i, ins: at, n_ins: 2 })
+            e.pointer_add(l, t)
+        }
+    }
+    if op.n_ins > 0 && l.vars[op.ins.to_u64()].offset.kind == ConstKind.Relative {
+        e.vars[ins.to_u64()].offset += e.label_base
+        e.label_refs.push((ins, e.ops.len()))
+    }
+    if op.out == NIL { e.ops.push(Pcode { code: op.code, out: NIL, ins: ins, n_ins: op.n_ins }); return }
+    let t = l.vars[op.out.to_u64()]
+    let v = e.place_var(l, t, p)?
+    let at = e.vars.len().to_u32()
+    if !e.is_pointer(t, p) {
+        e.vars.push(v)
+        e.ops.push(Pcode { code: op.code, out: at, ins: ins, n_ins: op.n_ins })
+        return
+    }
+    let (space, ptr) = e.pointer(l, t, p)
+    e.vars.push(Var { space: 0, size: 8, offset: space.to_u64() })
+    e.vars.push(ptr)
+    e.vars.push(v)
+    e.ops.push(Pcode { code: op.code, out: at + 2, ins: ins, n_ins: op.n_ins })
+    e.ops.push(Pcode { code: OP_STORE, out: NIL, ins: at, n_ins: 3 })
+    e.pointer_add(l, t)
+}
+
+@overflow(wrap)
+fn Engine.unique_for(l: Language, addr: u64) -> u64 { (addr & l.unique_mask) << 8 }
+
+/// The template of a constructor: its main one, or the one of a named section.
+priv fn section_of(l: Language, c: Ctor, section: u32) -> u32 {
+    if section == NIL { c.template } else if section < c.n_named { l.named[(c.named + section).to_u64()] } else { NIL }
+}
+
+/// Builds a named section of every table below a constructor that has none itself.
+fn Engine.build_empty(mut e: Engine, l: Language, p: Place, section: u32) fails { Fault } {
+    let c = l.ctors[e.parts[p.part.to_u64()].ctor.to_u64()]
+    for i in 0u32..c.n_ops {
+        if l.ctor_ops[(c.ops + i).to_u64()].kind == SymKind.Subtable { e.build_part(l, Place { slot: p.slot, part: e.kid(p.part, i) }, section)? }
+    }
+}
+
+fn Engine.build_part(mut e: Engine, l: Language, p: Place, section: u32) fails { Fault } {
+    let t = section_of(l, l.ctors[e.parts[p.part.to_u64()].ctor.to_u64()], section)
+    if t != NIL { e.build(l, t, p, section)? } else if section == NIL { fail Fault.Unimplemented } else { e.build_empty(l, p, section)? }
+}
+
+@overflow(wrap)
+fn Engine.build(mut e: Engine, l: Language, t: u32, p: Place, section: u32) fails { Fault } {
+    let t = l.templates[t.to_u64()]
+    let old = e.label_base
+    e.label_base = e.label_count
+    e.label_count += t.labels.to_u64()
+    for i in t.ops.to_u64()..(t.ops + t.n_ops).to_u64() {
+        let op = l.ops[i]
+        match op.code {
+            OP_BUILD => {
+                let at = l.vars[op.ins.to_u64()].offset.value.to_u32()
+                let c = l.ctors[e.parts[p.part.to_u64()].ctor.to_u64()]
+                if at < c.n_ops && l.ctor_ops[(c.ops + at).to_u64()].kind == SymKind.Subtable { e.build_part(l, Place { slot: p.slot, part: e.kid(p.part, at) }, section)? }
+            },
+            OP_DELAY_SLOT => e.build_delay(l, p)?,
+            OP_LABEL => {
+                let id = l.vars[op.ins.to_u64()].offset.value + e.label_base
+                while e.labels.len() <= id { e.labels.push(NO_LABEL) }
+                e.labels[id] = e.ops.len()
+            },
+            OP_CROSSBUILD => {
+                if section != NIL { fail Fault.Broken }
+                let other = l.vars[(op.ins + 1).to_u64()].offset.value.to_u32()
+                let v = l.vars[op.ins.to_u64()]
+                let space = e.fix_space(l, v.space, p)?
+                let addr = l.spaces[space.to_u64()].wrap(e.fix(l, v.offset, p)?)
+                let was = e.unique
+                e.unique = Engine.unique_for(l, addr)
+                let k = e.slot(addr)
+                if e.slots[k].stage != Stage.Ready { fail Fault.Broken }
+                // Its operands, with the addresses of the instruction that asked.
+                e.build_part(l, Place { slot: p.slot, part: (k * MAX_PARTS).to_u32() }, other)?
+                e.unique = was
+            },
+            _ => e.emit(l, op, p)?,
+        }
+    }
+    e.label_base = old
+}
+
+/// The p-code of the instructions in the delay slot.
+@overflow(wrap)
+fn Engine.build_delay(mut e: Engine, l: Language, p: Place) fails { Fault } {
+    let was = e.unique
+    let k = e.slot_of(p.part)
+    let addr = e.slots[p.slot.to_u64()].addr
+    let want = e.slots[k].delay.to_u64()
+    let at = e.parts[k * MAX_PARTS].len.to_u64()
+    let done: u64 = 0
+    while true {
+        let next = l.spaces[l.code_space.to_u64()].wrap(addr + at)
+        e.unique = Engine.unique_for(l, next)
+        let d = e.slot(next)
+        if e.slots[d].stage != Stage.Ready { fail Fault.Broken }
+        let len = e.parts[d * MAX_PARTS].len.to_u64()
+        e.build_part(l, Place { slot: d.to_u32(), part: (d * MAX_PARTS).to_u32() }, NIL)?
+        at += len
+        done += len
+        if done >= want { break }
+    }
+    e.unique = was
+}
+
+/// Turns the instruction at `addr` into p-code, left in `ops` and `vars`. Returns its length, with that of its delay slot.
+@overflow(wrap)
+pub fn Engine.pcode(mut e: Engine, l: Language, addr: u64) -> u64 fails { Fault } {
+    e.ops.clear()
+    e.vars.clear()
+    e.labels.clear()
+    e.label_refs.clear()
+    if addr % l.align != 0 { fail Fault.Unimplemented }
+    let k = e.ready(l, addr)?
+    e.commit(l, k)?
+    let len = e.parts[k * MAX_PARTS].len.to_u64()
+    let delay = e.slots[k].delay.to_u64()
+    if delay > 0 {
+        let code = l.code_space.to_u64()
+        let done: u64 = 0
+        while true {
+            let d = e.ready(l, l.spaces[code].wrap(addr + len))?
+            e.commit(l, d)?
+            let n = e.parts[d * MAX_PARTS].len.to_u64()
+            len += n
+            done += n
+            if done >= delay || n == 0 { break }
+        }
+        e.slots[k].next = l.spaces[code].wrap(addr + len)
+    }
+    e.label_base = 0
+    e.label_count = 0
+    e.unique = Engine.unique_for(l, addr)
+    e.build_part(l, Place { slot: k.to_u32(), part: (k * MAX_PARTS).to_u32() }, NIL)?
+    for (v, from) in e.label_refs {
+        let id = e.vars[v.to_u64()].offset & 0xFFFF_FFFF
+        if id >= e.labels.len() || e.labels[id] == NO_LABEL { fail Fault.Broken }
+        e.vars[v.to_u64()].offset = (e.labels[id] - from) & size_mask(e.vars[v.to_u64()].size.to_u64())
+    }
+    len
+}
+
+const NO_LABEL: u64 = 0xFFFF_FFFF_FFFF_FFFF
+pub const OP_LOAD: u8 = 2
+pub const OP_STORE: u8 = 3
+const OP_INT_ADD: u8 = 19
+const OP_BUILD: u8 = 60
+const OP_DELAY_SLOT: u8 = 61
+const OP_LABEL: u8 = 65
+const OP_CROSSBUILD: u8 = 66

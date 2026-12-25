@@ -1,0 +1,121 @@
+/// Sanguinate: Ghidra in Blood.
+namespace sang
+
+@overflow(wrap)
+priv fn mix(mut check: u64, v: u64) { check = (check ^ v) * 0x100000001B3 }
+
+priv fn put_var(l: sleigh.Language, v: sleigh.Var, mut out: std.bytes.Bytes) {
+    out.push_byte(' ')
+    out.push_str(l.spaces[v.space.to_u64()].name)
+    out.push_byte(':')
+    sleigh.push_hex(mut out, v.offset)
+    out.push_byte(':')
+    sleigh.push_hex(mut out, v.size.to_u64())
+}
+
+/// The p-code of the instruction just read, one operation on each line.
+priv fn put_pcode(l: sleigh.Language, e: sleigh.Engine, mut out: std.bytes.Bytes) {
+    for op in e.ops {
+        out.push_byte(' ')
+        out.push_u64(op.code.to_u64())
+        if op.out == sleigh.NIL { out.push_str(" -") } else { put_var(l, e.vars[op.out.to_u64()], mut out) }
+        for i in 0u32..op.n_ins {
+            let v = e.vars[(op.ins + i).to_u64()]
+            if i == 0 && (op.code == sleigh.OP_LOAD || op.code == sleigh.OP_STORE) { out.push_str(" <"); out.push_str(l.spaces[v.offset].name); out.push_byte('>') } else { put_var(l, v, mut out) }
+        }
+        out.push_byte('\n')
+    }
+}
+
+/// Every instruction of a raw file, one after another, with its p-code: the same text as `harness/slajudge.cc`.
+priv fn sweep(l: sleigh.Language, mut e: sleigh.Engine) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let at: u64 = 0
+    let size = e.code.len()
+    let base = e.base
+    let out = std.bytes.Bytes.with_capacity(1 << 20)
+    while at < size {
+        let addr = base + at
+        let start = out.len()
+        sleigh.push_hex(mut out, addr)
+        let len: u64 = 0
+        try {
+            len = e.length(l, addr)?
+            out.push_byte(' ')
+            out.push_u64(len)
+            out.push_byte('|')
+            let _ = e.text(l, addr, '|', mut out)?
+            out.push_byte('\n')
+            try { let _ = e.pcode(l, addr)?; put_pcode(l, e, mut out) } catch {
+                sleigh.Fault.Unimplemented => out.push_str(" unimpl\n"),
+                sleigh.Fault.Bad => out.push_str(" bad\n"),
+                sleigh.Fault.Broken => out.push_str(" error\n"),
+            }
+        } catch { _ => { out.truncate(start); sleigh.push_hex(mut out, addr); out.push_str(" bad\n"); len = 0 } }
+        at += if len > 0 { len } else { l.align }
+        if out.len() > 1 << 20 { std.sys.Stdio.write_out(out)?; out.clear() }
+    }
+    std.sys.Stdio.write_out(out)?
+    0
+}
+
+/// The same work without the printing, for timing against `slajudge time`.
+priv fn timed(l: sleigh.Language, mut e: sleigh.Engine, loaded: u64) -> u8 needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let from = std.sys.Clock.now()
+    let at: u64 = 0
+    let size = e.code.len()
+    let base = e.base
+    let text = std.bytes.Bytes.with_capacity(256)
+    let check: u64 = 0
+    let good: u64 = 0
+    let ops: u64 = 0
+    while at < size {
+        let addr = base + at
+        let len: u64 = 0
+        text.clear()
+        try {
+            len = e.length(l, addr)?
+            let _ = e.text(l, addr, 0, mut text)?
+            for c in text.view_of() { if c != 0 { mix(mut check, c.to_u64()) } }
+            good += 1
+            mix(mut check, len)
+            try {
+                let _ = e.pcode(l, addr)?
+                ops += e.ops.len()
+                for op in e.ops {
+                    mix(mut check, op.code.to_u64())
+                    if op.out != sleigh.NIL { let v = e.vars[op.out.to_u64()]; mix(mut check, v.space.to_u64()); mix(mut check, v.offset); mix(mut check, v.size.to_u64()) }
+                    for i in op.ins..op.ins + op.n_ins { let v = e.vars[i.to_u64()]; mix(mut check, v.space.to_u64()); mix(mut check, v.offset); mix(mut check, v.size.to_u64()) }
+                }
+            } catch { sleigh.Fault.Unimplemented => mix(mut check, 1), sleigh.Fault.Bad => mix(mut check, 2), sleigh.Fault.Broken => mix(mut check, 3) }
+        } catch { _ => { mix(mut check, 4); len = 0 } }
+        at += if len > 0 { len } else { l.align }
+    }
+    let spent = std.sys.Clock.now() - from
+    let out = std.bytes.Bytes.new()
+    out.push_str("load_us ${loaded / 1000} decode_us ${spent / 1000} instructions ${good} ops ${ops} check ")
+    out.push_hex(check, 16, std.enc.Case.Lower)
+    out.push_byte('\n')
+    std.sys.Stdio.write_out(out)?
+    0
+}
+
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if args.len() < 4 || (args[0] != "sweep" && args[0] != "time") { std.sys.Stdio.eprintln("usage: sang sweep|time FILE.sla CODE BASE [NAME=VALUE ...]"); return 2 }
+    try {
+        let file = std.sys.Fs.read(args[1])?
+        let code = std.sys.Fs.read(args[2])?
+        let from = std.sys.Clock.now()
+        let l = try { sleigh.Language.read(file.view_of())? } catch { e => { std.sys.Stdio.eprintln("sang: ${args[1]}: ${e}"); return 1 } }
+        let e = sleigh.Engine.new(l, move code, std.num.parse_u64(args[3]) ?? 0)
+        for i in 4u64..args.len() {
+            let pair: std.text.Pair = try { args[i].split_once("=")? } catch { _ => { std.sys.Stdio.eprintln("sang: not NAME=VALUE: ${args[i]}"); return 2 } }
+            if !e.set_default(l, pair.before, std.num.parse_u32(pair.after) ?? 0) { std.sys.Stdio.eprintln("sang: no context field ${pair.before}"); return 2 }
+        }
+        let loaded = std.sys.Clock.now() - from
+        if args[0] == "time" { timed(l, mut e, loaded)? } else { sweep(l, mut e)? }
+    } catch { e => { std.sys.Stdio.eprintln("sang: ${e.kind.message()}"); 2 } }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Clock.Live } { run(std.os.args()) }
+}

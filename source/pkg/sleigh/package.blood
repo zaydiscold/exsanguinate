@@ -1,0 +1,7 @@
+/// `sleigh`: reads Ghidra's compiled processor descriptions (`.sla`) and turns machine code into
+/// text and p-code with them. A port of the SLEIGH engine in Ghidra's C++ decompiler (Apache 2.0).
+Package {
+    name: "sleigh"
+    src: "."
+    caps: []
+}
