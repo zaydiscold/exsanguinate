@@ -422,6 +422,9 @@ priv fn Ssa.simplify(mut s: Ssa, k: Il, w: u8, a0: u32, b0: u32, c: u32, block: 
             if cb is .Some(y) && aop && n.k == Il.Sub && n.w == w { if s.value(n.b) is .Some(z) { let sum = s.constant((y - z) & m); return s.op(Il.Add, w, s.real(n.a), sum, NIL, block, at) } }
         },
         Il.Sub => {
+            if w == 8 && s.remainder_form(a, b) is .Some(d) {
+                return s.op(Il.RemU, w, a, d, NIL, block, at)
+            }
             if a == b { return s.constant(0) }
             if cb is .Some(y) { let minus = s.constant((0 - y) & m); return s.op(Il.Add, w, a, minus, NIL, block, at) }
         },
@@ -464,6 +467,12 @@ priv fn Ssa.simplify(mut s: Ssa, k: Il, w: u8, a0: u32, b0: u32, c: u32, block: 
             }
         },
         Il.Shl | Il.Shr | Il.Sar => {
+            if k == Il.Shr && w == 8 && cb is .Some(shift) {
+                if s.division_form(a, shift) is .Some(form) {
+                    let divisor = s.constant(form.1)
+                    return s.op(Il.DivU, w, form.0, divisor, NIL, block, at)
+                }
+            }
             if cb == .Some(0) { return s.op(Il.Copy, w, a, NIL, NIL, block, at) }
             if k == Il.Shr && cb is .Some(y) && y < 64 && aop && n.k == Il.Or && w == 8 {
                 let mark = s.nodes.len(); let known = s.consts.len() + s.addrs.len()

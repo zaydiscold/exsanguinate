@@ -10,4 +10,6 @@ Portions of Sanguinate are adapted from [Ghidra 12.0.3](https://github.com/Natio
 - `source/pkg/sleigh/behavior.blood` ports scalar operations from Ghidra’s C++ `opbehavior.cc` using explicit integer sizes and unknown results.
 - `source/apps/sang/decompiler_*.blood` adapts the C++ `loadimage_xml.cc` and `testfunction.cc` data readers and string checks. `harness/stock_datatests.py` adds output capture to a temporary copy of the test driver.
 
+- `source/apps/bw/divopt.blood` adapts the unsigned reciprocal multiplication rule from Ghidra’s `ruleaction.cc` to Blood SSA expressions.
+
 The processor specifications and Ghidra installation remain external inputs.

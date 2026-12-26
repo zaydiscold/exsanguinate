@@ -1,0 +1,62 @@
+/// Unsigned part of Ghidra's RuleDivOpt (ruleaction.cc), specialized for
+/// 64-bit high products. Use an exact product bound, never a sampled guess.
+namespace bw
+
+/// Return d only if floor(x * M / 2^(64+s)) == floor(x / d) for all u64 x.
+/// Find the first d with d*M >= 2^(64+s). If the excess is at most 2^s,
+/// then x times that excess is less than 2^(64+s) even for the largest x.
+/// The extra coefficient bit represents hi + ((x - hi) >> 1).
+@overflow(wrap)
+fn reciprocal_divisor(multiplier: u64, extra: bool, shift: u64) -> u64 {
+    if shift > 61 || multiplier == 0 { return 0 }
+    let target = 1u64 << shift
+    let low: u64 = 1
+    let bound = shift + 1 + (if extra { 0 } else { multiplier.leading_zeros() })
+    let high = if bound >= 64 { std.u64.MAX } else { 1u64 << bound }
+    while low < high {
+        let mid = low + ((high - low) >> 1)
+        let top = multiplier.mul_hi(mid) + (if extra { mid } else { 0 })
+        if top < target { low = mid + 1 } else { high = mid }
+    }
+    let top = multiplier.mul_hi(low) + (if extra { low } else { 0 })
+    if low < 2 || top != target || multiplier * low > target { return 0 }
+    low
+}
+
+priv fn Ssa.is_wide(s: Ssa, id: u32, k: Il) -> bool {
+    s.is_op(id, k) && s.nodes[id.to_u64()].w == 8
+}
+
+fn Ssa.division_form(s: Ssa, id: u32, shift: u64) -> Option<(u32, u64)> {
+    if shift > 60 { return .None }
+    let high = id
+    let extra = s.is_wide(id, Il.Add)
+    if extra {
+        let plus = s.nodes[id.to_u64()]
+        let left = s.real(plus.a)
+        let right = s.real(plus.b)
+        high = if s.is_wide(left, Il.MulHiU) { left } else { right }
+        let half = if high == left { right } else { left }
+        if !s.is_wide(high, Il.MulHiU) || !s.is_wide(half, Il.Shr) { return .None }
+        let shr = s.nodes[half.to_u64()]
+        let diff = s.real(shr.a)
+        if s.value(shr.b) != .Some(1) || !s.is_wide(diff, Il.Sub) { return .None }
+        let sub = s.nodes[diff.to_u64()]
+        if s.real(sub.b) != high || s.real(sub.a) != s.real(s.nodes[high.to_u64()].a) { return .None }
+    } else if !s.is_wide(high, Il.MulHiU) { return .None }
+    let product = s.nodes[high.to_u64()]
+    let .Some(m) = s.value(product.b) else { return .None }
+    let divisor = reciprocal_divisor(m, extra, if extra { shift + 1 } else { shift })
+    if divisor == 0 { return .None }
+    .Some((s.real(product.a), divisor))
+}
+
+fn Ssa.remainder_form(s: Ssa, x: u32, product: u32) -> Option<u32> {
+    if !s.is_wide(product, Il.Mul) { return .None }
+    let mul = s.nodes[product.to_u64()]
+    let q = s.real(mul.a)
+    if !s.is_wide(q, Il.DivU) { return .None }
+    let div = s.nodes[q.to_u64()]
+    if s.real(div.a) != x || s.real(div.b) != s.real(mul.b) || (s.value(div.b) ?? 0) == 0 { return .None }
+    .Some(s.real(div.b))
+}
