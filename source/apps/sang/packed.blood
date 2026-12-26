@@ -1,0 +1,71 @@
+// ItemSerializer.flush() leaves one ZIP local record and descriptor, without a central directory.
+namespace sang
+
+priv const PACKED_LIMIT: u64 = 134217728
+
+priv fn packed_payload(src: [u8], h: PackedHeader) -> Vec<u8> fails { DocError } {
+    if h.length > PACKED_LIMIT || h.offset > src.len { fail DocError.InvalidRecord }
+    let z = src[h.offset..src.len]
+    if z.len < 57 || std.bytes.load_u32_le(z, 0) != 0x04034b50 ||
+        std.bytes.load_u16_le(z, 4) != 20 || std.bytes.load_u16_le(z, 6) != 0x0808 ||
+        std.bytes.load_u16_le(z, 8) != 8 || std.bytes.load_u32_le(z, 26) != 11 { fail DocError.InvalidRecord }
+    for i in 14..26 { if z[i] != 0 { fail DocError.InvalidRecord } }
+    let name = b"FOLDER_ITEM"
+    for i in 0..11 { if z[30 + i] != name[i] { fail DocError.InvalidRecord } }
+    let end = z.len - 16
+    if std.bytes.load_u32_le(z, end) != 0x08074b50 ||
+        std.bytes.load_u32_le(z, end + 8).to_u64() != end - 41 ||
+        std.bytes.load_u32_le(z, end + 12).to_u64() != h.length { fail DocError.InvalidRecord }
+    let data = try {
+        std.compress.deflate.inflate_consumed(z[41..end],
+            std.compress.deflate.Options { max_out: h.length }, std.compress.deflate.WINDOW)?
+    } catch { _ => fail DocError.InvalidRecord }
+    if data.consumed != end - 41 || data.bytes.len() != h.length ||
+        std.hash.crc32(data.bytes.view_of()) != std.bytes.load_u32_le(z, end + 4) { fail DocError.InvalidRecord }
+    move data.bytes
+}
+
+priv fn packed_encode(h: PackedHeader, plain: [u8]) -> std.bytes.Bytes fails { DocError } {
+    let out = std.bytes.Bytes.new()
+    packed_write_header(mut out, h)?
+    let raw = std.compress.deflate.deflate(plain)
+    if out.len() + raw.len() + 57 > PACKED_LIMIT { fail DocError.InvalidRecord }
+    out.push_u32_le(0x04034b50)
+    out.push_u16_le(20)
+    out.push_u16_le(0x0808)
+    out.push_u16_le(8)
+    out.push_u32_le(0x00210000) // DOS epoch
+    out.push_u32_le(0)
+    out.push_u32_le(0)
+    out.push_u32_le(0)
+    out.push_u32_le(11)
+    out.push_bytes(b"FOLDER_ITEM")
+    out.push_bytes(raw.view_of())
+    out.push_u32_le(0x08074b50)
+    out.push_u32_le(std.hash.crc32(plain))
+    out.push_u32_le(raw.len().to_u32())
+    out.push_u32_le(plain.len.to_u32())
+    move out
+}
+
+fn packed_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if !((args.len() == 3 && args[1] == "info") || (args.len() == 4 && args[1] == "repack")) { return usage() }
+    let src = std.sys.Fs.read_regular_bounded(args[2], PACKED_LIMIT)?
+    let out = try {
+        let h = packed_header(src.view_of())?
+        let plain = packed_payload(src.view_of(), h)?
+        if args[1] == "repack" {
+            packed_encode(h, plain.view_of())?
+        } else {
+            let json = std.bytes.Bytes.new()
+            json.push_str("{\"name\":")
+            bw.push_json(mut json, h.name)
+            json.push_str(",\"content_type\":")
+            bw.push_json(mut json, h.content_type)
+            json.push_str(",\"file_type\":${h.file_type},\"length\":${h.length}}\n")
+            move json
+        }
+    } catch { err => { std.sys.Stdio.eprintln("sang: invalid, unsupported or oversized packed file: ${err}"); return 1 } }
+    if args[1] == "repack" { save_new(args[3], out.view_of())? } else { std.sys.Stdio.write_out(out)? }
+    0
+}

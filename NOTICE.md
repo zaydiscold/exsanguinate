@@ -12,4 +12,6 @@ Portions of Sanguinate are adapted from [Ghidra 12.0.3](https://github.com/Natio
 
 - `source/apps/bw/divopt.blood` adapts the unsigned reciprocal multiplication rule from Ghidra’s `ruleaction.cc` to Blood SSA expressions.
 
+- `source/apps/sang/packed*.blood` implements Ghidra’s `ItemSerializer` and `ItemDeserializer` framing with Blood byte streams and raw DEFLATE.
+
 The processor specifications and Ghidra installation remain external inputs.

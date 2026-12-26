@@ -110,17 +110,7 @@ fn annotation_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } 
     }
     let data = std.sys.Fs.read(args[1])?
     let f = try { annotations(data.view_of(), ed)? } catch { err => { std.sys.Stdio.eprintln("sang: ${err}"); return 1 } }
-    let fd = std.sys.Fs.open(args[2], .CreateNew)?
-    let result = try std.sys.Fs.write_all(fd, f.out.view_of())
-    let closed = try std.sys.Fs.close(move fd)
-    match result {
-        .Err(e) => { try { std.sys.Fs.remove(args[2])? } catch { err => std.sys.Stdio.eprintln("sang: cannot remove incomplete file: ${err.kind.message()}") }; fail e },
-        .Ok(_) => {},
-    }
-    match closed {
-        .Err(e) => { try { std.sys.Fs.remove(args[2])? } catch { err => std.sys.Stdio.eprintln("sang: cannot remove incomplete file: ${err.kind.message()}") }; fail e },
-        .Ok(_) => {},
-    }
+    save_new(args[2], f.out.view_of())?
     std.sys.Stdio.eprintln("comments ${f.counts[0]} bookmarks ${f.counts[1]} labels ${f.counts[2]} edited ${f.changed}")
     0
 }

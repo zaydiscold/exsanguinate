@@ -1,0 +1,93 @@
+namespace sang
+
+priv fn packed_error(src: [u8]) -> Option<DocError> {
+    try { let _ = packed_header(src)?; .None } catch { err => .Some(err) }
+}
+
+test "Ghidra 12.0.3 rust-common.gdt header ends at the ZIP local entry" {
+    let sample = std.bytes.Bytes.new()
+    let _ = sample.push_hex_decoded("aced0005772a2e30212634e92c200000000100074172636869766500074172636869766500000000000000000006c000504b0304")?
+    let h = packed_header(sample.view_of())?
+    assert h.name == "Archive" && h.content_type == "Archive"
+    assert h.file_type == 0 && h.length == 0x6c000 && h.offset == 48
+    let out = std.bytes.Bytes.new()
+    out.push_byte(91)
+    packed_write_header(mut out, h)?
+    assert out.len() == h.offset + 1 && out.byte(0) == 91
+    for i in 0u64..h.offset { assert out.byte(i + 1) == sample.byte(i) }
+    for n in 0u64..h.offset { assert packed_error(sample.view_of()[0..n]) == .Some(DocError.InvalidRecord) }
+    sample.put_u32_be(14, 2)
+    assert packed_error(sample.view_of()) == .Some(DocError.InvalidSpec)
+    sample.put_u64_be(6, 1)
+    assert packed_error(sample.view_of()) == .Some(DocError.InvalidRecord)
+}
+
+test "modified UTF encodes NUL and a supplementary scalar as Java UTF-16 units" {
+    let name = "A\x00é界😀"
+    let h = PackedHeader { name, content_type: "", file_type: 0x80000001, length: 0x100000003, offset: 999 }
+    let out = std.bytes.Bytes.new()
+    packed_write_header(mut out, h)?
+    let want = std.bytes.Bytes.new()
+    let _ = want.push_hex_decoded("aced0005772a2e30212634e92c2000000001000e41c080c3a9e7958ceda0bdedb8800000800000010000000100000003")?
+    assert out.len() == want.len()
+    for i in 0u64..want.len() { assert out.byte(i) == want.byte(i) }
+    // One primitive byte per block splits every length, modified UTF unit and surrogate pair.
+    let framed = std.bytes.Bytes.new()
+    framed.push_u32_be(0xaced0005)
+    for i in 6u64..out.len() {
+        framed.push_byte(0x77)
+        framed.push_byte(1)
+        framed.push_byte(out.byte(i))
+    }
+    let parsed = packed_header(framed.view_of())?
+    assert parsed.offset == framed.len() && parsed.name == h.name && parsed.content_type == ""
+    assert parsed.length == h.length && parsed.file_type == h.file_type
+}
+
+test "packed header framing switches at 256 and splits after 1024 bytes" {
+    for size in [255u64, 256u64, 1024u64, 1025u64, 65563u64] {
+        let h = PackedHeader { name: std.text.repeat("x", size - 28), content_type: "", file_type: 1, length: 0, offset: 0 }
+        let out = std.bytes.Bytes.new()
+        packed_write_header(mut out, h)?
+        if size == 255 { assert out.byte(4) == 0x77 && out.byte(5) == 255 }
+        else {
+            assert out.byte(4) == 0x7a
+            let first = if size < 1024 { size } else { 1024u64 }
+            assert std.bytes.load_u32_be(out.view_of(), 5).to_u64() == first
+        }
+        if size == 1025 { assert out.byte(1033) == 0x77 && out.byte(1034) == 1 }
+        let parsed = packed_header(out.view_of())?
+        assert parsed.offset == out.len() && parsed.name == h.name && parsed.length == 0
+    }
+}
+
+test "invalid modified UTF, signed lengths and block framing fail cleanly" {
+    for hex in ["00", "80", "c081", "c2", "c220", "e08080", "eda080", "edb080", "eda08041", "f09f9880"] {
+        let out = std.bytes.Bytes.new()
+        out.push_u32_be(0xaced0005)
+        out.push_byte(0x77)
+        out.push_byte((28 + hex.len / 2).to_u8())
+        out.push_u64_be(0x2e30212634e92c20)
+        out.push_u32_be(1)
+        out.push_u16_be((hex.len / 2).to_u16())
+        let _ = out.push_hex_decoded(hex)?
+        out.push_u16_be(0)
+        out.push_u32_be(0)
+        out.push_u64_be(0)
+        assert packed_error(out.view_of()) == .Some(DocError.InvalidRecord)
+    }
+    for hex in ["aced000573", "aced00057a0000", "aced00057affffffff", "aced0005771c2e30212634e92c20000000010000000000000000ffffffffffffffff"] {
+        let sample = std.bytes.Bytes.new()
+        let _ = sample.push_hex_decoded(hex)?
+        assert packed_error(sample.view_of()) == .Some(DocError.InvalidRecord)
+    }
+}
+
+test "an oversized modified UTF field leaves the destination untouched" {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(17)
+    let h = PackedHeader { name: "ok", content_type: std.text.repeat("é", 32768), file_type: 0, length: 0, offset: 0 }
+    let error: Option<DocError> = try { packed_write_header(mut out, h)?; .None } catch { e => .Some(e) }
+    assert error == .Some(DocError.InvalidRecord)
+    assert out.len() == 1 && out.byte(0) == 17
+}

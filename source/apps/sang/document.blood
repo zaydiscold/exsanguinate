@@ -55,3 +55,17 @@ fn Document.next(mut d: Document, src: [u8]) -> Option<xml.Token> fails { DocErr
         },
     }
 }
+
+fn save_new(path: str, bytes: [u8]) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .CreateNew)?
+    let result = try std.sys.Fs.write_all(fd, bytes)
+    let closed = try std.sys.Fs.close(move fd)
+    match result {
+        .Err(e) => { try { std.sys.Fs.remove(path)? } catch { err => std.sys.Stdio.eprintln("sang: cannot remove incomplete file: ${err.kind.message()}") }; fail e },
+        .Ok(_) => {},
+    }
+    match closed {
+        .Err(e) => { try { std.sys.Fs.remove(path)? } catch { err => std.sys.Stdio.eprintln("sang: cannot remove incomplete file: ${err.kind.message()}") }; fail e },
+        .Ok(_) => {},
+    }
+}
