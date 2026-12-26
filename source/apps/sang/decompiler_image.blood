@@ -67,7 +67,13 @@ priv fn dt_image_json_address(mut out: std.bytes.Bytes, address: DtImageAddress)
     out.push_u64(address.offset)
 }
 
-fn dt_image(src: [u8]) -> str fails { DocError } {
+struct DtImage {
+    arch: str
+    chunks: Vec<DtImageChunk>
+    symbols: Vec<DtImageSymbol>
+}
+
+fn dt_read_image(src: [u8]) -> DtImage fails { DocError } {
     let d = Document.open(src, "decompilertest")
     let arch = ""
     let chunks: Vec<DtImageChunk> = []
@@ -144,14 +150,18 @@ fn dt_image(src: [u8]) -> str fails { DocError } {
         }
     }
     if arch == "" { fail DocError.InvalidRecord }
+    DtImage { arch: move arch, chunks: move chunks, symbols: move symbols }
+}
 
+fn dt_image(src: [u8]) -> str fails { DocError } {
+    let image = dt_read_image(src)?
     let out = std.bytes.Bytes.new()
     out.push_str("{\"arch\":")
-    bw.push_json(mut out, arch)
+    bw.push_json(mut out, image.arch)
     out.push_str(",\"chunks\":[")
-    for i in 0u64..chunks.len() {
+    for i in 0u64..image.chunks.len() {
         if i != 0 { out.push_byte(',') }
-        let chunk = chunks[i]
+        let chunk = image.chunks[i]
         dt_image_json_address(mut out, chunk.address)
         out.push_str(",\"hex\":\"")
         for b in chunk.bytes.view_of() {
@@ -161,9 +171,9 @@ fn dt_image(src: [u8]) -> str fails { DocError } {
         out.push_str(if chunk.readonly { "true}" } else { "false}" })
     }
     out.push_str("],\"symbols\":[")
-    for i in 0u64..symbols.len() {
+    for i in 0u64..image.symbols.len() {
         if i != 0 { out.push_byte(',') }
-        let symbol = symbols[i]
+        let symbol = image.symbols[i]
         dt_image_json_address(mut out, symbol.address)
         out.push_str(",\"name\":")
         bw.push_json(mut out, symbol.name)

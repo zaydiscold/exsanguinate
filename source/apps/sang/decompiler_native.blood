@@ -1,0 +1,125 @@
+/// Run the original Blood decompiler on selected functions in a test image.
+/// The script supplies function names, print order and optional parameter names. No type, option,
+/// flow override or other Ghidra analysis command is executed.
+namespace sang
+
+priv fn dt_native_address(place: str) -> u64 fails { DocError } {
+    let start: u64 = if place.starts_with("r0x") { 3 }
+        else if place.starts_with("0x") { 2 }
+        else if place.starts_with("ram:0x") { 6 }
+        else { 0 }
+    if start == place.len || place.len - start > 16 { fail DocError.InvalidSpec }
+    for i in start..place.len {
+        if !std.text.is_ascii_hexdigit(place.byte(i)) { fail DocError.InvalidSpec }
+    }
+    std.num.parse_u64_radix(place[start..place.len], 16) ?? fail DocError.InvalidSpec
+}
+
+priv fn dt_native_symbol(mut im: bw.Image, addr: u64, name: str) fails { DocError } {
+    for s in im.syms {
+        if s.addr == addr && s.name == name { return }
+        if s.addr == addr || s.name == name { fail DocError.InvalidSpec }
+    }
+    im.syms.push(bw.Sym { addr, name: name.clone() })
+}
+
+priv fn dt_native_find(im: bw.Image, place: str) -> u64 fails { DocError } {
+    for s in im.syms { if s.name == place { return s.addr } }
+    dt_native_address(place)?
+}
+
+/// bytechunks carry no execute flag. Limit code discovery to regions containing
+/// a function selected by the script, leaving the other bytes available as data.
+priv fn dt_native_select(mut im: bw.Image, addr: u64) fails { DocError } {
+    for i in 0u64..im.regions.len() {
+        let base = im.regions[i].addr
+        if addr < base || addr - base >= im.regions[i].len { continue }
+        if im.arch == bw.Arch.A64 && ((addr & 3) != 0 || im.regions[i].len - (addr - base) < 4) {
+            fail DocError.InvalidSpec
+        }
+        im.regions[i].exec = true
+        im.starts.push(addr)
+        return
+    }
+    fail DocError.InvalidSpec
+}
+
+priv fn dt_native_order(mut im: bw.Image, script: DtScript) -> Vec<u64> fails { DocError } {
+    let order: Vec<u64> = []
+    let current: Option<u64> = .None
+    let external: Vec<u64> = []
+    for command in script.commands {
+        let words = std.text.split_whitespace(command)
+        if words.len() == 0 { continue }
+        if words[0] == "quit" { break }
+        if words.len() >= 2 && words[0] == "map" && words[1] == "fun" {
+            if words.len() != 4 && (words.len() != 5 || words[4] != "nocode") { fail DocError.InvalidSpec }
+            let addr = dt_native_address(words[2])?
+            dt_native_symbol(mut im, addr, words[3])?
+            if words.len() == 5 {
+                external.push(addr)
+                current = .None
+            } else {
+                current = .Some(addr)
+            }
+        } else if words[0] == "lo" || words[0] == "load" {
+            if words.len() != 3 || (words[1] != "fu" && words[1] != "function") { fail DocError.InvalidSpec }
+            let addr = dt_native_find(im, words[2])?
+            dt_native_select(mut im, addr)?
+            current = .Some(addr)
+        } else if words[0] == "print" {
+            if words.len() != 2 || words[1] != "C" { fail DocError.InvalidSpec }
+            let .Some(addr) = current else { fail DocError.InvalidSpec }
+            dt_native_select(mut im, addr)?
+            order.push(addr)
+        }
+    }
+    if order.len() == 0 { fail DocError.InvalidSpec }
+    for addr in external {
+        for start in im.starts { if start == addr { fail DocError.InvalidSpec } }
+    }
+    move order
+}
+
+fn dt_native(image: DtImage, script: DtScript) -> str fails { DocError } {
+    let arch = match image.arch {
+        "x86:LE:64:default:gcc" => bw.Arch.X64,
+        "AARCH64:LE:64:v8A:default" => bw.Arch.A64,
+        _ => fail DocError.InvalidSpec,
+    }
+    let im = bw.Image { kind: "datatest", arch, entry: .None, base: 0, regions: [], syms: [], starts: [], listed: true }
+    let bytes = std.bytes.Bytes.new()
+    for chunk in image.chunks {
+        let addr = chunk.address.offset
+        let len = chunk.bytes.len()
+        if chunk.address.space != "ram" || len == 0 || len > std.u64.MAX - addr { fail DocError.InvalidSpec }
+        im.regions.push(bw.Region { name: "ram", addr, off: bytes.len(), len, exec: false, write: !chunk.readonly })
+        bytes.push_bytes(chunk.bytes.view_of())
+    }
+    im.regions.sort_by(|a: bw.Region, b: bw.Region| -> std.Ordering { a.addr.cmp(b.addr) })
+    let end: u64 = 0
+    for item in im.regions {
+        if item.addr < end { fail DocError.InvalidSpec }
+        end = item.addr + item.len
+    }
+    for symbol in image.symbols {
+        if symbol.address.space != "ram" { fail DocError.InvalidSpec }
+        dt_native_symbol(mut im, symbol.address.offset, symbol.name)?
+    }
+    let order = dt_native_order(mut im, script)?
+    im.syms.sort_by(|a: bw.Sym, b: bw.Sym| -> std.Ordering { a.addr.cmp(b.addr) })
+    im.starts.sort_unstable()
+    im.starts.dedup()
+    let program = bw.Program.new(im, bytes.view_of())
+    let sigs = bw.signatures(program, bytes.view_of())
+    let out = std.bytes.Bytes.new()
+    for index in 0u64..order.len() {
+        let addr = order[index]
+        let .Some(i) = program.function_at(addr) else { fail DocError.InvalidSpec }
+        if sigs[i].stub { fail DocError.InvalidSpec }
+        let (text, bad) = bw.decompile(program, bytes.view_of(), sigs, i)
+        if bad != "" || text == "" { fail DocError.InvalidSpec }
+        out.push_str(dt_named_trial(script, index, program, addr, sigs[i], text))
+    }
+    out.to_str() ?? fail DocError.InvalidSpec
+}

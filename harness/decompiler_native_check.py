@@ -1,0 +1,191 @@
+"""Exercise datatest trial with tiny synthetic functions and check its C as text."""
+import argparse
+import json
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import xml.etree.ElementTree as ET
+
+X64 = "x86:LE:64:default:gcc"
+A64 = "AARCH64:LE:64:v8A:default"
+HIGH = 0x700000001000
+LOW = 0x4000
+# mov eax, 7 / ret and mov eax, 5 / ret. File order differs from address order.
+CHUNKS = [(HIGH, "b807000000c3"), (LOW, "b805000000c3")]
+SYMBOLS = [(HIGH, "seven"), (LOW, "five")]
+SCRIPT = ["lo fu seven", "dec", "print C", "lo fu r0x4000", "decompile", "print C",
+          "print C", "quit", "lo fu missing"]
+
+
+def fixture(path, *, arch=X64, chunks=CHUNKS, symbols=SYMBOLS, script=SCRIPT, space="ram"):
+    root = ET.Element("decompilertest")
+    image = ET.SubElement(root, "binaryimage", arch=arch)
+    for addr, data in chunks:
+        ET.SubElement(image, "bytechunk", space=space, offset=hex(addr), readonly="true").text = data
+    for addr, name in symbols:
+        ET.SubElement(image, "symbol", space=space, offset=hex(addr), name=name)
+    commands = ET.SubElement(root, "script")
+    for command in script:
+        ET.SubElement(commands, "com").text = command
+    for name, count in [("seven", "1"), ("five", "2")]:
+        ET.SubElement(root, "stringmatch", name=name, min=count, max=count).text = name + r"\("
+    ET.ElementTree(root).write(path, encoding="utf-8")
+
+
+def run(binary, action, path, *args, code=0):
+    result = subprocess.run([binary, "datatest", action, path, *args], text=True,
+                            capture_output=True, timeout=30)
+    if result.returncode != code or (code == 2 and result.stdout):
+        raise AssertionError(f"{path.name}: expected {code}, got {result.returncode}\n"
+                             f"{result.stdout}\n{result.stderr}")
+    return result.stdout
+
+
+def functions(text, expected):
+    actual = re.findall(r"(\w+)\([^()\n]*\)\s*\{([^{}]*)\}", text)
+    if [name for name, _ in actual] != [name for name, _ in expected]:
+        raise AssertionError(f"Unexpected function names or order: {text!r}")
+    for (_, body), (_, value) in zip(actual, expected):
+        if not re.search(rf"\breturn\b[^;]*\b(?:0x0*{value}|{value})[uUlL]*\s*;", body):
+            raise AssertionError(f"Expected return value {value} in {body!r}")
+
+
+def prototypes(binary, directory):
+    path = directory / "prototype.xml"
+    # lea rax, [rdi + rsi] / ret. Both input slots are full-width.
+    name = "a10_sum"
+    commands = ["lo fu " + name, "dec", "print C"]
+
+    def emit(script):
+        fixture(path, chunks=[(LOW, "488d0437c3")], symbols=[(LOW, name)], script=script)
+        return run(binary, "trial", path)
+
+    baseline = emit(commands)
+    if any(len(re.findall(rf"\b{slot}\b", baseline)) < 2 for slot in ("a1", "a2")):
+        raise AssertionError(f"Expected a two-register function, got {baseline}")
+    prefix = f"parse line extern uint8 {name}("
+
+    def declaration(args):
+        return prefix + args + ");"
+
+    def renamed(first, second):
+        return re.sub(r"\ba[12]\b", lambda m: {"a1": first, "a2": second}[m[0]], baseline)
+
+    for arglist, left, right in [
+        ("uint8 input, int8 input_tail", "input", "input_tail"),
+        ("char *base, uint8 delta", "base", "delta"),
+        ("void **a10, uint8 a100", "a10", "a100"),
+    ]:
+        result = emit([declaration(arglist), *commands])
+        if result != renamed(left, right):
+            raise AssertionError(f"Unexpected transformation for {arglist}: {baseline!r} -> {result!r}")
+
+    valid = declaration("uint8 left, uint8 right")
+    later = emit([*commands, valid, "print C"])
+    if later != baseline + renamed("left", "right"):
+        raise AssertionError(f"Declaration should only affect the second print: {later!r}")
+    ignored = [
+        "uint8 only", "uint8 x, uint8 y, uint8 z", "uint8 x, uint8 x",
+        "uint8 a2, uint8 x", "uint8 x, uint8 a1", "uint8 a10_sum, uint8 y",
+        "uint8 x, uint8 for", "uint8 x, uint8 _Reserved", "uint8 x, uint8 2bad",
+        "uint8 x, uint8 x-y", "uint8 x, uint8 uint64_t", "uint8 x, uint8",
+        "float8 x, uint8 y", "uint1 x, uint8 y", "uint8 x, ...",
+        "uint8 (*callback)(int), uint8 y", "uint8 x[4], uint8 y",
+    ]
+    for arglist in ignored:
+        result = emit([declaration(arglist), *commands])
+        if result != baseline:
+            raise AssertionError(f"Unsafe parameter rename for {arglist}: {result}")
+    if emit([valid, declaration("uint8 x, uint8 y"), *commands]) != baseline:
+        raise AssertionError("Conflicting declarations must not change the output")
+    print(f"4 parameter naming checks and {len(ignored) + 1} ignored declarations passed")
+
+
+def test(binary, directory):
+    path = directory / "case.xml"
+    listing = directory / "output.c"
+    fixture(path)
+    output = run(binary, "trial", path)
+    functions(output, [("seven", 7), ("five", 5), ("five", 5)])
+    listing.write_text(output, encoding="utf-8")
+    report = json.loads(run(binary, "check", path, listing))
+    if report["passed"] != 2 or [row["count"] for row in report["checks"]] != [1, 2]:
+        raise AssertionError(report)
+    fixture(path, script=["option integerformat dec", "parse line extern void seven();", *SCRIPT])
+    if run(binary, "trial", path) != output:
+        raise AssertionError("Trial must not claim to apply type and format directives")
+    # mov w0, 5 / ret on AArch64.
+    fixture(path, arch=A64, chunks=[(LOW, "a0008052c0035fd6")], symbols=[],
+            script=["map fun r0x4000 five", "decompile", "print C"])
+    functions(run(binary, "trial", path), [("five", 5)])
+
+    invalid = {
+        "windows-abi": dict(arch="x86:LE:64:default:windows"),
+        "wrong-space": dict(space="CODE"),
+        "overlap": dict(chunks=[*CHUNKS, (LOW + 1, "c3")]),
+        "duplicate-name": dict(symbols=[*SYMBOLS, (LOW + 1, "five")]),
+        "missing": dict(script=["lo fu absent", "print C"]),
+        "unmapped": dict(script=["lo fu 0x7777", "print C"]),
+        "malformed-address": dict(script=["lo fu 0x", "print C"]),
+        "unaligned": dict(arch=A64, script=["lo fu 0x4001", "print C"]),
+        "no-selected-function": dict(script=["print C"]),
+        "no-c-output": dict(script=["lo fu seven", "print raw"]),
+        "no-print": dict(script=["lo fu seven", "dec", "quit"]),
+        "no-partial-output": dict(script=["lo fu seven", "print C", "lo fu missing", "print C"]),
+        "external": dict(script=["map fun r0x4000 five nocode", "lo fu five", "print C"]),
+    }
+    for name, kwargs in invalid.items():
+        bad = directory / f"{name}.xml"
+        fixture(bad, **kwargs)
+        run(binary, "trial", bad, code=2)
+    print(f"3 synthetic trials, 2 C text checks and {len(invalid)} refusals passed")
+
+
+def installed(binary, directory, folder):
+    totals = dict(eligible=0, emitted=0, refused=0, passed=0, mismatched=0, unsupported=0,
+                  skipped_checks=0)
+    listing = directory / "installed.c"
+    for path in sorted(folder.glob("*.xml")):
+        root = ET.parse(path)
+        if root.find("binaryimage").get("arch") not in {X64, A64}:
+            continue
+        totals["eligible"] += 1
+        n = len(root.findall("stringmatch"))
+        trial = subprocess.run([binary, "datatest", "trial", path], capture_output=True, timeout=30)
+        if trial.returncode == 2 and not trial.stdout and b"InvalidSpec" in trial.stderr:
+            totals["refused"] += 1
+            totals["skipped_checks"] += n
+            print(f"{path.name}: refused ({n} checks skipped)")
+            continue
+        if trial.returncode != 0 or not trial.stdout.strip():
+            raise AssertionError(f"{path.name}: trial failed {trial.returncode} {trial.stderr!r}")
+        totals["emitted"] += 1
+        listing.write_bytes(trial.stdout)
+        match = subprocess.run([binary, "datatest", "check", path, listing],
+                               capture_output=True, timeout=30)
+        if match.returncode not in (0, 1, 2) or not match.stdout:
+            raise AssertionError(f"{path.name}: matcher failed {match.returncode} {match.stderr!r}")
+        report = json.loads(match.stdout)
+        expected = 2 if report["unsupported"] else int(report["mismatched"] > 0)
+        keys = ("passed", "mismatched", "unsupported")
+        if match.returncode != expected or len(report["checks"]) != n or sum(report[k] for k in keys) != n:
+            raise AssertionError(f"{path.name}: inconsistent matcher report {report}")
+        for key in keys:
+            totals[key] += report[key]
+        print(f"{path.name}: " + ", ".join(f"{report[k]} {k}" for k in keys))
+    if not totals["emitted"]:
+        raise AssertionError(f"No usable native trial output in {folder}")
+    print("C text with parameter naming only, without Ghidra type or analysis changes:", json.dumps(totals))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("sang", type=Path)
+    parser.add_argument("--fixtures", type=Path, help="also report text matches on installed datatests")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="sang-native-") as tmp:
+        test(args.sang.resolve(), Path(tmp))
+        prototypes(args.sang.resolve(), Path(tmp))
+        if args.fixtures:
+            installed(args.sang.resolve(), Path(tmp), args.fixtures)

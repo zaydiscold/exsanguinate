@@ -11,6 +11,12 @@ priv fn dt_run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails {
         return 0
     }
     let script = dt_script(data.view_of(), args[1] == "check")?
+    if args[1] == "trial" {
+        let image = dt_read_image(data.view_of())?
+        let c = dt_native(image, script)?
+        std.sys.Stdio.write_out(std.bytes.of_str(c))?
+        return 0
+    }
     if args[1] == "script" {
         std.sys.Stdio.write_out(dt_script_json(script))?
         std.sys.Stdio.write_out("\n")?
@@ -31,10 +37,10 @@ priv fn dt_run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails {
 }
 
 fn decompiler_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
-    let inspect = args.len() == 3 && (args[1] == "image" || args[1] == "script")
+    let inspect = args.len() == 3 && (args[1] == "image" || args[1] == "script" || args[1] == "trial")
     let check = args.len() == 4 && args[1] == "check"
     if !inspect && !check {
-        std.sys.Stdio.eprintln("usage: sang datatest image|script TEST.xml\n       sang datatest check TEST.xml OUTPUT.c")
+        std.sys.Stdio.eprintln("usage: sang datatest image|script|trial TEST.xml\n       sang datatest check TEST.xml OUTPUT.c")
         return 2
     }
     try { dt_run(args)? } catch {

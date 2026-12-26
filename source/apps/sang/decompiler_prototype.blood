@@ -1,0 +1,130 @@
+/// Optional source names for the decompiler's existing integer register slots.
+/// A declaration is a naming hint only. Do not infer casts or types from it.
+namespace sang
+
+priv fn dt_identifier_byte(b: u8) -> bool {
+    b == '_' || std.text.is_ascii_alnum(b)
+}
+
+priv fn dt_parameter_name(s: str) -> bool {
+    if s.len == 0 || !std.text.is_ascii_alpha(s.byte(0)) || s.ends_with("_t") { return false }
+    for b in std.bytes.of_str(s) { if !dt_identifier_byte(b) { return false } }
+    match s {
+        "auto" | "break" | "case" | "char" | "const" | "continue" | "default" | "do" | "double"
+        | "else" | "enum" | "extern" | "float" | "for" | "goto" | "if" | "inline" | "int"
+        | "long" | "register" | "restrict" | "return" | "short" | "signed" | "sizeof" | "static"
+        | "struct" | "switch" | "typedef" | "union" | "unsigned" | "void" | "volatile" | "while"
+        | "alignas" | "alignof" | "bool" | "constexpr" | "false" | "nullptr" | "static_assert"
+        | "thread_local" | "true" | "typeof" | "typeof_unqual" | "NULL" | "EOF" | "errno"
+        | "and" | "and_eq" | "bitand" | "bitor" | "compl" | "not" | "not_eq" | "or" | "or_eq"
+        | "xor" | "xor_eq" | "pair" => false,
+        _ => true,
+    }
+}
+
+priv fn dt_integer_width(t: str) -> u64 {
+    match t {
+        "int1" | "uint1" | "char" | "int8_t" | "uint8_t" => 1,
+        "int2" | "uint2" | "int16_t" | "uint16_t" => 2,
+        "int4" | "uint4" | "int" | "int32_t" | "uint32_t" => 4,
+        "int8" | "uint8" | "int64_t" | "uint64_t" => 8,
+        _ => 0,
+    }
+}
+
+/// Select one declaration visible at this print, never one from a later command.
+priv fn dt_declaration(script: DtScript, name: str, index: u64) -> str {
+    let seen: u64 = 0
+    let found = ""
+    for line in script.commands {
+        let parts = std.text.split_whitespace(line)
+        if parts.len() < 2 { continue }
+        if parts[0] == "print" && parts[1] == "C" {
+            if seen == index { break }
+            seen += 1
+            continue
+        }
+        if parts.len() < 4 || parts[0] != "parse" || parts[1] != "line" || parts[2] != "extern" { continue }
+        let left = line.find("(") ?? continue
+        let head = std.text.split_whitespace(std.text.replace(line[0..left].clone(), "*", " * "))
+        if head.len() < 5 || head[head.len() - 1] != name { continue }
+        if found != "" || head.len() != 5 || (head[3] != "void" && dt_integer_width(head[3]) == 0) { return "" }
+        let suffix = line[left + 1..line.len].clone().trim()
+        if !suffix.ends_with(");") || suffix.len <= 2 { return "" }
+        found = suffix[0..suffix.len - 2].clone()
+    }
+    found
+}
+
+/// Generated C has simple declarations of the form uint64_t a1, uint64_t a2.
+/// Require matching registers and widths. Unsupported declarators leave all names unchanged.
+priv fn dt_parameter_names(decl: str, text: str, count: u64) -> Vec<str> {
+    let left = text.find("(") ?? return []
+    let right = text.find(")") ?? return []
+    if right <= left { return [] }
+    let emitted = std.text.split(text[left + 1..right].clone(), ",")
+    let args = std.text.split(decl, ",")
+    if args.len() != count || emitted.len() != count { return [] }
+    let names: Vec<str> = []
+    for i in 0u64..count {
+        let slot = std.text.split_whitespace(emitted[i])
+        if slot.len() != 2 || slot[1] != "a${i + 1}" { return [] }
+        let words = std.text.split_whitespace(std.text.replace(args[i], "*", " * "))
+        if words.len() < 2 { return [] }
+        let name = words[words.len() - 1]
+        if !dt_parameter_name(name) { return [] }
+        for other in names { if name == other { return [] } }
+        let width = dt_integer_width(words[0])
+        if words.len() > 2 {
+            if words[0] != "void" && width == 0 { return [] }
+            for j in 1u64..words.len() - 1 { if words[j] != "*" { return [] } }
+            width = 8
+        }
+        if width == 0 || width != dt_integer_width(slot[0]) { return [] }
+        names.push(name.clone())
+    }
+    move names
+}
+
+/// A single pass over complete ASCII tokens prevents cascading replacements.
+/// Decline unfamiliar output forms, including comments and quoted literals.
+priv fn dt_named_body(text: str, names: Vec<str>) -> str {
+    let bytes: [u8] = text
+    let out = std.bytes.Bytes.with_capacity(bytes.len)
+    let at: u64 = 0
+    while at < bytes.len {
+        let c = bytes[at]
+        if c >= 128 || c == 34 || c == 39 || c == '#' { return text.clone() }
+        if c == '/' && at + 1 < bytes.len && (bytes[at + 1] == '/' || bytes[at + 1] == '*') { return text.clone() }
+        if !dt_identifier_byte(c) { out.push_byte(c); at += 1; continue }
+        let start = at
+        while at < bytes.len && dt_identifier_byte(bytes[at]) { at += 1 }
+        let token = text[start..at]
+        let replacement = token.clone()
+        for i in 0u64..names.len() {
+            let original = "a${i + 1}"
+            if token == names[i] && token != original { return text.clone() }
+            if token == original { replacement = names[i].clone() }
+        }
+        out.push_str(replacement)
+    }
+    out.to_str() ?? text.clone()
+}
+
+fn dt_named_trial(script: DtScript, index: u64, program: bw.Program, addr: u64, sig: bw.Sig, text: str) -> str {
+    if sig.ints == 0 || sig.ints > bw.arg_count(program.im.arch) || sig.floats.len() != 0 ||
+        sig.over != 0 || sig.more != 0 || sig.pair || sig.ret == bw.Ret.F32 || sig.ret == bw.Ret.F64 {
+        return text.clone()
+    }
+    let name = program.name_of(addr)
+    if !dt_parameter_name(name) { return text.clone() }
+    let decl = dt_declaration(script, name, index)
+    if decl == "" { return text.clone() }
+    let names = dt_parameter_names(decl, text, sig.ints)
+    if names.len() == 0 { return text.clone() }
+    for i in 0u64..names.len() {
+        let original = "a${i + 1}"
+        for s in program.im.syms { if s.name == original || s.name == names[i] { return text.clone() } }
+    }
+    dt_named_body(text, names)
+}

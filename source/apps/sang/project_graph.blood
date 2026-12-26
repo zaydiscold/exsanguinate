@@ -1,0 +1,160 @@
+/// A standalone function graph from the basic blocks in a Bloodwork v1 project.
+namespace sang
+
+@derive(Show, Copy, Eq)
+enum GraphError { InvalidProject, MissingFunction, AmbiguousFunction, NoBlocks, TooLarge, InvalidBlock, UnknownTarget }
+
+struct GraphBlock {
+    start: u64
+    end: u64
+    targets: Vec<u64> = []
+}
+
+fn graph_text(node: std.json.DocNode, key: str) -> str fails { GraphError } {
+    let field = node.get(key) ?? fail GraphError.InvalidProject
+    field.as_str() ?? fail GraphError.InvalidProject
+}
+
+fn graph_address(text: str) -> u64 fails { GraphError } {
+    if !text.starts_with("0x") || text.len > 18 { fail GraphError.InvalidBlock }
+    std.num.parse_u64_radix(text[2..text.len], 16) ?? fail GraphError.InvalidBlock
+}
+
+priv fn graph_blocks(f: std.json.DocNode) -> Vec<GraphBlock> fails { GraphError } {
+    let rows = f.get("blocks") ?? fail GraphError.NoBlocks
+    if !rows.is_array() { fail GraphError.InvalidProject }
+    if rows.len() == 0 { fail GraphError.NoBlocks }
+    if rows.len() > 128 { fail GraphError.TooLarge }
+    let blocks: Vec<GraphBlock> = []
+    let edges: u64 = 0
+    let it = rows.elems()
+    while it.next(rows) is .Some(row) {
+        let start = graph_address(graph_text(row, "start")?)?
+        let end = graph_address(graph_text(row, "end")?)?
+        let next = row.get("next") ?? fail GraphError.InvalidBlock
+        if start >= end || !next.is_array() { fail GraphError.InvalidBlock }
+        edges += next.len()
+        if edges > 256 { fail GraphError.TooLarge }
+        let block = GraphBlock { start: start, end: end }
+        let targets = next.elems()
+        while targets.next(next) is .Some(t) {
+            let value = t.as_str() ?? fail GraphError.InvalidBlock
+            block.targets.push(graph_address(value)?)
+        }
+        blocks.push(move block)
+    }
+    blocks.sort_by(|a: GraphBlock, b: GraphBlock| -> Ordering { a.start.cmp(b.start) })
+    for i in 1u64..blocks.len() {
+        if blocks[i].start < blocks[i - 1].end { fail GraphError.InvalidBlock }
+    }
+    move blocks
+}
+
+priv fn graph_hex(mut out: std.bytes.Bytes, address: u64) {
+    out.push_str("0x")
+    out.push_hex(address, 0, std.enc.Case.Lower)
+}
+
+fn graph_svg(f: std.json.DocNode) -> std.bytes.Bytes fails { GraphError } {
+    let blocks = graph_blocks(f)?
+    let name = graph_text(f, "name")?
+    if name.len > 256 { fail GraphError.TooLarge }
+    let entry = graph_address(graph_text(f, "address")?)?
+    let n = blocks.len()
+    let edges: u64 = 0
+    let routes: u64 = 0
+    let found = false
+    for i in 0u64..n {
+        if blocks[i].start == entry { found = true }
+        for dest in blocks[i].targets {
+            edges += 1
+            if i + 1 == n || blocks[i + 1].start != dest { routes += 1 }
+        }
+    }
+    if !found { fail GraphError.InvalidBlock }
+    let cx = 240 + routes * 14
+    if cx < name.len * 7 + 40 { cx = name.len * 7 + 40 }
+    let width = cx * 2
+    let height = 106 + n * 114
+    let out = std.bytes.Bytes.new()
+    out.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"$width\" height=\"$height\" viewBox=\"0 0 $width $height\" font-family=\"monospace\">\n<title>")
+    xml.escape_text(mut out, name)
+    out.push_str("</title><defs><marker id=\"arrow\" markerWidth=\"8\" markerHeight=\"8\" refX=\"7\" refY=\"4\" orient=\"auto\"><path fill=\"#314c66\" d=\"M0 0L8 4L0 8Z\"/></marker></defs>\n")
+    out.push_str("<rect width=\"100%\" height=\"100%\" fill=\"#f3f6fa\"/><text x=\"28\" y=\"38\" fill=\"#142c43\" font-size=\"20\" font-weight=\"bold\">")
+    xml.escape_text(mut out, name)
+    out.push_str("</text><text x=\"28\" y=\"65\" fill=\"#476079\" font-size=\"13\">$n blocks  /  $edges edges</text>\n")
+    let lane: u64 = 0
+    for i in 0u64..n {
+        let y = 96 + 114 * i
+        for dest in blocks[i].targets {
+            let j: u64 = 0
+            while j < n && blocks[j].start != dest { j += 1 }
+            if j == n { fail GraphError.UnknownTarget }
+            let target = 96 + 114 * j
+            let color = if j <= i { "#ad5420" } else { "#276492" }
+            out.push_str("<path class=\"edge\" data-from=\"$i\" data-to=\"$j\" stroke=\"$color\" stroke-width=\"2\" fill=\"none\" marker-end=\"url(#arrow)\" d=\"")
+            if j == i + 1 {
+                out.push_str("M$cx ${y + 72}V${target - 3}")
+            } else {
+                lane += 14
+                if j <= i {
+                    out.push_str("M${cx - 140} ${y + 52}H${cx - 162 - lane}V${target + 20}H${cx - 143}")
+                } else {
+                    out.push_str("M${cx + 140} ${y + 52}H${cx + 162 + lane}V${target + 20}H${cx + 143}")
+                }
+            }
+            out.push_str("\"/>\n")
+        }
+    }
+    for i in 0u64..n {
+        let b = blocks[i]
+        let y = 96 + 114 * i
+        let status = if b.start == entry { "ENTRY" } else if b.targets.len() == 0 { "EXIT" } else if b.targets.len() > 1 { "BRANCH" } else { "BLOCK" }
+        let color = if b.start == entry { "#10745d" } else { "#314c66" }
+        out.push_str("<g class=\"block\" id=\"b$i\" transform=\"translate(${cx - 140} $y)\"><rect width=\"280\" height=\"72\" rx=\"9\" fill=\"white\" stroke=\"$color\" stroke-width=\"2\"/>")
+        out.push_str("<text x=\"16\" y=\"30\" font-size=\"16\" font-weight=\"bold\" fill=\"#142c43\">")
+        graph_hex(mut out, b.start)
+        out.push_str("</text><text x=\"264\" y=\"29\" text-anchor=\"end\" font-size=\"12\" fill=\"$color\">$status</text><text x=\"16\" y=\"54\" font-size=\"13\" fill=\"#476079\">${b.end - b.start} bytes / end ")
+        graph_hex(mut out, b.end)
+        out.push_str("</text></g>\n")
+    }
+    out.push_str("</svg>\n")
+    move out
+}
+
+priv fn graph_select(src: [u8], query: str) -> std.bytes.Bytes fails { GraphError } {
+    let doc = std.json.Doc.parse_bytes(src) ?? fail GraphError.InvalidProject
+    let root = doc.root()
+    let version = root.get("bloodwork_project") ?? fail GraphError.InvalidProject
+    if version.as_u64() != .Some(1) { fail GraphError.InvalidProject }
+    let fs = root.get("functions") ?? fail GraphError.InvalidProject
+    if !fs.is_array() { fail GraphError.InvalidProject }
+    let wanted: Option<u64> = try { .Some(number(query)?) } catch { DocError.InvalidSpec => .None, _ => fail GraphError.InvalidProject }
+    let matched = false
+    let out = std.bytes.Bytes.new()
+    let it = fs.elems()
+    while it.next(fs) is .Some(f) {
+        let name = graph_text(f, "name")?
+        let addr = graph_address(graph_text(f, "address")?)?
+        if query == name || wanted == .Some(addr) {
+            if matched { fail GraphError.AmbiguousFunction }
+            out = graph_svg(f)?
+            matched = true
+        }
+    }
+    if !matched { fail GraphError.MissingFunction }
+    move out
+}
+
+fn graph_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() != 3 || args[2] == "" { return usage() }
+    try {
+        let data = std.sys.Fs.read_regular_bounded(args[1], 16777216)?
+        let svg = graph_select(data.view_of(), args[2])?
+        std.sys.Stdio.write_out(svg)?
+        0
+    } catch {
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("sang graph: ${kind.message()}"); 2 },
+        err => { std.sys.Stdio.eprintln("sang graph: ${err}"); 1 },
+    }
+}

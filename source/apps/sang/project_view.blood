@@ -1,0 +1,135 @@
+/// A self-contained, script-free view of a saved analysis. All project text
+/// is escaped. Only validated numeric addresses become navigation targets.
+namespace sang
+
+priv fn view_head(mut out: std.bytes.Bytes) {
+    out.push_str("<!doctype html><html lang='en'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>")
+    out.push_str("<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'\">")
+    out.push_str("<title>Sanguinate · Program view</title><style>")
+    out.push_str("*{box-sizing:border-box}body{margin:0;color:#172e3f;background:#f3f6fa;font:15px/1.5 system-ui,sans-serif}a{color:#1e608c;text-decoration:none}a:hover{text-decoration:underline}a:focus-visible,summary:focus-visible{outline:3px solid #d77227}strong,h2,h3{letter-spacing:-.02em}h2,h3,p{margin:0 0 .6em}strong{font-size:23px}")
+    out.push_str("nav{position:fixed;inset:0 auto 0 0;width:270px;background:#122738;color:#f1f7fc;padding:22px 16px;overflow:auto}nav a{display:block;color:#dae6ef;padding:9px 6px;border-bottom:1px solid #284357;overflow-wrap:anywhere}nav a:hover{background:#244155}nav code{display:block;font-size:12px;color:#91d5c3}nav p{color:#b9ccdb;font-size:13px;margin-top:6px}main{margin-left:270px;padding:24px;max-width:1500px}")
+    out.push_str("article,section{scroll-margin-top:14px;margin:0 0 22px;padding:20px;border:1px solid #d4dfe8;border-radius:10px;background:white;overflow-wrap:anywhere}article:target,section:target{outline:3px solid #10745d}article>header{display:flex;align-items:baseline;gap:16px;flex-wrap:wrap}code,pre,.ref{font:13px/1.65 ui-monospace,monospace}header code{color:#10745d}pre{margin:0;overflow:auto;background:#f6f8fb;padding:14px;border-radius:6px;tab-size:4}summary{cursor:pointer;color:#21567a;margin:12px 0 6px;font-weight:600}.warn{background:#fff1dd;color:#8c410d;padding:8px}.ref{display:block}.columns{display:grid;grid-template-columns:minmax(0,3fr) minmax(220px,2fr);gap:16px}.diagram{max-height:620px;overflow:auto}.diagram img{width:100%;min-width:330px;display:block}small{color:#4a6376}")
+    out.push_str("@media(max-width:1000px){.columns{display:block}}@media(max-width:700px){nav{position:relative;width:100%;max-height:36vh}main{margin:0;padding:12px}article{padding:12px}}@media print{nav{display:none}main{margin:0}article{break-inside:avoid}pre{white-space:pre-wrap}}</style><body>")
+}
+
+priv fn view_flag(node: std.json.DocNode, key: str) -> bool fails { GraphError } {
+    let field = node.get(key) ?? fail GraphError.InvalidProject
+    field.as_bool() ?? fail GraphError.InvalidProject
+}
+
+priv fn view_function(mut out: std.bytes.Bytes, f: std.json.DocNode, index: Map<u64, u64>, i: u64) fails { GraphError } {
+    let address = graph_text(f, "address")?
+    out.push_str("<article id='f$i'><header><h2>")
+    xml.escape_text(mut out, graph_text(f, "name")?)
+    out.push_str("</h2><code>")
+    xml.escape_text(mut out, address)
+    out.push_str("</code></header>")
+    if view_flag(f, "import")? { out.push_str("<small>Imported function</small></article>"); return }
+    let blocks = f.get("blocks") ?? fail GraphError.InvalidProject
+    let refs = f.get("references") ?? fail GraphError.InvalidProject
+    if !blocks.is_array() || !refs.is_array() { fail GraphError.InvalidProject }
+    if !view_flag(f, "complete")? {
+        out.push_str("<p class='warn'>Incomplete · ")
+        xml.escape_text(mut out, graph_text(f, "why_not")?)
+        out.push_str("</p>")
+    }
+    out.push_str("<div class='columns'><div><h3>Decompiled C</h3><pre>")
+    xml.escape_text(mut out, graph_text(f, "c")?)
+    out.push_str("</pre>")
+    if refs.len() > 0 {
+        out.push_str("<details open><summary>References (${refs.len()})</summary>")
+        let it = refs.elems()
+        while it.next(refs) is .Some(r) {
+            out.push_str("<span class='ref'>")
+            xml.escape_text(mut out, graph_text(r, "at")?)
+            out.push_str(" · ")
+            xml.escape_text(mut out, graph_text(r, "kind")?)
+            out.push_str(" → ")
+            let to = graph_text(r, "to")?
+            if index.get_cloned(graph_address(to)?) is .Some(dest) {
+                out.push_str("<a href='#f$dest'>")
+                xml.escape_text(mut out, to)
+                out.push_str("</a>")
+            } else { xml.escape_text(mut out, to) }
+            out.push_str("</span>")
+        }
+        out.push_str("</details>")
+    }
+    out.push_str("</div><div><h3>Control flow · ${blocks.len()} blocks</h3>")
+    try {
+        let svg = graph_svg(f)?
+        out.push_str("<div class='diagram'><img alt='Control flow graph' loading='lazy' src='data:image/svg+xml;base64,")
+        out.push_str(std.enc.base64_str(svg.view_of(), .Standard))
+        out.push_str("'></div>")
+    } catch {
+        GraphError.NoBlocks => out.push_str("<small>No blocks recovered</small>"),
+        GraphError.TooLarge => out.push_str("<small>Graph exceeds the display limit</small>"),
+        err => fail err,
+    }
+    out.push_str("</div></div></article>\n")
+}
+
+fn view_project(src: [u8]) -> std.bytes.Bytes fails { GraphError } {
+    let doc = std.json.Doc.parse_bytes(src) ?? fail GraphError.InvalidProject
+    let root = doc.root()
+    let version = root.get("bloodwork_project") ?? fail GraphError.InvalidProject
+    let fs = root.get("functions") ?? fail GraphError.InvalidProject
+    let strings = root.get("strings") ?? fail GraphError.InvalidProject
+    if version.as_u64() != .Some(1) || !fs.is_array() || !strings.is_array() { fail GraphError.InvalidProject }
+    let index: Map<u64, u64> = Map.new()
+    let out = std.bytes.Bytes.new()
+    view_head(mut out)
+    out.push_str("<nav id='top' aria-label='Functions'><strong>Sanguinate</strong><p>")
+    xml.escape_text(mut out, graph_text(root, "format")?)
+    out.push_str(" · ")
+    xml.escape_text(mut out, graph_text(root, "processor")?)
+    out.push_str("</p><a href='#strings'>Strings (${strings.len()})</a><p>${fs.len()} functions</p>")
+    let it = fs.elems()
+    let i: u64 = 0
+    while it.next(fs) is .Some(f) {
+        let address = graph_text(f, "address")?
+        let addr = graph_address(address)?
+        if index.contains(addr) { fail GraphError.AmbiguousFunction }
+        index.insert(addr, i)
+        out.push_str("<a href='#f$i'>")
+        xml.escape_text(mut out, graph_text(f, "name")?)
+        out.push_str("<code>")
+        xml.escape_text(mut out, address)
+        out.push_str("</code></a>")
+        i += 1
+    }
+    out.push_str("</nav><main>")
+    let items = fs.elems()
+    i = 0
+    while items.next(fs) is .Some(f) {
+        view_function(mut out, f, index, i)?
+        if out.len() > 67108864 { fail GraphError.TooLarge }
+        i += 1
+    }
+    out.push_str("<section id='strings'><h2>Strings</h2>")
+    let rows = strings.elems()
+    while rows.next(strings) is .Some(row) {
+        let at = row.get("file_offset") ?? fail GraphError.InvalidProject
+        let offset = at.as_u64() ?? fail GraphError.InvalidProject
+        out.push_str("<div class='ref'><small>0x")
+        sleigh.push_hex(mut out, offset)
+        out.push_str("</small> · ")
+        xml.escape_text(mut out, graph_text(row, "text")?)
+        out.push_str("</div>")
+    }
+    out.push_str("</section><a href='#top'>Back to functions</a></main></body></html>\n")
+    move out
+}
+
+fn view_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() != 2 { return usage() }
+    try {
+        let data = std.sys.Fs.read_regular_bounded(args[1], 16777216)?
+        let html = view_project(data.view_of())?
+        std.sys.Stdio.write_out(html)?
+        0
+    } catch {
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("sang view: ${kind.message()}"); 2 },
+        err => { std.sys.Stdio.eprintln("sang view: ${err}"); 1 },
+    }
+}
