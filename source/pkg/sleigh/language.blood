@@ -470,6 +470,9 @@ priv fn Loader.template(mut d: Loader) -> (u32, u32) fails { LoadError } {
         let o = OpTpl { code: code.to_u8(), out: out, ins: d.l.vars.len().to_u32(), n_ins: 0 }
         while d.r.peek() != 0 { let _ = d.var_tpl()?; o.n_ins += 1 }
         d.r.close(ELEM_OP_TPL)?
+        let need: u32 = match o.code { OP_BUILD | OP_LABEL => 1, OP_LOAD | OP_CROSSBUILD => 2, OP_STORE => 3, _ => 0 }
+        if o.n_ins < need { fail d.bad() }
+        if (o.code == OP_LOAD || o.code == OP_STORE) && d.l.vars[o.ins.to_u64()].offset.kind != ConstKind.Space { fail d.bad() }
         d.l.ops.push(o)
         t.n_ops += 1
     }
@@ -553,9 +556,9 @@ priv fn Loader.subtable(mut d: Loader, id: u64) fails { LoadError } {
 priv fn Loader.covers(d: Loader, expr: u32, n: u64) -> bool {
     let e = d.l.exprs[expr.to_u64()]
     match e.op {
-        ExprOp.Token | ExprOp.Context => { let top = (size_mask(8) >> (63 - e.bits.to_u64())).to_i64(); top < n.to_i64() },
+        ExprOp.Token | ExprOp.Context => { let top = (size_mask(8) >> (63 - e.bits.to_u64())).to_i64(); !e.signed && top >= 0 && top < n.to_i64() },
         ExprOp.Const => e.value >= 0 && e.value < n.to_i64(),
-        _ => 0 < n,
+        _ => false,
     }
 }
 
@@ -640,6 +643,36 @@ priv fn Loader.symbol_header(mut d: Loader) fails { LoadError } {
     d.l.symbols[id] = Symbol { kind: kind, scope: d.r.attr32(ATTR_SCOPE)?, name_at: at, name_len: len }
 }
 
+/// Whether a symbol has its body, when it needs one. NIL stands for no symbol.
+priv fn Loader.known(d: Loader, id: u32) -> bool {
+    if id == NIL { return true }
+    let s = d.l.symbols[id.to_u64()]
+    match s.kind {
+        SymKind.Epsilon | SymKind.Start | SymKind.End | SymKind.Next2 | SymKind.Userop => true,
+        SymKind.Operand => s.a != NIL && d.l.operands[s.a.to_u64()].hand.to_u64() < d.l.max_ops,
+        _ => s.a != NIL,
+    }
+}
+
+/// Whether a template only asks for operands its constructor has.
+priv fn Loader.fits(d: Loader, id: u32, n: u32) -> bool {
+    if id == NIL { return true }
+    let t = d.l.templates[id.to_u64()]
+    if t.result != NIL {
+        let r = t.result.to_u64()
+        if !d.l.handles[r].space.within(n) || !d.l.handles[r].size.within(n) || !d.l.handles[r].ptr_space.within(n) || !d.l.handles[r].ptr_offset.within(n) { return false }
+        if !d.l.handles[r].ptr_size.within(n) || !d.l.handles[r].temp_space.within(n) || !d.l.handles[r].temp_offset.within(n) { return false }
+    }
+    for i in t.ops.to_u64()..(t.ops + t.n_ops).to_u64() {
+        let op = d.l.ops[i]
+        if op.out != NIL { let v = d.l.vars[op.out.to_u64()]; if !v.space.within(n) || !v.offset.within(n) || !v.size.within(n) { return false } }
+        for k in op.ins..op.ins + op.n_ins { let v = d.l.vars[k.to_u64()]; if !v.space.within(n) || !v.offset.within(n) || !v.size.within(n) { return false } }
+    }
+    true
+}
+
+priv fn Const.within(c: Const, n: u32) -> bool { c.kind != ConstKind.Handle || c.index < n }
+
 /// What can only be settled once every symbol is known: operands get copied next to their constructor,
 /// and references to a symbol without its body are refused.
 priv fn Loader.finish(mut d: Loader) fails { LoadError } {
@@ -654,9 +687,15 @@ priv fn Loader.finish(mut d: Loader) fails { LoadError } {
     for c in d.l.ctors {
         for i in 0u64..c.n_ops.to_u64() {
             let o = d.l.ctor_ops[c.ops.to_u64() + i]
-            if o.base != NIL && o.base.to_u64() >= i { fail d.bad() }
-            if o.kind == SymKind.Subtable && d.l.symbols[o.triple.to_u64()].a == NIL { fail d.bad() }
+            if (o.base != NIL && o.base.to_u64() >= i) || !d.known(o.triple) { fail d.bad() }
         }
+        if c.through != NIL && c.through >= c.n_ops { fail d.bad() }
+        if c.space != NIL && c.space > c.n_print { fail d.bad() }
+        if !d.fits(c.template, c.n_ops) { fail d.bad() }
+        for i in c.named.to_u64()..(c.named + c.n_named).to_u64() { if !d.fits(d.l.named[i], c.n_ops) { fail d.bad() } }
+    }
+    for id in d.l.registers {
+        if id != NIL && (d.l.symbols[id.to_u64()].kind != SymKind.Varnode || !d.known(id)) { fail d.bad() }
     }
     for i in 0u64..d.l.symbols.len() {
         let s = d.l.symbols[i]
@@ -665,7 +704,10 @@ priv fn Loader.finish(mut d: Loader) fails { LoadError } {
             let e = d.l.exprs[s.a.to_u64()]
             if e.op != ExprOp.Context { fail d.bad() }
             // The field ends `shift` bits before the end of its last byte.
-            let end = (e.a + e.b).to_u64() * 8 - 1 - e.shift.to_u64()
+            let bits = (e.a.to_u64() + e.b.to_u64()) * 8
+            if e.shift.to_u64() >= bits { fail d.bad() }
+            let end = bits - 1 - e.shift.to_u64()
+            if e.bits.to_u64() > end { fail d.bad() }
             let start = end - e.bits.to_u64()
             let word = start / 32
             if end / 32 != word { fail d.bad() }
@@ -674,7 +716,7 @@ priv fn Loader.finish(mut d: Loader) fails { LoadError } {
             d.l.fields.push(ContextField { name: name, word: word.to_u32(), shift: (31 - end % 32).to_u32(), mask: (0xFFFF_FFFFu64 >> (31 - e.bits.to_u64())).to_u32() })
         }
     }
-    for c in d.l.changes { if c.word.to_u64() >= d.l.context_words { fail d.bad() } }
+    for c in d.l.changes { if c.word.to_u64() >= d.l.context_words || (c.commit && !d.known(c.what)) { fail d.bad() } }
     if d.l.root == NIL || d.l.symbols[d.l.root.to_u64()].a == NIL { fail d.bad() }
 }
 

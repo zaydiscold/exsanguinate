@@ -99,7 +99,18 @@ priv fn timed(l: sleigh.Language, mut e: sleigh.Engine, loaded: u64) -> u8 needs
     0
 }
 
+/// The context fields of a processor and the largest value of each.
+priv fn fields(l: sleigh.Language) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    for f in l.fields { out.push_str("${f.name} ${f.mask}\n") }
+    std.sys.Stdio.write_out(out)?
+    0
+}
+
 pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if args.len() == 2 && args[0] == "fields" {
+        return try { let file = std.sys.Fs.read(args[1])?; let l = try { sleigh.Language.read(file.view_of())? } catch { e => { std.sys.Stdio.eprintln("sang: ${args[1]}: ${e}"); return 1 } }; fields(l)? } catch { e => { std.sys.Stdio.eprintln("sang: ${e.kind.message()}"); 2 } }
+    }
     if args.len() < 4 || (args[0] != "sweep" && args[0] != "time") { std.sys.Stdio.eprintln("usage: sang sweep|time FILE.sla CODE BASE [NAME=VALUE ...]"); return 2 }
     try {
         let file = std.sys.Fs.read(args[1])?

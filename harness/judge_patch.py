@@ -1,4 +1,4 @@
-"""Copies Ghidra's engine sources and fixes the two faults that crash it, so its answers can be compared there too.
+"""Copies Ghidra's engine sources and fixes the faults that crash it, so its answers can be compared there too.
 
 judge_patch.py CPP_DIR OUT_DIR
 """
@@ -11,8 +11,10 @@ def patch(name, pairs):
         s = s.replace(a, b)
     open(os.path.join(out, name), 'w').write(s)
 os.makedirs(out, exist_ok=True)
-patch('context.hh', [('int4 breadcrumb[32];', 'int4 breadcrumb[4096];')])
-patch('sleigh.cc', [('pos->initialize(75,20,constspace);', 'pos->initialize(4096,20,constspace);'),
+patch('context.hh', [('int4 breadcrumb[32];', 'int4 breadcrumb[80];'),
+    # the same limits as pkg/sleigh, checked: 256 parts, 64 levels
+    ('  ConstructState *opstate = &state[alloc++];', '  if (alloc >= 256 || walker.depth >= 64) throw LowlevelError("Instruction is too large");\n  ConstructState *opstate = &state[alloc++];')])
+patch('sleigh.cc', [('pos->initialize(75,20,constspace);', 'pos->initialize(256,64,constspace);'),
     # delaySlot leaves `walker` on a local when the delayed instruction has no p-code
     ('    build(walker->getConstructor()->getTempl(),-1); // Build the whole delay slot\n',
      '    try { build(walker->getConstructor()->getTempl(),-1); } catch(...) { walker = tmp; throw; }\n')])

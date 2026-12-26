@@ -25,11 +25,11 @@ static uint8 check = 0, ops = 0;
 static std::string out;
 static void put(const char *s,size_t n) { out.append(s,n); if (out.size() > (1u<<20)) { fwrite(out.data(),1,out.size(),stdout); out.clear(); } }
 static void mix(uint8 v) { check = (check ^ v) * 0x100000001b3ull; }
+static std::string lead;   // address and length, printed once the text is known to work
 struct Text : public AssemblyEmit {
-  int4 len;
   void dump(const Address &a,const string &m,const string &b) {
     if (quiet) { for(char c : m) mix((uint1)c); for(char c : b) mix((uint1)c); return; }
-    put("|",1); put(m.data(),m.size()); put("|",1); put(b.data(),b.size()); put("\n",1);
+    put(lead.data(),lead.size()); put("|",1); put(m.data(),m.size()); put("|",1); put(b.data(),b.size()); put("\n",1);
   }
 };
 struct Ops : public PcodeEmit {
@@ -75,7 +75,7 @@ int main(int argc,char **argv) {
     char t[64]; int4 len = 0;
     try {
       len = tr.instructionLength(a);
-      if (!quiet) { int k = snprintf(t,sizeof t,"%llx %d",(unsigned long long)(raw.base+at),len); put(t,k); }
+      if (!quiet) { int k = snprintf(t,sizeof t,"%llx %d",(unsigned long long)(raw.base+at),len); lead.assign(t,k); }
       tr.printAssembly(text,a);
       good += 1; mix(len);
       try { tr.oneInstruction(emit,a); }
