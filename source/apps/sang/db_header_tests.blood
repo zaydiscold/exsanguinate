@@ -1,0 +1,95 @@
+namespace sang
+
+priv fn db_test_image() -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_u64_be(0x2f30312c34292c2a)
+    b.push_u64_be(0xfedcba9876543210)
+    b.push_u32_be(1)
+    b.push_u32_be(128)
+    b.push_u32_be(2)
+    b.push_u32_be(2)
+    b.push_u32_be(3)
+    b.push_str("é\"")
+    b.push_u32_be(0xffffffd6)
+    b.push_u32_be(3)
+    b.push_str("xyz")
+    b.push_u32_be(7)
+    b.resize(512, 0)
+    // Buffer indexes 2 -> 0 -> end. Only buffer 1 holds data.
+    b.set(384, 1)
+    b.put_u32_be(385, 0)
+    b.put_u32_be(257, 1)
+    b.set(128, 1)
+    b.put_u32_be(129, 0xffffffff)
+    move b
+}
+
+priv fn db_test_failure(src: [u8]) -> Option<DocError> {
+    try { let _ = db_header(src)?; .None } catch { e => .Some(e) }
+}
+
+test "LocalBufferFile metadata, signed parameter values and escaped JSON keys" {
+    let b = db_test_image()
+    let h = db_header(b.view_of())?
+    assert h.version == 1 && h.block_size == 128 && h.buffer_size == 123
+    assert h.buffer_count == 3 && h.first_free == 2 && h.free_count == 2
+    assert h.parameters.len() == 2 && h.parameters[0].name == "é\"" && h.parameters[0].value == -42
+    let out = db_report(h)
+    assert out.to_str()? == "{\"file_id\":\"0xfedcba9876543210\",\"version\":1,\"block_size\":128,\"buffer_size\":123,\"buffer_count\":3,\"first_free\":2,\"free_count\":2,\"parameters\":{\"é\\\"\":-42,\"xyz\":7}}"
+}
+
+test "LocalBufferFile empty database and last legal parameter byte" {
+    let b = db_test_image()
+    b.truncate(128)
+    b.put_u32_be(24, 0xffffffff)
+    b.put_u32_be(28, 0)
+    let empty = db_header(b.view_of())?
+    assert empty.first_free == -1 && empty.free_count == 0 && empty.buffer_count == 0
+    assert empty.parameters.len() == 0
+    b.put_u32_be(28, 1)
+    b.put_u32_be(32, 83)
+    for i in 36u64..119 { b.set(i, 'x') }
+    b.put_u32_be(119, 0x80000000)
+    let full = db_header(b.view_of())?
+    assert full.parameters[0].name.len == 83 && full.parameters[0].value.to_i64() == -2147483648i64
+    b.put_u32_be(32, 84)
+    assert db_test_failure(b.view_of()) == .Some(DocError.InvalidRecord)
+}
+
+test "LocalBufferFile rejects bad magic, unsupported versions and partial blocks" {
+    let b = db_test_image()
+    for size in [0u64, 8u64, 31u64, 127u64, 511u64] {
+        assert db_test_failure(b.view_of()[0..size]) == .Some(DocError.InvalidRecord)
+    }
+    for width in [0u32, 1u32, 32u32, 129u32, 0xffffffffu32] {
+        b.put_u32_be(20, width)
+        assert db_test_failure(b.view_of()) == .Some(DocError.InvalidRecord)
+    }
+    b.put_u32_be(20, 128)
+    b.put_u32_be(16, 2)
+    assert db_test_failure(b.view_of()) == .Some(DocError.InvalidSpec)
+    b.set(0, 0)
+    assert db_test_failure(b.view_of()) == .Some(DocError.InvalidRecord)
+}
+
+test "LocalBufferFile rejects duplicate, malformed and truncated parameter records" {
+    let b = db_test_image()
+    b.set(47, 0xc3)
+    b.set(48, 0xa9)
+    b.set(49, 34)
+    assert db_test_failure(b.view_of()) == .Some(DocError.InvalidRecord)
+    b.set(47, 0xff)
+    assert db_test_failure(b.view_of()) == .Some(DocError.InvalidRecord)
+    b.put_u32_be(43, 0xffffffff)
+    assert db_test_failure(b.view_of()) == .Some(DocError.InvalidRecord)
+    b.put_u32_be(28, 0xffffffff)
+    assert db_test_failure(b.view_of()) == .Some(DocError.InvalidRecord)
+}
+
+test "LocalBufferFile rejects cycles, dangling free links, live blocks and lost free blocks" {
+    for next in [2u32, 3u32, 0xfffffffeu32, 1u32, 0xffffffffu32] {
+        let b = db_test_image()
+        b.put_u32_be(385, next)
+        assert db_test_failure(b.view_of()) == .Some(DocError.InvalidRecord)
+    }
+}

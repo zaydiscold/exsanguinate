@@ -25,9 +25,18 @@ def ghidra(source, mode, packed):
 
 def check(sang, work):
     raw, source, output = (work / name for name in ("packed.bin", "source.gzf", "output.gzf"))
-    raw.write_bytes(bytes.fromhex("00117f80ff5ac3e44201deadbeef007e"))
+    raw.write_bytes(bytes.fromhex("00117f80ff5ac3e44201deadbeef007e").ljust(512, b"\0"))
     expected, digest = ghidra(raw, "export", source)
     original = source.read_bytes()
+    notes = {7: "Packed <data> & café\nline two", 8: "long record " * 2000, 9: "indirect " * 600}
+    wanted = {(0x2000000000000000 + i, "PRE"): notes.get(i, f"annotation {i}") for i in range(512)}
+    for kind in ["EOL", "POST", "PLATE", "REPEATABLE"]:
+        wanted[0x2000000000000007, kind] = kind
+    comments = json.loads(subprocess.check_output([sang, "packed", "comments", source], timeout=30))
+    actual = {(int(c["address_key"], 16), c["type"]): c["text"] for c in comments}
+    if len(comments) != len(wanted) or actual != wanted:
+        diff = next((k for k in wanted if wanted[k] != actual.get(k)), None)
+        raise AssertionError(f"{len(comments)} comments, first difference at {diff}")
     info = json.loads(subprocess.check_output([sang, "packed", "info", source], timeout=30))
     for key, value in expected.items():
         if type(info.get(key)) is not type(value) or info[key] != value:
@@ -38,7 +47,7 @@ def check(sang, work):
     if ghidra(output, "verify", output) != (expected, digest):
         raise SystemExit("Ghidra read different packed metadata or database bytes")
     print(f"Ghidra packed round trip passed for {expected['length']} database bytes, "
-          "4 metadata fields, 16 program bytes and a multiline PRE comment")
+          "4 metadata fields, 512 program bytes and 516 comments across all five types")
 
 
 if __name__ == "__main__":

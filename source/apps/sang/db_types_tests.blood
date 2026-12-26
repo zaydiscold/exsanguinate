@@ -1,0 +1,115 @@
+namespace sang
+
+priv fn db_type_fixture_table(version: u32) -> DbTable {
+    let types: Vec<u8> = [4, 4, 6, 3, 2, 2]
+    if version >= 5 { types.push(2) }
+    if version >= 1 { for _ in 0u64..4 { types.push(3) } }
+    if version >= 2 { types.push(2); types.push(2) }
+    DbTable { name: "Composite Data Types", version, root: 0, count: 1, key_type: 3, types: move types }
+}
+
+/// One long-key leaf, optionally pointing at a separate ChainedBuffer.
+priv fn db_type_fixture(version: u32, indirect: bool) -> std.bytes.Bytes {
+    let data = std.bytes.Bytes.new()
+    data.push_u32_be(3)
+    data.push_str("é\"")
+    if indirect { data.push_u32_be(0xffffffff) }
+    else { data.push_u32_be(4); data.push_str("test") }
+    data.push_byte(if indirect { 1 } else { 0 })
+    data.push_u64_be(998)
+    data.push_u32_be(24)
+    if version >= 5 { data.push_u32_be(8) }
+    data.push_u32_be(3)
+    if version >= 1 { for _ in 0u64..4 { data.push_u64_be(0) } }
+    if version >= 2 { data.push_u64_be(0) }
+
+    let src = std.bytes.Bytes.new()
+    src.push_u64_be(0x2f30312c34292c2a)
+    src.push_u64_be(1)
+    src.push_u32_be(1)
+    src.push_u32_be(256)
+    src.push_u32_be(0xffffffff)
+    src.resize(261, 0)
+    src.push_byte(1)
+    src.push_u32_be(1)
+    src.push_u32_be(0xffffffff)
+    src.push_u32_be(0xffffffff)
+    src.push_u64_be(27)
+    if indirect {
+        src.push_u32_be(247)
+        src.push_byte(1)
+        src.resize(508, 0)
+        src.push_u32_be(1)
+        src.push_byte(0)
+        src.push_u32_be(1)
+        src.push_byte(9)
+        src.push_u32_be(data.len().to_u32())
+        src.push_bytes(data.view_of())
+        src.resize(768, 0)
+    } else {
+        src.push_u32_be((251 - data.len()).to_u32())
+        src.resize(512 - data.len(), 0)
+        src.push_bytes(data.view_of())
+    }
+    move src
+}
+
+priv fn db_type_rejected(src: [u8], h: DbHeader, t: DbTable) -> Option<DocError> {
+    let tables: Vec<DbTable> = [t.clone()]
+    try { let _ = db_types(src, h, tables)?; .None } catch { e => .Some(e) }
+}
+
+test "CompositeDBAdapter versions zero to six, inline structures and indirect unions" {
+    for version in 0u32..7 {
+        let tables: Vec<DbTable> = [db_type_fixture_table(version)]
+        for indirect in [false, true] {
+            let src = db_type_fixture(version, indirect)
+            let h = db_header(src.view_of())?
+            let out = db_types(src.view_of(), h, tables)?
+            let kind = if indirect { "union" } else { "struct" }
+            assert out.to_str()? == "[{\"name\":\"é\\\"\",\"kind\":\"$kind\",\"size\":24,\"components\":3}]\n"
+        }
+    }
+}
+
+test "composite lengths are signed as stored and comments cannot overrun a row" {
+    let src = db_type_fixture(6, false)
+    let h = db_header(src.view_of())?
+    let t = db_type_fixture_table(6)
+    let tables: Vec<DbTable> = [t.clone()]
+    src.put_u32_be(460, 0xffffffff)
+    src.put_u32_be(468, 0xfffffffe)
+    let out = db_types(src.view_of(), h, tables)?
+    assert out.to_str()? == "[{\"name\":\"é\\\"\",\"kind\":\"struct\",\"size\":-1,\"components\":-2}]\n"
+    src.put_u32_be(443, 5)
+    assert db_type_rejected(src.view_of(), h, t) == .Some(DocError.InvalidRecord)
+    src.put_u32_be(443, 4)
+    src.set(440, 0xff)
+    assert db_type_rejected(src.view_of(), h, t) == .Some(DocError.InvalidRecord)
+    src.put_u32_be(436, 0xffffffff)
+    assert db_type_rejected(src.view_of(), h, t) == .Some(DocError.InvalidRecord)
+}
+
+test "composite metadata rejects wrong schema, key and record count" {
+    let src = db_type_fixture(6, false)
+    let h = db_header(src.view_of())?
+    let t = db_type_fixture_table(6)
+    t.version = 7
+    assert db_type_rejected(src.view_of(), h, t) == .Some(DocError.InvalidSpec)
+    t.version = 6
+    t.key_type = 4
+    assert db_type_rejected(src.view_of(), h, t) == .Some(DocError.InvalidSpec)
+    t.key_type = 3
+    t.types[2] = 3
+    assert db_type_rejected(src.view_of(), h, t) == .Some(DocError.InvalidSpec)
+    t.types[2] = 6
+    t.count = 2
+    assert db_type_rejected(src.view_of(), h, t) == .Some(DocError.InvalidRecord)
+    t.count = 0
+    t.root = 0xffffffff
+    let tables: Vec<DbTable> = [t.clone()]
+    let out = db_types(src.view_of(), h, tables)?
+    assert out.to_str()? == "[]\n"
+    t.name = "Other"
+    assert db_type_rejected(src.view_of(), h, t) == .Some(DocError.InvalidSpec)
+}

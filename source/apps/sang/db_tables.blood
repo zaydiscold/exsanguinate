@@ -1,0 +1,204 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0 (the "License").
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+// http://www.apache.org/licenses/LICENSE-2.0
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// Adapted from DBParms, LongKeyInteriorNode, VarRecNode, and TableRecord.
+// Keep offsets into the original buffer file so an entire table need not be copied.
+namespace sang
+
+struct DbRow {
+    key: u64
+    start: u64
+    end: u64
+    indirect: bool
+}
+
+struct DbTable {
+    name: str
+    version: u32
+    root: u32
+    count: u32
+    key_type: u8
+    types: Vec<u8>
+}
+
+priv fn db_page(src: [u8], h: DbHeader, id: u32) -> u64 fails { DocError } {
+    if id.to_u64() >= h.buffer_count { fail DocError.InvalidRecord }
+    let at = (id.to_u64() + 1) * h.block_size
+    if (src[at] & 1) != 0 || std.bytes.load_u32_be(src, at + 1) != id { fail DocError.InvalidRecord }
+    at + 5
+}
+
+fn db_rows(src: [u8], h: DbHeader, root: u32) -> Vec<DbRow> fails { DocError } {
+    let rows: Vec<DbRow> = []
+    if root == 0xffffffff { return move rows }
+    let seen: Vec<bool> = Vec.filled(h.buffer_count, false)
+    let queue: Vec<u32> = [root]
+    let previous = 0xffffffffu32
+    let expected = 0xffffffffu32
+    while queue.len() > 0 {
+        let id = queue.pop() ?? fail DocError.InvalidRecord
+        let base = db_page(src, h, id)?
+        if seen[id.to_u64()] { fail DocError.InvalidRecord }
+        seen[id.to_u64()] = true
+        let page = src[base..base + h.buffer_size]
+        if page.len < 13 { fail DocError.InvalidRecord }
+        let n = std.bytes.load_u32_be(page, 1).to_u64()
+        if page[0] == 0 {
+            if n < 2 || n > (page.len - 5) / 12 || n + queue.len() > h.buffer_count { fail DocError.InvalidRecord }
+            for i in 0u64..n { queue.push(std.bytes.load_u32_be(page, 13 + (n - i - 1) * 12)) }
+            continue
+        }
+        if page[0] != 1 { fail DocError.InvalidSpec }
+        if n > (page.len - 13) / 13 || std.bytes.load_u32_be(page, 5) != previous ||
+            (previous != 0xffffffff && id != expected) { fail DocError.InvalidRecord }
+        previous = id
+        expected = std.bytes.load_u32_be(page, 9)
+        let end = page.len
+        for i in 0u64..n {
+            let at = 13 + i * 13
+            let key = std.bytes.load_u64_be(page, at)
+            let start = std.bytes.load_u32_be(page, at + 8).to_u64()
+            if page[at + 12] > 1 { fail DocError.InvalidRecord }
+            if start < 13 + n * 13 || start > end { fail DocError.InvalidRecord }
+            if rows.len() > 0 && rows[rows.len() - 1].key.to_i64() >= key.to_i64() { fail DocError.InvalidRecord }
+            rows.push(DbRow { key, start: base + start, end: base + end, indirect: page[at + 12] == 1 })
+            end = start
+        }
+    }
+    if expected != 0xffffffff { fail DocError.InvalidRecord }
+    move rows
+}
+
+priv fn db_size(b: [u8], pos: u64) -> u64 fails { DocError } {
+    if pos > b.len || b.len - pos < 4 { fail DocError.InvalidRecord }
+    let n = std.bytes.load_u32_be(b, pos).to_u64()
+    if n > b.len - pos - 4 { fail DocError.InvalidRecord }
+    n
+}
+
+fn db_tables(src: [u8], h: DbHeader) -> Vec<DbTable> fails { DocError } {
+    let start = db_page(src, h, 0)?
+    if h.buffer_size < 10 || src[start] != 9 || src[start + 5] != 1 { fail DocError.InvalidSpec }
+    let len = std.bytes.load_u32_be(src, start + 1).to_u64()
+    if len < 5 || len > h.buffer_size - 5 || (len - 1) % 4 != 0 { fail DocError.InvalidRecord }
+    let root = std.bytes.load_u32_be(src, start + 6)
+    let tables: Vec<DbTable> = []
+    let names: Map<str, bool> = Map.new()
+    for row in db_rows(src, h, root)? {
+        let bytes = db_record(src, h, row)?
+        let b = bytes.view_of()
+        let at = 4 + db_size(b, 0)?
+        if b.len - at < 33 { fail DocError.InvalidRecord }
+        let name = std.bytes.to_str(b[4..at]) ?? fail DocError.InvalidRecord
+        let fields = at + 13 + db_size(b, at + 9)?
+        let tail = fields + 4 + db_size(b, fields)?
+        if b.len - tail != 16 { fail DocError.InvalidRecord }
+        if std.bytes.load_u32_be(b, tail) != 0xffffffff { continue }
+        if names.contains(name) { fail DocError.InvalidRecord }
+        names.insert(name.clone(), true)
+        let page = std.bytes.load_u32_be(b, at + 4)
+        let count = std.bytes.load_u32_be(b, tail + 12)
+        if page != 0xffffffff { let _ = db_page(src, h, page)? }
+        else if count != 0 { fail DocError.InvalidRecord }
+        tables.push(DbTable { name: name.clone(), version: std.bytes.load_u32_be(b, at),
+            root: page, count, key_type: b[at + 8], types: std.slice.to_vec(b[at + 13..fields]) })
+    }
+    move tables
+}
+
+priv fn db_comments(src: [u8], h: DbHeader, t: DbTable) -> std.bytes.Bytes fails { DocError } {
+    if t.version != 1 || t.key_type != 3 || t.types.len() != 5 { fail DocError.InvalidSpec }
+    for code in t.types { if code != 4 { fail DocError.InvalidSpec } }
+    let labels: Vec<str> = ["EOL", "PRE", "POST", "PLATE", "REPEATABLE"]
+    let rows = db_rows(src, h, t.root)?
+    if rows.len() != t.count.to_u64() { fail DocError.InvalidRecord }
+    let out = std.bytes.Bytes.new()
+    out.push_byte('[')
+    for row in rows {
+        let bytes = db_record(src, h, row)?
+        let record = bytes.view_of()
+        let pos: u64 = 0
+        for label in labels {
+            if record.len - pos < 4 { fail DocError.InvalidRecord }
+            if std.bytes.load_u32_be(record, pos) == 0xffffffff { pos += 4; continue }
+            let end = pos + 4 + db_size(record, pos)?
+            let text = std.bytes.to_str(record[pos + 4..end]) ?? fail DocError.InvalidRecord
+            pos = end
+            if out.len() > 1 { out.push_byte(',') }
+            out.push_str("{\"address_key\":\"0x")
+            out.push_hex(row.key, 16, std.enc.Case.Lower)
+            out.push_str("\",\"type\":\"${label}\",\"text\":")
+            bw.push_json(mut out, text)
+            out.push_byte('}')
+        }
+        if pos != record.len { fail DocError.InvalidRecord }
+    }
+    out.push_str("]\n")
+    move out
+}
+
+fn db_inspect(src: [u8], mode: str) -> std.bytes.Bytes fails { DocError } {
+    let h = db_header(src)?
+    if mode == "db" { return db_report(h) }
+    let tables = db_tables(src, h)?
+    if mode == "types" { return db_types(src, h, tables)? }
+    if mode == "comments" {
+        for t in tables { if t.name == "Comments" { return db_comments(src, h, t)? } }
+        fail DocError.InvalidSpec
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_byte('[')
+    for t in tables {
+        if out.len() > 1 { out.push_byte(',') }
+        out.push_str("{\"name\":")
+        bw.push_json(mut out, t.name)
+        out.push_str(",\"records\":${t.count}}")
+    }
+    out.push_str("]\n")
+    move out
+}
+
+// ChainedBuffer stores small indirect records in one page and large records in
+// pages identified by a linked list of index pages. Reject unallocated pages.
+fn db_record(src: [u8], h: DbHeader, row: DbRow) -> Vec<u8> fails { DocError } {
+    if row.end > src.len || row.start > row.end { fail DocError.InvalidRecord }
+    if !row.indirect { return std.slice.to_vec(src[row.start..row.end]) }
+    if row.end - row.start != 4 || h.buffer_size < 13 { fail DocError.InvalidRecord }
+    let id = std.bytes.load_u32_be(src, row.start)
+    let first = db_page(src, h, id)?
+    let size = std.bytes.load_u32_be(src, first + 1).to_u64()
+    if size > 0x7fffffff { fail DocError.InvalidSpec }
+    if src[first] == 9 {
+        if size > h.buffer_size - 5 { fail DocError.InvalidRecord }
+        return std.slice.to_vec(src[first + 5..first + 5 + size])
+    }
+    if size == 0 || size > src.len { fail DocError.InvalidRecord }
+    let visited: Vec<bool> = Vec.filled(h.buffer_count, false)
+    let out = std.bytes.Bytes.new()
+    while out.len() < size {
+        let index = db_page(src, h, id)?
+        if visited[id.to_u64()] || src[index] != 8 { fail DocError.InvalidRecord }
+        visited[id.to_u64()] = true
+        for i in 0u64..((h.buffer_size - 9) / 4) {
+            if out.len() == size { break }
+            let ref_id = std.bytes.load_u32_be(src, index + 9 + 4 * i)
+            let data = db_page(src, h, ref_id)?
+            if src[data] != 9 || visited[ref_id.to_u64()] { fail DocError.InvalidRecord }
+            visited[ref_id.to_u64()] = true
+            let left = size - out.len()
+            let n = if left < h.buffer_size { left } else { h.buffer_size - 1 }
+            out.push_bytes(src[data + 1..data + 1 + n])
+        }
+        id = std.bytes.load_u32_be(src, index + 5)
+    }
+    if id != 0xffffffff { fail DocError.InvalidRecord }
+    out.into_vec()
+}

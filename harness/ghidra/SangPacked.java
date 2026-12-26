@@ -12,7 +12,15 @@ import ghidra.program.model.listing.CommentType;
 
 public class SangPacked extends GhidraScript {
     private static final String NOTE = "Packed <data> & café\nline two";
-    private static final byte[] DATA = HexFormat.of().parseHex("00117f80ff5ac3e44201deadbeef007e");
+    private static final byte[] DATA = Arrays.copyOf(
+        HexFormat.of().parseHex("00117f80ff5ac3e44201deadbeef007e"), 512);
+
+    private String note(int offset) {
+        if (offset == 7) return NOTE;
+        if (offset == 8) return "long record ".repeat(2000);
+        if (offset == 9) return "indirect ".repeat(600);
+        return "annotation " + offset;
+    }
 
     @Override
     public void run() throws Exception {
@@ -25,7 +33,12 @@ public class SangPacked extends GhidraScript {
         var listing = currentProgram.getListing();
         var args = getScriptArgs();
         if (args[0].equals("export")) {
-            listing.setComment(toAddr(7), CommentType.PRE, NOTE);
+            for (int i = 0; i < DATA.length; ++i) {
+                listing.setComment(toAddr(i), CommentType.PRE, note(i));
+            }
+            for (var type : CommentType.values()) {
+                if (type != CommentType.PRE) listing.setComment(toAddr(7), type, type.name());
+            }
             // The packed writer needs the database lock after the edit commits.
             end(true);
             try {
@@ -34,8 +47,15 @@ public class SangPacked extends GhidraScript {
                 start();
             }
         } else {
-            if (!NOTE.equals(listing.getComment(CommentType.PRE, toAddr(7)))) {
-                throw new IllegalStateException("Fixture annotation mismatch");
+            for (int i = 0; i < DATA.length; ++i) {
+                if (!note(i).equals(listing.getComment(CommentType.PRE, toAddr(i)))) {
+                    throw new IllegalStateException("Fixture annotation mismatch at " + i);
+                }
+            }
+            for (var type : CommentType.values()) {
+                if (type != CommentType.PRE && !type.name().equals(listing.getComment(type, toAddr(7)))) {
+                    throw new IllegalStateException("Missing " + type);
+                }
             }
         }
         var reader = new ItemDeserializer(new File(args[1]));

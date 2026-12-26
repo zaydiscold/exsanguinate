@@ -1,0 +1,74 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0 (the "License").
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+// http://www.apache.org/licenses/LICENSE-2.0
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// Adapted from Ghidra 12.0.3 CompositeDBAdapter V0, V1, V2V4 and V5V6.
+// Read stored length and component count without running an archive upgrade.
+namespace sang
+
+/// Validate the complete column layout before using any fixed offset. Version
+/// five inserts Alignment between Length and Number of Components.
+priv fn db_composite_schema(t: DbTable) -> u64 fails { DocError } {
+    if t.key_type != 3 || t.version > 6 { fail DocError.InvalidSpec }
+    let layout: Vec<u8> = [4, 4, 6, 3, 2, 2, 2, 3, 3, 3, 3, 2, 2]
+    let columns: u64 = if t.version == 0 { 6 } else if t.version == 1 { 10 }
+        else if t.version < 5 { 12 } else { 13 }
+    if t.types.len() != columns { fail DocError.InvalidSpec }
+    let size: u64 = 0
+    for i in 0u64..columns {
+        let j = if t.version < 5 && i >= 5 { i + 1 } else { i }
+        if t.types[i] != layout[j] { fail DocError.InvalidSpec }
+        if i >= 2 {
+            size += match layout[j] { 6 => 1u64, 3 => 8u64, _ => 4u64 }
+        }
+    }
+    size
+}
+
+priv fn db_composite_json(mut out: std.bytes.Bytes, b: [u8], version: u32, fixed: u64) fails { DocError } {
+    if b.len < 8 + fixed { fail DocError.InvalidRecord }
+    let n = std.bytes.load_u32_be(b, 0).to_u64()
+    if n > b.len - fixed - 8 { fail DocError.InvalidRecord }
+    let name = std.bytes.to_str(b[4..4 + n]) ?? fail DocError.InvalidRecord
+    let comment = std.bytes.load_u32_be(b, 4 + n)
+    let at = b.len - fixed
+    let comment_bytes = if comment == 0xffffffff { 0u64 } else { comment.to_u64() }
+    if comment_bytes != at - 8 - n { fail DocError.InvalidRecord }
+    let kind = if b[at] == 0 { "struct" } else { "union" }
+    let size = std.bytes.load_u32_be(b, at + 9).to_i32()
+    let field = if version < 5 { 13u64 } else { 17u64 }
+    let components = std.bytes.load_u32_be(b, at + field).to_i32()
+    if out.len() > 1 { out.push_byte(',') }
+    out.push_str("{\"name\":")
+    bw.push_json(mut out, name)
+    out.push_str(",\"kind\":\"$kind\",\"size\":")
+    out.push_i64(size.to_i64())
+    out.push_str(",\"components\":")
+    out.push_i64(components.to_i64())
+    out.push_byte('}')
+}
+
+fn db_types(src: [u8], h: DbHeader, tables: Vec<DbTable>) -> std.bytes.Bytes fails { DocError } {
+    for t in tables {
+        if t.name != "Composite Data Types" { continue }
+        let fixed = db_composite_schema(t)?
+        let rows = db_rows(src, h, t.root)?
+        if rows.len() != t.count.to_u64() { fail DocError.InvalidRecord }
+        let out = std.bytes.Bytes.new()
+        out.push_byte('[')
+        for row in rows {
+            let bytes = db_record(src, h, row)?
+            db_composite_json(mut out, bytes.view_of(), t.version, fixed)?
+        }
+        out.push_str("]\n")
+        return move out
+    }
+    fail DocError.InvalidSpec
+}
