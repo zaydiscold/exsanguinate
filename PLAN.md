@@ -83,3 +83,18 @@ To be proven, not assumed: like-for-like speed, memory, one file to install and 
 - **Shape.** The decompiler is built on C++ classes, virtual functions and pointers between shared objects. Blood has values, not shared pointers, so the graph becomes indices into tables. This is the most likely place for a rewrite inside the port, and the most likely source of findings.
 - **Speed against C++.** The C++ engine is already fast: all its tests run in about half a second. Beating it is not a given.
 - **Build queue.** One Blood command at a time on this Mac limits how fast a large port can be tested.
+
+## Integration checkpoint, 2026-12-26
+
+The new entry point is [Sanguinate](README.md). The installed distribution inventory is in [docs/ghidra-inventory.json](docs/ghidra-inventory.json). Use [the suite results](docs/results.json) for current counts. Older point estimates describe particular tasks. None measures the whole application.
+
+| Area | Current usable scope | Next acceptance milestone |
+|---|---|---|
+| Processor model | Load compiled languages, browse raw assembly and p-code with context | Source compiler, full typed operands, flow and reference objects |
+| Native analysis | x86-64 and AArch64 function recovery, control flow and C | General p-code to typed SSA, higher-level control flow, signed arithmetic and call models |
+| Project model | JSON snapshots, XML metadata and byte sidecars, selected packed archive records | Durable program database updates and multi-program projects |
+| Code Browser | Offline navigation, note editing, renames, history, save and reopen | Editable listings and types, linked multi-pane tools and program transactions |
+| Version Tracking | Unique names, byte ranges and normalized C with change reports | Native correlator sessions and reviewable markup transfer |
+| Other modules | Inventory only for most of these | Extension APIs, script host, source debugging, trace model, symbol formats, collaboration |
+
+Run all existing paths on real inputs before broadening a claim. Keep compiler issues separate from application regressions. Do not treat the number of exercised architectures as the number of complete processor implementations.

@@ -1,3 +1,5 @@
+> Historical results from the first prototype. For the current build and measurements, see [Sanguinate](README.md).
+
 # Bloodwork status
 
 Updated: 2026-12-25, 11:04 PST

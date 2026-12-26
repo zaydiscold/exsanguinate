@@ -1,3 +1,5 @@
+> Historical results from the first prototype. For the current build and measurements, see [Sanguinate](README.md).
+
 # Bloodwork versus Ghidra
 
 ## Listing one million AArch64 instructions

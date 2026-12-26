@@ -1,0 +1,1 @@
+I ported Ghidra’s SLEIGH decoder to Blood. On two test inputs it produced identical assembly and raw p-code in 39% less time on x86-64 and 25% less on ARM64 vs profile-guided Ghidra C++. The full Ghidra port is still in progress. I called it Sanguinate.
