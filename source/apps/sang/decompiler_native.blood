@@ -81,7 +81,7 @@ priv fn dt_native_order(mut im: bw.Image, script: DtScript) -> Vec<u64> fails { 
     move order
 }
 
-fn dt_native(image: DtImage, script: DtScript) -> str fails { DocError } {
+fn dt_native(image: DtImage, script: DtScript) -> str needs { std.sys.Stdio } fails { DocError } {
     let arch = match image.arch {
         "x86:LE:64:default:gcc" => bw.Arch.X64,
         "AARCH64:LE:64:v8A:default" => bw.Arch.A64,
@@ -116,9 +116,16 @@ fn dt_native(image: DtImage, script: DtScript) -> str fails { DocError } {
     for index in 0u64..order.len() {
         let addr = order[index]
         let .Some(i) = program.function_at(addr) else { fail DocError.InvalidSpec }
-        if sigs[i].stub { fail DocError.InvalidSpec }
+        if sigs[i].stub {
+            std.sys.Stdio.eprintln("sang: function at ${addr} is a stub")
+            fail DocError.InvalidSpec
+        }
         let (text, bad) = bw.decompile(program, bytes.view_of(), sigs, i)
-        if bad != "" || text == "" { fail DocError.InvalidSpec }
+        if bad != "" || text == "" {
+            let reason = if bad != "" { bad } else { "emitted no C" }
+            std.sys.Stdio.eprintln("sang: function at ${addr} ${reason}")
+            fail DocError.InvalidSpec
+        }
         out.push_str(dt_named_trial(script, index, program, addr, sigs[i], text))
     }
     out.to_str() ?? fail DocError.InvalidSpec

@@ -23,6 +23,8 @@ pub struct Cx {
     pub real: Vec<u8>
     pub frame: i64
     pub frame_used: bool
+    pub fs_used: bool = false
+    pub gs_used: bool = false
     /// Why the output cannot be trusted, if it cannot.
     pub pairs: bool
     pub bad: str
@@ -235,7 +237,14 @@ pub fn body_expr(p: Program, s: Ssa, mut cx: Cx, id: u32) -> Ex {
         return ex("(uint64_t)(frame_end - $m)", uint(8), 14)
     }
     if n.tag == Tag.Param {
-        if s.arch == Arch.X64 && (n.x == 16 || n.x == 17) { cx.bad = "uses thread storage" }
+        if s.arch == Arch.X64 && n.x == SLOT_FS.to_u64() {
+            cx.fs_used = true
+            return ex("sang_fs_base", uint(8), 16)
+        }
+        if s.arch == Arch.X64 && n.x == SLOT_GS.to_u64() {
+            cx.gs_used = true
+            return ex("sang_gs_base", uint(8), 16)
+        }
         return Ex { t: "", ty: uint(8), prec: 16, lit: .Some(0) }
     }
     if n.tag == Tag.Undef { return Ex { t: "", ty: uint(8), prec: 16, lit: .Some(0) } }

@@ -156,7 +156,8 @@ def installed(binary, directory, folder):
         if trial.returncode == 2 and not trial.stdout and b"InvalidSpec" in trial.stderr:
             totals["refused"] += 1
             totals["skipped_checks"] += n
-            print(f"{path.name}: refused ({n} checks skipped)")
+            reason = trial.stderr.decode().splitlines()[0] if b"function at " in trial.stderr else "unsupported fixture"
+            print(f"{path.name}: refused ({n} checks skipped) {reason}")
             continue
         if trial.returncode != 0 or not trial.stdout.strip():
             raise AssertionError(f"{path.name}: trial failed {trial.returncode} {trial.stderr!r}")

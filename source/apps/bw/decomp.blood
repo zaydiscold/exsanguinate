@@ -566,6 +566,9 @@ pub fn decompile_from(p: Program, bytes: [u8], sigs: Vec<Sig>, i: u64, work: Wor
     let neat = tidy(mut h, list)
     let o = std.bytes.Bytes.with_capacity(4096)
     o.push_str(header(p, s, cx, i)); o.push_str(" {\n")
+    // Explicit per-thread inputs keep the generated C independent of the host ABI.
+    if cx.fs_used { o.push_str("    extern _Thread_local uint64_t sang_fs_base;\n") }
+    if cx.gs_used { o.push_str("    extern _Thread_local uint64_t sang_gs_base;\n") }
     // Arguments from the caller's stack go where the code looks for them.
     let words: u64 = if cx.own.over == NO_LIMIT { 0 } else { cx.own.over / 8 }
     let first: u64 = if s.arch == Arch.X64 { 8 } else { 0 }
