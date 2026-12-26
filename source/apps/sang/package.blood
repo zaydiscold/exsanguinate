@@ -4,6 +4,7 @@ Package {
     entry: "sang.main"
     deps: [
         Dep { name: "bw", caps: [.Fs, .Env, .Stdio] }
+        Dep { name: "regex", caps: [] }
         Dep { name: "xml", caps: [] }
         Dep { name: "sleigh", caps: [] }
     ]

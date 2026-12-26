@@ -1,0 +1,215 @@
+/// Summarize Ghidra 12.0.3 PROGRAM XML and its declared memory coverage.
+namespace sang
+
+@derive(Copy)
+struct ProjectSpan {
+    start: u64
+    end: u64
+}
+
+struct ProjectSection {
+    name: str
+    address: str
+    space: str
+    start: u64
+    size: u64
+    permissions: str
+    mapping: str = ""
+    mapped_from: str = ""
+    spans: Vec<ProjectSpan> = []
+}
+
+@derive(Copy)
+struct ProjectTotals {
+    size: u64 = 0
+    initialized: u64 = 0
+    uninitialized: u64 = 0
+    unknown: u64 = 0
+}
+
+priv fn summary_field(mut out: std.bytes.Bytes, key: str, value: str) {
+    bw.push_json(mut out, key)
+    out.push_byte(':')
+    bw.push_json(mut out, value)
+}
+
+priv fn summary_attr(mut out: std.bytes.Bytes, src: [u8], t: xml.Token, key: str) {
+    summary_field(mut out, key, attr(t, src, key))
+}
+
+priv fn summary_size(value: str) -> u64 fails { DocError } {
+    try { number(value)? } catch { _ => fail DocError.InvalidRecord }
+}
+
+// Ghidra offsets are hexadecimal even when they have no 0x prefix.
+priv fn summary_address(value: str) -> u64 fails { DocError } {
+    let colon = std.text.rfind(value, ":") ?? value.len
+    let tail = if colon == value.len { value } else { value[colon + 1..value.len] }
+    if tail.starts_with("0x") || tail.starts_with("0X") { return summary_size(tail)? }
+    std.num.parse_u64_radix(tail, 16) ?? fail DocError.InvalidRecord
+}
+
+priv fn summary_space(value: str) -> str {
+    let colon = std.text.rfind(value, ":") ?? return ""
+    value[0..colon + 1].clone()
+}
+
+priv fn summary_section(src: [u8], t: xml.Token) -> ProjectSection fails { DocError } {
+    let name = attr(t, src, "NAME")
+    let address = attr(t, src, "START_ADDR")
+    let start = summary_address(address)?
+    let size = summary_size(attr(t, src, "LENGTH"))?
+    if name == "" || size == 0 || size - 1 > std.u64.MAX - start { fail DocError.InvalidRecord }
+    let permissions = "r"
+    if t.attr_qualified(src, "PERMISSIONS") is .Some(a) { permissions = a.value(src) }
+    ProjectSection { name: move name, address: address.clone(), space: summary_space(address), start: start, size: size, permissions: move permissions }
+}
+
+priv fn ProjectSection.content(mut section: ProjectSection, src: [u8], t: xml.Token) fails { DocError } {
+    if section.mapping != "" || attr(t, src, "FILE_NAME") == "" { fail DocError.InvalidRecord }
+    let file_offset = summary_size(attr(t, src, "FILE_OFFSET"))?
+    let start = section.start
+    if t.attr_qualified(src, "START_ADDR") is .Some(a) {
+        let address = a.value(src)
+        let space = summary_space(address)
+        if space != section.space { fail DocError.InvalidRecord }
+        start = summary_address(address)?
+    }
+    let size = section.size
+    if t.attr_qualified(src, "LENGTH") is .Some(a) { size = summary_size(a.value(src))? }
+    if start < section.start || size == 0 || size - 1 > std.u64.MAX - file_offset { fail DocError.InvalidRecord }
+    let offset = start - section.start
+    if offset >= section.size || size > section.size - offset { fail DocError.InvalidRecord }
+    section.spans.push(ProjectSpan { start: offset, end: offset + size })
+}
+
+priv fn ProjectSection.covered(mut section: ProjectSection) -> u64 {
+    section.spans.sort_by(|a: ProjectSpan, b: ProjectSpan| -> Ordering { a.start.cmp(b.start) })
+    let end: u64 = 0
+    let bytes: u64 = 0
+    for span in section.spans {
+        if span.end <= end { continue }
+        let from = if span.start > end { span.start } else { end }
+        bytes += span.end - from
+        end = span.end
+    }
+    bytes
+}
+
+priv fn ProjectSection.report(mut section: ProjectSection, mut out: std.bytes.Bytes, mut totals: ProjectTotals) fails { DocError } {
+    if section.size > std.u64.MAX - totals.size { fail DocError.InvalidRecord }
+    let initialized = section.covered()
+    let uninitialized = if section.spans.len() == 0 && section.mapping == "" { section.size } else { 0 }
+    let unknown = section.size - initialized - uninitialized
+    if totals.size != 0 { out.push_byte(',') }
+    out.push_byte('{')
+    summary_field(mut out, "name", section.name)
+    out.push_byte(',')
+    summary_field(mut out, "start", section.address)
+    out.push_str(",\"end_offset\":\"0x")
+    out.push_hex(section.start + (section.size - 1), 0, std.enc.Case.Lower)
+    out.push_str("\",")
+    summary_field(mut out, "permissions", section.permissions)
+    if section.mapping != "" {
+        out.push_byte(',')
+        summary_field(mut out, "mapping", section.mapping)
+        out.push_byte(',')
+        summary_field(mut out, "mapped_from", section.mapped_from)
+    }
+    out.push_str(",\"bytes\":${section.size},\"initialized_bytes\":$initialized,\"uninitialized_bytes\":$uninitialized,\"unknown_bytes\":$unknown}")
+    totals.size += section.size
+    totals.initialized += initialized
+    totals.uninitialized += uninitialized
+    totals.unknown += unknown
+}
+
+fn project_summary(src: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError, DocError } {
+    let d = Document.open(src, "PROGRAM")
+    let meta = std.bytes.Bytes.new()
+    let processor = std.bytes.Bytes.new()
+    let entries = std.bytes.Bytes.new()
+    let sections = std.bytes.Bytes.new()
+    let section = ProjectSection { name: "", address: "", space: "", start: 0, size: 0, permissions: "" }
+    let totals = ProjectTotals {}
+    let memory_seen = false
+    let entries_seen = false
+    loop {
+        let item = d.next(src)?
+        let t = item ?? break
+        if t.kind == xml.TokenKind.EndTag {
+            if d.depth == 2 && d.stack[1] == "MEMORY_MAP" && d.tag == "MEMORY_SECTION" {
+                section.report(mut sections, mut totals)?
+            }
+            continue
+        }
+        if t.kind != xml.TokenKind.StartTag && t.kind != xml.TokenKind.EmptyTag { continue }
+        if d.depth == 0 {
+            summary_attr(mut meta, src, t, "NAME")
+            meta.push_byte(',')
+            summary_attr(mut meta, src, t, "EXE_PATH")
+            meta.push_byte(',')
+            summary_attr(mut meta, src, t, "EXE_FORMAT")
+            meta.push_byte(',')
+            summary_attr(mut meta, src, t, "IMAGE_BASE")
+        } else if d.depth == 1 {
+            if d.tag == "PROCESSOR" {
+                if processor.len() != 0 { fail DocError.InvalidRecord }
+                summary_attr(mut processor, src, t, "NAME")
+                processor.push_byte(',')
+                summary_attr(mut processor, src, t, "LANGUAGE_PROVIDER")
+                processor.push_byte(',')
+                summary_attr(mut processor, src, t, "ENDIAN")
+            } else if d.tag == "MEMORY_MAP" {
+                if memory_seen { fail DocError.InvalidRecord }
+                memory_seen = true
+            } else if d.tag == "PROGRAM_ENTRY_POINTS" {
+                if entries_seen { fail DocError.InvalidRecord }
+                entries_seen = true
+            }
+        } else if d.depth == 2 {
+            if d.stack[1] == "PROGRAM_ENTRY_POINTS" && d.tag == "PROGRAM_ENTRY_POINT" {
+                let address = attr(t, src, "ADDRESS")
+                if address == "" { fail DocError.InvalidRecord }
+                if entries.len() != 0 { entries.push_byte(',') }
+                bw.push_json(mut entries, address)
+            } else if d.stack[1] == "MEMORY_MAP" && d.tag == "MEMORY_SECTION" {
+                section = summary_section(src, t)?
+                if t.kind == xml.TokenKind.EmptyTag { section.report(mut sections, mut totals)? }
+            }
+        } else if d.depth == 3 && d.stack[1] == "MEMORY_MAP" && d.stack[2] == "MEMORY_SECTION" {
+            if d.tag == "MEMORY_CONTENTS" {
+                section.content(src, t)?
+            } else if d.tag == "BIT_MAPPED" || d.tag == "BYTE_MAPPED" {
+                let source = attr(t, src, "SOURCE_ADDRESS")
+                if source == "" || section.mapping != "" || section.spans.len() != 0 { fail DocError.InvalidRecord }
+                section.mapping = d.tag.clone()
+                section.mapped_from = move source
+            }
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"program\":{")
+    out.push_bytes(meta.view_of())
+    out.push_str("},\"processor\":")
+    if processor.len() == 0 {
+        out.push_str("null")
+    } else {
+        out.push_byte('{')
+        out.push_bytes(processor.view_of())
+        out.push_byte('}')
+    }
+    out.push_str(",\"entry_points\":")
+    if entries_seen {
+        out.push_byte('[')
+        out.push_bytes(entries.view_of())
+        out.push_byte(']')
+    } else { out.push_str("null") }
+    out.push_str(",\"memory_map\":")
+    if memory_seen {
+        out.push_str("{\"sections\":[")
+        out.push_bytes(sections.view_of())
+        out.push_str("],\"bytes\":${totals.size},\"initialized_bytes\":${totals.initialized},\"uninitialized_bytes\":${totals.uninitialized},\"unknown_bytes\":${totals.unknown},\"scope\":\"sum of exported section lengths\",\"initialized_basis\":\"declared file-backed byte coverage\",\"uninitialized_basis\":\"unmapped sections without contents import as uninitialized; original state may differ\"}")
+    } else { out.push_str("null") }
+    out.push_str("}\n")
+    std.sys.Stdio.write_out(out)?
+}

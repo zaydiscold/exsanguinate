@@ -1,0 +1,72 @@
+/// Compare annotation records from two Ghidra PROGRAM exports.
+namespace sang
+
+struct ProjectDiffRow {
+    kind: str
+    address: str
+    key: str
+    group: str
+    line: str
+    before: bool
+}
+
+priv fn ProjectDiffRow.same_key(a: ProjectDiffRow, b: ProjectDiffRow) -> bool {
+    a.kind == b.kind && a.address == b.address && a.key == b.key && a.group == b.group
+}
+
+priv fn project_diff_rows(mut rows: Vec<ProjectDiffRow>, records: Vec<ProjectRecord>, before: bool) {
+    for r in records {
+        let key = if r.kind == "label" { r.value.clone() } else { r.typ.clone() }
+        let group = if r.kind == "label" { r.scope.clone() }
+            else if r.kind == "bookmark" { r.category.clone() }
+            else { "" }
+        rows.push(ProjectDiffRow {
+            kind: r.kind.clone(), address: r.address.clone(),
+            key: move key, group: move group, line: project_line(r), before: before
+        })
+    }
+}
+
+fn project_diff(before: [u8], after: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError, DocError } {
+    let old = project_records(before)?
+    let new = project_records(after)?
+    let rows: Vec<ProjectDiffRow> = []
+    project_diff_rows(mut rows, old, true)
+    project_diff_rows(mut rows, new, false)
+    rows.sort_by(|a: ProjectDiffRow, b: ProjectDiffRow| -> Ordering {
+        a.kind.cmp(b.kind).then(a.address.cmp(b.address)).then(a.key.cmp(b.key))
+            .then(a.group.cmp(b.group)).then(a.line.cmp(b.line))
+    })
+
+    let i: u64 = 0
+    let removed: Vec<str> = []
+    let added: Vec<str> = []
+    while i < rows.len() {
+        let start = i
+        while i < rows.len() && rows[start].same_key(rows[i]) {
+            let first = i
+            let balance: i64 = 0
+            while i < rows.len() && rows[start].same_key(rows[i]) && rows[first].line == rows[i].line {
+                if rows[i].before { balance -= 1 } else { balance += 1 }
+                i += 1
+            }
+            while balance < 0 {
+                removed.push(rows[first].line.clone())
+                balance += 1
+            }
+            while balance > 0 {
+                added.push(rows[first].line.clone())
+                balance -= 1
+            }
+        }
+        // Pair an edit only when exact matches leave one record on either side.
+        if removed.len() == 1 && added.len() == 1 {
+            project_print("~\t${removed[0]}\t${added[0]}")?
+        } else {
+            for line in removed { project_print("-\t$line")? }
+            for line in added { project_print("+\t$line")? }
+        }
+        removed.clear()
+        added.clear()
+    }
+}

@@ -1,0 +1,185 @@
+// IP: GHIDRA
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+// Adapted from Ghidra 12.0.3 testfunction.cc. Uses Blood's regex engine and
+// reports unsupported syntax per check. The caller supplies the captured text.
+namespace sang
+
+struct DtReport { code: u8, json: str }
+
+@derive(Show, Copy)
+enum DtRegexError { UnsupportedSyntax }
+
+priv fn dt_regex_source(pattern: str) -> str fails { DtRegexError } {
+    let out = std.bytes.Bytes.new()
+    let in_class = false
+    let previous: u8 = 0
+    let i: u64 = 0
+    while i < pattern.len {
+        let byte = pattern.byte(i)
+        i += 1
+        if byte == 0 { fail DtRegexError.UnsupportedSyntax }
+        if byte >= 128 {
+            out.push_str("\\x")
+            out.push_hex(byte.to_u64(), 2, std.enc.Case.Lower)
+            previous = byte
+            continue
+        }
+        if byte == 0x5c {
+            if i == pattern.len { fail DtRegexError.UnsupportedSyntax }
+            let escaped = pattern.byte(i)
+            i += 1
+            // Only the shared escapes. In particular, backreferences, C++
+            // control/hex escapes, and Blood-specific escapes need separate handling.
+            if escaped >= 128 || escaped < 0x20 ||
+                std.text.is_ascii_digit(escaped) ||
+                (std.text.is_ascii_alpha(escaped) &&
+                    escaped != 'd' && escaped != 'D' && escaped != 's' && escaped != 'S' &&
+                    escaped != 'w' && escaped != 'W' && escaped != 'b' && escaped != 'B' &&
+                    escaped != 'n' && escaped != 'r' && escaped != 't' &&
+                    escaped != 'f' && escaped != 'v') {
+                fail DtRegexError.UnsupportedSyntax
+            }
+            if in_class && (escaped == 'b' || escaped == 'B') { fail DtRegexError.UnsupportedSyntax }
+            // C++ accepts identity escapes for literal punctuation.
+            if escaped != '>' && escaped != '&' && escaped != 0x22 && (escaped != '-' || in_class) {
+                out.push_byte(byte)
+            }
+            out.push_byte(escaped)
+            previous = 0
+            continue
+        }
+        if byte == '[' {
+            if in_class { fail DtRegexError.UnsupportedSyntax }
+            in_class = true
+        } else if byte == ']' {
+            in_class = false
+        } else if !in_class {
+            if byte == '(' && i < pattern.len && pattern.byte(i) == '?' {
+                if i + 1 == pattern.len || pattern.byte(i + 1) != ':' {
+                    fail DtRegexError.UnsupportedSyntax
+                }
+            }
+            if byte == '+' && (previous == '*' || previous == '+' || previous == '?' || previous == '}') {
+                fail DtRegexError.UnsupportedSyntax
+            }
+            if byte == '.' {
+                // In byte mode ECMAScript dot excludes both CR and LF.
+                out.push_str("[^\\r\\n]")
+                previous = byte
+                continue
+            }
+        }
+        out.push_byte(byte)
+        previous = byte
+    }
+    out.to_str() ?? fail DtRegexError.UnsupportedSyntax
+}
+
+priv fn dt_count(patterns: Vec<regex.Matcher>, text: [u8]) -> u64 {
+    let count: u64 = 0
+    let next: u64 = 0
+    let start: u64 = 0
+    while start < text.len {
+        let end = start
+        while end < text.len && text[end] != '\n' { end += 1 }
+        let line = text[start..end]
+        if patterns[next].is_match_bytes_at(line, 0) {
+            next += 1
+            if next == patterns.len() {
+                count += 1
+                next = 0
+            }
+        } else if next > 0 {
+            // Retry only the current line against the first pattern.
+            next = if patterns[0].is_match_bytes_at(line, 0) { 1 } else { 0 }
+        }
+        start = end
+        if end < text.len { start += 1 }
+    }
+    count
+}
+
+priv fn dt_check(check: DtExpectation, text: [u8], mut out: std.bytes.Bytes) -> u8 {
+    out.push_str("{\"name\":")
+    bw.push_json(mut out, check.name)
+    out.push_str(",\"min\":")
+    out.push_u64(check.low)
+    out.push_str(",\"max\":")
+    out.push_u64(check.high)
+
+    let diagnostic = ""
+    let pattern_line: u64 = 0
+    let patterns: Vec<regex.Matcher> = []
+    if check.low > check.high {
+        diagnostic = "minimum exceeds maximum"
+    } else if check.lines.len() == 0 {
+        diagnostic = "empty stringmatch pattern"
+    } else {
+        for pattern in check.lines {
+            pattern_line += 1
+            let source = try { dt_regex_source(pattern)? } catch {
+                DtRegexError.UnsupportedSyntax => { diagnostic = "unsupported ECMAScript regex syntax"; break }
+            }
+            let compiled = try {
+                regex.Matcher.compile(source, regex.CompileOptions { unicode: false, budget: .Runtime })?
+            } catch {
+                err => { diagnostic = err.why.clone(); break }
+            }
+            patterns.push(move compiled)
+        }
+    }
+    if diagnostic != "" {
+        out.push_str(",\"count\":null,\"status\":\"unsupported\",\"diagnostic\":")
+        bw.push_json(mut out, diagnostic)
+        if pattern_line > 0 {
+            out.push_str(",\"pattern_line\":")
+            out.push_u64(pattern_line)
+        }
+        out.push_byte('}')
+        return 2
+    }
+
+    let count = dt_count(patterns, text)
+    let passed = count >= check.low && count <= check.high
+    out.push_str(",\"count\":")
+    out.push_u64(count)
+    out.push_str(if passed { ",\"status\":\"pass\"}" } else { ",\"status\":\"mismatch\"}" })
+    if passed { 0 } else { 1 }
+}
+
+fn dt_match(script: DtScript, text: str) -> DtReport {
+    let out = std.bytes.Bytes.new()
+    let passed: u64 = 0
+    let mismatched: u64 = 0
+    let unsupported: u64 = 0
+    out.push_str("{\"checks\":[")
+    let bytes = std.bytes.of_str(text)
+    for i in 0u64..script.checks.len() {
+        if i > 0 { out.push_byte(',') }
+        match dt_check(script.checks[i], bytes, mut out) {
+            0 => { passed += 1 },
+            1 => { mismatched += 1 },
+            _ => { unsupported += 1 },
+        }
+    }
+    out.push_str("],\"passed\":")
+    out.push_u64(passed)
+    out.push_str(",\"mismatched\":")
+    out.push_u64(mismatched)
+    out.push_str(",\"unsupported\":")
+    out.push_u64(unsupported)
+    out.push_byte('}')
+    let code: u8 = if unsupported > 0 { 2 } else if mismatched > 0 { 1 } else { 0 }
+    DtReport { code, json: out.to_str() ?? "" }
+}

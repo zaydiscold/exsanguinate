@@ -111,13 +111,15 @@ priv fn fields(l: sleigh.Language) -> u8 needs { std.sys.Stdio } fails { std.sys
 }
 
 fn usage() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("usage: sang [--arm64|--x86-64] info|symbols|strings|functions|disasm|lift|cfg|ssa|sigs|xrefs|decomp|analyze FILE [ADDRESS or NAME]\n       sang languages PROCESSORS_DIR\n       sang listing PROCESSORS_DIR LANGUAGE_ID CODE BASE [--fold]\n       sang eval RECORDS\n       sang annotations INPUT.xml OUTPUT.xml [comment|bookmark|label ADDRESS TYPE_OR_CATEGORY_OR_NAME VALUE]\n       sang fields FILE.sla\n       sang sweep|time FILE.sla CODE BASE [NAME=VALUE ...]")
+    std.sys.Stdio.eprintln("usage: sang [--arm64|--x86-64] info|symbols|strings|functions|disasm|lift|cfg|ssa|sigs|xrefs|decomp|analyze FILE [ADDRESS or NAME]\n       sang project summary|list INPUT.xml [ADDRESS]\n       sang project diff BEFORE.xml AFTER.xml\n       sang datatest image|script TEST.xml\n       sang datatest check TEST.xml OUTPUT.c\n       sang languages PROCESSORS_DIR\n       sang listing PROCESSORS_DIR LANGUAGE_ID CODE BASE [--fold]\n       sang eval RECORDS\n       sang annotations INPUT.xml OUTPUT.xml [comment|bookmark|label ADDRESS TYPE_OR_CATEGORY_OR_NAME VALUE]\n       sang fields FILE.sla\n       sang sweep|time FILE.sla CODE BASE [NAME=VALUE ...]")
     2
 }
 
 pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     if args.len() == 0 { return usage() }
     match args[0] {
+        "project" => return project_command(args),
+        "datatest" => return decompiler_command(args),
         "--help" | "-h" => { let _ = usage(); return 0 },
         "--arm64" | "--x86-64" | "--json" | "info" | "symbols" | "strings" | "functions" | "disasm" | "lift" | "cfg" | "ssa" | "sigs" | "xrefs" | "decomp" | "analyze" => {
             if args.len() < 2 { return usage() }

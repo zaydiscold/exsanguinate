@@ -1,0 +1,174 @@
+// Based on Ghidra's testfunction.cc (IP: GHIDRA).
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// Adapted to Blood's streaming XML reader. Returns script data for later
+// execution, validates expectation bounds and leaves the image uninterpreted.
+namespace sang
+
+struct DtExpectation {
+    name: str
+    low: u64
+    high: u64
+    lines: Vec<str>
+}
+
+struct DtScript {
+    commands: Vec<str>
+    checks: Vec<DtExpectation>
+}
+
+priv fn dt_command_text(bytes: [u8]) -> str fails { DocError } {
+    let out = std.bytes.Bytes.with_capacity(bytes.len)
+    for byte in bytes {
+        if byte == '\n' { out.push_byte(' ') }
+        else if byte != '\r' { out.push_byte(byte) }
+    }
+    out.to_str() ?? fail DocError.InvalidRecord
+}
+
+priv fn dt_pattern_lines(bytes: [u8]) -> Vec<str> fails { DocError } {
+    let lines: Vec<str> = []
+    let pos: u64 = 0
+    while pos < bytes.len {
+        while pos < bytes.len && (bytes[pos] == ' ' || bytes[pos] == '\t') { pos += 1 }
+        if pos == bytes.len { break }
+        let start = pos
+        while pos < bytes.len && bytes[pos] != '\n' { pos += 1 }
+        let line = std.bytes.to_str(bytes[start..pos]) ?? fail DocError.InvalidRecord
+        lines.push(line)
+        if pos < bytes.len { pos += 1 }
+    }
+    if lines.len() == 0 { fail DocError.InvalidRecord }
+    move lines
+}
+
+priv fn dt_bound(value: str) -> u64 fails { DocError } {
+    let trimmed = value.trim()
+    if trimmed == "" { fail DocError.InvalidRecord }
+    for byte in std.bytes.of_str(trimmed) {
+        if byte < '0' || byte > '9' { fail DocError.InvalidRecord }
+    }
+    std.num.parse_u64(trimmed) ?? fail DocError.InvalidRecord
+}
+
+/// The C++ XML reader appends a single char for each numeric character
+/// reference. Preserve that byte convention in match mode only. Script
+/// inspection follows normal Unicode XML decoding.
+priv fn dt_match_text(src: [u8], mut out: std.bytes.Bytes) fails { DocError } {
+    let start: u64 = 0
+    let at: u64 = 0
+    while at + 2 < src.len {
+        if src[at] != '&' || src[at + 1] != '#' { at += 1; continue }
+        xml.decode_into(src[start..at], mut out)
+        at += 2
+        let base: u8 = if src[at] == 'x' { 16 } else { 10 }
+        if base == 16 { at += 1 }
+        let digits = at
+        while at < src.len && src[at] != ';' { at += 1 }
+        if at == src.len { fail DocError.InvalidRecord }
+        let text = std.bytes.to_str(src[digits..at]) ?? fail DocError.InvalidRecord
+        let value = std.num.parse_u64_radix(text, base) ?? fail DocError.InvalidRecord
+        if value > 255 { fail DocError.InvalidRecord }
+        out.push_byte(value.to_u8())
+        at += 1
+        start = at
+    }
+    xml.decode_into(src[start..src.len], mut out)
+}
+
+fn dt_script(src: [u8], match_bytes: bool) -> DtScript fails { DocError } {
+    let d = Document.open(src, "decompilertest")
+    let script = DtScript { commands: [], checks: [] }
+    let saw_image = false
+    let saw_script = false
+    let content = std.bytes.Bytes.with_capacity(0)
+    let name = ""
+    let low: u64 = 0
+    let high: u64 = 0
+    loop {
+        let next = d.next(src)?
+        let t = next ?? break
+        let opening = t.kind == xml.TokenKind.StartTag || t.kind == xml.TokenKind.EmptyTag
+        if opening && d.depth == 1 {
+            match d.tag {
+                "binaryimage" => { saw_image = true },
+                "script" => { saw_script = true },
+                "stringmatch" => {
+                    if t.kind == xml.TokenKind.EmptyTag { fail DocError.InvalidRecord }
+                    name = attr(t, src, "name")
+                    low = dt_bound(attr(t, src, "min"))?
+                    high = dt_bound(attr(t, src, "max"))?
+                    if name == "" || low > high { fail DocError.InvalidRecord }
+                    content = std.bytes.Bytes.with_capacity(0)
+                },
+                _ => fail DocError.InvalidRecord,
+            }
+        } else if d.depth >= 2 && d.stack[1] == "script" {
+            if opening && d.depth == 2 {
+                content = std.bytes.Bytes.with_capacity(0)
+                if t.kind == xml.TokenKind.EmptyTag { script.commands.push("") }
+            } else if t.kind == xml.TokenKind.EndTag && d.depth == 2 {
+                script.commands.push(dt_command_text(content.view_of())?)
+            } else if d.depth == 3 {
+                if opening { fail DocError.InvalidRecord }
+                if t.kind == xml.TokenKind.Text { xml.decode_into(t.content(src), mut content) }
+                else if t.kind == xml.TokenKind.Cdata { content.push_bytes(t.content(src)) }
+            }
+        } else if d.depth >= 2 && d.stack[1] == "stringmatch" {
+            if d.depth == 2 {
+                if opening { fail DocError.InvalidRecord }
+                if t.kind == xml.TokenKind.Text {
+                    if match_bytes { dt_match_text(t.content(src), mut content)? }
+                    else { xml.decode_into(t.content(src), mut content) }
+                }
+                else if t.kind == xml.TokenKind.Cdata { content.push_bytes(t.content(src)) }
+            }
+        } else if t.kind == xml.TokenKind.EndTag && d.depth == 1 && d.tag == "stringmatch" {
+            let lines = dt_pattern_lines(content.view_of())?
+            script.checks.push(DtExpectation { name: name.clone(), low, high, lines: move lines })
+        }
+    }
+    if !saw_image || !saw_script || script.checks.len() == 0 { fail DocError.InvalidRecord }
+    move script
+}
+
+priv fn dt_json_strings(mut out: std.bytes.Bytes, values: Vec<str>) {
+    out.push_byte('[')
+    for i in 0..values.len() {
+        if i != 0 { out.push_byte(',') }
+        bw.push_json(mut out, values[i])
+    }
+    out.push_byte(']')
+}
+
+fn dt_script_json(script: DtScript) -> str {
+    let out = std.bytes.Bytes.with_capacity(0)
+    out.push_str("{\"commands\":")
+    dt_json_strings(mut out, script.commands)
+    out.push_str(",\"checks\":[")
+    for i in 0..script.checks.len() {
+        if i != 0 { out.push_byte(',') }
+        let check = script.checks[i]
+        out.push_str("{\"name\":")
+        bw.push_json(mut out, check.name)
+        out.push_str(",\"low\":")
+        out.push_u64(check.low)
+        out.push_str(",\"high\":")
+        out.push_u64(check.high)
+        out.push_str(",\"lines\":")
+        dt_json_strings(mut out, check.lines)
+        out.push_byte('}')
+    }
+    out.push_str("]}")
+    out.to_str() ?? ""
+}

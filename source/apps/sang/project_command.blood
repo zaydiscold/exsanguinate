@@ -1,0 +1,72 @@
+/// Read-only views of Ghidra PROGRAM XML. No access to the sidecar is needed.
+namespace sang
+
+struct ProjectRecord {
+    kind: str = ""
+    address: str = ""
+    typ: str = ""
+    category: str = ""
+    scope: str = ""
+    primary: str = ""
+    source: str = ""
+    value: str = ""
+}
+
+priv fn project_field(mut out: std.bytes.Bytes, value: str) {
+    out.push_byte('\t')
+    for b in std.bytes.of_str(value) {
+        if b == 0x5C { out.push_str("\\\\") }
+        else if b == '\t' { out.push_str("\\t") }
+        else if b == '\n' { out.push_str("\\n") }
+        else if b == '\r' { out.push_str("\\r") }
+        else { out.push_byte(b) }
+    }
+}
+
+/// Keep one physical TSV line per annotation, including multiline comments.
+fn project_line(r: ProjectRecord) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str(r.kind)
+    project_field(mut out, r.address)
+    project_field(mut out, r.typ)
+    project_field(mut out, r.category)
+    project_field(mut out, r.scope)
+    project_field(mut out, r.primary)
+    project_field(mut out, r.source)
+    project_field(mut out, r.value)
+    out.to_str() ?? ""
+}
+
+fn project_print(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let text = "$line\n"
+    std.sys.Stdio.write_out(std.bytes.of_str(text))?
+}
+
+priv fn project_read(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, DocError } {
+    let data = std.sys.Fs.read(args[2])?
+    if args[1] == "summary" {
+        project_summary(data.view_of())?
+    } else if args[1] == "list" {
+        let address = if args.len() == 4 { args[3] } else { "" }
+        project_list(data.view_of(), address)?
+    } else {
+        let other = std.sys.Fs.read(args[3])?
+        project_diff(data.view_of(), other.view_of())?
+    }
+    0
+}
+
+fn project_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() < 3 || args[0] != "project" { return usage() }
+    let valid = match args[1] {
+        "summary" => args.len() == 3,
+        "list" => args.len() == 3 || args.len() == 4,
+        "diff" => args.len() == 4,
+        _ => false,
+    }
+    if !valid { return usage() }
+    try { project_read(args)? } catch {
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("sang project: ${kind.message()}"); 2 },
+        err => { std.sys.Stdio.eprintln("sang project: ${err}"); 1 },
+    }
+}

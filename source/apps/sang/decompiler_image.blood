@@ -1,0 +1,174 @@
+// IP: GHIDRA
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// Adapted from Ghidra 12.0.3 LoadImageXml and AddrSpace XML decoding.
+// Read declared records in document order, before architecture-specific
+// address resolution, deduplication and padding. Validate complete byte pairs.
+namespace sang
+
+struct DtImageAddress {
+    space: str
+    offset: u64
+}
+
+struct DtImageChunk {
+    address: DtImageAddress
+    bytes: std.bytes.Bytes
+    readonly: bool
+}
+
+struct DtImageSymbol {
+    address: DtImageAddress
+    name: str
+}
+
+priv fn dt_image_address(t: xml.Token, src: [u8]) -> DtImageAddress fails { DocError } {
+    let space = attr(t, src, "space")
+    let raw = attr(t, src, "offset")
+    if space.trim() == "" || raw == "" || raw.starts_with("+") { fail DocError.InvalidRecord }
+    let offset = if raw.starts_with("0x") || raw.starts_with("0X") {
+        let digits = raw[2..raw.len]
+        if digits.starts_with("+") { fail DocError.InvalidRecord }
+        std.num.parse_u64_radix(digits, 16) ?? fail DocError.InvalidRecord
+    } else if raw.len > 1 && raw.starts_with("0") {
+        std.num.parse_u64_radix(raw, 8) ?? fail DocError.InvalidRecord
+    } else {
+        std.num.parse_u64(raw) ?? fail DocError.InvalidRecord
+    }
+    DtImageAddress { space: move space, offset }
+}
+
+priv fn dt_image_space(c: u8) -> bool {
+    c == ' ' || c == '\t' || c == '\r' || c == '\n'
+}
+
+priv fn dt_image_hex(c: u8) -> u8 fails { DocError } {
+    if c >= '0' && c <= '9' { return c - '0' }
+    if c >= 'a' && c <= 'f' { return c - 'a' + 10 }
+    if c >= 'A' && c <= 'F' { return c - 'A' + 10 }
+    fail DocError.InvalidRecord
+}
+
+priv fn dt_image_json_address(mut out: std.bytes.Bytes, address: DtImageAddress) {
+    out.push_str("{\"space\":")
+    bw.push_json(mut out, address.space)
+    out.push_str(",\"offset\":")
+    out.push_u64(address.offset)
+}
+
+fn dt_image(src: [u8]) -> str fails { DocError } {
+    let d = Document.open(src, "decompilertest")
+    let arch = ""
+    let chunks: Vec<DtImageChunk> = []
+    let symbols: Vec<DtImageSymbol> = []
+    let high: u8 = 16
+    loop {
+        let next = d.next(src)?
+        let t = next ?? break
+        let opening = t.kind == xml.TokenKind.StartTag || t.kind == xml.TokenKind.EmptyTag
+        if opening && d.tag == "binaryimage" {
+            if d.depth != 1 || arch != "" { fail DocError.InvalidRecord }
+            arch = attr(t, src, "arch")
+            if arch.trim() == "" { fail DocError.InvalidRecord }
+            continue
+        }
+        if d.depth < 2 || d.stack[1] != "binaryimage" { continue }
+        if t.kind == xml.TokenKind.Declaration { fail DocError.InvalidXml }
+
+        if opening {
+            if d.depth != 2 { fail DocError.InvalidRecord }
+            let address = dt_image_address(t, src)?
+            if d.tag == "bytechunk" {
+                let readonly = false
+                if t.attr_qualified(src, "readonly") is .Some(a) {
+                    let value = a.value(src)
+                    readonly = match value {
+                        "true" | "1" | "yes" => true,
+                        "false" | "0" | "no" => false,
+                        _ => fail DocError.InvalidRecord,
+                    }
+                }
+                chunks.push(DtImageChunk {
+                    address: move address, bytes: std.bytes.Bytes.new(), readonly,
+                })
+            } else if d.tag == "symbol" {
+                let name = attr(t, src, "name")
+                if name == "" { fail DocError.InvalidRecord }
+                symbols.push(DtImageSymbol { address: move address, name: move name })
+            } else {
+                fail DocError.InvalidRecord
+            }
+        } else if t.kind == xml.TokenKind.Text || t.kind == xml.TokenKind.Cdata {
+            let content = if t.kind == xml.TokenKind.Text {
+                xml.decode(t.content(src))
+            } else {
+                std.bytes.to_str(t.content(src)) ?? fail DocError.InvalidXml
+            }
+            if d.depth == 3 && d.stack[2] == "bytechunk" {
+                let index = chunks.len() - 1
+                for c in std.bytes.of_str(content) {
+                    if dt_image_space(c) {
+                        if high != 16 { fail DocError.InvalidRecord }
+                        continue
+                    }
+                    let digit = dt_image_hex(c)?
+                    if high == 16 { high = digit }
+                    else {
+                        chunks[index].bytes.push_byte(high * 16 + digit)
+                        high = 16
+                    }
+                }
+            } else {
+                for c in std.bytes.of_str(content) {
+                    if !dt_image_space(c) { fail DocError.InvalidRecord }
+                }
+            }
+        } else if t.kind == xml.TokenKind.EndTag && d.depth == 2 && d.tag == "bytechunk" {
+            let chunk = chunks[chunks.len() - 1]
+            if high != 16 { fail DocError.InvalidRecord }
+            let length = chunk.bytes.len()
+            if length > 0 && length - 1 > std.u64.MAX - chunk.address.offset {
+                fail DocError.InvalidRecord
+            }
+        }
+    }
+    if arch == "" { fail DocError.InvalidRecord }
+
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"arch\":")
+    bw.push_json(mut out, arch)
+    out.push_str(",\"chunks\":[")
+    for i in 0u64..chunks.len() {
+        if i != 0 { out.push_byte(',') }
+        let chunk = chunks[i]
+        dt_image_json_address(mut out, chunk.address)
+        out.push_str(",\"hex\":\"")
+        for b in chunk.bytes.view_of() {
+            out.push_hex(b.to_u64(), 2, std.enc.Case.Lower)
+        }
+        out.push_str("\",\"readonly\":")
+        out.push_str(if chunk.readonly { "true}" } else { "false}" })
+    }
+    out.push_str("],\"symbols\":[")
+    for i in 0u64..symbols.len() {
+        if i != 0 { out.push_byte(',') }
+        let symbol = symbols[i]
+        dt_image_json_address(mut out, symbol.address)
+        out.push_str(",\"name\":")
+        bw.push_json(mut out, symbol.name)
+        out.push_byte('}')
+    }
+    out.push_str("]}")
+    out.to_str() ?? fail DocError.InvalidRecord
+}

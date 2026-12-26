@@ -1,0 +1,56 @@
+namespace sang
+
+fn project_records(src: [u8]) -> Vec<ProjectRecord> fails { DocError } {
+    let d = Document.open(src, "PROGRAM")
+    let records: Vec<ProjectRecord> = []
+    loop {
+        let next = d.next(src)?
+        let t = next ?? break
+        if d.depth != 2 || (t.kind != xml.TokenKind.StartTag && t.kind != xml.TokenKind.EmptyTag) { continue }
+        let kind = record_kind(d.stack[1], d.tag)
+        if kind == "" { continue }
+        let r = ProjectRecord {
+            kind: kind.clone(),
+            address: attr(t, src, "ADDRESS"),
+            typ: attr(t, src, "TYPE"),
+            category: attr(t, src, "CATEGORY"),
+            scope: attr(t, src, "NAMESPACE"),
+            primary: attr(t, src, "PRIMARY"),
+            source: attr(t, src, "SOURCE_TYPE"),
+            value: if kind == "label" { attr(t, src, "NAME") }
+                else if kind == "bookmark" { attr(t, src, "DESCRIPTION") }
+                else { "" }
+        }
+        if r.address == "" || (kind == "comment" && r.typ == "") || (kind == "label" && r.value == "") {
+            fail DocError.InvalidRecord
+        }
+        if t.kind == xml.TokenKind.StartTag {
+            let body = std.bytes.Bytes.new()
+            loop {
+                let next_body = d.next(src)?
+                let part = next_body ?? fail DocError.InvalidXml
+                if part.kind == xml.TokenKind.EndTag { break }
+                if part.kind == xml.TokenKind.Comment { continue }
+                if part.kind == xml.TokenKind.Text {
+                    let value = xml.decode(part.content(src))
+                    if kind == "comment" { body.push_str(value) }
+                    else if value.trim() != "" { fail DocError.InvalidRecord }
+                } else if kind == "comment" && part.kind == xml.TokenKind.Cdata {
+                    body.push_bytes(part.content(src))
+                } else { fail DocError.InvalidRecord }
+            }
+            if kind == "comment" { r.value = body.to_str() ?? fail DocError.InvalidRecord }
+        }
+        records.push(move r)
+    }
+    move records
+}
+
+fn project_list(src: [u8], address: str) needs { std.sys.Stdio } fails { std.sys.IoError, DocError } {
+    let records = project_records(src)?
+    for r in records {
+        if address == "" || r.address == address {
+            project_print(project_line(r))?
+        }
+    }
+}

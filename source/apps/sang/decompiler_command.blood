@@ -1,0 +1,44 @@
+/// Inspect Ghidra test fixtures or judge an existing C listing. The fixture's
+/// script is data only, never executed by these commands.
+namespace sang
+
+priv fn dt_run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, DocError } {
+    let data = std.sys.Fs.read(args[2])?
+    if args[1] == "image" {
+        let image = dt_image(data.view_of())?
+        std.sys.Stdio.write_out(image)?
+        std.sys.Stdio.write_out("\n")?
+        return 0
+    }
+    let script = dt_script(data.view_of(), args[1] == "check")?
+    if args[1] == "script" {
+        std.sys.Stdio.write_out(dt_script_json(script))?
+        std.sys.Stdio.write_out("\n")?
+        return 0
+    }
+    let listing = try { std.sys.Fs.read_text(args[3])? } catch {
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("sang: ${args[3]}: ${kind.message()}"); return 2 },
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("sang: ${args[3]}: expected UTF-8 text"); return 2 },
+    }
+    if listing == "" {
+        std.sys.Stdio.eprintln("sang: ${args[3]}: empty decompiler output")
+        return 2
+    }
+    let report = dt_match(script, listing)
+    std.sys.Stdio.write_out(report.json)?
+    std.sys.Stdio.write_out("\n")?
+    report.code
+}
+
+fn decompiler_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let inspect = args.len() == 3 && (args[1] == "image" || args[1] == "script")
+    let check = args.len() == 4 && args[1] == "check"
+    if !inspect && !check {
+        std.sys.Stdio.eprintln("usage: sang datatest image|script TEST.xml\n       sang datatest check TEST.xml OUTPUT.c")
+        return 2
+    }
+    try { dt_run(args)? } catch {
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("sang: datatest: ${kind.message()}"); 2 },
+        err => { std.sys.Stdio.eprintln("sang: ${args[2]}: ${err}"); 2 },
+    }
+}

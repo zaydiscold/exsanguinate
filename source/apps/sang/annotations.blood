@@ -16,7 +16,7 @@ struct AnnotationFile {
     cursor: u64 = 0
 }
 
-priv fn record_kind(parent: str, name: str) -> str {
+fn record_kind(parent: str, name: str) -> str {
     if parent == "COMMENTS" && name == "COMMENT" { return "comment" }
     if parent == "SYMBOL_TABLE" && name == "SYMBOL" { return "label" }
     if parent == "BOOKMARKS" && name == "BOOKMARK" { return "bookmark" }
