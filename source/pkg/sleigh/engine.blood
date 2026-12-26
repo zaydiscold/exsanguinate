@@ -120,6 +120,7 @@ pub fn Engine.new(l: Language, move code: Vec<u8>, base: u64) -> Engine {
 pub fn Engine.set_default(mut e: Engine, l: Language, name: str, value: u32) -> bool {
     for f in l.fields {
         if f.name == name {
+            if value > f.mask { return false }
             let at = f.word.to_u64()
             e.context.values[at] = (e.context.values[at] & ~(f.mask << f.shift)) | ((value & f.mask) << f.shift)
             return true
@@ -794,3 +795,22 @@ const OP_BUILD: u8 = 60
 const OP_DELAY_SLOT: u8 = 61
 const OP_LABEL: u8 = 65
 const OP_CROSSBUILD: u8 = 66
+
+/// Processor specifications can set different defaults for adjacent address
+/// ranges. The XML end is inclusive, while ContextMap uses half-open ranges.
+pub fn Engine.set_region(mut e: Engine, l: Language, name: str, value: u32, first: u64, last: u64) -> bool {
+    if first > last { return false }
+    for f in l.fields {
+        if f.name != name { continue }
+        if value > f.mask { return false }
+        let mask = f.mask << f.shift
+        let bits = value << f.shift
+        if last == std.u64.MAX {
+            e.context.set_from(first, f.word.to_u64(), mask, bits)
+        } else {
+            e.context.set_range(first, last + 1, f.word.to_u64(), mask, bits)
+        }
+        return true
+    }
+    false
+}

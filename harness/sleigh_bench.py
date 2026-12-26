@@ -1,0 +1,70 @@
+"""Compare just the SLEIGH operations both programs implement, on the same bytes."""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import statistics
+import subprocess
+import tempfile
+import xml.etree.ElementTree as ET
+
+def run(args):
+    return subprocess.run(args, capture_output=True, check=True, timeout=60).stdout
+
+def timed(args):
+    row = run(args).decode().split()
+    d = dict(zip(row[::2], row[1::2]))
+    def ms(name):
+        return float(d[name+'_us']) / 1000 if name+'_us' in d else float(d[name]) * 1000
+    return (d['instructions'], d['ops'], d['check']), (ms('load'), ms('decode'))
+
+def bench(opts, id_, code):
+    defs = [x for f in opts.root.glob('*/data/languages/*.ldefs') for x in ET.parse(f).findall('language')
+            if x.get('id') == id_]
+    spec, = defs
+    sla, = opts.root.glob('*/data/languages/'+spec.get('slafile'))
+    settings = [e.attrib['name']+'='+e.attrib['val'] for e in
+                ET.parse(sla.parent/spec.get('processorspec')).findall('context_data/context_set/set')]
+    def commands(mode):
+        return ([opts.sang, mode, sla, code,'4096',*settings], [opts.judge,sla,code,'4096',mode,*settings])
+    a, b = commands('sweep')
+    output = run(a)
+    if not output or output != run(b):
+        raise RuntimeError(id_ + ' different listing or p-code')
+    calls = commands('time')
+    expected, _ = timed(calls[1])
+    if int(expected[0]) == 0:
+        raise RuntimeError('no instructions')
+    runs = [[], []]
+    for i in range(opts.pairs):
+        if os.getloadavg()[0] > 30:
+            raise RuntimeError('host too busy for timing')
+        for k in [i%2, 1-i%2]:
+            key, times = timed(calls[k])
+            if key != expected:
+                raise RuntimeError(f'inconsistent work: {key} vs {expected}')
+            runs[k].append(times)
+    print(id_, hashlib.sha256(code.read_bytes()).hexdigest(), *expected, 'lines',output.count(b'\n'))
+    for label, pairs in zip(('Blood','C++'),runs):
+        print(label, 'load, decode (ms)', *[round(statistics.median(v),3) for v in zip(*pairs)], pairs)
+
+if __name__ == '__main__':
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('sang')
+    p.add_argument('judge')
+    p.add_argument('root',type=Path)
+    p.add_argument('--pairs',type=int,default=10)
+    opts = p.parse_args()
+    if opts.pairs < 2 or opts.pairs%2:
+        p.error('use a positive even number of pairs')
+    with tempfile.TemporaryDirectory() as tmp:
+        for arch, id_ in [('x86_64','x86:LE:64:default'),('arm64','AARCH64:LE:64:v8A')]:
+            obj, code = Path(tmp)/'fixture.o', Path(tmp)/'code.bin'
+            src = Path(__file__).parent/'bench_fixture.c'
+            run(['clang','-arch',arch,'-O2','-c',src,'-o',obj])
+            run(['/opt/homebrew/opt/llvm/bin/llvm-objcopy','--dump-section',f'__TEXT,__text={code}',obj])
+            snippet = code.read_bytes()
+            if not snippet:
+                raise RuntimeError('no code in fixture')
+            code.write_bytes(snippet * max(1,240000//len(snippet)))
+            bench(opts,id_,code)

@@ -28,7 +28,7 @@ priv fn put_pcode(l: sleigh.Language, e: sleigh.Engine, mut out: std.bytes.Bytes
 }
 
 /// Every instruction of a raw file, one after another, with its p-code: the same text as `harness/slajudge.cc`.
-priv fn sweep(l: sleigh.Language, mut e: sleigh.Engine) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+fn sweep(l: sleigh.Language, mut e: sleigh.Engine) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     let at: u64 = 0
     let size = e.code.len()
     let base = e.base
@@ -108,11 +108,17 @@ priv fn fields(l: sleigh.Language) -> u8 needs { std.sys.Stdio } fails { std.sys
 }
 
 fn usage() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("usage: sang annotations INPUT.xml OUTPUT.xml [comment|bookmark|label ADDRESS TYPE_OR_CATEGORY_OR_NAME VALUE]\n       sang fields FILE.sla\n       sang sweep|time FILE.sla CODE BASE [NAME=VALUE ...]")
+    std.sys.Stdio.eprintln("usage: sang languages PROCESSORS_DIR\n       sang listing PROCESSORS_DIR LANGUAGE_ID CODE BASE\n       sang annotations INPUT.xml OUTPUT.xml [comment|bookmark|label ADDRESS TYPE_OR_CATEGORY_OR_NAME VALUE]\n       sang fields FILE.sla\n       sang sweep|time FILE.sla CODE BASE [NAME=VALUE ...]")
     2
 }
 
 pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if args.len() > 0 && (args[0] == "languages" || args[0] == "listing") {
+        return try { catalog_command(args)? } catch {
+            std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("sang: ${kind.message()}"); 2 },
+            err => { std.sys.Stdio.eprintln("sang: ${err}"); 1 },
+        }
+    }
     if args.len() > 0 && args[0] == "annotations" {
         return try { annotation_command(args)? } catch { e => { std.sys.Stdio.eprintln("sang: ${e.kind.message()}"); 2 } }
     }
@@ -125,10 +131,13 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         let code = std.sys.Fs.read(args[2])?
         let from = std.sys.Clock.now()
         let l = try { sleigh.Language.read(file.view_of())? } catch { e => { std.sys.Stdio.eprintln("sang: ${args[1]}: ${e}"); return 1 } }
-        let e = sleigh.Engine.new(l, move code, std.num.parse_u64(args[3]) ?? 0)
+        let base = try { number(args[3])? } catch { _ => { std.sys.Stdio.eprintln("sang: invalid base"); return 2 } }
+        if code.len() > std.u64.MAX - base { std.sys.Stdio.eprintln("sang: address range overflow"); return 2 }
+        let e = sleigh.Engine.new(l, move code, base)
         for i in 4u64..args.len() {
             let pair: std.text.Pair = try { args[i].split_once("=")? } catch { _ => { std.sys.Stdio.eprintln("sang: not NAME=VALUE: ${args[i]}"); return 2 } }
-            if !e.set_default(l, pair.before, std.num.parse_u32(pair.after) ?? 0) { std.sys.Stdio.eprintln("sang: no context field ${pair.before}"); return 2 }
+            let value = try { std.num.parse_u32(pair.after)? } catch { _ => { std.sys.Stdio.eprintln("sang: invalid context value"); return 2 } }
+            if !e.set_default(l, pair.before, value) { std.sys.Stdio.eprintln("sang: invalid context setting ${args[i]}"); return 2 }
         }
         let loaded = std.sys.Clock.now() - from
         if args[0] == "time" { timed(l, mut e, loaded)? } else { sweep(l, mut e)? }

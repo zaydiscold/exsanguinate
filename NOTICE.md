@@ -7,3 +7,4 @@ Portions of Sanguinate are adapted from [Ghidra 12.0.3](https://github.com/Natio
 
 The processor specifications and Ghidra installation remain external inputs.
 - `source/apps/sang/annotations.blood` implements the annotation records from Ghidra's Java `CommentsXmlMgr`, `BookmarksXmlMgr` and `SymbolTableXmlMgr` as a Blood XML editor that leaves unrelated sections in place.
+- `source/apps/sang/catalog.blood` adapts the language definitions and context settings from `SleighLanguageProvider.java` and `SleighLanguage.java`. This reader resolves files relative to each installed processor's languages folder.

@@ -24,7 +24,10 @@ with tempfile.TemporaryDirectory() as d:
         open(code, 'wb').write(real[:size] if real else rng.randbytes(size))
         tail = ctx.split()
         if modes:
-            for f in run([sang, 'fields', sla])[1].decode().split('\n'):
+            rc, fields, diag = run([sang, 'fields', sla])
+            if rc:
+                raise SystemExit(f'{name}: context fields failed: {diag[:200]!r}')
+            for f in fields.decode().split('\n'):
                 if f: k, top = f.split(); tail.append(f'{k}={rng.randrange(int(top) + 1)}')
         rj, a, ej = run([judge, sla, code, '4096', 'sweep', *tail])
         rs, b, es = run([sang, 'sweep', sla, code, '4096', *tail])
@@ -36,9 +39,11 @@ with tempfile.TemporaryDirectory() as d:
             if x in (b' unimpl', b' bad', b' error'): status[x.decode().strip()] += 1
             elif x.endswith(b' bad'): bad += 1
             elif x and x[:1] != b' ': insns += 1
-        if a == b: same += 1; continue
+        if a == b and a: same += 1; continue
         differ += 1
         k = next((i for i, (x, y) in enumerate(zip(la, lb)) if x != y), min(len(la), len(lb)))
         head = next((la[i] for i in range(min(k, len(la) - 1), -1, -1) if la[i][:1] != b' '), b'')
         print('DIFF', name, ' '.join(tail) if modes else '', 'line', k, '\n   at   ', head.decode('latin1'), '\n   judge', (la + [b'<end>'])[k].decode('latin1'), '\n   ours ', (lb + [b'<end>'])[k].decode('latin1'))
 print(f'same {same} differ {differ} refused {refused}; judge printed {lines} lines, {insns} instructions, {bad} undecodable places, no p-code: {dict(status)}')
+if not same or differ or refused:
+    raise SystemExit(1)
