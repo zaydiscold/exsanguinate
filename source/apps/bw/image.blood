@@ -15,6 +15,8 @@ pub struct Region {
 }
 
 pub struct Sym {
+    /// An import stub, export or symbol identified as code by the format.
+    pub function: bool = false
     pub addr: u64
     pub name: str
 }
@@ -175,7 +177,7 @@ priv fn elf_stubs(bytes: [u8], file: binfmt.Elf64File, mut im: Image) {
             }
             if slot == 0 { continue }
             let name = names.get(slot) ?? ""
-            if name.len > 0 { found.push(Sym { addr: at, name: name.clone() }) }
+            if name.len > 0 { found.push(Sym { function: true, addr: at, name: name.clone() }) }
         }
     }
     for s in found { im.syms.push(s.clone()) }
@@ -223,7 +225,7 @@ priv fn load_macho(bytes: [u8], want: Arch) -> Option<Image> {
             let kind = rows[i * 16 + 4]
             if (kind & 0xE0) != 0 || (kind & 14) != 14 { continue }
             let name = cstr(names, u32_at(rows, i * 16).to_u64())
-            if name.len > 0 && !name.starts_with("ltmp") { im.syms.push(Sym { addr: u64_at(rows, i * 16 + 8), name: move name }) }
+            if name.len > 0 && !name.starts_with("ltmp") { im.syms.push(Sym { function: file.header.filetype == 1 && (kind & 1) != 0, addr: u64_at(rows, i * 16 + 8), name: move name }) }
         }
     }
     if binfmt.load_commands(file) is .Some(bounds) {
@@ -264,7 +266,7 @@ priv fn stubs(bytes: [u8], off: u64, seg: u64, file: binfmt.Mach64File, mut im: 
             let sym = u32_at(slice, d.indirectsymoff.to_u64() + (first + i) * 4)
             if sym >= t.nsyms { continue }
             let name = cstr(names, u32_at(slice, t.symoff.to_u64() + sym.to_u64() * 16).to_u64())
-            if name.len > 0 { im.syms.push(Sym { addr: u64_at(bytes, s + 32) + i * size, name: move name }) }
+            if name.len > 0 { im.syms.push(Sym { function: true, addr: u64_at(bytes, s + 32) + i * size, name: move name }) }
         }
     }
 }
@@ -297,7 +299,7 @@ priv fn load_pe(bytes: [u8]) -> Option<Image> {
         })
     }
     if binfmt.parse_exports(bytes, file) is .Some(exports) {
-        for e in exports { if e.forwarder is .None && e.name is .Some(name) { im.syms.push(Sym { addr: base + e.rva.to_u64(), name: name.clone() }) } }
+        for e in exports { if e.forwarder is .None && e.name is .Some(name) { im.syms.push(Sym { function: true, addr: base + e.rva.to_u64(), name: name.clone() }) } }
     }
     let table = file.header.pointer_to_symbol_table.to_u64()
     if table != 0 {
@@ -311,7 +313,7 @@ priv fn load_pe(bytes: [u8]) -> Option<Image> {
             if section == 0 || section > file.sections.len() || rows[r + 16] != 2 && rows[r + 16] != 3 { continue }
             let name = if u32_at(rows, r) == 0 { cstr(names, u32_at(rows, r + 4).to_u64()) } else { cstr(rows[r..r + 8], 0) }
             if name.len == 0 || name.starts_with(".") { continue }
-            im.syms.push(Sym { addr: base + file.sections[section - 1].virtual_address.to_u64() + u32_at(rows, r + 8).to_u64(), name: move name })
+            im.syms.push(Sym { function: (rows[r + 14] & 0x30) == 0x20, addr: base + file.sections[section - 1].virtual_address.to_u64() + u32_at(rows, r + 8).to_u64(), name: move name })
         }
     }
     .Some(im)

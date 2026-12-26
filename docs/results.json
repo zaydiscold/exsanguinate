@@ -1,0 +1,28 @@
+{
+  "date": "2026-12-26",
+  "gates": [
+    {"area":"Decompiler","label":"Native C text expectations","passed":59,"total":530,"note":"353 mismatches and 118 skipped checks. All eligible checks count in the denominator."},
+    {"area":"Decompiler","label":"Eligible programs emitting native C","passed":51,"total":62,"note":"11 refused. The remaining 17 of Ghidra’s 79 fixtures are outside the eligible language pairs."},
+    {"area":"Analysis","label":"Stripped C function starts","passed":68,"total":72,"note":"Six builds from one source. Both tools missed the same four disconnected starts, with zero extras. Earlier build recovered 50."},
+    {"area":"Analysis","label":"Stripped assembly with embedded data","passed":8,"total":8,"note":"Two synthetic files. Sanguinate reported zero extras. Ghidra reported one extra on x86-64."},
+    {"area":"Processors","label":"Stock engine listing comparisons","passed":185,"total":185,"note":"Short samples across 181 catalog IDs, including 12 deprecated IDs."},
+    {"area":"Processors","label":"Compiled processor and context pairs","passed":148,"total":148,"note":"4,096 seeded bytes per pair, 1,734,473 equal lines against the patched comparison engine. Includes decode and p-code failures."},
+    {"area":"P-code","label":"Scalar operations against Ghidra C++","passed":106924,"total":106924,"note":"37 opcodes, including 256 zero divisor cases."},
+    {"area":"Recompiled C","label":"ARM64 arithmetic return values","passed":52620,"total":52620,"note":"12 functions on 4,385 input pairs. Ghidra matched the same expected results."},
+    {"area":"Recompiled C","label":"Unsigned constant arithmetic","passed":376992,"total":376992,"note":"22 divisors on x86-64 and ARM64. Compares generated code with expected arithmetic."},
+    {"area":"Projects","label":"Database and table reports","passed":34,"total":34,"note":"17 files, 326 main tables and 1,009,400 records counted. Record contents are a separate check."},
+    {"area":"Types","label":"Composite type records","passed":16806,"total":16806,"note":"16,002 structs and 804 unions across 16 archives. Names, sizes, kinds and stored component counts."},
+    {"area":"Build","label":"Native tests","passed":264,"total":264,"note":"Zero skipped or refused. Targeted lint passed."},
+    {"area":"Integration","label":"Regression suites","passed":37,"total":37,"note":"Includes real Ghidra XML re-import, GZF, offline editing, version comparison and language selection. Coverage measurements are separate."}
+  ],
+  "benchmarks":[
+    {"arch":"x86-64","blood_ms":28.934,"cpp_ms":47.3,"instructions":69052,"ops":466950},
+    {"arch":"ARM64","blood_ms":38.626,"cpp_ms":51.4,"instructions":59925,"ops":309495}
+  ],
+  "remaining":[
+    "Reconstruct typed expressions, control flow and calling conventions on more than two target families.",
+    "Recover disconnected functions without treating alignment or unreachable bytes as sufficient evidence.",
+    "Complete project database writes, desktop tools and extension support.",
+    "Port source-level debugging, trace storage, script execution and the remaining processor toolchain."
+  ]
+}

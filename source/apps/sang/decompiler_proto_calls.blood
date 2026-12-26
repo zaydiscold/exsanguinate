@@ -1,0 +1,94 @@
+/// Resolve explicit call declarations against symbols available at a script print.
+namespace sang
+
+struct DtCallProto {
+    addr: u64
+    proto: DtProto
+    complete: bool
+}
+
+/// An exact pairing may appear in both the binary image and a map command.
+priv fn dt_call_symbol(symbols: Vec<bw.Sym>, name: str) -> Option<u64> {
+    let addr: Option<u64> = .None
+    for symbol in symbols {
+        if symbol.name != name { continue }
+        if addr is .Some(previous) && previous != symbol.addr { return .None }
+        addr = .Some(symbol.addr)
+    }
+    let address = addr ?? return .None
+    for symbol in symbols {
+        if symbol.addr == address && symbol.name != name { return .None }
+    }
+    .Some(address)
+}
+
+fn dt_call_protos(image: DtImage, script: DtScript, index: u64, pointer_width: u64) -> Vec<DtCallProto> {
+    let symbols: Vec<bw.Sym> = []
+    for symbol in image.symbols {
+        if symbol.address.space == "ram" {
+            symbols.push(bw.Sym { addr: symbol.address.offset, name: symbol.name.clone() })
+        }
+    }
+
+    let declarations: Vec<str> = []
+    let counts: Map<str, u64> = Map.new()
+    let seen: u64 = 0
+    let found = for line in script.commands {
+        let words = std.text.split_whitespace(line)
+        if words.len() == 0 { continue }
+        if words[0] == "quit" { return [] }
+        if words.len() == 2 && words[0] == "print" && words[1] == "C" {
+            if seen == index { break true }
+            seen += 1
+            continue
+        }
+        if (words.len() == 4 || (words.len() == 5 && words[4] == "nocode"))
+            && words[0] == "map" && (words[1] == "fun" || words[1] == "function") {
+            let addr = dt_native_address(words[2]) ?? continue
+            symbols.push(bw.Sym { addr, name: words[3].clone() })
+            continue
+        }
+        if words.len() < 3 || words[0] != "parse" || words[1] != "line" || words[2] != "extern" {
+            continue
+        }
+
+        // Count declarations even when their parameter types are unsupported.
+        let left = line.find("(") ?? continue
+        let head = std.text.split_whitespace(std.text.replace(line[0..left].clone(), "*", " * "))
+        if head.len() < 5 { continue }
+        let name = head[head.len() - 1]
+        // Ghidra requires the symbol when it applies the declaration.
+        let _ = dt_call_symbol(symbols, name) ?? continue
+        let count = counts.get(name) ?? 0
+        counts.insert(name.clone(), count + 1)
+        declarations.push(line.clone())
+    } else { false }
+    // Reaching the end of the script without the requested print gives no overrides.
+    if !found { return [] }
+
+    let result: Vec<DtCallProto> = []
+    for line in declarations {
+        if dt_parse_proto(line, pointer_width) is .Some(proto) {
+            if (counts.get(proto.name) ?? 0) != 1 { continue }
+            let addr = dt_call_symbol(symbols, proto.name) ?? continue
+            result.push(DtCallProto { addr, proto: move proto, complete: true })
+            continue
+        }
+        // A void result is still meaningful for the selected function when
+        // its argument types are opaque. Never infer a call arity from it.
+        let left = line.find("(") ?? continue
+        let head = std.text.split_whitespace(std.text.replace(line[0..left].clone(), "*", " * "))
+        if head.len() != 5 || head[3] != "void" || (counts.get(head[4]) ?? 0) != 1 { continue }
+        let suffix = line[left + 1..line.len].clone().trim()
+        if !suffix.ends_with(");") { continue }
+        let simple = true
+        for c in std.bytes.of_str(suffix[0..suffix.len - 2]) {
+            if !std.text.is_ascii_alnum(c) && c != '_' && c != ' ' && c != 9 && c != ',' && c != '*' { simple = false }
+        }
+        if !simple { continue }
+        let addr = dt_call_symbol(symbols, head[4]) ?? continue
+        let opaque = DtProto { name: head[4].clone(), ret: 0, widths: [], names: [] }
+        result.push(DtCallProto { addr, proto: move opaque, complete: false })
+    }
+    move result
+}

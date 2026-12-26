@@ -1,0 +1,185 @@
+Preparing build/sample, build/demo.json and build/workbench.html
+▶ annotations_cases
+Annotation escaping, extensions, empty comments, no-clobber and nine rejection checks passed
+▶ project_command_check
+Project dispatch, failure statuses, escaping and read-only checks passed
+▶ project_diff_check
+sang project diff checks passed
+▶ project_list_check
+Project list ordering, fields, escaping, exact filtering and rejection checks passed
+▶ project_summary_check
+Project summary passed 3 valid and 18 invalid XML cases
+▶ desk_check
+desk checks passed
+▶ decompiler_image_check
+79 Ghidra fixtures, 1 valid edge case, and 21 invalid cases passed
+▶ decompiler_script_check
+79 Ghidra fixtures and 1 synthetic fixture matched, 18 invalid inputs rejected
+▶ decompiler_match_check
+sang datatest check passed 4 cases
+▶ decompiler_corpus_check
+599 synthetic text matches across 79 fixtures, 79 altered counts detected
+▶ decompiler_native_check
+3 synthetic trials, 2 C text checks and 13 refusals passed
+5 parameter naming checks and 18 ignored declarations passed
+Call arity, symbol visibility, conflicts and unsupported declarations passed
+▶ dtprint_check
+▶ dtprint_proto_check
+Scalar prototype checks passed
+▶ divopt_check
+arm64 22 of 22 direct quotients, 188496 correct returns
+x86_64 22 of 22 direct quotients, 188496 correct returns
+▶ segment_check
+32768 synthetic segment load, sum and store checks passed on two threads
+▶ import_xml_check
+PROGRAM XML import and workbench payload checks passed
+▶ export_xml_check
+Ghidra Program XML export and round trip passed
+▶ version_check
+Version comparison passed
+▶ typeview_check
+Type viewer passed packed archive, content safety, layout and navigation data checks
+▶ raw_check
+Raw instruction selection, pagination, search and warning checks passed
+AARCH64:LE:64:v8A 2 rows match listing
+x86:LE:64:default 2 rows match listing
+RISCV:LE:64:default 2 rows match listing
+MIPS:BE:32:default 3 rows match listing
+PowerPC:BE:32:default 2 rows match listing
+6502:LE:16:default 2 rows match listing
+z80:LE:16:default 2 rows match listing
+68000:BE:32:default 2 rows match listing
+ARM:LE:32:Cortex 2 rows match listing
+Context, bounds, delay slot and truncation checks passed
+181 catalog IDs produced pages, 132 decoded at least one zero-pattern instruction
+▶ project_graph_check
+Verified analyzed function _gcd
+SVG nodes, edges, loops, lookup, ordering, escaping and malformed input passed
+▶ project_view_check
+3 embedded graphs, 7 valid local links
+Display text, cross references, incomplete status and duplicate function checks passed
+▶ open_check
+$ROOT/build/sample: AARCH64:LE:64:v8A, 42 instructions covering 3 function starts
+open rejected missing arguments and a directory input
+▶ desk_runtime.mjs
+viewport 1280 {"width":1280,"height":800,"overflow":[]}
+viewport 390 {"width":390,"height":1408,"overflow":[]}
+viewport 320 {"width":320,"height":1436,"overflow":[]}
+viewport 390 {"width":390,"height":1408,"overflow":[]}
+viewport 320 {"width":320,"height":1436,"overflow":[]}
+viewport 390 {"width":390,"height":1408,"overflow":[]}
+viewport 1280 {"width":1280,"height":800,"overflow":[]}
+viewport 320 {"width":320,"height":1436,"overflow":[]}
+Passed offline edit history, search, download, CLI and file reopen, imported data and raw range
+Passed GZF label and memory navigation, permissions and address-key retention
+open entry instructions 17 Raw p-code · 0x1000003dc · 4 bytes
+viewport 320 {"width":320,"height":1436,"overflow":[]}
+undo control present true
+Passed offline workbench interactions, history, escaping, canvas and SVG: 4 blocks, 5 edges
+▶ packed_archives_check
+16 archives, 96829440 unpacked bytes identical, 7 invalid inputs and overwrite refused
+▶ dtm_check
+Type browser passed listing, search, path and name lookup, three layouts and error handling
+16806 summaries across 16 archives, duplicate names resolved by path in 3 archives
+▶ behavior_check
+106924 cases across 37 opcodes, 256 divide/remainder by zero, 0 mismatches
+▶ catalog_check
+181 IDs, 12 deprecated, 185 exact comparisons, 0 failures
+▶ stock_datatests
+['Total passing tests = 595', '', 'Failures: ', '  Float print #6', '  Float print #13', '  Error executing $TMP/gd2/datatests/skipnext2.xml: Error during architecture initialization: No sleigh specification for Toy:BE:32:builder.align2']
+Reference verdicts {'pass': 595, 'mismatch': 2} missing ['skipnext2.xml'] files differing 0
+▶ stripped_check
+x86_64 Sanguinate true 4 missed 0 extra 0 missing [] unexpected []
+x86_64 Ghidra true 4 missed 0 extra 1 missing [] unexpected ['0x50']
+aarch64 Sanguinate true 4 missed 0 extra 0 missing [] unexpected []
+aarch64 Ghidra true 4 missed 0 extra 0 missing [] unexpected []
+▶ export_headless_check
+Ghidra verified both XML loads, 32 initialized bytes, disjoint body and permissions. actual_name in Global
+▶ db_check
+Ghidra read 17 files, 326 main tables, 1009400 records
+34/34 reports matched for db, tables
+▶ types_check
+Ghidra read 16 archives, schemas {6: 16}, 16002 structs, 804 unions
+16/16 packed types arrays matched
+▶ gzf_check
+Ghidra program passed: 2 blocks, 2 labels, 2 comments, rebasing and unsupported space
+▶ packed_check
+Ghidra packed round trip passed for 606208 database bytes, 4 metadata fields, 512 program bytes and 516 comments across all five types
+▶ annotations_check
+comments 5 bookmarks 1 labels 1 edited false
+comments 5 bookmarks 1 labels 1 edited true
+comments 5 bookmarks 1 labels 1 edited true
+comments 5 bookmarks 1 labels 1 edited true
+Ghidra round trip and three edits passed for 5 comments, 1 bookmark and 1 global label
+▶ scalar_compare
+Sanguinate 12 functions 4385 input pairs 52620 returns 0 wrong []
+Ghidra 12 functions 4385 input pairs 52620 returns 0 wrong []
+37 regression checks passed. Java comparisons included.
+Coverage measurements (misses are reported separately from regressions)
+▶ decompiler_native_check
+3 synthetic trials, 2 C text checks and 13 refusals passed
+5 parameter naming checks and 18 ignored declarations passed
+Call arity, symbol visibility, conflicts and unsupported declarations passed
+ccmp.xml: 3 passed, 1 mismatched, 0 unsupported
+concat.xml: 4 passed, 14 mismatched, 0 unsupported
+concatsplit.xml: refused (7 checks skipped) sanguinate: function at 1048576 has an instruction with no translation
+condconst.xml: 1 passed, 11 mismatched, 0 unsupported
+condconstsub.xml: 1 passed, 3 mismatched, 0 unsupported
+condmulti.xml: 0 passed, 4 mismatched, 0 unsupported
+convert.xml: 0 passed, 17 mismatched, 0 unsupported
+deindirect.xml: refused (2 checks skipped) sanguinate: function at 1050394 uses a void call as a value
+deindirect2.xml: 1 passed, 2 mismatched, 0 unsupported
+displayformat.xml: 0 passed, 4 mismatched, 0 unsupported
+divopt.xml: 34 passed, 34 mismatched, 0 unsupported
+dupptr.xml: 0 passed, 10 mismatched, 0 unsupported
+elseif.xml: 3 passed, 11 mismatched, 0 unsupported
+enum.xml: refused (5 checks skipped) sanguinate: function at 1048576 uses two results of a call
+floatcast.xml: 0 passed, 10 mismatched, 0 unsupported
+floatconv.xml: 0 passed, 3 mismatched, 0 unsupported
+floatprint.xml: 0 passed, 14 mismatched, 0 unsupported
+forloop1.xml: 0 passed, 1 mismatched, 0 unsupported
+forloop_loaditer.xml: 0 passed, 2 mismatched, 0 unsupported
+forloop_thruspecial.xml: 0 passed, 3 mismatched, 0 unsupported
+forloop_varused.xml: 0 passed, 3 mismatched, 0 unsupported
+forloop_withskip.xml: 0 passed, 3 mismatched, 0 unsupported
+heapstring.xml: 0 passed, 7 mismatched, 0 unsupported
+ifswitch.xml: 1 passed, 5 mismatched, 0 unsupported
+impliedfield.xml: 0 passed, 2 mismatched, 0 unsupported
+indproto.xml: 1 passed, 2 mismatched, 0 unsupported
+inline.xml: 0 passed, 12 mismatched, 0 unsupported
+longdouble.xml: refused (15 checks skipped) sanguinate: function at 1048576 has an instruction with no translation
+loopcomment.xml: 0 passed, 5 mismatched, 0 unsupported
+modulo.xml: 0 passed, 40 mismatched, 0 unsupported
+multiret.xml: 0 passed, 3 mismatched, 0 unsupported
+namespace.xml: 0 passed, 4 mismatched, 0 unsupported
+nan.xml: 1 passed, 2 mismatched, 0 unsupported
+nestedoffset.xml: 2 passed, 1 mismatched, 0 unsupported
+noforloop_alias.xml: 0 passed, 4 mismatched, 0 unsupported
+noforloop_globcall.xml: 0 passed, 3 mismatched, 0 unsupported
+noforloop_iterused.xml: 0 passed, 4 mismatched, 0 unsupported
+offsetarray.xml: 1 passed, 1 mismatched, 0 unsupported
+orcompare.xml: 0 passed, 2 mismatched, 0 unsupported
+packstructaccess.xml: 0 passed, 4 mismatched, 0 unsupported
+partialmerge.xml: 1 passed, 10 mismatched, 0 unsupported
+partialsplit.xml: 0 passed, 20 mismatched, 0 unsupported
+partialunion.xml: 0 passed, 6 mismatched, 0 unsupported
+piecestruct.xml: 0 passed, 6 mismatched, 0 unsupported
+pointercmp.xml: 0 passed, 3 mismatched, 0 unsupported
+pointerrel.xml: 0 passed, 8 mismatched, 0 unsupported
+pointersub.xml: 0 passed, 4 mismatched, 0 unsupported
+ptrtoarray.xml: refused (10 checks skipped) sanguinate: function at 1053246 uses a void call as a value
+retspecial.xml: refused (7 checks skipped) sanguinate: function at 4545556 writes a large result through a hidden pointer
+revisit.xml: refused (9 checks skipped) unsupported fixture
+sbyte.xml: 0 passed, 4 mismatched, 0 unsupported
+stackreturn.xml: refused (5 checks skipped) sanguinate: function at 1048608 has an instruction with no translation
+stackstring.xml: 0 passed, 14 mismatched, 0 unsupported
+switchhide.xml: 0 passed, 4 mismatched, 0 unsupported
+switchind.xml: refused (16 checks skipped) sanguinate: function at 1048592 has an indirect jump that was not followed
+switchloop.xml: 1 passed, 9 mismatched, 0 unsupported
+switchmulti.xml: refused (9 checks skipped) sanguinate: function at 1048576 has an indirect jump that was not followed
+threedim.xml: 0 passed, 3 mismatched, 0 unsupported
+twodim.xml: 1 passed, 2 mismatched, 0 unsupported
+union_datatype.xml: refused (33 checks skipped) sanguinate: function at 1050887 uses a void call as a value
+varcross.xml: 2 passed, 8 mismatched, 0 unsupported
+wayoffarray.xml: 1 passed, 1 mismatched, 0 unsupported
+Native C text with parameter names and explicit void returns: {"eligible": 62, "emitted": 51, "refused": 11, "passed": 59, "mismatched": 353, "unsupported": 0, "skipped_checks": 118}

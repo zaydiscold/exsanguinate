@@ -24,7 +24,7 @@ priv fn put_flag(mut out: std.bytes.Bytes, v: bool) { out.push_str(if v { "true"
 priv fn arch_name(a: Arch) -> str { match a { Arch.A64 => "aarch64", Arch.X64 => "x86-64", Arch.Other => "other" } }
 priv fn ret_name(g: Sig) -> str { if g.pair { return "two integers" }; match g.ret { Ret.Nothing => "nothing", Ret.Int => "integer", Ret.F32 => "float", Ret.F64 => "double" } }
 
-priv fn put_function(mut out: std.bytes.Bytes, p: Program, bytes: [u8], sigs: Vec<Sig>, i: u64) {
+priv fn put_function(mut out: std.bytes.Bytes, p: Program, bytes: [u8], sigs: Vec<Sig>, i: u64, include_bytes: bool) {
     let f = p.funcs[i]
     let g = sigs[i].clone()
     out.push_byte('{')
@@ -33,6 +33,7 @@ priv fn put_function(mut out: std.bytes.Bytes, p: Program, bytes: [u8], sigs: Ve
     let name = p.name_of(f.addr)
     key(mut out, "name", false); push_json(mut out, name)
     if f.sym is .Some(_) && demangle(name) is .Some(t) { key(mut out, "readable", false); push_json(mut out, t) }
+    key(mut out, "start_evidence", false); push_json(mut out, f.evidence)
     key(mut out, "named_by_file", false); put_flag(mut out, f.sym is .Some(_))
     key(mut out, "import", false); put_flag(mut out, g.stub)
     key(mut out, "returns_to_caller", false); put_flag(mut out, p.returns(f.addr))
@@ -41,6 +42,18 @@ priv fn put_function(mut out: std.bytes.Bytes, p: Program, bytes: [u8], sigs: Ve
     out.push_str("{\"integer\":"); out.push_u64(g.ints); out.push_str(",\"float\":"); out.push_u64(g.floats.len())
     out.push_str(",\"stack_bytes\":"); if g.over == NO_LIMIT { out.push_str("null") } else { out.push_u64(g.over) }; out.push_byte('}')
     key(mut out, "result", false); push_json(mut out, ret_name(g))
+    // Keep exact file-backed ranges for version comparison. A partial range
+    // would falsely imply byte identity for functions with different tails.
+    if include_bytes && f.end > f.addr && p.im.exec_region(f.addr) is .Some(idx) {
+        let segment = p.im.code(bytes, idx)
+        let base = p.im.regions[idx].addr
+        if f.end - base <= segment.len {
+            key(mut out, "bytes", false)
+            out.push_byte('"')
+            for b in segment[f.addr - base..f.end - base] { out.push_hex(b.to_u64(), 2, std.enc.Case.Lower) }
+            out.push_byte('"')
+        }
+    }
     let work = analyse(p, bytes, f)
     let (text, why) = decompile_from(p, bytes, sigs, i, work)
     key(mut out, "complete", false); put_flag(mut out, why.len == 0)
@@ -69,7 +82,9 @@ priv fn put_function(mut out: std.bytes.Bytes, p: Program, bytes: [u8], sigs: Ve
 }
 
 /// The whole document. One function per line, so two versions of it can be compared with `diff`.
-pub fn project(im: Image, bytes: [u8]) -> std.bytes.Bytes {
+pub fn project(im: Image, bytes: [u8]) -> std.bytes.Bytes { project_records(im, bytes, false) }
+
+pub fn project_records(im: Image, bytes: [u8], include_bytes: bool) -> std.bytes.Bytes {
     let p = Program.new(im, bytes)
     let sigs = signatures(p, bytes)
     let out = std.bytes.Bytes.with_capacity(1 << 20)
@@ -87,7 +102,7 @@ pub fn project(im: Image, bytes: [u8]) -> std.bytes.Bytes {
         out.push_str(",\"code\":"); put_flag(mut out, r.exec); out.push_str(",\"writable\":"); put_flag(mut out, r.write); out.push_byte('}')
     }
     out.push_str("],\n\"functions\":[")
-    for i in 0u64..p.funcs.len() { out.push_str(if i > 0 { ",\n" } else { "\n" }); put_function(mut out, p, bytes, sigs, i) }
+    for i in 0u64..p.funcs.len() { out.push_str(if i > 0 { ",\n" } else { "\n" }); put_function(mut out, p, bytes, sigs, i, include_bytes) }
     out.push_str("],\n\"strings\":[")
     let found = binfmt.find_strings(bytes, 4)
     found.sort_by(|a: binfmt.FoundString, b: binfmt.FoundString| -> std.Ordering { a.offset.cmp(b.offset) })

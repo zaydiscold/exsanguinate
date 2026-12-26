@@ -1,0 +1,110 @@
+/// Build the offline desk from a small local executable and an installed language catalog.
+namespace sang
+
+priv const OPEN_MAX_STEPS: u64 = 8192
+priv const OPEN_MAX_JSON: u64 = 16777216
+
+struct OpenListing {
+    rows: std.bytes.Bytes
+    steps: u64 = 0
+    misses: u64 = 0
+    truncated: bool = false
+}
+
+/// Only file-backed bytes within this function are available to the language engine.
+priv fn OpenListing.append_function(mut list: OpenListing, im: bw.Image, bytes: [u8], start: u64, end: u64,
+    l: sleigh.Language, proc: [u8], budget: u64) fails { DocError } {
+    let i = im.exec_region(start) ?? fail DocError.InvalidRecord
+    let segment = im.code(bytes, i)
+    let offset = start - im.regions[i].addr
+    if offset >= segment.len || end <= start { list.misses += 1; return }
+    let n = end - start
+    if n > segment.len - offset { n = segment.len - offset; list.truncated = true }
+    let code = std.slice.to_vec(segment[offset..offset + n])
+    let e = sleigh.Engine.new(l, move code, start)
+    context(proc, l, mut e)?
+    let at = start
+    while at < start + n {
+        if list.steps >= OPEN_MAX_STEPS { list.truncated = true; break }
+        list.steps += 1
+        let mark = list.rows.len()
+        if mark != 0 { list.rows.push_byte(',') }
+        let size = open_instruction(l, mut e, at, mut list.rows) ?? 0u64
+        if size == 0 || size > start + n - at {
+            list.rows.truncate(mark)
+            list.misses += 1
+            if l.align == 0 || l.align > start + n - at { break }
+            at += l.align
+        } else if list.rows.len() > budget {
+            list.rows.truncate(mark)
+            list.truncated = true
+            break
+        } else { at += size }
+    }
+}
+
+priv fn open_rows(im: bw.Image, bytes: [u8], project: [u8], l: sleigh.Language, proc: [u8]) -> OpenListing fails { DocError } {
+    let doc = std.json.Doc.parse_bytes(project) ?? fail DocError.InvalidRecord
+    let root = doc.root()
+    let functions = root.get("functions") ?? fail DocError.InvalidRecord
+    let list = OpenListing { rows: std.bytes.Bytes.new() }
+    let it = functions.elems()
+    while it.next(functions) is .Some(f) {
+        let flag = f.get("import") ?? fail DocError.InvalidRecord
+        if flag.as_bool() == .Some(true) { continue }
+        if list.steps >= OPEN_MAX_STEPS { list.truncated = true; break }
+        let start = try { graph_address(graph_text(f, "address")?)? } catch { _ => fail DocError.InvalidRecord }
+        let end = try { graph_address(graph_text(f, "end")?)? } catch { _ => fail DocError.InvalidRecord }
+        list.append_function(im, bytes, start, end, l, proc, OPEN_MAX_JSON - project.len - 256)?
+        if list.truncated { break }
+    }
+    move list
+}
+
+priv fn open_project(im: bw.Image, bytes: [u8], id: str, dir: str) -> std.bytes.Bytes
+    needs { std.sys.Fs } fails { std.sys.IoError, DocError } {
+    let specs = catalog(dir)?
+    for s in specs {
+        if s.id != id { continue }
+        let file = std.sys.Fs.read(s.sla)?
+        let proc = std.sys.Fs.read(s.processor)?
+        let l = sleigh.Language.read(file.view_of()) ?? fail DocError.InvalidSpec
+        let json = bw.project_records(im, bytes, true)
+        if json.len() > OPEN_MAX_JSON - 256 { fail DocError.InvalidRecord }
+        let listing = open_rows(im, bytes, json.view_of(), l, proc.view_of())?
+        // bw.project terminates the root object with a closing brace and LF.
+        if json.len() < 2 || json.view_of()[json.len() - 2] != '}' { fail DocError.InvalidRecord }
+        let cut = json.len() - 2
+        json.truncate(cut)
+        json.push_str(",\"language\":\"$id\",\"instructions_truncated\":${listing.truncated},\"instruction_decode_failures\":${listing.misses},\"instructions\":[")
+        json.push_bytes(listing.rows.view_of())
+        json.push_str("]}\n")
+        return move json
+    }
+    fail DocError.InvalidSpec
+}
+
+fn open_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() != 3 { return usage() }
+    let input = std.sys.Fs.read_regular_bounded(args[1], 2097152)?
+    let bytes = input.view_of()
+    let .Some(im) = bw.load(bytes, bw.Arch.Other) else {
+        std.sys.Stdio.eprintln("sanguinate open: unsupported executable")
+        return 1
+    }
+    let id = match im.arch {
+        bw.Arch.A64 => "AARCH64:LE:64:v8A",
+        bw.Arch.X64 => "x86:LE:64:default",
+        bw.Arch.Other => { std.sys.Stdio.eprintln("sanguinate open: expected AArch64 or x86-64"); return 1 },
+    }
+    let json = try { open_project(im, bytes, id, args[2])? } catch {
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("sanguinate open: ${kind.message()}"); return 2 },
+        err => { std.sys.Stdio.eprintln("sanguinate open: $id: ${err}"); return 1 },
+    }
+    if args[0] == "snapshot" { std.sys.Stdio.write_out(json.view_of())?; return 0 }
+    let html = try { desk_page(json.view_of())? } catch {
+        err => { std.sys.Stdio.eprintln("sanguinate open: ${err}"); return 1 },
+    }
+    std.sys.Stdio.write_out(html)?
+    0
+}

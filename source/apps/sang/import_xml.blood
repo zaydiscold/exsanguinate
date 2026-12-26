@@ -1,0 +1,177 @@
+/// Import Ghidra PROGRAM XML into a workbench project. Only explicitly supplied
+/// memory bytes are read. XML file names are never passed to the filesystem.
+namespace sang
+
+@derive(Copy)
+struct IxSpan {
+    start: u64
+    end: u64
+    index: u64
+}
+
+@derive(Copy)
+struct IxRef {
+    at: u64
+    to: u64
+}
+
+struct IxFunction {
+    address: u64
+    name: str
+    prototype: str = ""
+    ranges: Vec<IxSpan> = []
+    refs: Vec<IxRef> = []
+}
+
+struct IxProject {
+    name: str = ""
+    format: str = ""
+    image: str = ""
+    processor: str = ""
+    language: str = ""
+    endian: str = ""
+    entries: Vec<u64> = []
+    funcs: Vec<IxFunction> = []
+    refs: Vec<IxRef> = []
+    bodies: Vec<IxSpan> = []
+    regions: Vec<ProjectSection> = []
+    chunks: Vec<IxSpan> = []
+    strings: Vec<IxString> = []
+}
+
+// PROGRAM offsets are hexadecimal, including those consisting only of digits.
+// A workbench address cannot distinguish two overlays or a segment and offset.
+fn ix_address(value: str) -> u64 fails { DocError } {
+    let s = if value.starts_with("ram:") { value[4..value.len] } else { value }
+    if s.contains(":") { fail DocError.InvalidSpec }
+    if s.starts_with("0x") || s.starts_with("0X") { return number(s)? }
+    std.num.parse_u64_radix(s, 16) ?? fail DocError.InvalidRecord
+}
+
+fn ix_span(spans: Vec<IxSpan>, addr: u64) -> Option<IxSpan> {
+    let lo = 0u64
+    let hi = spans.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let s = spans[mid]
+        if addr < s.start { hi = mid }
+        else if addr >= s.end { lo = mid + 1 }
+        else { return .Some(s) }
+    }
+    .None
+}
+
+priv fn ix_sort(mut spans: Vec<IxSpan>) fails { DocError } {
+    spans.sort_by(|a: IxSpan, b: IxSpan| -> Ordering { a.start.cmp(b.start) })
+    let end = 0u64
+    for s in spans {
+        if s.start < end { fail DocError.InvalidRecord }
+        end = s.end
+    }
+}
+
+priv fn ix_body(mut d: Document, src: [u8]) -> str fails { DocError } {
+    let out = std.bytes.Bytes.new()
+    loop {
+        let part = d.next(src)? ?? fail DocError.InvalidXml
+        if part.kind == xml.TokenKind.EndTag { break }
+        if part.kind == xml.TokenKind.Comment { continue }
+        if part.kind == xml.TokenKind.Text { out.push_str(xml.decode(part.content(src))) }
+        else if part.kind == xml.TokenKind.Cdata { out.push_bytes(part.content(src)) }
+        else { fail DocError.InvalidRecord }
+    }
+    out.to_str() ?? fail DocError.InvalidRecord
+}
+
+priv fn ix_parse(src: [u8], side: str, size: u64, mut records: Vec<ProjectRecord>) -> IxProject fails { DocError } {
+    let d = Document.open(src, "PROGRAM")
+    let p = IxProject {}
+    let seen: Map<u64, bool> = Map.new()
+    loop {
+        let token = d.next(src)?
+        let t = token ?? break
+        if t.kind != xml.TokenKind.StartTag && t.kind != xml.TokenKind.EmptyTag { continue }
+        if d.depth == 0 {
+            p.name = attr(t, src, "NAME")
+            p.format = attr(t, src, "EXE_FORMAT")
+            p.image = attr(t, src, "IMAGE_BASE")
+        } else if d.depth == 1 && d.tag == "PROCESSOR" {
+            p.processor = attr(t, src, "NAME")
+            p.language = attr(t, src, "LANGUAGE_PROVIDER")
+            p.endian = attr(t, src, "ENDIAN")
+        } else if d.depth == 2 {
+            let group = d.stack[1]
+            if group == "FUNCTIONS" && d.tag == "FUNCTION" {
+                let addr = ix_address(attr(t, src, "ENTRY_POINT"))?
+                let name = attr(t, src, "NAME")
+                if seen.contains(addr) || name.len > 65536 { fail DocError.InvalidRecord }
+                seen.insert(addr, true)
+                p.funcs.push(IxFunction { address: addr, name: move name })
+            } else if group == "MARKUP" && d.tag == "MEMORY_REFERENCE" {
+                let at = ix_address(attr(t, src, "ADDRESS"))?
+                let to = ix_address(attr(t, src, "TO_ADDRESS"))?
+                p.refs.push(IxRef { at: at, to: to })
+            } else if group == "PROGRAM_ENTRY_POINTS" && d.tag == "PROGRAM_ENTRY_POINT" {
+                p.entries.push(ix_address(attr(t, src, "ADDRESS"))?)
+            } else if group == "MEMORY_MAP" && d.tag == "MEMORY_SECTION" {
+                ix_region(mut p, src, t)?
+            } else if group == "DATA" && d.tag == "DEFINED_DATA" {
+                ix_data(mut p, src, t)?
+            }
+        } else if d.depth == 3 && d.stack[1] == "FUNCTIONS" && d.stack[2] == "FUNCTION" {
+            let idx = p.funcs.len() - 1
+            if d.tag == "ADDRESS_RANGE" {
+                let start = ix_address(attr(t, src, "START"))?
+                let end = ix_address(attr(t, src, "END"))?
+                if end < start || end == std.u64.MAX { fail DocError.InvalidRecord }
+                let span = IxSpan { start: start, end: end + 1, index: idx }
+                p.bodies.push(span)
+                p.funcs[idx].ranges.push(span)
+            } else if d.tag == "TYPEINFO_CMT" && t.kind == xml.TokenKind.StartTag {
+                p.funcs[idx].prototype = ix_body(mut d, src)?
+            } else if (d.tag == "REGULAR_CMT" || d.tag == "REPEATABLE_CMT") && t.kind == xml.TokenKind.StartTag {
+                let typ = if d.tag == "REGULAR_CMT" { "function" } else { "function-repeatable" }
+                let value = ix_body(mut d, src)?
+                records.push(ProjectRecord { kind: "comment", typ: move typ, address: ix_hex(p.funcs[idx].address), value: move value })
+            }
+        } else if d.depth == 3 && d.stack[1] == "MEMORY_MAP" && d.stack[2] == "MEMORY_SECTION" && d.tag == "MEMORY_CONTENTS" {
+            ix_contents(mut p, src, t, side, size)?
+        }
+    }
+    if side != "" && p.chunks.len() == 0 { fail DocError.InvalidSpec }
+    ix_sort(mut p.chunks)?
+    ix_sort(mut p.bodies)?
+    for r in p.refs {
+        if ix_span(p.bodies, r.at) is .Some(span) { p.funcs[span.index].refs.push(r) }
+    }
+    move p
+}
+
+priv fn ix_run(args: Vec<str>) -> i32 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, DocError } {
+    let input = std.sys.Fs.read_regular_bounded(args[1], 16777216)?
+    let bytes = std.bytes.Bytes.new()
+    let side = ""
+    if args.len() == 3 {
+        let path = args[2]
+        let slash = std.text.rfind(path, "/") ?? path.len
+        let start = if slash == path.len { 0u64 } else { slash + 1 }
+        side = path[start..path.len].clone()
+        bytes = std.sys.Fs.read_regular_bounded(path, 67108864)?
+    }
+    let records = project_records(input.view_of())?
+    let p = ix_parse(input.view_of(), side, bytes.len(), mut records)?
+    let out = ix_project(p, records, bytes.view_of())?
+    std.sys.Stdio.write_out(out)?
+    0
+}
+
+fn import_xml_command(args: Vec<str>) -> i32 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() < 2 || args.len() > 3 {
+        std.sys.Stdio.eprintln("usage: sanguinate import-xml PROGRAM.xml [MEMORY.bytes]")
+        return 2
+    }
+    try { ix_run(args)? } catch {
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("sanguinate import-xml: ${kind.message()}"); 2 },
+        err => { std.sys.Stdio.eprintln("sanguinate import-xml: invalid or unsupported PROGRAM XML, address space or byte mapping: ${err}"); 1 },
+    }
+}

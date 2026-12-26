@@ -21,71 +21,21 @@ priv fn dt_parameter_name(s: str) -> bool {
     }
 }
 
-priv fn dt_integer_width(t: str) -> u64 {
-    match t {
-        "int1" | "uint1" | "char" | "int8_t" | "uint8_t" => 1,
-        "int2" | "uint2" | "int16_t" | "uint16_t" => 2,
-        "int4" | "uint4" | "int" | "int32_t" | "uint32_t" => 4,
-        "int8" | "uint8" | "int64_t" | "uint64_t" => 8,
-        _ => 0,
-    }
-}
-
-/// Select one declaration visible at this print, never one from a later command.
-fn dt_declaration(script: DtScript, name: str, index: u64) -> (str, bool) {
-    let seen: u64 = 0
-    let found = ""
-    let is_void = false
-    for line in script.commands {
-        let parts = std.text.split_whitespace(line)
-        if parts.len() < 2 { continue }
-        if parts[0] == "print" && parts[1] == "C" {
-            if seen == index { break }
-            seen += 1
-            continue
-        }
-        if parts.len() < 4 || parts[0] != "parse" || parts[1] != "line" || parts[2] != "extern" { continue }
-        let left = line.find("(") ?? continue
-        let head = std.text.split_whitespace(std.text.replace(line[0..left].clone(), "*", " * "))
-        if head.len() < 5 || head[head.len() - 1] != name { continue }
-        if found != "" || head.len() != 5 || (head[3] != "void" && dt_integer_width(head[3]) == 0) { return ("", false) }
-        let suffix = line[left + 1..line.len].clone().trim()
-        if !suffix.ends_with(");") || suffix.len < 2 { return ("", false) }
-        let args = suffix[0..suffix.len - 2]
-        for c in std.bytes.of_str(args) {
-            if !dt_identifier_byte(c) && c != ' ' && c != 9 && c != ',' && c != '*' { return ("", false) }
-        }
-        found = if args == "" { "void" } else { args.clone() }
-        is_void = head[3] == "void"
-    }
-    (found, is_void)
-}
-
 /// Generated C has simple declarations of the form uint64_t a1, uint64_t a2.
 /// Require matching registers and widths. Unsupported declarators leave all names unchanged.
-priv fn dt_parameter_names(decl: str, text: str, count: u64) -> Vec<str> {
+priv fn dt_parameter_names(proto: DtProto, text: str, count: u64) -> Vec<str> {
     let left = text.find("(") ?? return []
     let right = text.find(")") ?? return []
     if right <= left { return [] }
     let emitted = std.text.split(text[left + 1..right].clone(), ",")
-    let args = std.text.split(decl, ",")
-    if args.len() != count || emitted.len() != count { return [] }
+
+    if proto.widths.len() != count || emitted.len() != count { return [] }
     let names: Vec<str> = []
     for i in 0u64..count {
         let slot = std.text.split_whitespace(emitted[i])
         if slot.len() != 2 || slot[1] != "a${i + 1}" { return [] }
-        let words = std.text.split_whitespace(std.text.replace(args[i], "*", " * "))
-        if words.len() < 2 { return [] }
-        let name = words[words.len() - 1]
-        if !dt_parameter_name(name) { return [] }
-        for other in names { if name == other { return [] } }
-        let width = dt_integer_width(words[0])
-        if words.len() > 2 {
-            if words[0] != "void" && width == 0 { return [] }
-            for j in 1u64..words.len() - 1 { if words[j] != "*" { return [] } }
-            width = 8
-        }
-        if width == 0 || width != dt_integer_width(slot[0]) { return [] }
+        let name = proto.names[i]
+        if !dt_parameter_name(name) || proto.widths[i] != dt_proto_integer_width(slot[0]) { return [] }
         names.push(name.clone())
     }
     move names
@@ -116,16 +66,19 @@ priv fn dt_named_body(text: str, names: Vec<str>) -> str {
     out.to_str() ?? text.clone()
 }
 
-fn dt_named_trial(script: DtScript, index: u64, program: bw.Program, addr: u64, sig: bw.Sig, text: str) -> str {
+fn dt_named_trial(calls: Vec<DtCallProto>, program: bw.Program, addr: u64, sig: bw.Sig, text: str) -> str {
     if sig.ints == 0 || sig.ints > bw.arg_count(program.im.arch) || sig.floats.len() != 0 ||
         sig.over != 0 || sig.more != 0 || sig.pair || sig.ret == bw.Ret.F32 || sig.ret == bw.Ret.F64 {
         return text.clone()
     }
     let name = program.name_of(addr)
     if !dt_parameter_name(name) { return text.clone() }
-    let (decl, _) = dt_declaration(script, name, index)
-    if decl == "" { return text.clone() }
-    let names = dt_parameter_names(decl, text, sig.ints)
+    let names: Vec<str> = []
+    for call in calls {
+        if call.addr == addr && call.proto.name == name {
+            names = dt_parameter_names(call.proto, text, sig.ints)
+        }
+    }
     if names.len() == 0 { return text.clone() }
     for i in 0u64..names.len() {
         let original = "a${i + 1}"

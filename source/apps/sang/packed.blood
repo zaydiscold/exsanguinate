@@ -3,7 +3,7 @@ namespace sang
 
 priv const PACKED_LIMIT: u64 = 134217728
 
-priv fn packed_payload(src: [u8], h: PackedHeader) -> Vec<u8> fails { DocError } {
+fn packed_payload(src: [u8], h: PackedHeader) -> Vec<u8> fails { DocError } {
     if h.length > PACKED_LIMIT || h.offset > src.len { fail DocError.InvalidRecord }
     let z = src[h.offset..src.len]
     if z.len < 57 || std.bytes.load_u32_le(z, 0) != 0x04034b50 ||
@@ -67,7 +67,7 @@ fn packed_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fail
             json.push_str(",\"file_type\":${h.file_type},\"length\":${h.length}}\n")
             move json
         }
-    } catch { err => { std.sys.Stdio.eprintln("sang: invalid, unsupported or oversized packed file: ${err}"); return 1 } }
+    } catch { err => { std.sys.Stdio.eprintln("sanguinate: invalid, unsupported or oversized packed file: ${err}"); return 1 } }
     if args[1] == "repack" { save_new(args[3], out.view_of())? } else { std.sys.Stdio.write_out(out)? }
     0
 }

@@ -1,0 +1,72 @@
+/// Track a single address calculation along one reached, straight-line path.
+/// A writable slot supplies an initial candidate, not a guarantee about runtime.
+namespace bw
+
+@derive(Copy)
+struct Callback { reg: u32, addr: u64, page: bool }
+
+fn Callback.new() -> Callback { Callback { reg: 31, addr: 0, page: false } }
+
+priv fn callback_target(im: Image, bytes: [u8], slot: u64) -> Option<u64> {
+    if (slot & 7) != 0 { return .None }
+    for i in 0u64..im.regions.len() {
+        let r = im.regions[i]
+        if slot < r.addr || slot - r.addr >= r.len { continue }
+        if r.exec { return .None }
+        let data = im.code(bytes, i)
+        let pos = slot - r.addr
+        if pos >= data.len || data.len - pos < 8 { return .None }
+        let to = std.bytes.load_u64_le(data, pos)
+        if to == 0 || im.arch == Arch.A64 && (to & 3) != 0 { return .None }
+        let target = im.exec_region(to)?
+        if to - im.regions[target].addr >= im.code(bytes, target).len { return .None }
+        return .Some(to)
+    }
+    .None
+}
+
+/// Called for each complete decoded instruction. Only the worklist can accept
+/// a returned address, after checking the instruction at that address.
+fn Callback.step(mut c: Callback, im: Image, bytes: [u8], code: [u8], at: u64, pc: u64, n: u64) -> Option<u64> {
+    if im.listed || im.kind != "ELF64" { return .None }
+    let reg = c.reg
+    c.reg = 31
+    if im.arch == Arch.X64 {
+        if n == 7 && (code[at] == 0x48 || code[at] == 0x4c) && code[at + 1] == 0x8b && (code[at + 2] & 0xc7) == 5 {
+            c.reg = ((code[at + 2] >> 3) & 7).to_u32() | ((code[at] & 4).to_u32() << 1)
+            c.addr = (pc + n).wrapping_add(sext(std.bytes.load_u32_le(code, at + 3), 32).to_u64())
+        } else if reg < 16 {
+            if n == 1 && code[at] == 0x90 { c.reg = reg }
+            if (n == 2 && reg < 8 || n == 3 && reg >= 8 && code[at] == 0x41) &&
+                code[at + n - 2] == 0xff && code[at + n - 1].to_u32() == 0xd0 + (reg & 7) {
+                return callback_target(im, bytes, c.addr)
+            }
+        }
+    } else if im.arch == Arch.A64 && n == 4 {
+        let w = std.bytes.load_u32_le(code, at)
+        let rd = w & 31
+        let rn = (w >> 5) & 31
+        if (w & 0x9f000000) == 0x90000000 {
+            let pages = sext((((w >> 5) & 0x7ffff) << 2) | ((w >> 29) & 3), 21)
+            c.addr = (pc & 0xffff_ffff_ffff_f000).wrapping_add((pages << 12).to_u64())
+            c.reg = rd
+            c.page = true
+        } else if reg != 31 {
+            let local = (w & 0xffe00c00) == 0xb8400000 && rn == 29 && rd != reg
+            if w == 0xd503201f || w == 0x910003fd && reg != 29 || local {
+                // NOP, LDUR Wt from the frame or MOV X29, SP without clobbering the tracked register.
+                c.reg = reg
+            } else if rn == reg && c.page && (w & 0xffc00000) == 0xf9400000 {
+                let offset = ((w >> 10) & 4095).to_u64() << 3
+                if offset < 4096 {
+                    c.addr += offset
+                    c.reg = rd
+                    c.page = false
+                }
+            } else if rn == reg && !c.page && (w & 0xfffffc1f) == 0xd63f0000 {
+                return callback_target(im, bytes, c.addr)
+            }
+        }
+    }
+    .None
+}

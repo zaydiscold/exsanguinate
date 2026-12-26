@@ -1,0 +1,134 @@
+namespace sang
+
+priv fn export_xml_comment_type(value: str) -> str {
+    match std.text.lower(value) {
+        "eol" => "end-of-line",
+        "pre" => "pre",
+        "post" => "post",
+        "plate" => "plate",
+        "repeatable" => "repeatable",
+        _ => value.clone(),
+    }
+}
+
+priv fn export_xml_annotation(mut out: std.bytes.Bytes, row: std.json.DocNode, tag: str) fails { DocError } {
+    let address = export_xml_address(row, "address")
+    if address == "" { fail DocError.InvalidRecord }
+    let typ = export_xml_text(row, "type")
+    out.push_str("    <$tag")
+    export_xml_addr_attr(mut out, "ADDRESS", address)
+    if tag == "COMMENT" {
+        export_xml_optional(mut out, "TYPE", export_xml_comment_type(typ))
+        out.push_byte('>')
+        export_xml_escape(mut out, export_xml_text(row, "text"))
+        out.push_str("</COMMENT>\n")
+        return
+    }
+    export_xml_optional(mut out, "TYPE", typ)
+    if tag == "SYMBOL" {
+        let name = export_xml_text(row, "name")
+        if name == "" { fail DocError.InvalidRecord }
+        export_xml_attr(mut out, "NAME", name)
+        export_xml_optional(mut out, "NAMESPACE", export_xml_text(row, "namespace"))
+        export_xml_optional(mut out, "SOURCE_TYPE", export_xml_text(row, "source"))
+        if row.get("primary") is .Some(p) {
+            if p.as_bool() is .Some(primary) {
+                export_xml_attr(mut out, "PRIMARY", if primary { "y" } else { "n" })
+            } else {
+                let value = p.as_str() ?? ""
+                if value == "y" || value == "true" { export_xml_attr(mut out, "PRIMARY", "y") }
+                if value == "n" || value == "false" { export_xml_attr(mut out, "PRIMARY", "n") }
+            }
+        }
+    } else {
+        export_xml_optional(mut out, "CATEGORY", export_xml_text(row, "category"))
+        export_xml_optional(mut out, "DESCRIPTION", export_xml_text(row, "description"))
+    }
+    out.push_str("/>\n")
+}
+
+fn export_xml_annotations(mut out: std.bytes.Bytes, root: std.json.DocNode, key: str, section: str, tag: str) fails { DocError } {
+    let .Some(rows) = export_xml_array(root, key)? else { return }
+    if rows.len() == 0 { return }
+    out.push_str("  <$section>\n")
+    let it = rows.elems()
+    while it.next(rows) is .Some(row) {
+        if tag == "COMMENT" && export_xml_is_function_comment(export_xml_text(row, "type")) { continue }
+        export_xml_annotation(mut out, row, tag)?
+    }
+    out.push_str("  </$section>\n")
+}
+
+priv fn export_xml_is_function_comment(typ: str) -> bool {
+    typ == "function" || typ == "function-repeatable"
+}
+
+priv fn export_xml_comment_key(address: str, typ: str) -> str {
+    let start = export_xml_offset_start(address)
+    let digits = export_xml_digits(address, start)
+    let off = std.num.parse_u64_radix(address[digits..address.len], 16) ?? return "${typ}:$address"
+    let key = std.bytes.Bytes.new()
+    key.push_str("${typ}:")
+    key.push_str(address[0..start])
+    key.push_hex(off, 0, std.enc.Case.Lower)
+    key.to_str() ?? ""
+}
+
+fn export_xml_function_comments(root: std.json.DocNode) -> Map<str, str> fails { DocError } {
+    let comments: Map<str, str> = Map.new()
+    let .Some(rows) = export_xml_array(root, "comments")? else { return move comments }
+    let it = rows.elems()
+    while it.next(rows) is .Some(row) {
+        let typ = export_xml_text(row, "type")
+        if !export_xml_is_function_comment(typ) { continue }
+        let address = export_xml_address(row, "address")
+        if address == "" { fail DocError.InvalidRecord }
+        let key = export_xml_comment_key(address, typ)
+        let value = export_xml_text(row, "text")
+        if comments.get_cloned(key) is .Some(prior) {
+            comments.insert(key, "$prior\n\n$value")
+        } else { comments.insert(key, value) }
+    }
+    move comments
+}
+
+fn export_xml_function_comment(mut out: std.bytes.Bytes, comments: Map<str, str>, address: str, typ: str, tag: str) {
+    let value = comments.get_cloned(export_xml_comment_key(address, typ)) ?? return
+    out.push_str("      <$tag>")
+    export_xml_escape(mut out, value)
+    out.push_str("</$tag>\n")
+}
+
+priv fn export_xml_ref_rows(mut out: std.bytes.Bytes, rows: std.json.DocNode, mut seen: Map<str, bool>) fails { DocError } {
+    let it = rows.elems()
+    while it.next(rows) is .Some(row) {
+        let at = export_xml_address(row, "at")
+        let to = export_xml_address(row, "to")
+        if at == "" || to == "" { fail DocError.InvalidRecord }
+        // Ghidra infers the reference type from the source instruction if available.
+        let key = "${at.len}:$at$to"
+        if seen.contains(key) { continue }
+        if seen.len() == 0 { out.push_str("  <MARKUP>\n") }
+        seen.insert(key, true)
+        out.push_str("    <MEMORY_REFERENCE")
+        export_xml_addr_attr(mut out, "ADDRESS", at)
+        export_xml_addr_attr(mut out, "TO_ADDRESS", to)
+        out.push_str("/>\n")
+    }
+}
+
+fn export_xml_references(mut out: std.bytes.Bytes, root: std.json.DocNode, functions: std.json.DocNode) fails { DocError } {
+    let seen: Map<str, bool> = Map.new()
+    let global_refs = export_xml_array(root, "references")?
+    if global_refs is .Some(rows) {
+        export_xml_ref_rows(mut out, rows, mut seen)?
+    }
+    let it = functions.elems()
+    while it.next(functions) is .Some(f) {
+        let local_refs = export_xml_array(f, "references")?
+        if local_refs is .Some(rows) {
+            export_xml_ref_rows(mut out, rows, mut seen)?
+        }
+    }
+    if seen.len() > 0 { out.push_str("  </MARKUP>\n") }
+}

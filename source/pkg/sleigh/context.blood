@@ -31,8 +31,10 @@ priv fn ContextMap.run(m: ContextMap, addr: u64) -> u64 {
 
 /// Where the values for `addr` start in `values`.
 fn ContextMap.find(mut m: ContextMap, addr: u64) -> u64 {
+    let runs = m.points.len()
+    if runs == 1 { return 0 }
     let k = m.last
-    let inside = k < m.points.len() && (k == 0 || m.points[k] <= addr) && (k + 1 >= m.points.len() || addr < m.points[k + 1])
+    let inside = k < runs && (k == 0 || m.points[k] <= addr) && (k + 1 >= runs || addr < m.points[k + 1])
     if !inside { k = m.run(addr); m.last = k }
     k * m.words
 }
@@ -43,11 +45,26 @@ priv fn ContextMap.split(mut m: ContextMap, addr: u64) -> u64 {
     if k > 0 && m.points[k] == addr { return k }
     let to = k + 1
     insert_at(mut m.points, to, addr)
+    let start = k * m.words
+    let next = to * m.words
+    let old_len = m.values.len()
     for w in 0u64..m.words {
-        let v = m.values[k * m.words + w]
-        let f = m.fixed[k * m.words + w]
-        insert_at(mut m.values, to * m.words + w, v)
-        insert_at(mut m.fixed, to * m.words + w, f)
+        let value = m.values[start + w]
+        let fixed = m.fixed[start + w]
+        m.values.push(value)
+        m.fixed.push(fixed)
+    }
+    if next != old_len {
+        let i = old_len
+        while i > next {
+            i -= 1
+            m.values[i + m.words] = m.values[i]
+            m.fixed[i + m.words] = m.fixed[i]
+        }
+        for w in 0u64..m.words {
+            m.values[next + w] = m.values[start + w]
+            m.fixed[next + w] = m.fixed[start + w]
+        }
     }
     to
 }

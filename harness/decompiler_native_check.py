@@ -81,6 +81,9 @@ def prototypes(binary, directory):
         if result != renamed(left, right):
             raise AssertionError(f"Unexpected transformation for {arglist}: {baseline!r} -> {result!r}")
 
+    pointer_result = f"parse line extern int4 *{name}(float4 *base, uint8 delta);"
+    if emit([pointer_result, *commands]) != renamed("base", "delta"):
+        raise AssertionError("Pointers to floats still occupy integer registers")
     valid = declaration("uint8 left, uint8 right")
     later = emit([*commands, valid, "print C"])
     if later != baseline + renamed("left", "right"):
@@ -105,7 +108,42 @@ def prototypes(binary, directory):
             raise AssertionError(f"Unsafe parameter rename for {arglist}: {result}")
     if emit([valid, declaration("uint8 x, uint8 y"), *commands]) != baseline:
         raise AssertionError("Conflicting declarations must not change the output")
-    print(f"4 parameter naming checks and {len(ignored) + 1} ignored declarations passed")
+    print(f"5 parameter naming checks and {len(ignored) + 1} ignored declarations passed")
+
+
+def call_prototypes(binary, directory):
+    path = directory / "calls.xml"
+    # edi = 7, esi = 11, call 0x5000, eax = 5, ret.
+    code = "bf07000000be0b000000e8f10f0000b805000000c3"
+    commands = ["lo fu caller", "dec", "print C"]
+    decl = "parse line extern void sink(int4);"
+    mapping = "map function r0x5000 sink nocode"
+
+    def emit(script, mapped=False):
+        symbols = [(LOW, "caller")]
+        if not mapped:
+            symbols.append((0x5000, "sink"))
+        fixture(path, chunks=[(LOW, code)], symbols=symbols, script=script)
+        return run(binary, "trial", path)
+
+    baseline = emit(commands)
+    one = emit([decl, *commands])
+    functions(one, [("caller", 5)])
+    if not re.search(r"\b(?:7|0x0*7)[uUlL]*\b", one) or re.search(r"\b(?:11|0x0*b)[uUlL]*\b", one, re.I):
+        raise AssertionError(f"Declared call must consume only edi: {one}")
+    if one == baseline or emit([*commands, decl, "print C"]) != baseline + one:
+        raise AssertionError(f"Declaration visibility failed: {baseline!r} -> {one!r}")
+    if emit([mapping, decl, *commands], mapped=True) != one:
+        raise AssertionError("Mapped and image symbols should resolve the same declaration")
+    if emit([decl, mapping, *commands], mapped=True) != emit([mapping, *commands], mapped=True):
+        raise AssertionError("A later mapping cannot activate an earlier declaration")
+    for other in ["void sink(int4, ...)", "void sink(float8)", "void sink()",
+                  "void sink(int4,int4,int4,int4,int4,int4,int4)"]:
+        if emit([f"parse line extern {other};", *commands]) != baseline:
+            raise AssertionError(f"Unsupported declaration changed code: {other}")
+    if emit([decl, "parse line extern int4 sink(int4);", *commands]) != baseline:
+        raise AssertionError("Conflicting call declarations should preserve inference")
+    print("Call arity, symbol visibility, conflicts and unsupported declarations passed")
 
 
 def test(binary, directory):
@@ -194,5 +232,6 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="sang-native-") as tmp:
         test(args.sang.resolve(), Path(tmp))
         prototypes(args.sang.resolve(), Path(tmp))
+        call_prototypes(args.sang.resolve(), Path(tmp))
         if args.fixtures:
             installed(args.sang.resolve(), Path(tmp), args.fixtures)

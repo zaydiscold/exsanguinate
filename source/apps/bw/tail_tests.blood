@@ -1,0 +1,28 @@
+namespace bw
+
+priv fn tail_fixture(text: str, entry: u64) -> Vec<Func> {
+    let bytes = from_hex(text)
+    let im = Image { kind: "ELF64", arch: Arch.X64, entry: .Some(0x1000 + entry), base: 0x1000,
+        syms: [], starts: [], listed: false,
+        regions: [Region { name: "text", addr: 0x1000, off: 0, len: bytes.len(), exec: true, write: false }] }
+    functions(im, bytes.view_of())
+}
+
+test "a tail transfer can cross an entry but a backward loop is not a function" {
+    // xor eax,eax; ret; entry: jmp to the start of .text
+    let f = tail_fixture("31c0c3ebfb", 3)
+    assert f.len() == 2 && f[0].addr == 0x1000 && f[0].evidence == "tail-branch"
+    assert tail_fixture("9090ebfd", 0).len() == 1
+    // A preceding C3 byte in the middle of data is not a reached return.
+    assert tail_fixture("c331c0c3ebfb", 4).len() == 1
+}
+
+test "AArch64 leaf after a return requires balanced stack allocation" {
+    for (restore, count) in [("ff430091", 2u64), ("ff830091", 1u64)] {
+        let bytes = from_hex("c0035fd6ff4300d1e00f00b9e00f40b9${restore}c0035fd6")
+        let im = Image { kind: "ELF64", arch: Arch.A64, entry: .Some(0x1000), base: 0x1000,
+            syms: [], starts: [], listed: false,
+            regions: [Region { name: "text", addr: 0x1000, off: 0, len: bytes.len(), exec: true, write: false }] }
+        assert functions(im, bytes.view_of()).len() == count
+    }
+}

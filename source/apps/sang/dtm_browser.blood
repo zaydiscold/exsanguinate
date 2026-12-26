@@ -1,0 +1,145 @@
+/// Browse raw composite records. A name can occur in multiple categories, so
+/// exact inspection returns every match and accepts a full path to narrow it.
+namespace sang
+
+struct DtmEntry {
+    id: u64
+    name: str
+    category: str
+    path: str
+    kind: str
+    size: i32
+    count: i32
+    alignment: i32
+    comment: str
+}
+
+priv fn dtm_entry(b: [u8], id: u64, fixed: u64, paths: Map<u64, str>) -> DtmEntry fails { DocError } {
+    if b.len < fixed + 8 { fail DocError.InvalidRecord }
+    let at = b.len - fixed
+    let n = std.bytes.load_u32_be(b, 0).to_u64()
+    if n == 0 || n > at - 8 { fail DocError.InvalidRecord }
+    let name = std.bytes.to_str(b[4..4 + n]) ?? fail DocError.InvalidRecord
+    let length = std.bytes.load_u32_be(b, 4 + n)
+    let size = if length == 0xffffffff { 0u64 } else { length.to_u64() }
+    if size != at - 8 - n { fail DocError.InvalidRecord }
+    let comment = std.bytes.to_str(b[8 + n..at]) ?? fail DocError.InvalidRecord
+    let category = paths.get(std.bytes.load_u64_be(b, at + 1)) ?? fail DocError.InvalidRecord
+    let path = if category == "/" { "/$name" } else { "$category/$name" }
+    let kind = if b[at] == 0 { "struct" } else { "union" }
+    let alignment: i32 = if fixed == 61 { std.bytes.load_u32_be(b, at + 13).to_i32() } else { -1 }
+    let count_at = if fixed == 61 { 17u64 } else { 13u64 }
+    DtmEntry { id, name: name.clone(), category: category.clone(), path: move path, kind,
+        size: std.bytes.load_u32_be(b, at + 9).to_i32(), alignment,
+        count: std.bytes.load_u32_be(b, at + count_at).to_i32(), comment: comment.clone() }
+}
+
+priv fn dtm_field_json(mut out: std.bytes.Bytes, field: DtmMember, refs: Map<u64, DtmRef>) {
+    out.push_str("{\"name\":")
+    bw.push_json(mut out, field.name)
+    out.push_str(",\"offset\":${field.offset},\"length\":${field.length},\"ordinal\":${field.ordinal},\"type_id\":\"0x")
+    out.push_hex(field.type_id, 16, std.enc.Case.Lower)
+    out.push_str("\",\"type\":")
+    let label = dtm_label(refs, field.type_id)
+    if label == "" { out.push_str("null") } else { bw.push_json(mut out, label) }
+    if (field.type_id >> 56) == 9 {
+        out.push_str(",\"bit_offset\":")
+        out.push_u64((field.type_id >> 8) & 255)
+        out.push_str(",\"bit_size\":")
+        out.push_u64(field.type_id & 255)
+    }
+    out.push_str(",\"comment\":")
+    bw.push_json(mut out, field.comment)
+    out.push_byte('}')
+}
+
+priv fn dtm_render(entries: Vec<DtmEntry>, detail: bool, members: Vec<DtmMember>, refs: Map<u64, DtmRef>) -> std.bytes.Bytes fails { DocError } {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('[')
+    let pos: u64 = 0
+    for e in entries {
+        if out.len() > 1 { out.push_byte(',') }
+        out.push_str("{\"id\":\"0x")
+        out.push_hex(e.id, 16, std.enc.Case.Lower)
+        out.push_str("\",\"name\":")
+        bw.push_json(mut out, e.name)
+        out.push_str(",\"category\":")
+        bw.push_json(mut out, e.category)
+        out.push_str(",\"path\":")
+        bw.push_json(mut out, e.path)
+        out.push_str(",\"kind\":\"${e.kind}\",\"size\":${e.size},\"components\":${e.count}")
+        if detail {
+            out.push_str(",\"alignment\":")
+            if e.alignment < 0 { out.push_str("null") } else { out.push_i64(e.alignment.to_i64()) }
+            out.push_str(",\"comment\":")
+            bw.push_json(mut out, e.comment)
+            out.push_str(",\"members\":[")
+            let start = pos
+            while pos < members.len() && members[pos].parent == e.id {
+                if pos > start { out.push_byte(',') }
+                dtm_field_json(mut out, members[pos], refs)
+                pos += 1
+            }
+            out.push_byte(']')
+        }
+        out.push_byte('}')
+    }
+    if pos != members.len() { fail DocError.InvalidRecord }
+    out.push_str("]\n")
+    move out
+}
+
+priv fn dtm_query(src: [u8], detail: bool, query: str) -> std.bytes.Bytes fails { DocError } {
+    let h = db_header(src)?
+    let tables = db_tables(src, h)?
+    let paths = dtm_categories(src, h, tables)?
+    let entries: Vec<DtmEntry> = []
+    let wanted: Map<u64, bool> = Map.new()
+    let refs: Map<u64, DtmRef> = Map.new()
+    let term = std.text.lower(query)
+    for t in tables {
+        if t.name != "Composite Data Types" { continue }
+        let fixed = db_composite_schema(t)?
+        let rows = db_rows(src, h, t.root)?
+        if rows.len() != t.count.to_u64() { fail DocError.InvalidRecord }
+        for row in rows {
+            let bytes = db_record(src, h, row)?
+            let entry = dtm_entry(bytes.view_of(), row.key, fixed, paths)?
+            if detail {
+                refs.insert(row.key, DtmRef { label: entry.name.clone(), base: 0 })
+                if entry.name != query && entry.path != query { continue }
+                wanted.insert(row.key, true)
+            } else if term != "" && !std.text.lower(entry.path).contains(term) { continue }
+            entries.push(move entry)
+        }
+        if !detail || entries.len() == 0 { return dtm_render(entries, false, [], refs)? }
+        let members = dtm_members(src, h, tables, wanted)?
+        dtm_references(src, h, tables, mut refs)?
+        return dtm_render(entries, true, members, refs)?
+    }
+    fail DocError.InvalidSpec
+}
+
+fn dtm_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() < 2 || args.len() > 4 || (args.len() == 4 && args[2] != "--search") ||
+        (args.len() == 3 && args[2] == "--search") || (args.len() > 2 && args[args.len() - 1] == "") {
+        std.sys.Stdio.eprintln("usage: sanguinate types ARCHIVE.gdt [NAME|/CATEGORY/NAME|--search TEXT]")
+        return 2
+    }
+    let query = if args.len() > 2 { args[args.len() - 1].clone() } else { "" }
+    let src = std.sys.Fs.read_regular_bounded(args[1], 134217728)?
+    let out = try {
+        let header = packed_header(src.view_of())?
+        if header.content_type != "Archive" { fail DocError.InvalidSpec }
+        let plain = packed_payload(src.view_of(), header)?
+        dtm_query(plain.view_of(), args.len() == 3, query)?
+    } catch {
+        err => { std.sys.Stdio.eprintln("sanguinate: invalid or unsupported type archive: ${err}"); return 2 }
+    }
+    std.sys.Stdio.write_out(out)?
+    if args.len() == 3 && out.len() == 3 {
+        std.sys.Stdio.eprintln("sanguinate: no composite named $query")
+        return 1
+    }
+    0
+}

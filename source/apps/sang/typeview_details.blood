@@ -1,0 +1,63 @@
+namespace sang
+
+priv fn typeview_detail(mut out: std.bytes.Bytes, b: [u8], is_enum: bool,
+    version: u32, refs: Map<u64, DtmRef>) fails { DocError } {
+    if b.len < 20 { fail DocError.InvalidRecord }
+    if out.byte(out.len() - 1) != '[' { out.push_byte(',') }
+    out.push_str("{\"parent\":")
+    if is_enum {
+        let (name, pos) = dtm_member_string(b, 0)?
+        if b.len - pos < 16 { fail DocError.InvalidRecord }
+        typeview_id(mut out, std.bytes.load_u64_be(b, pos + 8))
+        out.push_str(",\"name\":")
+        bw.push_json(mut out, name)
+        out.push_str(",\"value\":\"")
+        out.push_i64(std.bytes.load_u64_be(b, pos).to_i64())
+        out.push_str("\"")
+        if version == 1 {
+            let (comment, end) = dtm_member_string(b, pos + 16)?
+            if end != b.len { fail DocError.InvalidRecord }
+            out.push_str(",\"comment\":")
+            bw.push_json(mut out, comment)
+        } else if b.len != pos + 16 { fail DocError.InvalidRecord }
+    } else {
+        let (name, pos) = dtm_member_string(b, 16)?
+        let (comment, end) = dtm_member_string(b, pos)?
+        if b.len - end != 8 { fail DocError.InvalidRecord }
+        typeview_id(mut out, std.bytes.load_u64_be(b, 0))
+        let key = std.bytes.load_u64_be(b, 8)
+        out.push_str(",\"type_id\":")
+        typeview_id(mut out, key)
+        out.push_str(",\"type\":")
+        bw.push_json(mut out, dtm_label(refs, key))
+        out.push_str(",\"name\":")
+        bw.push_json(mut out, name)
+        out.push_str(",\"comment\":")
+        bw.push_json(mut out, comment)
+        out.push_str(",\"ordinal\":")
+        out.push_i64(std.bytes.load_u32_be(b, end).to_i32().to_i64())
+        out.push_str(",\"length\":")
+        typeview_number(mut out, std.bytes.load_u32_be(b, end + 4).to_i32().to_i64())
+    }
+    out.push_byte('}')
+}
+
+priv fn typeview_details(mut out: std.bytes.Bytes, src: [u8], h: DbHeader,
+    tables: Vec<DbTable>, refs: Map<u64, DtmRef>) fails { DocError } {
+    for t in tables {
+        let is_enum = t.name == "Enumeration Values"
+        if is_enum {
+            if t.version == 1 { dtm_ref_schema(t, 1, [4u8,3,3,4])? }
+            else { dtm_ref_schema(t, 0, [4u8,3,3])? }
+        } else if t.name == "Function Parameters" {
+            dtm_ref_schema(t, 1, [3u8,3,4,4,2,2])?
+        } else { continue }
+        let rows = db_rows(src, h, t.root)?
+        if rows.len() != t.count.to_u64() { fail DocError.InvalidRecord }
+        for row in rows {
+            let record = db_record(src, h, row)?
+            typeview_detail(mut out, record.view_of(), is_enum, t.version, refs)?
+            if out.len() > 67108864 { fail DocError.InvalidRecord }
+        }
+    }
+}

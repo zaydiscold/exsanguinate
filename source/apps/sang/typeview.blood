@@ -1,0 +1,212 @@
+namespace sang
+
+priv fn typeview_id(mut out: std.bytes.Bytes, id: u64) {
+    out.push_str("\"0x")
+    out.push_hex(id, 16, std.enc.Case.Lower)
+    out.push_byte('"')
+}
+
+priv fn typeview_number(mut out: std.bytes.Bytes, n: i64) {
+    if n < 0 { out.push_str("null") } else { out.push_i64(n) }
+}
+
+priv fn typeview_entry(mut out: std.bytes.Bytes, id: u64, name: str, category: str,
+    kind: str, size: i64, alignment: i64, comment: str, base: Option<u64>) {
+    if out.byte(out.len() - 1) != '[' { out.push_byte(',') }
+    out.push_str("{\"id\":")
+    typeview_id(mut out, id)
+    out.push_str(",\"name\":")
+    bw.push_json(mut out, name)
+    out.push_str(",\"category\":")
+    bw.push_json(mut out, category)
+    out.push_str(",\"kind\":\"$kind\",\"size\":")
+    typeview_number(mut out, size)
+    out.push_str(",\"alignment\":")
+    typeview_number(mut out, alignment)
+    out.push_str(",\"comment\":")
+    bw.push_json(mut out, comment)
+    if base is .Some(key) {
+        out.push_str(",\"base\":")
+        typeview_id(mut out, key)
+    }
+    out.push_byte('}')
+}
+
+// The reference reader validates these adapters before any of their rows reach
+// here. Read category and stored layout metadata from the same schema versions.
+priv fn typeview_reference(mut out: std.bytes.Bytes, k: str, id: u64, b: [u8],
+    paths: Map<u64, str>, refs: Map<u64, DtmRef>) fails { DocError } {
+    let category_at: u64 = 0
+    let size: i64 = -1
+    let comment = ""
+    let base: Option<u64> = .None
+    match k {
+        "pointer" => {
+            category_at = 8
+            base = .Some(std.bytes.load_u64_be(b, 0))
+            if b[16] > 0 && b[16] < 128 { size = b[16].to_i64() }
+        },
+        "array" => {
+            category_at = 16
+            base = .Some(std.bytes.load_u64_be(b, 0))
+            // The stored element length is meaningful only for dynamic element types.
+            if std.bytes.load_u32_be(b, 8) == 0 { size = 1 }
+        },
+        "typedef" => {
+            let (_, end) = dtm_member_string(b, 10)?
+            category_at = end
+            base = .Some(std.bytes.load_u64_be(b, 0))
+        },
+        "builtin" => {
+            let (_, end) = dtm_member_string(b, 0)?
+            let (_, tail) = dtm_member_string(b, end)?
+            category_at = tail
+        },
+        _ => {
+            let (_, end) = dtm_member_string(b, 0)?
+            let (text, tail) = dtm_member_string(b, end)?
+            category_at = tail
+            comment = move text
+            if k == "enum" {
+                if b.len - tail < 9 { fail DocError.InvalidRecord }
+                size = b[tail + 8].to_i64()
+            } else {
+                if b.len - tail < 16 { fail DocError.InvalidRecord }
+                base = .Some(std.bytes.load_u64_be(b, tail + 8))
+            }
+        },
+    }
+    if b.len - category_at < 8 { fail DocError.InvalidRecord }
+    let category = paths.get(std.bytes.load_u64_be(b, category_at)) ?? fail DocError.InvalidRecord
+    let label = dtm_label(refs, id)
+    let name = if label == "" { "Unnamed $k" } else { label }
+    typeview_entry(mut out, id, name, category, k, size, -1, comment, base)
+}
+
+priv fn typeview_reference_kind(table: str) -> str {
+    match table {
+        "Built-in datatypes" => "builtin",
+        "Typedefs" => "typedef",
+        "Enumeration Data Types" => "enum",
+        "Function Definitions" => "function",
+        "Pointers" => "pointer",
+        "Arrays" => "array",
+        _ => "",
+    }
+}
+
+priv fn typeview_data(src: [u8], archive: str) -> std.bytes.Bytes fails { DocError } {
+    let h = db_header(src)?
+    let tables = db_tables(src, h)?
+    let paths = dtm_categories(src, h, tables)?
+    let wanted: Map<u64, bool> = Map.new()
+    let entries: Vec<DtmEntry> = []
+    let refs: Map<u64, DtmRef> = Map.new()
+    let has_components = false
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"archive\":")
+    bw.push_json(mut out, archive)
+    out.push_str(",\"categories\":[{\"path\":\"/\",\"parent\":null}")
+    for t in tables {
+        if t.name == "Categories" {
+            for row in db_rows(src, h, t.root)? {
+                let path = paths.get(row.key) ?? fail DocError.InvalidRecord
+                let bytes = db_record(src, h, row)?
+                let category = dtm_category_row(bytes.view_of())?
+                let parent = paths.get(category.parent) ?? fail DocError.InvalidRecord
+                out.push_str(",{\"path\":")
+                bw.push_json(mut out, path)
+                out.push_str(",\"parent\":")
+                bw.push_json(mut out, parent)
+                out.push_byte('}')
+                if out.len() > 67108864 { fail DocError.InvalidRecord }
+            }
+        }
+        if t.name == "Component Data Types" { has_components = true }
+        if t.name != "Composite Data Types" { continue }
+        let fixed = db_composite_schema(t)?
+        let rows = db_rows(src, h, t.root)?
+        if rows.len() != t.count.to_u64() { fail DocError.InvalidRecord }
+        for row in rows {
+            let bytes = db_record(src, h, row)?
+            let entry = dtm_entry(bytes.view_of(), row.key, fixed, paths)?
+            refs.insert(row.key, DtmRef { label: entry.name.clone(), base: 0 })
+            wanted.insert(row.key, true)
+            entries.push(move entry)
+        }
+    }
+    dtm_references(src, h, tables, mut refs)?
+    out.push_str("],\"types\":[")
+    for e in entries {
+        typeview_entry(mut out, e.id, e.name, e.category, e.kind,
+            e.size.to_i64(), e.alignment.to_i64(), e.comment, .None)
+        if out.len() > 67108864 { fail DocError.InvalidRecord }
+    }
+    for t in tables {
+        let kind = typeview_reference_kind(t.name)
+        if kind == "" { continue }
+        let rows = if kind == "pointer" { db_fixed_rows(src, h, t.root, 17)? }
+            else if kind == "array" { db_fixed_rows(src, h, t.root, 24)? }
+            else { db_rows(src, h, t.root)? }
+        for row in rows {
+            let bytes = db_record(src, h, row)?
+            typeview_reference(mut out, kind, row.key, bytes.view_of(), paths, refs)?
+            if out.len() > 67108864 { fail DocError.InvalidRecord }
+        }
+    }
+    out.push_str("],\"members\":[")
+    if has_components {
+        for member in dtm_members(src, h, tables, wanted)? {
+            if out.byte(out.len() - 1) != '[' { out.push_byte(',') }
+            out.push_str("{\"parent\":")
+            typeview_id(mut out, member.parent)
+            out.push_str(",\"field\":")
+            dtm_field_json(mut out, member, refs)
+            out.push_byte('}')
+            if out.len() > 67108864 { fail DocError.InvalidRecord }
+        }
+    }
+    out.push_str("],\"details\":[")
+    typeview_details(mut out, src, h, tables, refs)?
+    out.push_str("]}")
+    move out
+}
+
+priv fn typeview_page(payload: [u8]) -> std.bytes.Bytes {
+    let script = typeview_script()
+    let digest: [u8; 32] = std.crypto.sha256(script.view_of())
+    let out = std.bytes.Bytes.new()
+    out.push_str("<!doctype html><html lang='en'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>")
+    out.push_str("<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; script-src 'sha256-")
+    out.push_str(std.enc.base64_str(digest[0..32], .Standard))
+    out.push_str("'\"><title>Sanguinate · Data types</title><style>")
+    desk_style(mut out)
+    typeview_style(mut out)
+    out.push_str("</style><body>")
+    typeview_shell(mut out)
+    out.push_str("<div hidden id='payload'>")
+    out.push_str(std.enc.base64_str(payload, .Standard))
+    out.push_str("</div><script>")
+    out.push_bytes(script.view_of())
+    out.push_str("</script></body></html>\n")
+    move out
+}
+
+fn typeview_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() != 2 {
+        std.sys.Stdio.eprintln("usage: sanguinate typeview ARCHIVE.gdt")
+        return 2
+    }
+    let src = std.sys.Fs.read_regular_bounded(args[1], 134217728)?
+    let html = try {
+        let h = packed_header(src.view_of())?
+        if h.content_type != "Archive" { fail DocError.InvalidSpec }
+        let plain = packed_payload(src.view_of(), h)?
+        let payload = typeview_data(plain.view_of(), h.name)?
+        typeview_page(payload.view_of())
+    } catch {
+        err => { std.sys.Stdio.eprintln("sanguinate typeview: invalid or unsupported type archive: ${err}"); return 2 },
+    }
+    std.sys.Stdio.write_out(html)?
+    0
+}

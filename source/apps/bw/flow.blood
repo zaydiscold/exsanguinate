@@ -35,6 +35,7 @@ pub struct Program {
     pub funcs: Vec<Func>
     /// Addresses of functions that never return, sorted.
     pub quiet: Vec<u64>
+    pub external: Map<u64, Sig> = Map.new()
 }
 
 pub fn Program.new(im: Image, bytes: [u8]) -> Program {
@@ -44,14 +45,10 @@ pub fn Program.new(im: Image, bytes: [u8]) -> Program {
     quiet.sort_unstable()
     let p = Program { im: im.clone(), funcs: move funcs, quiet: move quiet }
     p.find_quiet(bytes)
-    if !im.listed {
-        // Nothing lists the functions, so look behind the end of each known one. Knowing who never returns moves ends.
-        for round in 0u64..4 { if !p.sweep(bytes) { break }; p.find_quiet(bytes) }
-    }
     p
 }
 
-priv fn never_returns(name: str) -> bool {
+fn never_returns(name: str) -> bool {
     match name {
         "_abort" | "abort" | "_exit" | "exit" | "__exit" | "___stack_chk_fail" | "__stack_chk_fail" | "_err" | "_errx" | "_errc" | "_verr" | "_verrx" | "err" | "errx"
         | "___assert_rtn" | "__assert_fail" | "_longjmp" | "__longjmp" | "_siglongjmp" | "longjmp" | "___cxa_throw" | "__cxa_throw" | "___cxa_rethrow" | "__ZSt9terminatev" | "_objc_exception_throw"

@@ -1,0 +1,35 @@
+namespace sang
+
+test "datatest forced decimal retains integer types" {
+    let source = "f(-0x24, 0X20uL, 077, 0b1100, 0xffffffff, 0x100000000, 0xffffffffffffffffLL);"
+    let want = "f(-36, 32uL, 63, 12, 4294967295U, 4294967296, 18446744073709551615ULL);"
+    assert dtprint_literals(source, "dec") == want
+    assert dtprint_literals(want, "dec") == want
+}
+
+test "datatest forced hex retains integer types and token boundaries" {
+    let source = "f(0, 32, 14+2, 30-8, 4294967295, 4294967295u, 4294967296, 9223372036854775808ull);"
+    let want = "f(0x0, 0x20, 0xe +0x2, 0x1e -0x8, 0xffffffffL, 0xffffffffu, 0x100000000, 0x8000000000000000ull);"
+    assert dtprint_literals(source, "hex") == want
+    assert dtprint_literals(want, "hex") == want
+}
+
+test "datatest best uses the stock digit-run heuristic" {
+    let source = "f(0xa, 11, 16, 99, 100, -200, 256, 1000, 1024, 4096, 10000);"
+    let want = "f(10, 0xb, 0x10, 99, 100, -200, 0x100, 1000, 0x400, 0x1000, 10000);"
+    assert dtprint_literals(source, "best") == want
+    assert dtprint_literals(want, "best") == want
+}
+
+test "datatest leaves surrounding C tokens intact" {
+    let source = "item0x20 + 0x20 + .12f + 42e-3 + 0x1.ep+5 + '\\x41' + \"0x20\\\"30\"; /* 0xc1 */ // 15\n"
+    let want = "item0x20 + 32 + .12f + 42e-3 + 0x1.ep+5 + '\\x41' + \"0x20\\\"30\"; /* 0xc1 */ // 15\n"
+    assert dtprint_literals(source, "dec") == want
+    assert dtprint_literals(source, "unknown") == source
+}
+
+test "datatest keeps unsupported or out-of-range preprocessing numbers" {
+    let source = "f(09, 3llU, 2wb, 0x10000000000000000, 9223372036854775808, 0x12.5, 1'000);"
+    let want = "f(09, 0x3llU, 2wb, 0x10000000000000000, 9223372036854775808, 0x12.5, 1'000);"
+    assert dtprint_literals(source, "hex") == want
+}

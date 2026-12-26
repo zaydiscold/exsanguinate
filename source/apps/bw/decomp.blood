@@ -225,6 +225,12 @@ priv fn call_text(p: Program, s: Ssa, mut cx: Cx, id: u32) -> str {
     else {
         let back = "uint64_t"
         for r in id + 1..id + 110 { if r.to_u64() >= s.nodes.len() || s.nodes[r.to_u64()].tag != Tag.Result && s.nodes[r.to_u64()].tag != Tag.Undef { break }; if s.nodes[r.to_u64()].x == SLOT_VEC.to_u64() && cx.live[r.to_u64()] && cx.uses[r.to_u64()] > 0 { back = "double" } }
+        if s.value(n.a) is .Some(addr) && (try p.external.get(addr)) is .Ok(proto) {
+            if proto.ret == Ret.Nothing {
+                if back == "double" { cx.bad = "uses a void call as a floating-point value" }
+                back = "void"
+            } else { back = type_name(ret_type(proto.ret)) }
+        }
         let c = cast(expr(p, s, mut cx, n.a), uint(8), true)
         o.push_str("(("); o.push_str(back); o.push_str(" (*)("); o.push_str(if first { "void" } else { types.to_str() ?? "" }); o.push_str("))"); o.push_str(wrap(c, 14)); o.push_byte(')')
     }
@@ -259,6 +265,9 @@ priv fn straight(p: Program, s: Ssa, mut cx: Cx, mut h: Shape, b: u64, mut out: 
                 if pair && s.nodes[r.to_u64()].x == second_slot(s.arch).to_u64() { also = var_name(s, r); continue }
                 if into.len > 0 { cx.bad = "uses two results of a call" }
                 into = var_name(s, r)
+            }
+            if into.len > 0 && s.value(n.a) is .Some(addr) && (try p.external.get(addr)) is .Ok(proto) && proto.ret == Ret.Nothing {
+                cx.bad = "uses a void call as a value"
             }
             if !pair { out.push(h.add(Sk.Line, if into.len > 0 { "$into = $c;" } else { "$c;" })) }
             else if also.len == 0 { out.push(h.add(Sk.Line, if into.len > 0 { "$into = $c.a;" } else { "$c;" })) }
@@ -608,12 +617,12 @@ pub fn header(p: Program, s: Ssa, cx: Cx, i: u64) -> str {
 
 /// `bw decomp FILE [PLACE]`.
 pub fn decomp_listing(im: Image, bytes: [u8], place: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
-    if im.arch == Arch.Other { std.sys.Stdio.eprintln("bw: this processor is not supported"); return 2 }
+    if im.arch == Arch.Other { std.sys.Stdio.eprintln("sanguinate: this processor is not supported"); return 2 }
     let p = Program.new(im, bytes)
     let which: Option<u64> = .None
     if place.len > 0 {
-        let .Some(addr) = im.find(place) else { std.sys.Stdio.eprintln("bw: no such symbol or address: $place"); return 2 }
-        let .Some(i) = p.function_at(addr) else { std.sys.Stdio.eprintln("bw: no function starts at $place"); return 2 }
+        let .Some(addr) = im.find(place) else { std.sys.Stdio.eprintln("sanguinate: no such symbol or address: $place"); return 2 }
+        let .Some(i) = p.function_at(addr) else { std.sys.Stdio.eprintln("sanguinate: no function starts at $place"); return 2 }
         which = .Some(i)
     }
     let sigs = signatures(p, bytes)

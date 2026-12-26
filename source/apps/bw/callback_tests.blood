@@ -1,0 +1,42 @@
+namespace bw
+
+/// The only entry follows an otherwise unreferenced return at 0x1000.
+/// The bytes after the text form a separate file-backed slot at 0x2000.
+priv fn callback_found(arch: Arch, text: str, slot: str, executable: bool) -> bool {
+    let bytes = from_hex(text)
+    let size = bytes.len()
+    for b in from_hex(slot) { bytes.push(b) }
+    let entry: u64 = if arch == Arch.A64 { 0x1004 } else { 0x1001 }
+    let im = Image { kind: "ELF64", arch: arch, entry: .Some(entry), base: 0x1000, syms: [], starts: [], listed: false,
+        regions: [
+            Region { name: ".text", addr: 0x1000, off: 0, len: size, exec: true, write: false },
+            Region { name: ".data", addr: 0x2000, off: size, len: 8, exec: executable, write: true },
+        ] }
+    let starts: Vec<u64> = [entry]
+    let patterns: Map<u64, str> = Map.new()
+    reached_calls(im, bytes.view_of(), mut starts, mut patterns)
+    for addr in starts { if addr == 0x1000 { return true } }
+    false
+}
+
+test "x64 follows a reached RIP-relative callback only through its loaded register" {
+    let initial = "0010000000000000"
+    let text = "c3488b05f80f0000ffd0c3"
+    assert callback_found(Arch.X64, text, initial, false)
+    assert callback_found(Arch.X64, "c34c8b05f80f00009041ffd0c3", initial, false)
+    assert !callback_found(Arch.X64, "c3488b05f80f0000ffd1c3", initial, false)
+    assert !callback_found(Arch.X64, "c3488b05f80f000031c0ffd0c3", initial, false)
+    assert !callback_found(Arch.X64, "c3c3488b05f70f0000ffd0c3", initial, false)
+    assert !callback_found(Arch.X64, text, initial, true)
+    assert !callback_found(Arch.X64, text, "00100000", false)
+    assert !callback_found(Arch.X64, text, "0020000000000000", false)
+}
+
+test "AArch64 follows ADRP, frame setup, LDR and BLR with intact registers" {
+    let initial = "0010000000000000"
+    let text = "c0035fd6080000b0fd030091080140f900013fd6c0035fd6"
+    assert callback_found(Arch.A64, text, initial, false)
+    assert !callback_found(Arch.A64, text, "0110000000000000", false)
+    assert !callback_found(Arch.A64, "c0035fd6080000b0e8030091080140f900013fd6c0035fd6", initial, false)
+    assert !callback_found(Arch.A64, "c0035fd6080000b0080140f920013fd6c0035fd6", initial, false)
+}

@@ -1,123 +1,168 @@
-/// Function discovery in stripped files: what lies behind the last reachable byte of a function is the next one.
 namespace bw
 
-/// Skips padding between functions, starting at offset `at` of a region that begins at `base`.
-priv fn skip_padding(arch: Arch, code: [u8], base: u64, from: u64, end: u64) -> u64 {
-    let at = from
-    if arch == Arch.A64 {
-        while at + 4 <= end {
-            let w = std.bytes.load_u32_le(code, at)
-            // Zero, nop, and the brk that follows a call that never returns.
-            if w != 0 && w != 0xD503_201F && (w & 0xFFE0_001F) != 0xD420_0000 { break }
-            at += 4
-        }
-        return at
+struct VisitRegion { seen: Vec<u8> }
+
+/// Walk from recorded starts. Keep inferred starts distinct from direct calls.
+fn reached_calls(im: Image, bytes: [u8], mut starts: Vec<u64>, mut patterns: Map<u64, str>) {
+    let regions: Vec<VisitRegion> = []
+    for i in 0u64..im.regions.len() {
+        let size = if im.regions[i].exec { im.code(bytes, i).len } else { 0 }
+        regions.push(VisitRegion { seen: Vec.filled(size, 0u8) })
     }
-    let d = X86.new()
-    while at < end {
-        if code[at] == 0xCC || code[at] == 0 { at += 1; continue }
-        let n = d.decode(code, at, base + at)
-        if n == 0 || !(d.op == 0x90 || d.op == 0x0F && (d.op2 == 0x1F || d.op2 == 0x0B)) { break }
+    let infer = im.kind == "ELF64" && !im.listed && im.starts.len() == 0
+    let backward: Vec<(u64, u64)> = []
+    let work: Vec<(u64, bool)> = []
+    for seed in starts { work.push((seed, false)) }
+    let known_end: Map<u64, bool> = Map.new()
+    for s in im.syms { if never_returns(s.name) { known_end.insert(s.addr, true) } }
+    let decoder = Lifter.silent()
+    let inst = Lifted.new()
+    while work.len() > 0 {
+        let (addr, call) = work.pop() ?? break
+        let .Some(r) = im.exec_region(addr) else { continue }
+        if im.arch == Arch.A64 && (addr & 3) != 0 { continue }
+        let base = im.regions[r].addr
+        let code = im.code(bytes, r)
+        let cb = Callback.new()
+        let at = addr - base
+        while at < code.len {
+            let pc = base + at
+            if regions[r].seen[at] != 0 {
+                if call && pc == addr && regions[r].seen[at] != 2 { starts.push(addr) }
+                break
+            }
+            inst.ops.clear()
+            let (n, valid) = decoder.step(im.arch, code, at, pc, mut inst)
+            if !valid || n == 0 || n > code.len - at { break }
+            let clean = 1u64
+            while clean < n && regions[r].seen[at + clean] == 0 { clean += 1 }
+            if clean < n { break }
+            regions[r].seen[at] = 1
+            for j in 1u64..n { regions[r].seen[at + j] = 2 }
+            if call && pc == addr { starts.push(addr) }
+            let via = cb.step(im, bytes, code, at, pc, n)
+            at += n
+            if inst.ops.len() == 0 { continue }
+            let last = inst.ops[inst.ops.len() - 1]
+            if last.k == Il.Call {
+                if last.a is Arg.Const(to) {
+                    if to != base + at { work.push((to, true)) }
+                    if known_end.contains(to) { break }
+                } else if via is .Some(to) {
+                    patterns.insert(to, "initial-callback")
+                    work.push((to, true))
+                }
+            } else if last.k == Il.Jump || last.k == Il.CJump {
+                if last.a is Arg.Const(to) {
+                    work.push((to, false))
+                    if infer && to < pc && to >= base { backward.push((pc, to)) }
+                }
+                if last.k == Il.Jump { break }
+            } else if last.k == Il.Return {
+                regions[r].seen[at - n] = 3
+                break
+            } else if last.k == Il.Trap || last.k == Il.Unknown { break }
+        }
+    }
+    if !infer { return }
+    // Only cross an independently known boundary. Never let one inferred
+    // tail transfer justify another, or split at the back edge of a loop.
+    starts.sort_unstable()
+    let original = starts.len()
+    for (pc, to) in backward {
+        let low = 0u64
+        let high = original
+        while low < high {
+            let mid = low + (high - low) / 2
+            if starts[mid] < to { low = mid + 1 } else { high = mid }
+        }
+        if low == original || starts[low] == to || starts[low] > pc { continue }
+        let r = im.exec_region(to) ?? continue
+        let off = to - im.regions[r].addr
+        let code = im.code(bytes, r)
+        if off >= code.len || regions[r].seen[off] == 0 || regions[r].seen[off] == 2 { continue }
+        if off != 0 && !after_return(im.arch, code, off, regions[r].seen, true) { continue }
+        starts.push(to)
+        patterns.insert(to, "tail-branch")
+    }
+    for r in 0u64..im.regions.len() {
+        if !im.regions[r].exec { continue }
+        let code = im.code(bytes, r)
+        let base = im.regions[r].addr
+        let align: u64 = if im.arch == Arch.A64 { 4 } else { 16 }
+        let at = (align - (base % align)) % align
+        while at + 4 <= code.len {
+            if regions[r].seen[at] == 0 && frame_header(im.arch, code, at) && after_return(im.arch, code, at, regions[r].seen, false) &&
+                framed_leaf(im.arch, code, at, base + at, regions[r].seen, mut decoder) {
+                starts.push(base + at)
+                patterns.insert(base + at, "pattern")
+            }
+            at += align
+        }
+    }
+}
+
+// Strict subset of Ghidra x86-64gcc and AARCH64_LE pattern pairs. Require
+// a return before the alignment run, then a matching frame restore and return.
+// Keep this separate from proven entry records and reachable call targets.
+priv fn framed_leaf(arch: Arch, bytes: [u8], off: u64, pc: u64, seen: Vec<u8>, mut decoder: Lifter) -> bool {
+    let inst = Lifted.new()
+    let at = off
+    for _ in 0u64..128 {
+        if at >= bytes.len { return false }
+        inst.ops.clear()
+        let (n, translated) = decoder.step(arch, bytes, at, pc + (at - off), mut inst)
+        if !translated || n == 0 || n > bytes.len - at { return false }
+        for j in at..at + n { if seen[j] != 0 { return false } }
+        for op in inst.ops {
+            if op.k == Il.Return {
+                if at - off < 5 { return false }
+                if arch == Arch.A64 {
+                    if std.bytes.load_u32_le(bytes, at) != 0xd65f03c0 { return false }
+                    let setup = std.bytes.load_u32_le(bytes, off)
+                    let restore = std.bytes.load_u32_le(bytes, at - 4)
+                    if setup == 0xa9bf7bfd { return restore == 0xa8c17bfd }
+                    return restore == (setup ^ 0x40000000)
+                }
+                return bytes[at] == 0xc3 && (bytes[at - 1] == 0x5d || bytes[at - 1] == 0xc9)
+            }
+            if op.k == Il.Trap || op.k == Il.Unknown || op.k == Il.Jump || op.k == Il.CJump || op.k == Il.Call { return false }
+        }
         at += n
     }
-    at
+    false
 }
 
-/// Whether the usual code that makes a stack frame is at `at`.
-priv fn starts_frame(arch: Arch, code: [u8], at: u64) -> bool {
-    if at + 4 > code.len { return false }
-    let w = std.bytes.load_u32_le(code, at)
-    // stp x29, x30, [sp, #-n]!, or push rbp; mov rbp, rsp.
-    if arch == Arch.A64 { (w & 0xFFC0_7FFF) == 0xA980_7BFD } else { w == 0xE589_4855 }
+priv fn frame_header(arch: Arch, bytes: [u8], at: u64) -> bool {
+    let word = std.bytes.load_u32_le(bytes, at)
+    if arch != Arch.A64 { return word == 0xe5894855 }
+    // AARCH64_LE_patterns.xml also allows SUB SP, SP, #imm. Require
+    // a positive ABI-aligned allocation and the matching ADD before RET.
+    word == 0xa9bf7bfd || (word & 0xffe03fff) == 0xd10003ff && (word & 0x001fc000) != 0
 }
 
-/// Looks further on for something that can only be a function: on x86-64 an aligned address behind padding,
-/// on AArch64 a new stack frame right after code that ends.
-priv fn next_start(arch: Arch, code: [u8], base: u64, from: u64, end: u64) -> Option<u64> {
-    let at = from
+priv fn after_return(arch: Arch, bytes: [u8], at: u64, seen: Vec<u8>, reached: bool) -> bool {
+    let before = at
     if arch == Arch.A64 {
-        while at + 4 <= end {
-            let w = std.bytes.load_u32_le(code, at)
-            let before = if at >= 4 { std.bytes.load_u32_le(code, at - 4) } else { 0 }
-            // stp x29, x30, [sp, #-n]! or sub sp, sp, #n, after ret, b or br.
-            let frame = (w & 0xFFC0_7FFF) == 0xA980_7BFD || (w & 0xFF80_03FF) == 0xD100_03FF || (w & 0xFFC0_03E0) == 0xA980_03E0
-            if frame && (before == 0xD65F_03C0 || (before & 0xFC00_0000) == 0x1400_0000 || (before & 0xFFFF_FC1F) == 0xD61F_0000) { return .Some(base + at) }
-            at += 4
+        while before >= 4 && at - before <= 8 {
+            let word = std.bytes.load_u32_le(bytes, before - 4)
+            if word == 0xd65f03c0 { return !reached || seen[before - 4] == 3 }
+            if word != 0xd503201f { break }
+            before -= 4
         }
-        return .None
+        return false
     }
-    let d = X86.new()
-    while at < end {
-        let to = skip_padding(arch, code, base, at, end)
-        if to > at && to < end && ((base + to) & 15) == 0 { return .Some(base + to) }
-        if to > at { at = to }
-        if at >= end { return .None }
-        let n = d.decode(code, at, base + at)
-        at += if n == 0 { 1 } else { n }
-    }
-    .None
-}
-
-/// The first address after `f` starts that its own code does not reach, if that is where another function begins.
-priv fn first_hole(mut p: Program, bytes: [u8], f: Func) -> Option<u64> {
-    let g = p.im.exec_region(f.addr)?
-    let base = p.im.regions[g].addr
-    let code = p.im.code(bytes, g)
-    let work = analyse(p, bytes, f)
-    let flow = work.flow
-    // A call can only come after the frame is set up, so a frame right behind a call belongs to the next function.
-    let cut: u64 = 0
-    let quiet: u64 = 0
-    for k in 0u64..flow.ops.len() {
-        if flow.ops[k].k != Il.Call || k + 1 >= flow.ops.len() || cut != 0 && flow.at[k] >= cut { continue }
-        let next = flow.at[k + 1]
-        if next <= flow.at[k] || !starts_frame(p.im.arch, code, next - base) { continue }
-        cut = next
-        quiet = match flow.ops[k].a { Arg.Const(to) => to, _ => 0 }
-    }
-    if cut != 0 {
-        if quiet != 0 && p.returns(quiet) { p.quiet.push(quiet); p.quiet.sort_unstable() }
-        return .Some(cut)
-    }
-    let spans: Vec<(u64, u64)> = []
-    for b in flow.blocks { if b.end > b.start { spans.push((b.start, b.end)) } }
-    if spans.len() == 0 { return .None }
-    spans.sort_by(|a: (u64, u64), b: (u64, u64)| -> std.Ordering { a.0.cmp(b.0) })
-    let limit: u64 = if f.end - base < code.len { f.end - base } else { code.len }
-    let reach = f.addr
-    for (from, to) in spans {
-        if from > reach && skip_padding(p.im.arch, code, base, reach - base, limit) + base < from { break }
-        if to > reach { reach = to }
-    }
-    let at = skip_padding(p.im.arch, code, base, reach - base, limit)
-    if at >= limit { return .None }
-    let hole = base + at
-    // Behind a jump that was not followed, the hole may be more of the same function.
-    if work.open > 0 { return next_start(p.im.arch, code, base, reach - base, limit) }
-    // Code on both sides that belongs together: the hole is inside the function.
-    for b in flow.blocks {
-        for n in b.next {
-            let to = flow.blocks[n].start
-            if b.start < hole && to >= hole && to < f.end && b.next.len() > 1 { return .None }
-            if b.start >= hole && to < hole { return .None }
+    let decoder = X86.new()
+    while before > 0 && at - before <= 15 {
+        before -= 1
+        if bytes[before] != 0xc3 || reached && seen[before] != 3 { continue }
+        let i = before + 1
+        while i < at {
+            let n = decoder.decode(bytes, i, i)
+            if n == 0 || !(decoder.op == 0x90 || decoder.op == 0x0f && decoder.op2 == 0x1f) { break }
+            i += n
         }
+        return i == at
     }
-    .Some(hole)
-}
-
-/// Splits functions at the holes behind them. True when it found new ones.
-pub fn Program.sweep(mut p: Program, bytes: [u8]) -> bool {
-    let out: Vec<Func> = []
-    for i in 0u64..p.funcs.len() {
-        let f = p.funcs[i]
-        loop {
-            let hole = first_hole(mut p, bytes, f) ?? 0
-            if hole == 0 { out.push(f); break }
-            out.push(Func { addr: f.addr, end: hole, sym: f.sym })
-            f = Func { addr: hole, end: f.end, sym: .None }
-        }
-    }
-    let more = out.len() > p.funcs.len()
-    p.funcs = move out
-    more
+    false
 }

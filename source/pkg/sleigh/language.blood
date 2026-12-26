@@ -206,8 +206,6 @@ pub struct Language {
     exprs: Vec<Expr>
     ctors: Vec<Ctor>
     ctor_ops: Vec<Operand>
-    /// While loading: the operand symbols of `ctor_ops`.
-    ctor_syms: Vec<u32>
     pieces: Vec<Piece>
     changes: Vec<Change>
     decisions: Vec<Decision>
@@ -249,6 +247,11 @@ fn Space.wrap(s: Space, offset: u64) -> u64 {
 struct Loader {
     r: Reader
     l: Language
+    /// Operand symbols awaiting resolution in finish.
+    ctor_syms: Vec<u32>
+    /// Each recursive decision uses the tail above its parent's entries.
+    kids: Vec<u32>
+    pairs: Vec<Pair>
 }
 
 priv fn Loader.bad(d: Loader) -> LoadError { LoadError.Malformed { at: d.r.at } }
@@ -366,6 +369,8 @@ priv fn Loader.pattern(mut d: Loader, id: u32) -> u32 fails { LoadError } {
     }
     d.r.close(ELEM_PAT_BLOCK)?
     d.r.close(id)?
+    // A zero-length pattern always matches, just like an absent constraint.
+    if p.nonzero == 0 { return NIL }
     d.l.patterns.push(p)
     (d.l.patterns.len() - 1).to_u32()
 }
@@ -374,10 +379,16 @@ priv fn Loader.decision(mut d: Loader, table: Symbol) -> u32 fails { LoadError }
     d.r.expect(ELEM_DECISION)?
     let node = Decision { context: d.r.attr(ATTR_CONTEXT)? != 0, bits: d.r.attr32(ATTR_SIZE)?, start: d.r.attr32(ATTR_STARTBIT)?, at: 0, n: 0 }
     if node.bits > 16 || node.start > 65536 { fail d.bad() }
-    let kids: Vec<u32> = []
-    let pairs: Vec<Pair> = []
-    while d.r.peek() != 0 {
-        if d.r.peek() == ELEM_DECISION { kids.push(d.decision(table)?); continue }
+    let kids = d.kids.len()
+    let pairs = d.pairs.len()
+    while true {
+        let elem = d.r.peek()
+        if elem == 0 { break }
+        if elem == ELEM_DECISION {
+            let child = d.decision(table)?
+            if node.bits != 0 { d.kids.push(child) }
+            continue
+        }
         d.r.expect(ELEM_PAIR)?
         let id = d.r.attr32(ATTR_ID)?
         if id >= table.n { fail d.bad() }
@@ -393,18 +404,20 @@ priv fn Loader.decision(mut d: Loader, table: Symbol) -> u32 fails { LoadError }
             },
         }
         d.r.close(ELEM_PAIR)?
-        pairs.push(p)
+        if node.bits == 0 { d.pairs.push(p) }
     }
     d.r.close(ELEM_DECISION)?
     if node.bits == 0 {
         node.at = d.l.pairs.len().to_u32()
-        node.n = pairs.len().to_u32()
-        for p in pairs { d.l.pairs.push(p) }
+        node.n = (d.pairs.len() - pairs).to_u32()
+        for i in pairs..d.pairs.len() { d.l.pairs.push(d.pairs[i]) }
+        d.pairs.truncate(pairs)
     } else {
-        if kids.len() != (1 << node.bits.to_u64()) { fail d.bad() }
+        if d.kids.len() - kids != (1 << node.bits.to_u64()) { fail d.bad() }
         node.at = d.l.children.len().to_u32()
-        node.n = kids.len().to_u32()
-        for k in kids { d.l.children.push(k) }
+        node.n = (d.kids.len() - kids).to_u32()
+        for i in kids..d.kids.len() { d.l.children.push(d.kids[i]) }
+        d.kids.truncate(kids)
     }
     d.l.decisions.push(node)
     (d.l.decisions.len() - 1).to_u32()
@@ -498,12 +511,13 @@ priv fn Loader.constructor(mut d: Loader, index: u64) fails { LoadError } {
     d.r.expect(ELEM_CONSTRUCTOR)?
     let c = Ctor {
         parent: d.symbol_attr(ATTR_PARENT)?, space: d.r.attr32(ATTR_FIRST)?, min_len: d.r.attr32(ATTR_LENGTH)?,
-        ops: d.l.ctor_syms.len().to_u32(), print: d.l.pieces.len().to_u32(), changes: d.l.changes.len().to_u32(),
+        ops: d.ctor_syms.len().to_u32(), print: d.l.pieces.len().to_u32(), changes: d.l.changes.len().to_u32(),
+        named: d.l.named.len().to_u32(),
     }
-    let named: Vec<u32> = []
-    while d.r.peek() != 0 {
+    while true {
         match d.r.peek() {
-            ELEM_OPER => { let _ = d.r.leaf()?; d.l.ctor_syms.push(d.symbol_attr(ATTR_ID)?); c.n_ops += 1 },
+            0 => break,
+            ELEM_OPER => { let _ = d.r.leaf()?; d.ctor_syms.push(d.symbol_attr(ATTR_ID)?); c.n_ops += 1 },
             ELEM_PRINT => { let _ = d.r.leaf()?; let (at, len) = d.copy_text(ATTR_PIECE)?; d.l.pieces.push(Piece { operand: NIL, at: at, len: len }); c.n_print += 1 },
             ELEM_OPPRINT => { let _ = d.r.leaf()?; d.l.pieces.push(Piece { operand: d.r.attr32(ATTR_ID)?, at: 0, len: 0 }); c.n_print += 1 },
             ELEM_CONTEXT_OP | ELEM_COMMIT => { let x = d.change()?; d.l.changes.push(x); c.n_changes += 1 },
@@ -511,16 +525,18 @@ priv fn Loader.constructor(mut d: Loader, index: u64) fails { LoadError } {
                 let (section, t) = d.template()?
                 if section == NIL { if c.template != NIL { fail d.bad() }; c.template = t } else {
                     if section > 4096 { fail d.bad() }
-                    while named.len() <= section.to_u64() { named.push(NIL) }
-                    named[section.to_u64()] = t
+                    let at = c.named.to_u64() + section.to_u64()
+                    if d.l.named.len() <= at {
+                        d.l.named.reserve(at + 1 - d.l.named.len())
+                        while d.l.named.len() <= at { d.l.named.push(NIL) }
+                    }
+                    d.l.named[at] = t
                 }
             },
         }
     }
     d.r.close(ELEM_CONSTRUCTOR)?
-    c.named = d.l.named.len().to_u32()
-    c.n_named = named.len().to_u32()
-    for t in named { d.l.named.push(t) }
+    c.n_named = (d.l.named.len() - c.named.to_u64()).to_u32()
     if c.n_print == 1 { c.through = d.l.pieces[c.print.to_u64()].operand }
     for i in 0u64..c.n_print.to_u64() {
         let p = d.l.pieces[c.print.to_u64() + i]
@@ -676,7 +692,8 @@ priv fn Const.within(c: Const, n: u32) -> bool { c.kind != ConstKind.Handle || c
 /// What can only be settled once every symbol is known: operands get copied next to their constructor,
 /// and references to a symbol without its body are refused.
 priv fn Loader.finish(mut d: Loader) fails { LoadError } {
-    for id in d.l.ctor_syms {
+    d.l.ctor_ops.reserve(d.ctor_syms.len())
+    for id in d.ctor_syms {
         let s = d.l.symbols[id.to_u64()]
         if s.kind != SymKind.Operand || s.a == NIL { fail d.bad() }
         d.l.ctor_ops.push(d.l.operands[s.a.to_u64()])
@@ -724,8 +741,9 @@ priv fn Loader.finish(mut d: Loader) fails { LoadError } {
 pub fn Language.read(file: [u8]) -> Language fails { LoadError } {
     let d = Loader {
         r: Reader.from_sla(file)?,
+        ctor_syms: [], kids: [], pairs: [],
         l: Language {
-            spaces: [], symbols: [], fields: [], chars: [], operands: [], exprs: [], ctors: [], ctor_ops: [], ctor_syms: [], pieces: [], changes: [], decisions: [], children: [],
+            spaces: [], symbols: [], fields: [], chars: [], operands: [], exprs: [], ctors: [], ctor_ops: [], pieces: [], changes: [], decisions: [], children: [],
             pairs: [], patterns: [], words: [], values: [], names: [], registers: [], templates: [], named: [], ops: [], vars: [], handles: [],
         },
     }

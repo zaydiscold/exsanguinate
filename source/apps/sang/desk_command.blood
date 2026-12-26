@@ -1,0 +1,94 @@
+namespace sang
+
+priv fn desk_validate(src: [u8]) fails { GraphError } {
+    let doc = std.json.Doc.parse_bytes(src) ?? fail GraphError.InvalidProject
+    let root = doc.root()
+    let version = root.get("bloodwork_project") ?? fail GraphError.InvalidProject
+    let fs = root.get("functions") ?? fail GraphError.InvalidProject
+    let strings = root.get("strings") ?? fail GraphError.InvalidProject
+    if version.as_u64() != .Some(1) || !fs.is_array() || !strings.is_array() { fail GraphError.InvalidProject }
+    if root.get("instructions") is .Some(list) {
+        if !list.is_array() { fail GraphError.InvalidProject }
+        let rows = list.elems()
+        while rows.next(list) is .Some(row) {
+            let _ = graph_address(graph_text(row, "address")?)?
+            let size = row.get("length") ?? fail GraphError.InvalidProject
+            let n = size.as_u64() ?? fail GraphError.InvalidProject
+            if n == 0 || n > 4294967295 { fail GraphError.InvalidProject }
+            let _ = graph_text(row, "text")?
+            let ops = row.get("pcode") ?? fail GraphError.InvalidProject
+            if !ops.is_array() { fail GraphError.InvalidProject }
+            let items = ops.elems()
+            while items.next(ops) is .Some(op) {
+                let _ = op.as_str() ?? fail GraphError.InvalidProject
+            }
+        }
+    }
+    let seen: Map<u64, u64> = Map.new()
+    let it = fs.elems()
+    while it.next(fs) is .Some(f) {
+        let addr = graph_address(graph_text(f, "address")?)?
+        if seen.contains(addr) { fail GraphError.AmbiguousFunction }
+        seen.insert(addr, 1)
+        let name = graph_text(f, "name")?
+        if name.len > 65536 { fail GraphError.TooLarge }
+        if f.get("readable") is .Some(r) {
+            let readable = r.as_str() ?? fail GraphError.InvalidProject
+            if readable.len > 65536 { fail GraphError.TooLarge }
+        }
+        let flag = f.get("import") ?? fail GraphError.InvalidProject
+        let stub = flag.as_bool() ?? fail GraphError.InvalidProject
+        if !stub {
+            let blocks = f.get("blocks") ?? fail GraphError.InvalidProject
+            let refs = f.get("references") ?? fail GraphError.InvalidProject
+            if !blocks.is_array() || !refs.is_array() { fail GraphError.InvalidProject }
+            let rows = refs.elems()
+            while rows.next(refs) is .Some(row) {
+                let _ = graph_address(graph_text(row, "at")?)?
+                let _ = graph_address(graph_text(row, "to")?)?
+                let kind = graph_text(row, "kind")?
+                if kind.len > 256 { fail GraphError.TooLarge }
+            }
+        }
+    }
+}
+
+/// The only project-dependent HTML is base64. Authorize exactly the bundled script.
+fn desk_page(src: [u8]) -> std.bytes.Bytes fails { GraphError } {
+    if src.len > 16777216 { fail GraphError.TooLarge }
+    desk_validate(src)?
+    let script = std.bytes.Bytes.new()
+    desk_core(mut script)
+    script.push_str(desk_editor())
+    script.push_str(desk_search())
+    script.push_str("\n")
+    script.push_str(desk_program())
+    script.push_str("\nstartDesk();")
+    let digest: [u8; 32] = std.crypto.sha256(script.view_of())
+    let out = std.bytes.Bytes.new()
+    out.push_str("<!doctype html><html lang='en'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>")
+    out.push_str("<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; script-src 'sha256-")
+    out.push_str(std.enc.base64_str(digest[0..32], .Standard))
+    out.push_str("'\"><title>Sanguinate · Workbench</title><style>")
+    desk_style(mut out)
+    out.push_str(desk_program_style())
+    out.push_str("</style><body>")
+    desk_shell(mut out)
+    out.push_str("<div hidden id='payload'>")
+    out.push_str(std.enc.base64_str(src, .Standard))
+    out.push_str("</div><script>")
+    out.push_bytes(script.view_of())
+    out.push_str("</script></body></html>\n")
+    if out.len() > 25165824 { fail GraphError.TooLarge }
+    move out
+}
+
+fn desk_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() != 2 { std.sys.Stdio.eprintln("usage: sanguinate workbench PROJECT.json"); return 2 }
+    let data = std.sys.Fs.read_regular_bounded(args[1], 16777216)?
+    let html = try { desk_page(data.view_of())? } catch {
+        err => { std.sys.Stdio.eprintln("sanguinate workbench: ${err}"); return 1 },
+    }
+    std.sys.Stdio.write_out(html)?
+    0
+}

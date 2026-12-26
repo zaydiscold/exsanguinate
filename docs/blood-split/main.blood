@@ -1,0 +1,11 @@
+namespace splitprobe
+
+priv fn assignment(s: str) -> bool {
+    let line = s.trim()
+    if line.len < 2 || !line.ends_with(";") { return false }
+    let stmt = line[0..line.len - 1]
+    let parts = std.text.split(stmt.clone(), " = ")
+    parts.len() == 2
+}
+
+pub fn main() -> u8 { if assignment("a = b;") { 0 } else { 1 } }

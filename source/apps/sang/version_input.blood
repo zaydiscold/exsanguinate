@@ -1,0 +1,311 @@
+/// Input evidence for a Bloodwork v1 project comparison.
+namespace sang
+
+@derive(Show, Copy)
+enum VersionError { InvalidProject, DuplicateAddress }
+
+@derive(Copy)
+struct VersionCall {
+    offset: u64
+    target: u64
+}
+
+struct VersionFunction {
+    address: u64
+    name: str
+    symbol: str
+    imported: bool
+    bytes: str
+    code: str
+    calls: Option<Vec<VersionCall>>
+    annotations: Option<Vec<str>>
+}
+
+struct VersionProject {
+    processor: str
+    functions: Vec<VersionFunction>
+    addresses: Map<u64, u64>
+}
+
+priv fn version_text(row: std.json.DocNode, key: str, fallback: str) -> str fails { VersionError } {
+    let field = row.get(key) ?? return fallback.clone()
+    field.as_str() ?? fail VersionError.InvalidProject
+}
+
+priv fn version_flag(row: std.json.DocNode, key: str, fallback: bool) -> bool fails { VersionError } {
+    let field = row.get(key) ?? return fallback
+    field.as_bool() ?? fail VersionError.InvalidProject
+}
+
+priv fn version_address(value: str) -> u64 fails { VersionError } {
+    try { graph_address(value)? } catch { _ => fail VersionError.InvalidProject }
+}
+
+priv fn version_generated(name: str) -> bool {
+    // Bloodwork emits sub_<hex>. Also recognize the common Ghidra fallback spelling.
+    if !name.starts_with("sub_") && !name.starts_with("FUN_") { return false }
+    if name.len == 4 { return false }
+    for i in 4u64..name.len {
+        if !std.text.is_ascii_hexdigit(name.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn version_bytes(s: str) -> str fails { VersionError } {
+    // Optional byte evidence in enriched projects. Analyze v1 currently emits no bytes.
+    if s.len % 2 != 0 { fail VersionError.InvalidProject }
+    let out = std.bytes.Bytes.with_capacity(s.len)
+    for b in std.bytes.of_str(s) {
+        if !std.text.is_ascii_hexdigit(b) { fail VersionError.InvalidProject }
+        out.push_byte(if b >= 'A' && b <= 'F' { b + 32u8 } else { b })
+    }
+    out.to_str() ?? fail VersionError.InvalidProject
+}
+
+priv fn version_identifier(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '_' }
+
+priv fn version_space(b: u8) -> bool { b == ' ' || b >= 9 && b <= 13 }
+
+priv fn version_delimiter(b: u8) -> bool {
+    b == '(' || b == ')' || b == '{' || b == '}' || b == '[' || b == ']' || b == ',' || b == ';'
+}
+
+/// Normalize complete analyzer C. Keep the signature, literals, operators, names of other
+/// functions, and all constants. Ignore the declaration name and safe formatting differences.
+priv fn version_code(source_text: str, name: str, format: str) -> str {
+    let c = source_text.trim()
+    let open = c.find("(") ?? return ""
+    let brace = c.find("{") ?? return ""
+    if open >= brace || !c.ends_with("}") { return "" }
+    let end = open
+    while end > 0 && version_space(c.byte(end - 1)) { end -= 1 }
+    let start = end
+    while start > 0 && version_identifier(c.byte(start - 1)) { start -= 1 }
+    if start == 0 || end == start { return "" }
+
+    // Match the same ASCII symbol cleanup used by bw.c_name, including the Mach prefix.
+    let declared = std.bytes.Bytes.new()
+    let first: u64 = if format.starts_with("Mach") && name.starts_with("_") { 1 } else { 0 }
+    for i in first..name.len {
+        let b = name.byte(i)
+        declared.push_byte(if version_identifier(b) { b } else { '_' })
+    }
+    let spelling = declared.to_str() ?? return ""
+    if c[start..end] != spelling { return "" }
+
+    // Use a separate separator for the erased name so no source identifier can collide.
+    let out = std.bytes.Bytes.with_capacity(c.len)
+    let i: u64 = 0
+    let quote: u8 = 0
+    let escaped = false
+    let pending = false
+    let previous: u8 = 0
+    while i < c.len {
+        if i == start {
+            out.push_byte(0)
+            previous = 0
+            pending = false
+            i = end
+            continue
+        }
+        let b = c.byte(i)
+        i += 1
+        if b == 0 { return "" }
+        if quote != 0 {
+            out.push_byte(b)
+            if escaped { escaped = false }
+            else if b == 0x5c { escaped = true }
+            else if b == quote { quote = 0 }
+            previous = b
+            continue
+        }
+        if version_space(b) { pending = true; continue }
+        // Unsupported text may depend on line boundaries or token splicing.
+        if b == '#' || b == 0x5c || (b == '/' && i < c.len && (c.byte(i) == '/' || c.byte(i) == '*')) {
+            return ""
+        }
+        if pending && previous != 0 && !version_delimiter(previous) && !version_delimiter(b) {
+            out.push_byte(' ')
+        }
+        pending = false
+        if b == '"' || b == 0x27 { quote = b }
+        out.push_byte(b)
+        previous = b
+    }
+    if quote != 0 { return "" }
+    out.to_str() ?? ""
+}
+
+priv fn version_calls(row: std.json.DocNode, address: u64) -> Option<Vec<VersionCall>> fails { VersionError } {
+    let refs = row.get("references") ?? return .None
+    if !refs.is_array() { fail VersionError.InvalidProject }
+    let calls: Vec<VersionCall> = []
+    let items = refs.elems()
+    while items.next(refs) is .Some(r) {
+        let kind = version_text(r, "kind", "")?
+        if kind == "" { fail VersionError.InvalidProject }
+        if kind != "call" { continue }
+        let at = version_address(version_text(r, "at", "")?)?
+        let to = version_address(version_text(r, "to", "")?)?
+        if at < address { fail VersionError.InvalidProject }
+        calls.push(VersionCall { offset: at - address, target: to })
+    }
+    .Some(move calls)
+}
+
+/// Canonicalize JSON annotation records independently of object member order. At the record
+/// level "address" is an absolute address and is keyed by offset from the owning function.
+priv fn version_annotation(node: std.json.DocNode, address: u64, depth: u64) -> str fails { VersionError } {
+    if depth > 32 { fail VersionError.InvalidProject }
+    let out = std.bytes.Bytes.new()
+    if node.is_object() {
+        let parts: Vec<str> = []
+        let fields = node.fields()
+        while fields.next(node) is .Some(field) {
+            let key = field.key_str()
+            let part = std.bytes.Bytes.new()
+            bw.push_json(mut part, key)
+            part.push_byte(':')
+            if depth == 0 && key == "address" {
+                let at = version_address(field.value.as_str() ?? fail VersionError.InvalidProject)?
+                if at < address { fail VersionError.InvalidProject }
+                part.push_u64(at - address)
+            } else {
+                part.push_str(version_annotation(field.value, address, depth + 1)?)
+            }
+            parts.push(part.to_str() ?? fail VersionError.InvalidProject)
+        }
+        parts.sort_by(|a: str, b: str| -> Ordering { a.cmp(b) })
+        out.push_byte('{')
+        for i in 0u64..parts.len() {
+            if i > 0 { out.push_byte(',') }
+            out.push_str(parts[i])
+        }
+        out.push_byte('}')
+    } else if node.is_array() {
+        out.push_byte('[')
+        let items = node.elems()
+        let first = true
+        while items.next(node) is .Some(item) {
+            if !first { out.push_byte(',') }
+            first = false
+            out.push_str(version_annotation(item, address, depth + 1)?)
+        }
+        out.push_byte(']')
+    } else {
+        return node.encode()
+    }
+    out.to_str() ?? fail VersionError.InvalidProject
+}
+
+struct VersionNotes {
+    ranged: bool
+    rows: Vec<str>
+}
+
+@derive(Copy)
+struct VersionRange {
+    start: u64
+    end: u64
+    index: u64
+    owner: u64 = 0
+    longest: u64 = 0
+    second: u64 = 0
+}
+
+/// Among starts at or before the annotation, exactly one end must exceed it.
+/// The two greatest ends in each prefix also handle nested and crossing ranges.
+priv fn version_owner(ranges: Vec<VersionRange>, at: u64) -> Option<u64> {
+    let lo: u64 = 0
+    let hi = ranges.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if ranges[mid].start <= at { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == 0 { return .None }
+    let r = ranges[lo - 1]
+    if at >= r.longest || at < r.second { return .None }
+    .Some(r.owner)
+}
+
+priv fn version_notes(root: std.json.DocNode, list: std.json.DocNode) -> Vec<VersionNotes> fails { VersionError } {
+    let notes: Vec<VersionNotes> = []
+    let ranges: Vec<VersionRange> = []
+    let items = list.elems()
+    while items.next(list) is .Some(row) {
+        let start = version_address(version_text(row, "address", "")?)?
+        let limit = version_text(row, "end", "")?
+        let end = if limit == "" { start } else { version_address(limit)? }
+        let ranged = end > start && !version_flag(row, "import", false)?
+        if ranged { ranges.push(VersionRange { start, end, index: notes.len() }) }
+        notes.push(VersionNotes { ranged, rows: [] })
+    }
+    ranges.sort_by(|a: VersionRange, b: VersionRange| -> Ordering { a.start.cmp(b.start) })
+    let longest: u64 = 0
+    let second: u64 = 0
+    let owner: u64 = 0
+    for i in 0u64..ranges.len() {
+        let end = ranges[i].end
+        if end >= longest { second = longest; longest = end; owner = i }
+        else if end > second { second = end }
+        ranges[i].longest = longest
+        ranges[i].second = second
+        ranges[i].owner = owner
+    }
+    for key in ["comments", "bookmarks"] {
+        let group = root.get(key) ?? continue
+        if !group.is_array() { fail VersionError.InvalidProject }
+        let rows = group.elems()
+        while rows.next(group) is .Some(item) {
+            let at = version_address(version_text(item, "address", "")?)?
+            let index = version_owner(ranges, at) ?? continue
+            let normalized = version_annotation(item, ranges[index].start, 0)?
+            notes[ranges[index].index].rows.push("$key:$normalized")
+        }
+    }
+    move notes
+}
+
+priv fn version_annotations(row: std.json.DocNode, address: u64, notes: VersionNotes) -> Option<Vec<str>> fails { VersionError } {
+    let rows: Vec<str> = []
+    if row.get("annotations") is .Some(list) {
+        if !list.is_array() { fail VersionError.InvalidProject }
+        let items = list.elems()
+        while items.next(list) is .Some(item) { rows.push(version_annotation(item, address, 0)?) }
+    } else if !notes.ranged { return .None }
+    for note in notes.rows { rows.push(note.clone()) }
+    rows.sort_by(|a: str, b: str| -> Ordering { a.cmp(b) })
+    .Some(move rows)
+}
+
+fn version_project(src: [u8]) -> VersionProject fails { VersionError } {
+    let doc = std.json.Doc.parse_bytes(src) ?? fail VersionError.InvalidProject
+    let root = doc.root()
+    let version = root.get("bloodwork_project") ?? fail VersionError.InvalidProject
+    let list = root.get("functions") ?? fail VersionError.InvalidProject
+    if version.as_u64() != .Some(1) || !list.is_array() { fail VersionError.InvalidProject }
+    let format = version_text(root, "format", "")?
+    let processor = version_text(root, "processor", "")?
+    let notes = version_notes(root, list)?
+    let functions: Vec<VersionFunction> = []
+    let addresses: Map<u64, u64> = Map.new()
+    let items = list.elems()
+    while items.next(list) is .Some(row) {
+        let address = version_address(version_text(row, "address", "")?)?
+        if addresses.contains(address) { fail VersionError.DuplicateAddress }
+        let name = version_text(row, "name", "")?
+        let imported = version_flag(row, "import", false)?
+        let named = version_flag(row, "named_by_file", true)?
+        let complete = version_flag(row, "complete", false)?
+        let bytes = if imported { "" } else { version_bytes(version_text(row, "bytes", "")?)? }
+        let code = if !imported && complete { version_code(version_text(row, "c", "")?, name, format) } else { "" }
+        let symbol = if named && !version_generated(name) { name.clone() } else { "" }
+        addresses.insert(address, functions.len())
+        let annotations = version_annotations(row, address, notes[functions.len()])?
+        functions.push(VersionFunction {
+            address, name: move name, symbol: move symbol, imported, bytes: move bytes, code: move code,
+            calls: version_calls(row, address)?, annotations: move annotations
+        })
+    }
+    VersionProject { processor: move processor, functions: move functions, addresses: move addresses }
+}

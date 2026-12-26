@@ -1,0 +1,94 @@
+namespace sang
+
+struct IxString {
+    address: u64
+    size: u64
+    wide: bool
+    value: str
+}
+
+fn ix_region(mut p: IxProject, src: [u8], t: xml.Token) fails { DocError } {
+    let start = ix_address(attr(t, src, "START_ADDR"))?
+    let size = number(attr(t, src, "LENGTH"))?
+    if size == 0 || size > std.u64.MAX - start { fail DocError.InvalidRecord }
+    let perms = "r"
+    if t.attr_qualified(src, "PERMISSIONS") is .Some(a) { perms = a.value(src) }
+    p.regions.push(ProjectSection { start: start, size: size, name: attr(t, src, "NAME"),
+        permissions: move perms, address: attr(t, src, "START_ADDR"), space: "" })
+}
+
+fn ix_contents(mut p: IxProject, src: [u8], t: xml.Token, side: str, size: u64) fails { DocError } {
+    let block_info = p.regions[p.regions.len() - 1]
+    let start = block_info.start
+    if t.attr_qualified(src, "START_ADDR") is .Some(a) { start = ix_address(a.value(src))? }
+    let len = block_info.size
+    if t.attr_qualified(src, "LENGTH") is .Some(a) { len = number(a.value(src))? }
+    if start < block_info.start || start >= block_info.start + block_info.size || len == 0 ||
+        len > block_info.start + block_info.size - start { fail DocError.InvalidRecord }
+    let offset = number(attr(t, src, "FILE_OFFSET"))?
+    let file = attr(t, src, "FILE_NAME")
+    if file == "" { fail DocError.InvalidRecord }
+    if side == "" { return }
+    if side != file || offset > size || len > size - offset { fail DocError.InvalidSpec }
+    p.chunks.push(IxSpan { start: start, end: start + len, index: offset })
+}
+
+fn ix_data(mut p: IxProject, src: [u8], t: xml.Token) fails { DocError } {
+    let typ = attr(t, src, "DATATYPE")
+    let wide = typ == "unicode" || typ == "TerminatedUnicode" || typ == "utf16"
+    if !wide && typ != "string" && typ != "TerminatedCString" && typ != "utf8" { return }
+    let addr = ix_address(attr(t, src, "ADDRESS"))?
+    let size = 0u64
+    if t.attr_qualified(src, "SIZE") is .Some(a) { size = number(a.value(src))? }
+    p.strings.push(IxString { address: addr, size: size, wide: wide, value: attr(t, src, "VALUE") })
+}
+
+priv fn ix_string(s: IxString, p: IxProject, data: [u8]) -> Option<str> {
+    if s.value != "" { return .Some(s.value.clone()) }
+    let chunk = ix_span(p.chunks, s.address) ?? return .None
+    if s.size == 0 || s.size > chunk.end - s.address { return .None }
+    let pos = chunk.index + (s.address - chunk.start)
+    let raw = data[pos..pos + s.size]
+    if !s.wide {
+        let end = 0u64
+        while end < raw.len && raw[end] != 0 { end += 1 }
+        let text = std.bytes.to_str(raw[0..end]) ?? return .None
+        return .Some(move text)
+    }
+    if raw.len % 2 != 0 || (p.endian != "little" && p.endian != "big") { return .None }
+    let units: Vec<u16> = []
+    let i = 0u64
+    while i < raw.len {
+        let a = raw[i].to_u16()
+        let b = raw[i + 1].to_u16()
+        let unit = if p.endian == "little" { a | (b << 8) } else { b | (a << 8) }
+        if unit == 0 { break }
+        units.push(unit)
+        i += 2
+    }
+    let value = std.utf16.utf16_to_utf8_strict(units.view_of()) ?? return .None
+    .Some(move value)
+}
+
+fn ix_strings(mut out: std.bytes.Bytes, p: IxProject, data: [u8]) fails { DocError } {
+    let count = 0u64
+    let budget = 16777216u64
+    out.push_str(",\"strings\":[")
+    for s in p.strings {
+        if data.len != 0 {
+            if s.size > budget { fail DocError.InvalidSpec }
+            budget -= s.size
+        }
+        let value = ix_string(s, p, data) ?? continue
+        if count != 0 { out.push_byte(',') }
+        count += 1
+        out.push_str("{\"address\":\"${ix_hex(s.address)}\",\"text\":")
+        bw.push_json(mut out, value)
+        out.push_str(",\"utf16\":")
+        out.push_str(if s.wide { "true" } else { "false" })
+        out.push_byte('}')
+        if out.len() > 16777216 { fail DocError.InvalidSpec }
+    }
+    out.push_str("],\"unresolved_strings\":")
+    out.push_u64(p.strings.len() - count)
+}

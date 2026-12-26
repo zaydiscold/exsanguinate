@@ -1,0 +1,28 @@
+namespace sang
+
+test "integer format follows print order across selections and stops at quit" {
+    let script = DtScript {
+        commands: ["print C", "option integerformat decimal", "print C",
+                   "lo fu next", "print C", "option integerformat hex", "print C",
+                   "option integerformat best", "print C", "quit", "print C"],
+        checks: []
+    }
+    let text = "uint64_t next(void) { return 17; }"
+    let hex = "uint64_t next(void) { return 0x11; }"
+    assert dtprint_c(text, script, 0, "next") == hex
+    assert dtprint_c(hex, script, 1, "next") == text
+    assert dtprint_c(hex, script, 2, "next") == text
+    assert dtprint_c(text, script, 3, "next") == hex
+    assert dtprint_c(text, script, 4, "next") == hex
+    assert dtprint_c(text, script, 5, "next") == text
+}
+
+test "a signed cast on one operand or one return path is insufficient" {
+    let script = DtScript {
+        commands: ["parse line extern int4 f(uint8);", "print C"], checks: []
+    }
+    let sum = "uint64_t f(uint64_t a1) {\n    return (int32_t)a1 + 1;\n}\n"
+    let branch = "uint64_t f(uint64_t a1) {\n    if (a1) return a1;\n    return (int32_t)a1;\n}\n"
+    assert dtprint_proto(sum, script, 0, "f") == sum
+    assert dtprint_proto(branch, script, 0, "f") == branch
+}

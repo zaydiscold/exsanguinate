@@ -1,0 +1,99 @@
+/// Parse the subset of Ghidra declarations expressible as integer and pointer widths.
+namespace sang
+
+struct DtProto {
+    name: str,
+    ret: u64,
+    widths: Vec<u64>,
+    names: Vec<str>,
+}
+
+fn dt_proto_integer_width(word: str) -> u64 {
+    match word {
+        "char" | "byte" | "int1" | "uint1" | "int8_t" | "uint8_t" => 1,
+        "short" | "int2" | "uint2" | "int16_t" | "uint16_t" => 2,
+        "int" | "int4" | "uint4" | "int32_t" | "uint32_t" => 4,
+        "int8" | "uint8" | "int64_t" | "uint64_t" => 8,
+        _ => 0,
+    }
+}
+
+priv fn dt_proto_name(word: str) -> bool {
+    if word.len == 0 || !std.text.is_ascii_alpha(word.byte(0)) || word.ends_with("_t") {
+        return false
+    }
+    for c in std.bytes.of_str(word) {
+        if !std.text.is_ascii_alnum(c) && c != '_' { return false }
+    }
+    if dt_proto_integer_width(word) != 0 { return false }
+    match word {
+        "auto" | "bool" | "break" | "case" | "const" | "continue" | "default" | "do"
+        | "double" | "else" | "enum" | "extern" | "float" | "float4" | "float8"
+        | "float10" | "float16" | "for" | "goto" | "if" | "inline" | "long" | "register"
+        | "restrict" | "return" | "signed" | "sizeof" | "static" | "struct" | "switch"
+        | "typedef" | "union" | "unsigned" | "void" | "volatile" | "while"
+        | "alignas" | "alignof" | "constexpr" | "false" | "nullptr" | "static_assert"
+        | "thread_local" | "true" | "typeof" | "typeof_unqual" => false,
+        _ => true,
+    }
+}
+
+priv fn dt_proto_decl(words: Vec<str>, start: u64, pointer_width: u64) -> Option<(u64, str)> {
+    if start >= words.len() { return .None }
+    let base = words[start]
+    let width = dt_proto_integer_width(base)
+    let at = start + 1
+    while at < words.len() && words[at] == "*" { at += 1 }
+    if at > start + 1 {
+        if pointer_width == 0 { return .None }
+        if width == 0 && base != "void" && base != "float" && base != "double"
+            && base != "float4" && base != "float8" && base != "float10" && base != "float16" {
+            return .None
+        }
+        width = pointer_width
+    } else if width == 0 && base != "void" {
+        return .None
+    }
+
+    if at == words.len() { return .Some((width, "")) }
+    if at + 1 != words.len() || !dt_proto_name(words[at]) { return .None }
+    .Some((width, words[at].clone()))
+}
+
+fn dt_parse_proto(line: str, pointer_width: u64) -> Option<DtProto> {
+    for c in std.bytes.of_str(line) {
+        if !std.text.is_ascii_alnum(c) && c != '_' && c != ' ' && c != 9
+            && c != '*' && c != '(' && c != ')' && c != ',' && c != ';' {
+            return .None
+        }
+    }
+
+    let left = line.find("(") ?? return .None
+    let right = line.find(")") ?? return .None
+    if right <= left || line[right + 1..line.len].clone().trim() != ";" { return .None }
+    let head = std.text.split_whitespace(std.text.replace(line[0..left].clone(), "*", " * "))
+    if head.len() < 5 || head[0] != "parse" || head[1] != "line" || head[2] != "extern" {
+        return .None
+    }
+    let (ret, name) = dt_proto_decl(head, 3, pointer_width) ?? return .None
+    if name == "" { return .None }
+
+    let args = line[left + 1..right].clone().trim()
+    let widths: Vec<u64> = []
+    let names: Vec<str> = []
+    if args == "" || args.starts_with(",") || args.ends_with(",") { return .None }
+    if args != "void" {
+        let params = std.text.split(args, ",")
+        for param in params {
+            let words = std.text.split_whitespace(std.text.replace(param, "*", " * "))
+            let (width, param_name) = dt_proto_decl(words, 0, pointer_width) ?? return .None
+            if width == 0 { return .None }
+            if param_name != "" {
+                for other in names { if param_name == other { return .None } }
+            }
+            widths.push(width)
+            names.push(move param_name)
+        }
+    }
+    .Some(DtProto { name: move name, ret: ret, widths: move widths, names: move names })
+}

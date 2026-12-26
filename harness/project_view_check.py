@@ -59,7 +59,9 @@ def check(sang, fixture):
         page = render()
         visible = ''.join(page.text)
         assert first['name'] in visible and first['c'] in visible and first['why_not'] in visible
-        assert page.links.count('f1') == 2
+        refs = sum(r['to'] == second['address'] for f in project['functions']
+                   for r in f.get('references', []))
+        assert refs >= 1 and page.links.count('f1') == 1 + refs
         second['address'] = first['address']
         render(fail=True)
         print('Display text, cross references, incomplete status and duplicate function checks passed')

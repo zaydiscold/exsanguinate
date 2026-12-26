@@ -1,0 +1,139 @@
+namespace sang
+
+priv const DTM_FIXTURE_PARENT: u64 = 0x8000000000000001
+
+priv fn dtm_fixture_table() -> DbTable {
+    let types: Vec<u8> = [3, 2, 3, 4, 4, 2, 2]
+    DbTable { name: "Component Data Types", version: 0, root: 0, count: 4, key_type: 3, types: move types }
+}
+
+priv fn dtm_fixture_row(parent: u64, ordinal: u32, named: bool) -> std.bytes.Bytes {
+    let row = std.bytes.Bytes.new()
+    row.push_u64_be(parent)
+    row.push_u32_be(0xfffffffe)
+    row.push_u64_be(0xfedcba9876543210)
+    if named { row.push_u32_be(2); row.push_str("é") }
+    else { row.push_u32_be(0xffffffff) }
+    if named { row.push_u32_be(0xffffffff) }
+    else { row.push_u32_be(4); row.push_str("note") }
+    row.push_u32_be(0xffffffff)
+    row.push_u32_be(ordinal)
+    move row
+}
+
+priv fn dtm_fixture_slot(mut src: std.bytes.Bytes, key: u64, at: u64, indirect: bool) {
+    src.push_u64_be(key)
+    src.push_u32_be(at.to_u32())
+    src.push_byte(if indirect { 1 } else { 0 })
+}
+
+priv fn dtm_fixture_image() -> std.bytes.Bytes {
+    let a = dtm_fixture_row(DTM_FIXTURE_PARENT, 3, true)
+    let b = dtm_fixture_row(7, 2, false)
+    let c = dtm_fixture_row(DTM_FIXTURE_PARENT, 0xffffffff, true)
+    let a_start = 251 - a.len()
+    let b_start = a_start - 4
+    let c_start = b_start - c.len()
+    let ignored_start = c_start - 8
+
+    let src = std.bytes.Bytes.new()
+    src.push_u64_be(0x2f30312c34292c2a)
+    src.push_u64_be(1)
+    src.push_u32_be(1)
+    src.push_u32_be(256)
+    src.push_u32_be(0xffffffff)
+    src.resize(261, 0)
+    src.push_byte(1)
+    src.push_u32_be(4)
+    src.push_u32_be(0xffffffff)
+    src.push_u32_be(0xffffffff)
+    dtm_fixture_slot(mut src, 10, a_start, false)
+    dtm_fixture_slot(mut src, 11, b_start, true)
+    dtm_fixture_slot(mut src, 12, c_start, false)
+    dtm_fixture_slot(mut src, 13, ignored_start, false)
+    src.resize(261 + ignored_start, 0)
+    src.push_u64_be(99) // The unselected row ends immediately after its parent.
+    src.push_bytes(c.view_of())
+    src.push_u32_be(1)
+    src.push_bytes(a.view_of())
+
+    src.push_byte(0)
+    src.push_u32_be(1)
+    src.push_byte(9)
+    src.push_u32_be(b.len().to_u32())
+    src.push_bytes(b.view_of())
+    src.resize(768, 0)
+    move src
+}
+
+priv fn dtm_fixture_error(src: [u8], h: DbHeader, t: DbTable, wanted: Map<u64, bool>) -> Option<DocError> {
+    let tables: Vec<DbTable> = [t.clone()]
+    try { let _ = dtm_members(src, h, tables, wanted)?; .None } catch { e => .Some(e) }
+}
+
+test "component rows filter by parent presence and sort unsigned parents and signed ordinals" {
+    let src = dtm_fixture_image()
+    let h = db_header(src.view_of())?
+    let tables: Vec<DbTable> = [dtm_fixture_table()]
+    let wanted: Map<u64, bool> = Map.new()
+    wanted.insert(DTM_FIXTURE_PARENT, true)
+    wanted.insert(7, false)
+    let rows = dtm_members(src.view_of(), h, tables, wanted)?
+    assert rows.len() == 3
+    assert rows[0].parent == 7
+    assert rows[0].ordinal == 2
+    assert rows[0].name == ""
+    assert rows[0].comment == "note"
+    assert rows[0].type_id == 0xfedcba9876543210
+    assert rows[0].length == -1
+    assert rows[0].offset == -2
+    assert rows[1].parent == DTM_FIXTURE_PARENT
+    assert rows[1].ordinal == -1
+    assert rows[1].name == "é"
+    assert rows[1].comment == ""
+    assert rows[2].parent == DTM_FIXTURE_PARENT
+    assert rows[2].ordinal == 3
+}
+
+test "component rows validate selected records and UTF-8" {
+    let src = dtm_fixture_image()
+    let h = db_header(src.view_of())?
+    let t = dtm_fixture_table()
+    let wanted: Map<u64, bool> = Map.new()
+    wanted.insert(99, true)
+    assert dtm_fixture_error(src.view_of(), h, t, wanted) == .Some(DocError.InvalidRecord)
+
+    let named: Map<u64, bool> = Map.new()
+    named.insert(DTM_FIXTURE_PARENT, true)
+    let name_len: u64 = 512 - 38 + 20
+    src.put_u32_be(name_len, 3)
+    assert dtm_fixture_error(src.view_of(), h, t, named) == .Some(DocError.InvalidRecord)
+    src.put_u32_be(name_len, 2)
+    src.set(name_len + 4, 0xff)
+    assert dtm_fixture_error(src.view_of(), h, t, named) == .Some(DocError.InvalidRecord)
+}
+
+test "component metadata requires version zero, long keys and exact columns" {
+    let src = dtm_fixture_image()
+    let h = db_header(src.view_of())?
+    let t = dtm_fixture_table()
+    let wanted: Map<u64, bool> = Map.new()
+    t.version = 1
+    assert dtm_fixture_error(src.view_of(), h, t, wanted) == .Some(DocError.InvalidSpec)
+    t.version = 0
+    t.key_type = 2
+    assert dtm_fixture_error(src.view_of(), h, t, wanted) == .Some(DocError.InvalidSpec)
+    t.key_type = 3
+    t.types[3] = 2
+    assert dtm_fixture_error(src.view_of(), h, t, wanted) == .Some(DocError.InvalidSpec)
+    t.types[3] = 4
+    t.count = 3
+    assert dtm_fixture_error(src.view_of(), h, t, wanted) == .Some(DocError.InvalidRecord)
+    t.count = 0
+    t.root = 0xffffffff
+    let tables: Vec<DbTable> = [t.clone()]
+    let rows = dtm_members(src.view_of(), h, tables, wanted)?
+    assert rows.len() == 0
+    t.name = "Other"
+    assert dtm_fixture_error(src.view_of(), h, t, wanted) == .Some(DocError.InvalidSpec)
+}

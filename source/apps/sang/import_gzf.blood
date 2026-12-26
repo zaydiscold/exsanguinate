@@ -1,0 +1,54 @@
+/// Retain the archive's memory and symbol records alongside editable project
+/// annotations. A function symbol establishes an entry only, never a body.
+namespace sang
+
+fn gzf_project_rows(symbols: [u8], memory: [u8], language: str, mut out: std.bytes.Bytes) fails { DocError } {
+    out.push_str(",\"bloodwork_project\":1,\"source\":\"ghidra_gzf\",\"format\":\"Ghidra Program\",\"processor\":")
+    bw.push_json(mut out, language)
+    out.push_str(",\"entry\":null,\"strings\":[],\"bookmarks\":[],\"references\":[],\"regions\":[")
+    let mem = std.json.Doc.parse_bytes(memory) ?? fail DocError.InvalidRecord
+    let blocks = mem.root()
+    let cursor = blocks.elems()
+    let first = true
+    while cursor.next(blocks) is .Some(row) {
+        if !first { out.push_byte(',') }
+        first = false
+        let flags = gzf_field(row, "permissions")?
+        let size = row.get("size") ?? fail DocError.InvalidRecord
+        let length = size.as_u64() ?? fail DocError.InvalidRecord
+        out.push_str("{\"name\":")
+        bw.push_json(mut out, gzf_field(row, "name")?)
+        out.push_str(",\"address\":")
+        bw.push_json(mut out, gzf_field(row, "start")?)
+        out.push_str(",\"size\":${length},\"code\":")
+        out.push_str(if flags.contains("x") { "true" } else { "false" })
+        out.push_str(",\"writable\":")
+        out.push_str(if flags.contains("w") { "true" } else { "false" })
+        out.push_byte('}')
+    }
+    let doc = std.json.Doc.parse_bytes(symbols) ?? fail DocError.InvalidRecord
+    let rows = doc.root()
+    for kind in ["function", "label"] {
+        out.push_str(if kind == "function" { "],\"functions\":[" } else { "],\"labels\":[" })
+        let it = rows.elems()
+        first = true
+        while it.next(rows) is .Some(row) {
+            if gzf_field(row, "kind")? != kind { continue }
+            if !first { out.push_byte(',') }
+            first = false
+            out.push_str("{\"address\":")
+            bw.push_json(mut out, gzf_field(row, "address")?)
+            out.push_str(",\"name\":")
+            bw.push_json(mut out, gzf_field(row, "name")?)
+            if kind == "function" {
+                out.push_str(",\"import\":false,\"blocks\":[],\"references\":[],\"complete\":false,\"start_evidence\":\"file\"")
+            }
+            out.push_byte('}')
+        }
+    }
+    out.push_byte(']')
+}
+
+fn import_gzf_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    gzf_command(args)?
+}

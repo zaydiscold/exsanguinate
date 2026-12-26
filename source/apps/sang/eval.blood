@@ -5,7 +5,7 @@ namespace sang
 fn eval_records(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let data = std.sys.Fs.read(path)?
     let b = data.view_of()
-    if b.len % 48 != 0 { std.sys.Stdio.eprintln("sang: incomplete arithmetic record"); return 2 }
+    if b.len % 48 != 0 { std.sys.Stdio.eprintln("sanguinate: incomplete arithmetic record"); return 2 }
     let out = std.bytes.Bytes.new()
     let p: u64 = 0
     while p < b.len {

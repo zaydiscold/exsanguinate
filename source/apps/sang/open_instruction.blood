@@ -1,0 +1,44 @@
+namespace sang
+
+/// Appends one instruction object for the offline viewer and returns its decoded length.
+fn open_instruction(l: sleigh.Language, mut e: sleigh.Engine, addr: u64, mut out: std.bytes.Bytes) -> u64 fails { sleigh.Fault } {
+    let text = std.bytes.Bytes.new()
+    let length = e.text(l, addr, ' ', mut text)?
+    out.push_str("{\"address\":\"0x")
+    sleigh.push_hex(mut out, addr)
+    out.push_str("\",\"length\":")
+    out.push_u64(length)
+    out.push_str(",\"text\":")
+    let end = text.len()
+    // Engine.text always emits the gap, including for operandless instructions.
+    if end > 0 && text.view_of()[end - 1] == ' ' { end -= 1 }
+    bw.push_json(mut out, std.text.from_utf8_lossy(text.view_range(0, end)))
+    out.push_str(",\"pcode\":[")
+
+    let lines = std.bytes.Bytes.new()
+    let error: Option<str> = try {
+        let span = e.pcode(l, addr)?
+        if span > e.code.len() - (addr - e.base) { .Some("incomplete delay slot") }
+        else { put_pcode(l, e, mut lines, false); .None }
+    } catch {
+        sleigh.Fault.Unimplemented => .Some("unimplemented"),
+        sleigh.Fault.Bad => .Some("bad"),
+        sleigh.Fault.Broken => .Some("broken"),
+    }
+    let bytes = lines.view_of()
+    let start: u64 = 0
+    while start < bytes.len {
+        let newline = std.bytes.find_byte(bytes, start, bytes.len, '\n')
+        if start > 0 { out.push_byte(',') }
+        bw.push_json(mut out, std.text.from_utf8_lossy(bytes[start + 1..newline]))
+        start = newline + 1
+    }
+
+    out.push_byte(']')
+    if error is .Some(reason) {
+        out.push_str(",\"pcode_error\":")
+        bw.push_json(mut out, reason)
+    }
+    out.push_byte('}')
+    length
+}

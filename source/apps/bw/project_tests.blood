@@ -14,7 +14,7 @@ test "a small program becomes one JSON document" {
         regions: [Region { name: "text", addr: 0x1000, off: 0, len: 3, exec: true, write: false }] }
     let text = project(im, bytes.view_of()).to_str() ?? ""
     assert text.starts_with("{\"bloodwork_project\":1,\"format\":\"raw\",\"processor\":\"x86-64\",\"entry\":\"0x1000\",")
-    assert text.contains("{\"address\":\"0x1000\",\"end\":\"0x1003\",\"name\":\"_Z4zerov\",\"readable\":\"zero()\",\"named_by_file\":true,\"import\":false,\"returns_to_caller\":true,")
+    assert text.contains("{\"address\":\"0x1000\",\"end\":\"0x1003\",\"name\":\"_Z4zerov\",\"readable\":\"zero()\",\"start_evidence\":\"entry\",\"named_by_file\":true,\"import\":false,\"returns_to_caller\":true,")
     assert text.contains("\"complete\":true,\"instructions\":2,\"blocks\":[{\"start\":\"0x1000\",\"end\":\"0x1003\",\"next\":[]}],\"references\":[],\"c\":\"")
 }
 

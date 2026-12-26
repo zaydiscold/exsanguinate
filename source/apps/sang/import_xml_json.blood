@@ -1,0 +1,153 @@
+namespace sang
+
+fn ix_hex(addr: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("0x")
+    bw.push_hex_min(mut out, addr)
+    out.to_str() ?? ""
+}
+
+priv fn ix_field(mut out: std.bytes.Bytes, key: str, value: str) {
+    out.push_str(",\"$key\":")
+    bw.push_json(mut out, value)
+}
+
+priv fn ix_records(mut out: std.bytes.Bytes, records: Vec<ProjectRecord>, kind: str) fails { DocError } {
+    out.push_str(",\"${kind}s\":[")
+    let first = true
+    for r in records {
+        if r.kind != kind { continue }
+        let address = ix_address(r.address)?
+        if !first { out.push_byte(',') }
+        first = false
+        out.push_str("{\"address\":\"${ix_hex(address)}\"")
+        ix_field(mut out, "type", r.typ)
+        if kind == "label" {
+            ix_field(mut out, "name", r.value)
+            ix_field(mut out, "namespace", r.scope)
+            ix_field(mut out, "source", r.source)
+            out.push_str(",\"primary\":")
+            out.push_str(if r.primary == "y" || r.primary == "true" { "true" } else { "false" })
+        } else if kind == "bookmark" {
+            ix_field(mut out, "category", r.category)
+            ix_field(mut out, "description", r.value)
+        } else {
+            ix_field(mut out, "text", r.value)
+        }
+        out.push_byte('}')
+    }
+    out.push_byte(']')
+}
+
+priv fn ix_refs(mut out: std.bytes.Bytes, refs: Vec<IxRef>) {
+    out.push_str(",\"references\":[")
+    let first = true
+    for r in refs {
+        if !first { out.push_byte(',') }
+        first = false
+        out.push_str("{\"at\":\"${ix_hex(r.at)}\",\"to\":\"${ix_hex(r.to)}\",\"kind\":\"memory\"}")
+    }
+    out.push_byte(']')
+}
+
+priv fn ix_functions(mut out: std.bytes.Bytes, p: IxProject) fails { DocError } {
+    out.push_str(",\"functions\":[")
+    let first = true
+    for f in p.funcs {
+        if !first { out.push_byte(',') }
+        first = false
+        out.push_str("{\"address\":\"${ix_hex(f.address)}\",\"import\":false,\"blocks\":[],\"ranges\":[")
+        let end = 0u64
+        let covered = false
+        for s in f.ranges {
+            if end != 0 { out.push_byte(',') }
+            out.push_str("{\"start\":\"${ix_hex(s.start)}\",\"end\":\"${ix_hex(s.end)}\"}")
+            if s.end > end { end = s.end }
+            if f.address >= s.start && f.address < s.end { covered = true }
+        }
+        out.push_byte(']')
+        if end != 0 {
+            if !covered { fail DocError.InvalidRecord }
+            ix_field(mut out, "end", ix_hex(end))
+        }
+        ix_field(mut out, "name", f.name)
+        if f.prototype != "" { ix_field(mut out, "prototype", f.prototype) }
+        ix_refs(mut out, f.refs)
+        out.push_byte('}')
+        if out.len() > 16777216 { fail DocError.InvalidSpec }
+    }
+    out.push_byte(']')
+}
+
+fn ix_digest(data: [u8]) -> str {
+    let hash = std.crypto.sha256(data)
+    let out = std.bytes.Bytes.new()
+    for b in hash { out.push_hex(b.to_u64(), 2, std.enc.Case.Lower) }
+    out.to_str() ?? ""
+}
+
+priv fn ix_mappings(mut out: std.bytes.Bytes, chunks: Vec<IxSpan>, start: u64, end: u64) {
+    let lo = 0u64
+    let hi = chunks.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if chunks[mid].start < start { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == chunks.len() || chunks[lo].start >= end { return }
+    out.push_str(",\"contents\":[")
+    let first = true
+    while lo < chunks.len() && chunks[lo].start < end {
+        let span = chunks[lo]
+        if !first { out.push_byte(',') }
+        first = false
+        out.push_str("{\"relative\":${span.start - start},\"file_offset\":${span.index},\"length\":${span.end - span.start}}")
+        lo += 1
+    }
+    out.push_byte(']')
+}
+
+fn ix_project(p: IxProject, records: Vec<ProjectRecord>, data: [u8]) -> std.bytes.Bytes fails { DocError } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"bloodwork_project\":1,\"source\":\"ghidra_xml\"")
+    ix_field(mut out, "name", p.name)
+    ix_field(mut out, "format", p.format)
+    ix_field(mut out, "processor", p.processor)
+    ix_field(mut out, "language", p.language)
+    ix_field(mut out, "endian", p.endian)
+    if p.image != "" { ix_field(mut out, "image_base", ix_hex(ix_address(p.image)?)) }
+    out.push_str(",\"entry\":")
+    if p.entries.len() == 0 { out.push_str("null") }
+    else { bw.push_json(mut out, ix_hex(p.entries[0])) }
+    out.push_str(",\"entry_points\":[")
+    for i in 0u64..p.entries.len() {
+        if i != 0 { out.push_byte(',') }
+        bw.push_json(mut out, ix_hex(p.entries[i]))
+    }
+    out.push_str("],\"regions\":[")
+    let first = true
+    for r in p.regions {
+        if !first { out.push_byte(',') }
+        first = false
+        out.push_str("{\"address\":\"${ix_hex(r.start)}\",\"size\":")
+        out.push_u64(r.size)
+        ix_field(mut out, "name", r.name)
+        ix_field(mut out, "permissions", r.permissions)
+        ix_mappings(mut out, p.chunks, r.start, r.start + r.size)
+        out.push_str(",\"code\":")
+        out.push_str(if r.permissions.contains("x") { "true" } else { "false" })
+        out.push_str(",\"writable\":")
+        out.push_str(if r.permissions.contains("w") { "true" } else { "false" })
+        out.push_byte('}')
+    }
+    out.push_byte(']')
+    if p.chunks.len() != 0 { ix_field(mut out, "sidecar_sha256", ix_digest(data)) }
+    ix_functions(mut out, p)?
+    ix_refs(mut out, p.refs)
+    ix_records(mut out, records, "label")?
+    ix_records(mut out, records, "comment")?
+    ix_records(mut out, records, "bookmark")?
+    ix_strings(mut out, p, data)?
+    out.push_str("}\n")
+    if out.len() > 16777216 { fail DocError.InvalidSpec }
+    move out
+}

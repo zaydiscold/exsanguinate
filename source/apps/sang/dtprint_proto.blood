@@ -1,0 +1,169 @@
+/// Apply explicit scalar types to the C emitted for a single datatest print.
+namespace sang
+
+fn dtproto_declaration(script: DtScript, index: u64, name: str) -> Option<str> {
+    let seen: u64 = 0
+    let declaration: Option<str> = .None
+    for line in script.commands {
+        let words = std.text.split_whitespace(line)
+        if words.len() == 0 { continue }
+        if words[0] == "quit" { break }
+        if words.len() == 2 && words[0] == "print" && words[1] == "C" {
+            if seen == index { return move declaration }
+            seen += 1
+            continue
+        }
+        if declaration is .Some(_) && words.len() >= 4 && words[0] == "map"
+            && (words[1] == "fun" || words[1] == "function") && words[3] == name {
+            // A later mapping cannot make an earlier declaration visible.
+            declaration = .None
+            continue
+        }
+        if words.len() < 5 || words[0] != "parse" || words[1] != "line" || words[2] != "extern" { continue }
+        let left = line.find("(") ?? continue
+        let head = std.text.split_whitespace(std.text.replace(line[0..left].clone(), "*", " * "))
+        if head.len() < 5 || head[head.len() - 1] != name { continue }
+        // Even an unsupported redeclaration makes the type ambiguous here.
+        if declaration is .Some(_) { return .None }
+        declaration = .Some(line.clone())
+    }
+    .None
+}
+
+priv fn dtproto_signed(word: str) -> bool {
+    word == "short" || word.starts_with("int")
+}
+
+priv fn dtproto_type(width: u64, signed_type: bool) -> str {
+    if width == 0 { return "void" }
+    let bits = width * 8
+    if signed_type { "int${bits}_t" } else { "uint${bits}_t" }
+}
+
+priv fn dtproto_c_width(word: str) -> u64 {
+    let width = dt_proto_integer_width(word)
+    if width != 0 && word == dtproto_type(width, dtproto_signed(word)) { width } else { 0 }
+}
+
+/// Narrowing requires each use to take at most this many low bytes. A
+/// signed parameter also needs direct evidence of a signed use at its width.
+priv fn dtproto_low_uses(body: str, name: str, width: u64) -> Option<bool> {
+    let bytes: [u8] = body
+    let at: u64 = 0
+    let signed_use = false
+    while at < bytes.len {
+        let c = bytes[at]
+        if c >= 128 || c == 34 || c == 39 || c == '#' { return .None }
+        if c == '/' && at + 1 < bytes.len && (bytes[at + 1] == '/' || bytes[at + 1] == '*') { return .None }
+        if c != '_' && !std.text.is_ascii_alnum(c) { at += 1; continue }
+        let start = at
+        while at < bytes.len && (bytes[at] == '_' || std.text.is_ascii_alnum(bytes[at])) { at += 1 }
+        if body[start..at] != name { continue }
+        if start < 2 || bytes[start - 1] != ')' { return .None }
+        let open = start - 2
+        while open > 0 && (bytes[open] == '_' || std.text.is_ascii_alnum(bytes[open])) { open -= 1 }
+        if bytes[open] != '(' { return .None }
+        let cast_type = body[open + 1..start - 1]
+        let cast_width = dtproto_c_width(cast_type)
+        if cast_width == 0 || cast_width > width { return .None }
+        if cast_width == width && dtproto_signed(cast_type) { signed_use = true }
+    }
+    .Some(signed_use)
+}
+
+/// Signed result evidence must be present on every return path. A cast
+/// chain ending in a single identifier applies to the entire return value.
+priv fn dtproto_signed_result(body: str, width: u64) -> bool {
+    let saw_return = false
+    for line in std.text.split(body, "\n") {
+        let result = line.trim()
+        if !result.starts_with("return ") {
+            if result.contains("return ") { return false }
+            continue
+        }
+        saw_return = true
+        let at: u64 = 7
+        let signed_cast = false
+        while at < result.len && result.byte(at) == '(' {
+            let rest = result[at + 1..result.len]
+            let close = rest.find(")") ?? break
+            let cast_type = rest[0..close]
+            let cast_width = dtproto_c_width(cast_type)
+            if cast_width == 0 || (!signed_cast && cast_width < width) { break }
+            if cast_width == width && dtproto_signed(cast_type) { signed_cast = true }
+            at += close + 2
+        }
+        if !signed_cast || at + 1 >= result.len || !std.text.is_ascii_alpha(result.byte(at))
+            || !result.ends_with(";") { return false }
+        for c in std.bytes.of_str(result[at..result.len - 1]) {
+            if c != '_' && !std.text.is_ascii_alnum(c) { return false }
+        }
+    }
+    saw_return
+}
+
+fn dtprint_proto(text: str, script: DtScript, index: u64, name: str) -> str {
+    let declaration = dtproto_declaration(script, index, name) ?? return text.clone()
+    // A zero pointer width restricts the shared declaration parser to scalars.
+    let proto = dt_parse_proto(declaration, 0) ?? return text.clone()
+    let left = text.find("(") ?? return text.clone()
+    let right = text.find(")") ?? return text.clone()
+    if right <= left || !text[right..text.len].starts_with(") {\n") { return text.clone() }
+    let head = std.text.split_whitespace(text[0..left].clone())
+    if head.len() != 2 || head[1] != name { return text.clone() }
+    let ret_width = dtproto_c_width(head[0])
+    if proto.ret == 0 {
+        if head[0] != "void" { return text.clone() }
+    } else if ret_width == 0 || ret_width < proto.ret {
+        return text.clone()
+    }
+
+    let decl_left = declaration.find("(") ?? return text.clone()
+    let decl_right = declaration.find(")") ?? return text.clone()
+    let decl_head = std.text.split_whitespace(declaration[0..decl_left].clone())
+    let decl_args = std.text.split(declaration[decl_left + 1..decl_right].clone(), ",")
+    let params = text[left + 1..right].clone()
+    let slots = std.text.split(params, ",")
+    let count = proto.widths.len()
+    if count == 0 {
+        if params != "void" { return text.clone() }
+    } else if slots.len() != count || decl_args.len() != count {
+        return text.clone()
+    }
+
+    if decl_head[3] == "char" { return text.clone() }
+    let body = text[right + 4..text.len]
+    let result_type = dtproto_type(proto.ret, dtproto_signed(decl_head[3]))
+    if dtproto_signed(head[0]) && !dtproto_signed(decl_head[3]) { return text.clone() }
+    if dtproto_signed(decl_head[3]) && result_type != head[0]
+        && !dtproto_signed_result(body, proto.ret) { result_type = head[0].clone() }
+    let changed = result_type != head[0]
+    let out = std.bytes.Bytes.with_capacity(text.len)
+    out.push_str("$result_type $name(")
+    if count == 0 { out.push_str("void") }
+    for i in 0u64..count {
+        let slot = std.text.split_whitespace(slots[i])
+        let decl_slot = std.text.split_whitespace(decl_args[i])
+        if slot.len() != 2 || (slot[1] != "a${i + 1}" && slot[1] != proto.names[i]) { return text.clone() }
+        let old_width = dtproto_c_width(slot[0])
+        if old_width == 0 || dtproto_signed(slot[0]) { return text.clone() }
+        let width = proto.widths[i]
+        if width > old_width || decl_slot[0] == "char" { return text.clone() }
+        let signed_input = false
+        if width < old_width || dtproto_signed(decl_slot[0]) {
+            if dtproto_low_uses(body, slot[1], width) is .Some(signed_use) {
+                signed_input = dtproto_signed(decl_slot[0]) && signed_use
+            } else if width < old_width { return text.clone() }
+        }
+        if width < old_width && dtproto_signed(decl_slot[0]) && !signed_input { return text.clone() }
+        let target_type = dtproto_type(width, signed_input)
+        let original = slot[1]
+        if i > 0 { out.push_str(", ") }
+        out.push_str("$target_type $original")
+        if target_type != slot[0] { changed = true }
+    }
+    if !changed { return text.clone() }
+    out.push_str(") {\n")
+    out.push_str(body)
+    out.to_str() ?? text.clone()
+}

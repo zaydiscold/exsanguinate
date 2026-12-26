@@ -1,0 +1,108 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0 (the "License").
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+// http://www.apache.org/licenses/LICENSE-2.0
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// Layouts from Ghidra 12.0.3 MemoryMapDBAdapterV3.
+namespace sang
+
+priv fn gzf_memory_schema(t: DbTable, layout: [u8]) fails { DocError } {
+    if t.version != 3 || t.key_type != 3 || t.types.len() != layout.len {
+        fail DocError.InvalidSpec
+    }
+    for i in 0u64..layout.len {
+        if t.types[i] != layout[i] { fail DocError.InvalidSpec }
+    }
+}
+
+priv fn gzf_memory_initialization(src: [u8], h: DbHeader, tables: Vec<DbTable>) -> Map<u64, bool> fails { DocError } {
+    for t in tables {
+        if t.name != "Sub Memory Blocks" { continue }
+        let layout: Vec<u8> = [3, 0, 3, 3, 2, 3]
+        gzf_memory_schema(t, layout.view_of())?
+        let rows = db_fixed_rows(src, h, t.root, 37)?
+        if rows.len() != t.count.to_u64() { fail DocError.InvalidRecord }
+        let initialized: Map<u64, bool> = Map.new()
+        for row in rows {
+            let b = src[row.start..row.end]
+            let parent = std.bytes.load_u64_be(b, 0)
+            let kind = b[8]
+            let length = std.bytes.load_u64_be(b, 9).to_i64()
+            let offset = std.bytes.load_u64_be(b, 17).to_i64()
+            if kind > 4 || length <= 0 || offset < 0 { fail DocError.InvalidRecord }
+            // MemoryBlockDB.isInitialized() uses the sub-block at offset zero.
+            if offset == 0 {
+                if initialized.contains(parent) { fail DocError.InvalidRecord }
+                initialized.insert(parent, kind == 2 || kind == 4)
+            }
+        }
+        return move initialized
+    }
+    fail DocError.InvalidSpec
+}
+
+priv fn gzf_memory_string_end(b: [u8], pos: u64, nullable: bool) -> u64 fails { DocError } {
+    if pos > b.len || b.len - pos < 4 { fail DocError.InvalidRecord }
+    let size = std.bytes.load_u32_be(b, pos).to_u64()
+    if nullable && size == 0xffffffff { return pos + 4 }
+    if size > b.len - pos - 4 { fail DocError.InvalidRecord }
+    pos + 4 + size
+}
+
+priv fn gzf_memory_json(mut out: std.bytes.Bytes, b: [u8], addresses: GzfAddresses, initialized: bool) fails { DocError } {
+    let name_end = gzf_memory_string_end(b, 0, false)?
+    let comment_end = gzf_memory_string_end(b, name_end, true)?
+    let flags_at = gzf_memory_string_end(b, comment_end, true)?
+    if b.len - flags_at != 21 { fail DocError.InvalidRecord }
+    let name = std.bytes.to_str(b[4..name_end]) ?? fail DocError.InvalidRecord
+    let flags = b[flags_at]
+    let key = std.bytes.load_u64_be(b, flags_at + 1)
+    let size = std.bytes.load_u64_be(b, flags_at + 9)
+    if size.to_i64() <= 0 { fail DocError.InvalidRecord }
+    let start = gzf_address(addresses, key)?
+
+    if out.len() > 1 { out.push_byte(',') }
+    out.push_str("{\"name\":")
+    bw.push_json(mut out, name)
+    out.push_str(",\"start_key\":\"0x")
+    out.push_hex(key, 16, std.enc.Case.Lower)
+    out.push_str("\",\"start\":")
+    bw.push_json(mut out, start)
+    out.push_str(",\"size\":")
+    out.push_u64(size)
+    out.push_str(",\"permissions\":\"")
+    if (flags & 4) != 0 { out.push_byte('r') }
+    if (flags & 2) != 0 { out.push_byte('w') }
+    if (flags & 1) != 0 { out.push_byte('x') }
+    out.push_str("\",\"initialized\":")
+    out.push_str(if initialized { "true" } else { "false" })
+    out.push_byte('}')
+}
+
+fn gzf_memory(src: [u8], h: DbHeader, tables: Vec<DbTable>, addresses: GzfAddresses) -> std.bytes.Bytes fails { DocError } {
+    for t in tables {
+        if t.name != "Memory Blocks" { continue }
+        let layout: Vec<u8> = [4, 4, 4, 0, 3, 3, 2]
+        gzf_memory_schema(t, layout.view_of())?
+        let rows = db_rows(src, h, t.root)?
+        if rows.len() != t.count.to_u64() { fail DocError.InvalidRecord }
+        let initialized = gzf_memory_initialization(src, h, tables)?
+        if initialized.len() != rows.len() { fail DocError.InvalidRecord }
+        let out = std.bytes.Bytes.new()
+        out.push_byte('[')
+        for row in rows {
+            let is_initialized = initialized.get_cloned(row.key) ?? fail DocError.InvalidRecord
+            let bytes = db_record(src, h, row)?
+            gzf_memory_json(mut out, bytes.view_of(), addresses, is_initialized)?
+        }
+        out.push_str("]\n")
+        return move out
+    }
+    fail DocError.InvalidSpec
+}

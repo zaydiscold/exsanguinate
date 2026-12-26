@@ -20,7 +20,11 @@ priv fn push_number(mut out: std.bytes.Bytes, v: i64) {
 priv fn Engine.print_operand(mut e: Engine, l: Language, o: Operand, part: u32, mut out: std.bytes.Bytes) fails { Fault } {
     let offset = e.parts[part.to_u64()].offset.to_u64()
     if o.triple == NIL { push_number(mut out, e.value(l, o.expr, part, offset)?); return }
-    if o.kind == SymKind.Subtable { let c = l.ctors[e.parts[part.to_u64()].ctor.to_u64()]; e.print_pieces(l, part, 0, c.n_print, mut out)?; return }
+    if o.kind == SymKind.Subtable {
+        let c = l.ctors[e.parts[part.to_u64()].ctor.to_u64()]
+        e.print_pieces(l, part, c, 0, c.n_print, mut out)?
+        return
+    }
     let s = l.symbols[o.triple.to_u64()]
     match s.kind {
         SymKind.Epsilon => out.push_byte('0'),
@@ -41,8 +45,7 @@ priv fn Engine.print_operand(mut e: Engine, l: Language, o: Operand, part: u32, 
 }
 
 @overflow(wrap)
-priv fn Engine.print_pieces(mut e: Engine, l: Language, part: u32, from: u32, to: u32, mut out: std.bytes.Bytes) fails { Fault } {
-    let c = l.ctors[e.parts[part.to_u64()].ctor.to_u64()]
+priv fn Engine.print_pieces(mut e: Engine, l: Language, part: u32, c: Ctor, from: u32, to: u32, mut out: std.bytes.Bytes) fails { Fault } {
     for i in from..to {
         let p = l.pieces[(c.print + i).to_u64()]
         if p.operand == NIL { out.push_bytes(l.chars.view_range(p.at.to_u64(), (p.at + p.len).to_u64())) }
@@ -50,25 +53,28 @@ priv fn Engine.print_pieces(mut e: Engine, l: Language, part: u32, from: u32, to
     }
 }
 
-/// The part whose constructor says how the instruction looks.
-priv fn Engine.printed_part(e: Engine, l: Language, root: u32) -> u32 {
+/// Finds the part and constructor that describe how the instruction looks.
+priv fn Engine.printed_part(e: Engine, l: Language, root: u32) -> (u32, Ctor) {
     let part = root
-    while true {
-        let c = l.ctors[e.parts[part.to_u64()].ctor.to_u64()]
-        if c.through == NIL || l.ctor_ops[(c.ops + c.through).to_u64()].kind != SymKind.Subtable { return part }
+    let c = l.ctors[e.parts[part.to_u64()].ctor.to_u64()]
+    while c.through != NIL && l.ctor_ops[(c.ops + c.through).to_u64()].kind == SymKind.Subtable {
         part = e.kid(part, c.through)
+        c = l.ctors[e.parts[part.to_u64()].ctor.to_u64()]
     }
-    part
+    (part, c)
 }
 
 /// Writes the mnemonic, `gap`, and the operands of the instruction at `addr`. Returns its length.
 pub fn Engine.text(mut e: Engine, l: Language, addr: u64, gap: u8, mut out: std.bytes.Bytes) -> u64 fails { Fault } {
     let k = e.fetch(l, addr)?
-    let part = e.printed_part(l, (k * MAX_PARTS).to_u32())
-    let c = l.ctors[e.parts[part.to_u64()].ctor.to_u64()]
+    let (part, c) = e.printed_part(l, (k * MAX_PARTS).to_u32())
     let end = if c.space == NIL { c.n_print } else { c.space }
-    e.print_pieces(l, part, 0, end, mut out)?
+    e.print_pieces(l, part, c, 0, end, mut out)?
     out.push_byte(gap)
-    if c.space != NIL { e.print_pieces(l, part, end + 1, c.n_print, mut out)? }
+    if c.space != NIL {
+        // A mnemonic operand can fetch another instruction and reuse this slot.
+        let operands = l.ctors[e.parts[part.to_u64()].ctor.to_u64()]
+        e.print_pieces(l, part, operands, end + 1, c.n_print, mut out)?
+    }
     e.parts[k * MAX_PARTS].len.to_u64()
 }

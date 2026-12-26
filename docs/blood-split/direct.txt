@@ -1,0 +1,10 @@
+[access] rejected view_escapes: borrowed view (borrowed at expr 18) (splitprobe:splitprobe.assignment) at probe/main.blood:7:17 (expr 26)
+ --> probe/main.blood:7:17
+  |
+7 |     let parts = std.text.split(stmt, " = ")
+ at probe/main.blood:6:16 (expr 18): `stmt` borrows `line` here
+ --> probe/main.blood:6:16
+  |
+6 |     let stmt = line[0..line.len - 1]
+  hint: `stmt` holds a view of local `line` past its scope: write `.clone()` where the view is kept (a local cannot escape via `from`), or `move` `line` if it is owned, or declare `from {}` on the service or trait op when its result owns what it returns
+error: 1 definition(s) refused

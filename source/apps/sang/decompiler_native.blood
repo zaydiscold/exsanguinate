@@ -1,9 +1,10 @@
 /// Run the original Blood decompiler on selected functions in a test image.
-/// The script supplies function names, print order and optional names and void returns. No general type, option,
-/// flow override or other Ghidra analysis command is executed.
+/// The script supplies symbols, print order, parameter names, explicit void
+/// returns and fixed integer-register call prototypes. Other analysis commands
+/// such as flow overrides and formatting options are not executed.
 namespace sang
 
-priv fn dt_native_address(place: str) -> u64 fails { DocError } {
+fn dt_native_address(place: str) -> u64 fails { DocError } {
     let start: u64 = if place.starts_with("r0x") { 3 }
         else if place.starts_with("0x") { 2 }
         else if place.starts_with("ram:0x") { 6 }
@@ -52,7 +53,7 @@ priv fn dt_native_order(mut im: bw.Image, script: DtScript) -> Vec<u64> fails { 
         let words = std.text.split_whitespace(command)
         if words.len() == 0 { continue }
         if words[0] == "quit" { break }
-        if words.len() >= 2 && words[0] == "map" && words[1] == "fun" {
+        if words.len() >= 2 && words[0] == "map" && (words[1] == "fun" || words[1] == "function") {
             if words.len() != 4 && (words.len() != 5 || words[4] != "nocode") { fail DocError.InvalidSpec }
             let addr = dt_native_address(words[2])?
             dt_native_symbol(mut im, addr, words[3])?
@@ -111,29 +112,46 @@ fn dt_native(image: DtImage, script: DtScript) -> str needs { std.sys.Stdio } fa
     im.starts.sort_unstable()
     im.starts.dedup()
     let program = bw.Program.new(im, bytes.view_of())
-    let sigs = bw.signatures(program, bytes.view_of())
+    // Both accepted language/compiler pairs use 64-bit pointers.
+    let pointer_width: u64 = 8
     let out = std.bytes.Bytes.new()
     for index in 0u64..order.len() {
         let addr = order[index]
         let .Some(i) = program.function_at(addr) else { fail DocError.InvalidSpec }
+        let calls = dt_call_protos(image, script, index, pointer_width)
+        let explicit: Map<u64, bw.Sig> = Map.new()
+        let is_void = false
+        for call in calls {
+            // Keep inference for the selected body. Names require independent
+            // evidence for every slot, even if the script declares more.
+            if call.addr == addr {
+                is_void = call.proto.ret == 0
+                continue
+            }
+            let count = call.proto.widths.len()
+            if !call.complete || count > bw.arg_count(arch) { continue }
+            let ret = if call.proto.ret == 0 { bw.Ret.Nothing } else { bw.Ret.Int }
+            explicit.insert(call.addr, bw.Sig {
+                ints: count, floats: [], ret, more: 0, known: true,
+                extra: 0, writes: std.u32.MAX, pair: false, stub: false, over: 0
+            })
+        }
+        program.external = explicit.clone()
+        let sigs = bw.signatures_with(program, bytes.view_of(), explicit)
         if sigs[i].stub {
-            std.sys.Stdio.eprintln("sang: function at ${addr} is a stub")
+            std.sys.Stdio.eprintln("sanguinate: function at ${addr} is a stub")
             fail DocError.InvalidSpec
         }
         // A void result makes caller-save register values dead at the return.
-        let (_, is_void) = dt_declaration(script, program.name_of(addr), index)
-        let inferred = sigs[i].ret
-        let pair = sigs[i].pair
         if is_void { sigs[i].ret = bw.Ret.Nothing; sigs[i].pair = false }
         let (text, bad) = bw.decompile(program, bytes.view_of(), sigs, i)
         if bad != "" || text == "" {
             let reason = if bad != "" { bad } else { "emitted no C" }
-            std.sys.Stdio.eprintln("sang: function at ${addr} ${reason}")
+            std.sys.Stdio.eprintln("sanguinate: function at ${addr} ${reason}")
             fail DocError.InvalidSpec
         }
-        out.push_str(dt_named_trial(script, index, program, addr, sigs[i], text))
-        sigs[i].ret = inferred
-        sigs[i].pair = pair
+        let named = dt_named_trial(calls, program, addr, sigs[i], text)
+        out.push_str(dtprint_c(named, script, index, program.name_of(addr)))
     }
     out.to_str() ?? fail DocError.InvalidSpec
 }

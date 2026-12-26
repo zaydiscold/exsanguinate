@@ -1,0 +1,89 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0 (the "License").
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+// http://www.apache.org/licenses/LICENSE-2.0
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// Uses the stored schema from Ghidra 12.0.3 ComponentDBAdapter and
+// ComponentDBAdapterV0. Read raw fields without loading the type manager.
+namespace sang
+
+struct DtmMember {
+    parent: u64
+    type_id: u64
+    name: str
+    ordinal: i32
+    offset: i32
+    length: i32
+    comment: str
+}
+
+/// StringField writes a signed byte length followed by UTF-8, or -1 for null.
+priv fn dtm_member_string(b: [u8], at: u64) -> (str, u64) fails { DocError } {
+    if at > b.len || b.len - at < 4 { fail DocError.InvalidRecord }
+    let n = std.bytes.load_u32_be(b, at)
+    let start = at + 4
+    if n == 0xffffffff { return ("", start) }
+    if n > 0x7fffffff || n.to_u64() > b.len - start { fail DocError.InvalidRecord }
+    let end = start + n.to_u64()
+    let value = std.bytes.to_str(b[start..end]) ?? fail DocError.InvalidRecord
+    (move value, end)
+}
+
+priv fn dtm_member_read(mut members: Vec<DtmMember>, wanted: Map<u64, bool>, b: [u8]) fails { DocError } {
+    if b.len < 8 { fail DocError.InvalidRecord }
+    let parent = std.bytes.load_u64_be(b, 0)
+    if !wanted.contains(parent) { return }
+
+    // Parent, Offset and Data Type ID precede the two strings. Size and
+    // Ordinal occupy the last eight bytes regardless of either string length.
+    if b.len < 36 { fail DocError.InvalidRecord }
+    let tail = b.len - 8
+    let fields = b[20..tail]
+    let (name, comment_at) = dtm_member_string(fields, 0)?
+    let (comment, end) = dtm_member_string(fields, comment_at)?
+    if end != fields.len { fail DocError.InvalidRecord }
+    members.push(DtmMember {
+        parent,
+        type_id: std.bytes.load_u64_be(b, 12),
+        name: move name,
+        ordinal: std.bytes.load_u32_be(b, tail + 4).to_i32(),
+        offset: std.bytes.load_u32_be(b, 8).to_i32(),
+        length: std.bytes.load_u32_be(b, tail).to_i32(),
+        comment: move comment
+    })
+}
+
+fn dtm_members(src: [u8], h: DbHeader, tables: Vec<DbTable>, wanted: Map<u64, bool>) -> Vec<DtmMember> fails { DocError } {
+    for t in tables {
+        if t.name != "Component Data Types" { continue }
+        let layout: Vec<u8> = [3, 2, 3, 4, 4, 2, 2]
+        if t.version != 0 || t.key_type != 3 || t.types.len() != layout.len() { fail DocError.InvalidSpec }
+        for i in 0u64..layout.len() {
+            if t.types[i] != layout[i] { fail DocError.InvalidSpec }
+        }
+
+        let rows = db_rows(src, h, t.root)?
+        if rows.len() != t.count.to_u64() { fail DocError.InvalidRecord }
+        let members: Vec<DtmMember> = []
+        for row in rows {
+            if row.indirect {
+                let bytes = db_record(src, h, row)?
+                dtm_member_read(mut members, wanted, bytes.view_of())?
+            } else {
+                // db_rows already bounded the inline extent against its page.
+                dtm_member_read(mut members, wanted, src[row.start..row.end])?
+            }
+        }
+        members.sort_by(|a: DtmMember, b: DtmMember| -> Ordering {
+            a.parent.cmp(b.parent).then(a.ordinal.cmp(b.ordinal))
+        })
+        return move members
+    }
+    fail DocError.InvalidSpec
+}

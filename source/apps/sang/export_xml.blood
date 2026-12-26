@@ -1,0 +1,324 @@
+/// Serialize Bloodwork v1 metadata as Ghidra PROGRAM XML without a byte sidecar.
+namespace sang
+
+priv fn export_xml_text(node: std.json.DocNode, key: str) -> str {
+    let field = node.get(key) ?? return ""
+    field.as_str() ?? ""
+}
+
+priv fn export_xml_array(node: std.json.DocNode, key: str) -> Option<std.json.DocNode> fails { DocError } {
+    let field = node.get(key) ?? return .None
+    if !field.is_array() { fail DocError.InvalidRecord }
+    .Some(field)
+}
+
+priv fn export_xml_escape(mut out: std.bytes.Bytes, value: str) {
+    let data = std.bytes.of_str(value)
+    let i: u64 = 0
+    while i < data.len() {
+        let b = data[i]
+        i += 1
+        match b {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\t' => out.push_str("&#9;"),
+            '\n' => out.push_str("&#10;"),
+            '\r' => out.push_str("&#13;"),
+            _ => {
+                if b < 0x20 {
+                    out.push_str("&#xfffd;")
+                } else if b == 0xef && i + 1 < data.len() && data[i] == 0xbf && data[i + 1] >= 0xbe {
+                    out.push_str("&#xfffd;")
+                    i += 2
+                } else { out.push_byte(b) }
+            },
+        }
+    }
+}
+
+priv fn export_xml_attr(mut out: std.bytes.Bytes, key: str, value: str) {
+    out.push_str(" $key=\"")
+    export_xml_escape(mut out, value)
+    out.push_byte('"')
+}
+
+priv fn export_xml_optional(mut out: std.bytes.Bytes, key: str, value: str) {
+    if value != "" { export_xml_attr(mut out, key, value) }
+}
+
+priv fn export_xml_address_value(node: std.json.DocNode) -> str {
+    if node.as_str() is .Some(addr) { return addr }
+    let number = node.as_u64() ?? return ""
+    let buf = std.bytes.Bytes.new()
+    buf.push_hex(number, 0, std.enc.Case.Lower)
+    buf.to_str() ?? ""
+}
+
+priv fn export_xml_address(node: std.json.DocNode, key: str) -> str {
+    let field = node.get(key) ?? return ""
+    export_xml_address_value(field)
+}
+
+priv fn export_xml_offset_start(addr: str) -> u64 {
+    let colon = std.text.rfind(addr, ":") ?? return 0
+    colon + 1
+}
+
+priv fn export_xml_digits(addr: str, start: u64) -> u64 {
+    let tail = addr[start..addr.len]
+    if tail.starts_with("0x") || tail.starts_with("0X") { return start + 2 }
+    start
+}
+
+priv fn export_xml_addr_attr(mut out: std.bytes.Bytes, key: str, addr: str) {
+    let start = export_xml_offset_start(addr)
+    let digits = export_xml_digits(addr, start)
+    out.push_str(" $key=\"")
+    export_xml_escape(mut out, addr[0..start])
+    export_xml_escape(mut out, addr[digits..addr.len])
+    out.push_byte('"')
+}
+
+priv fn export_xml_provider(processor: str, format: str, language: str) -> str {
+    let colons: u64 = 0
+    for byte in std.bytes.of_str(language) {
+        if byte == ':' { colons += 1 }
+    }
+    if colons >= 4 { return language.clone() }
+    let id = language
+    if id == "" {
+        id = match processor {
+            "aarch64" | "AARCH64" => if format == "Mach-O 64" { "AARCH64:LE:64:AppleSilicon" } else { "AARCH64:LE:64:v8A" },
+            "x86-64" | "x86" => "x86:LE:64:default",
+            _ => "",
+        }
+    }
+    if id == "" { return "" }
+    let compiler = if format == "PE" { "windows" } else if id.starts_with("x86:") { "gcc" } else { "default" }
+    "${id}:$compiler"
+}
+
+priv fn export_xml_processor(mut out: std.bytes.Bytes, root: std.json.DocNode) {
+    let processor = export_xml_text(root, "processor")
+    let language = export_xml_provider(processor, export_xml_text(root, "format"), export_xml_text(root, "language"))
+    if processor == "" && language == "" { return }
+    out.push_str("  <PROCESSOR")
+    let name_end = std.text.find(language, ":") ?? 0u64
+    let name = if name_end == 0 { processor } else { language[0..name_end].clone() }
+    export_xml_optional(mut out, "NAME", name)
+    export_xml_optional(mut out, "LANGUAGE_PROVIDER", language)
+    let endian = export_xml_text(root, "endian")
+    if endian != "" { export_xml_attr(mut out, "ENDIAN", endian) }
+    else if language.contains(":BE:") { export_xml_attr(mut out, "ENDIAN", "big") }
+    else if language.contains(":LE:") { export_xml_attr(mut out, "ENDIAN", "little") }
+    out.push_str("/>\n")
+}
+
+priv fn export_xml_contents(mut out: std.bytes.Bytes, parts: std.json.DocNode, base: u64, size: u64,
+    file: str, available: u64) fails { DocError } {
+    let cursor = parts.elems()
+    let last = 0u64
+    while cursor.next(parts) is .Some(record) {
+        let rel = record.get("relative") ?? fail DocError.InvalidRecord
+        let pos = rel.as_u64() ?? fail DocError.InvalidRecord
+        let offset = record.get("file_offset") ?? fail DocError.InvalidRecord
+        let off = offset.as_u64() ?? fail DocError.InvalidRecord
+        let length = record.get("length") ?? fail DocError.InvalidRecord
+        let n = length.as_u64() ?? fail DocError.InvalidRecord
+        if pos < last || n == 0 || pos >= size || n > size - pos || base > std.u64.MAX - size ||
+            off >= available || n > available - off { fail DocError.InvalidRecord }
+        last = pos + n
+        out.push_str("      <MEMORY_CONTENTS")
+        export_xml_attr(mut out, "FILE_NAME", file)
+        export_xml_addr_attr(mut out, "START_ADDR", ix_hex(base + pos))
+        out.push_str(" FILE_OFFSET=\"0x")
+        out.push_hex(off, 0, std.enc.Case.Lower)
+        out.push_str("\" LENGTH=\"0x")
+        out.push_hex(n, 0, std.enc.Case.Lower)
+        out.push_str("\"/>\n")
+    }
+}
+
+priv fn export_xml_memory(mut out: std.bytes.Bytes, root: std.json.DocNode, file: str, available: u64) fails { DocError } {
+    let .Some(rows) = export_xml_array(root, "regions")? else { return }
+    if rows.len() == 0 { return }
+    out.push_str("  <MEMORY_MAP>\n")
+    let it = rows.elems()
+    while it.next(rows) is .Some(row) {
+        let address = export_xml_address(row, "address")
+        let name = export_xml_text(row, "name")
+        let size_node = row.get("size") ?? fail DocError.InvalidRecord
+        let size = size_node.as_u64() ?? fail DocError.InvalidRecord
+        if size == 0 { continue }
+        if address == "" || name == "" { fail DocError.InvalidRecord }
+        out.push_str("    <MEMORY_SECTION")
+        export_xml_attr(mut out, "NAME", name)
+        export_xml_addr_attr(mut out, "START_ADDR", address)
+        out.push_str(" LENGTH=\"0x")
+        out.push_hex(size, 0, std.enc.Case.Lower)
+        out.push_byte('"')
+        if row.get("permissions") is .Some(permissions) {
+            export_xml_attr(mut out, "PERMISSIONS", permissions.as_str() ?? fail DocError.InvalidRecord)
+        } else {
+            out.push_str(" PERMISSIONS=\"")
+            let readable = row.get("readable")
+            if !(readable is .Some(r) && r.as_bool() == .Some(false)) { out.push_byte('r') }
+            if row.get("writable") is .Some(w) && w.as_bool() == .Some(true) { out.push_byte('w') }
+            if row.get("code") is .Some(x) && x.as_bool() == .Some(true) { out.push_byte('x') }
+            out.push_byte('"')
+        }
+        if file != "" && export_xml_array(row, "contents")? is .Some(parts) {
+            out.push_str(">\n")
+            export_xml_contents(mut out, parts, ix_address(address)?, size, file, available)?
+            out.push_str("    </MEMORY_SECTION>\n")
+        } else { out.push_str("/>\n") }
+    }
+    out.push_str("  </MEMORY_MAP>\n")
+}
+
+priv fn export_xml_entries(mut out: std.bytes.Bytes, root: std.json.DocNode) fails { DocError } {
+    let entry = export_xml_address(root, "entry")
+    let rows = export_xml_array(root, "entry_points")?
+    if entry == "" && !(rows is .Some(a) && a.len() != 0) { return }
+    out.push_str("  <PROGRAM_ENTRY_POINTS>\n")
+    let seen_entry = false
+    if rows is .Some(a) {
+        let it = a.elems()
+        while it.next(a) is .Some(row) {
+            let direct = export_xml_address_value(row)
+            let address = if direct == "" { export_xml_address(row, "address") } else { direct }
+            if address == "" { fail DocError.InvalidRecord }
+            seen_entry = seen_entry || address == entry
+            export_xml_entry(mut out, address)
+        }
+    }
+    if entry != "" && !seen_entry { export_xml_entry(mut out, entry) }
+    out.push_str("  </PROGRAM_ENTRY_POINTS>\n")
+}
+
+priv fn export_xml_entry(mut out: std.bytes.Bytes, address: str) {
+    out.push_str("    <PROGRAM_ENTRY_POINT")
+    export_xml_addr_attr(mut out, "ADDRESS", address)
+    out.push_str("/>\n")
+}
+
+priv fn export_xml_range(mut out: std.bytes.Bytes, start: str, end: str) fails { DocError } {
+    let start_part = export_xml_offset_start(start)
+    let end_part = export_xml_offset_start(end)
+    let start_digits = export_xml_digits(start, start_part)
+    let end_digits = export_xml_digits(end, end_part)
+    let first = std.num.parse_u64_radix(start[start_digits..start.len], 16) ?? fail DocError.InvalidRecord
+    let limit = end[end_digits..end.len]
+    if start[0..start_part] != end[0..end_part] { fail DocError.InvalidRecord }
+    let fits_u64 = limit != "10000000000000000"
+    if limit.len > 16 && fits_u64 { fail DocError.InvalidRecord }
+    let last = if !fits_u64 {
+        std.u64.MAX
+    } else {
+        let end_offset = std.num.parse_u64_radix(limit, 16) ?? fail DocError.InvalidRecord
+        if end_offset <= first { fail DocError.InvalidRecord }
+        end_offset - 1
+    }
+    out.push_str("      <ADDRESS_RANGE")
+    export_xml_addr_attr(mut out, "START", start)
+    out.push_str(" END=\"")
+    export_xml_escape(mut out, end[0..end_part])
+    let width = if fits_u64 { limit.len } else { 16u64 }
+    out.push_hex(last, width, std.enc.Case.Lower)
+    out.push_str("\"/>\n")
+}
+
+priv fn export_xml_functions(mut out: std.bytes.Bytes, rows: std.json.DocNode, comments: Map<str, str>) fails { DocError } {
+    if rows.len() == 0 { return }
+    out.push_str("  <FUNCTIONS>\n")
+    let it = rows.elems()
+    while it.next(rows) is .Some(f) {
+        let entry = export_xml_address(f, "address")
+        let name = export_xml_text(f, "name")
+        if entry == "" || name == "" { fail DocError.InvalidRecord }
+        out.push_str("    <FUNCTION")
+        export_xml_addr_attr(mut out, "ENTRY_POINT", entry)
+        export_xml_attr(mut out, "NAME", name)
+        out.push_str(">\n")
+        let explicit_ranges = export_xml_array(f, "ranges")?
+        if explicit_ranges is .Some(ranges) {
+            let items = ranges.elems()
+            while items.next(ranges) is .Some(r) {
+                export_xml_range(mut out, export_xml_address(r, "start"), export_xml_address(r, "end"))?
+            }
+        } else {
+            let end = export_xml_address(f, "end")
+            if end != "" && end != entry { export_xml_range(mut out, entry, end)? }
+        }
+        export_xml_function_comment(mut out, comments, entry, "function", "REGULAR_CMT")
+        export_xml_function_comment(mut out, comments, entry, "function-repeatable", "REPEATABLE_CMT")
+        let prototype = export_xml_text(f, "prototype")
+        if prototype != "" {
+            out.push_str("      <TYPEINFO_CMT>")
+            export_xml_escape(mut out, prototype)
+            out.push_str("</TYPEINFO_CMT>\n")
+        }
+        out.push_str("    </FUNCTION>\n")
+    }
+    out.push_str("  </FUNCTIONS>\n")
+}
+
+fn export_xml_document(src: [u8], fallback_name: str, side: str, data: [u8]) -> std.bytes.Bytes fails { DocError } {
+    let doc = std.json.Doc.parse_bytes(src) ?? fail DocError.InvalidRecord
+    let root = doc.root()
+    let version = root.get("bloodwork_project") ?? fail DocError.InvalidRecord
+    let functions = export_xml_array(root, "functions")? ?? fail DocError.InvalidRecord
+    if version.as_u64() != .Some(1) { fail DocError.InvalidRecord }
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<?program_dtd version=\"1\"?>\n<PROGRAM")
+    let name = export_xml_text(root, "name")
+    export_xml_attr(mut out, "NAME", if name == "" { fallback_name } else { name })
+    export_xml_optional(mut out, "EXE_PATH", export_xml_text(root, "exe_path"))
+    export_xml_optional(mut out, "EXE_FORMAT", export_xml_text(root, "format"))
+    let base = export_xml_address(root, "image_base")
+    if base != "" { export_xml_addr_attr(mut out, "IMAGE_BASE", base) }
+    out.push_str(">\n")
+    export_xml_processor(mut out, root)
+    if side != "" && ix_digest(data) != export_xml_text(root, "sidecar_sha256") { fail DocError.InvalidRecord }
+    export_xml_memory(mut out, root, side, data.len)?
+    export_xml_annotations(mut out, root, "comments", "COMMENTS", "COMMENT")?
+    export_xml_annotations(mut out, root, "bookmarks", "BOOKMARKS", "BOOKMARK")?
+    export_xml_entries(mut out, root)?
+    export_xml_annotations(mut out, root, "labels", "SYMBOL_TABLE", "SYMBOL")?
+    let function_comments = export_xml_function_comments(root)?
+    export_xml_functions(mut out, functions, function_comments)?
+    export_xml_references(mut out, root, functions)?
+    out.push_str("</PROGRAM>\n")
+    move out
+}
+
+priv fn export_xml_basename(path: str) -> u64 {
+    let slash = std.text.rfind(path, "/") ?? return 0
+    slash + 1
+}
+
+fn export_xml_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() < 2 || args.len() > 3 { return usage() }
+    let side = ""
+    let bytes = std.bytes.Bytes.new()
+    if args.len() == 3 {
+        let input = args[2]
+        side = input[export_xml_basename(input)..input.len].clone()
+        if side == "" || side.contains("\\") || side.contains(":") { return usage() }
+        bytes = std.sys.Fs.read_regular_bounded(input, 67108864)?
+    }
+    let path = args[1]
+    let file = std.sys.Fs.read_regular_bounded(path, 67108864)?
+    let name_start = export_xml_basename(path)
+    let name = path[name_start..path.len]
+    let data = try { export_xml_document(file.view_of(), name, side, bytes.view_of())? } catch {
+        _ => {
+            std.sys.Stdio.eprintln("sanguinate export-xml: invalid Bloodwork v1 project")
+            return 1
+        },
+    }
+    std.sys.Stdio.write_out(data)?
+    0
+}

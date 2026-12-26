@@ -14,3 +14,11 @@ Portions of Sanguinate are adapted from [Ghidra 12.0.3](https://github.com/Natio
 - `source/apps/sang/db_*.blood` ports the read path for selected Ghidra DB structures from `LocalBufferFile`, `DBParms`, `MasterTable`, `TableRecord`, `LongKeyInteriorNode`, `VarRecNode`, `ChainedBuffer`, `CommentsDBAdapter` and `CompositeDBAdapter`. The Blood code uses a read-only byte slice and validates the page references it visits.
 
 The processor specifications and Ghidra installation remain external inputs.
+
+## Additional Sanguinate ports
+
+- The type archive reader and browser use Ghidra's CategoryPath, CategoryDBAdapterV0, DataTypeManagerDB, ComponentDBAdapterV0, PointerDBAdapterV2 and ArrayDBAdapterV1 for record layouts, path rules and type keys.
+- The program archive reader adapts ProgramDB, AddressMapDB and VarKeyRecordNode to a read-only, flat RAM model. The workbench retains address keys when editing imported comments.
+- The XML import and export paths use the PROGRAM format and the Java services for memory maps, symbols, functions, defined data, comments, references and bookmarks. Only explicitly supplied sidecars are opened.
+- The function recognizer implements a subset of FunctionStartAnalyzer and the x86-64gcc and AARCH64_LE pattern files, with additional return, stack and overlap checks.
+- Native C rendering uses formatting behavior from printlanguage.cc and printc.cc. Version comparison uses the one-to-one evidence rules of SymbolNameProgramCorrelator and ExactMatchBytesProgramCorrelatorFactory with local JSON records.

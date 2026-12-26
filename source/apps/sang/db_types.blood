@@ -15,7 +15,7 @@ namespace sang
 
 /// Validate the complete column layout before using any fixed offset. Version
 /// five inserts Alignment between Length and Number of Components.
-priv fn db_composite_schema(t: DbTable) -> u64 fails { DocError } {
+fn db_composite_schema(t: DbTable) -> u64 fails { DocError } {
     if t.key_type != 3 || t.version > 6 { fail DocError.InvalidSpec }
     let layout: Vec<u8> = [4, 4, 6, 3, 2, 2, 2, 3, 3, 3, 3, 2, 2]
     let columns: u64 = if t.version == 0 { 6 } else if t.version == 1 { 10 }

@@ -1,0 +1,249 @@
+/// Version Tracking for saved Bloodwork projects.
+/// Reference: Ghidra 12.0.3 SymbolNameProgramCorrelator and
+/// ExactMatchBytesProgramCorrelatorFactory. Both use one-to-one evidence. Here
+/// names come from JSON rather than a program symbol table. Byte evidence is
+/// compared directly, with no hash collision or minimum length. Complete
+/// normalized C is a Bloodwork fallback when exact bytes are unavailable.
+namespace sang
+
+priv const VERSION_SYMBOL: u8 = 0
+priv const VERSION_BYTES: u8 = 1
+priv const VERSION_C: u8 = 2
+
+struct VersionEvidence {
+    value: str
+    kind: u8
+    old: bool
+    index: u64
+}
+
+@derive(Copy)
+struct VersionCandidate {
+    other: Option<u64> = .None
+    method: u8 = 0
+    possible: bool = false
+    conflict: bool = false
+}
+
+struct VersionMatches {
+    before: Vec<VersionCandidate>
+    after: Vec<VersionCandidate>
+}
+
+priv fn version_evidence(mut rows: Vec<VersionEvidence>, p: VersionProject, old: bool, same_processor: bool) {
+    for i in 0u64..p.functions.len() {
+        let f = p.functions[i]
+        if f.symbol != "" {
+            rows.push(VersionEvidence { value: f.symbol.clone(), kind: VERSION_SYMBOL, old, index: i })
+        }
+        if same_processor && f.bytes != "" {
+            rows.push(VersionEvidence { value: f.bytes.clone(), kind: VERSION_BYTES, old, index: i })
+        }
+        if same_processor && f.code != "" {
+            rows.push(VersionEvidence { value: f.code.clone(), kind: VERSION_C, old, index: i })
+        }
+    }
+}
+
+priv fn version_candidate(mut candidate: VersionCandidate, other: u64, kind: u8) {
+    if candidate.other is .Some(index) {
+        if index != other { candidate.conflict = true }
+    } else {
+        candidate.other = .Some(other)
+        candidate.method = kind
+    }
+}
+
+priv fn version_match(before: VersionProject, after: VersionProject, same_processor: bool) -> VersionMatches {
+    let rows: Vec<VersionEvidence> = []
+    version_evidence(mut rows, before, true, same_processor)
+    version_evidence(mut rows, after, false, same_processor)
+    rows.sort_by(|a: VersionEvidence, b: VersionEvidence| -> Ordering {
+        a.kind.cmp(b.kind).then(a.value.cmp(b.value))
+    })
+    let old: Vec<VersionCandidate> = []
+    let new: Vec<VersionCandidate> = []
+    for _ in 0u64..before.functions.len() { old.push(VersionCandidate {}) }
+    for _ in 0u64..after.functions.len() { new.push(VersionCandidate {}) }
+    let pos: u64 = 0
+    while pos < rows.len() {
+        let start = pos
+        let old_count: u64 = 0
+        let new_count: u64 = 0
+        let a: u64 = 0
+        let b: u64 = 0
+        let kind = rows[start].kind
+        while pos < rows.len() && rows[pos].kind == kind && rows[pos].value == rows[start].value {
+            if rows[pos].old { old_count += 1; a = rows[pos].index }
+            else { new_count += 1; b = rows[pos].index }
+            pos += 1
+        }
+        if old_count == 0 || new_count == 0 { continue }
+        for i in start..pos {
+            if rows[i].old { old[rows[i].index].possible = true }
+            else { new[rows[i].index].possible = true }
+        }
+        // Uniqueness is measured across both entire inputs. Earlier matches cannot
+        // turn a shared symbol or shared body into unique evidence.
+        if old_count != 1 || new_count != 1 { continue }
+        let f = before.functions[a]
+        let g = after.functions[b]
+        if f.imported != g.imported { continue }
+        if kind == VERSION_C && f.bytes != "" && g.bytes != "" { continue }
+        version_candidate(mut old[a], b, kind)
+        version_candidate(mut new[b], a, kind)
+    }
+    VersionMatches { before: move old, after: move new }
+}
+
+priv fn version_peer(m: VersionMatches, i: u64) -> Option<u64> {
+    let row = m.before[i]
+    let j = row.other ?? return .None
+    if row.conflict || m.after[j].conflict || m.after[j].other != .Some(i) { return .None }
+    .Some(j)
+}
+
+priv fn version_old_target(m: VersionMatches, i: u64) -> Option<u64> {
+    let j = m.after[i].other ?? return .None
+    if version_peer(m, j) == .Some(i) { .Some(j) } else { .None }
+}
+
+priv fn version_code_status(f: VersionFunction, g: VersionFunction, same_processor: bool) -> str {
+    if !same_processor { return "unavailable" }
+    if f.bytes != "" && g.bytes != "" {
+        return if f.bytes == g.bytes { "unchanged" } else { "changed" }
+    }
+    if f.code != "" && g.code != "" {
+        return if f.code == g.code { "unchanged" } else { "changed" }
+    }
+    "unavailable"
+}
+
+priv fn version_annotation_status(f: VersionFunction, g: VersionFunction) -> str {
+    let a = f.annotations ?? return "unavailable"
+    let b = g.annotations ?? return "unavailable"
+    if a.len() != b.len() { return "changed" }
+    for i in 0u64..a.len() {
+        if a[i] != b[i] { return "changed" }
+    }
+    "unchanged"
+}
+
+priv fn version_calls_status(f: VersionFunction, g: VersionFunction, before: VersionProject, after: VersionProject,
+    matches: VersionMatches) -> str {
+    let a = f.calls ?? return "unavailable"
+    let b = g.calls ?? return "unavailable"
+    if a.len() != b.len() { return "changed" }
+    let left: Vec<(u64, u64)> = []
+    for call in a {
+        let target = before.addresses.get_cloned(call.target) ?? return "uncertain"
+        let _ = version_peer(matches, target) ?? return "uncertain"
+        left.push((call.offset, target))
+    }
+    let right: Vec<(u64, u64)> = []
+    for call in b {
+        let target = after.addresses.get_cloned(call.target) ?? return "uncertain"
+        let old = version_old_target(matches, target) ?? return "uncertain"
+        right.push((call.offset, old))
+    }
+    left.sort_by(|x: (u64, u64), y: (u64, u64)| -> Ordering { x.0.cmp(y.0).then(x.1.cmp(y.1)) })
+    right.sort_by(|x: (u64, u64), y: (u64, u64)| -> Ordering { x.0.cmp(y.0).then(x.1.cmp(y.1)) })
+    for i in 0u64..left.len() {
+        if left[i] != right[i] { return "changed" }
+    }
+    "unchanged"
+}
+
+priv fn version_identity(mut out: std.bytes.Bytes, f: VersionFunction) {
+    out.push_str("{\"address\":\"0x")
+    sleigh.push_hex(mut out, f.address)
+    out.push_str("\",\"name\":")
+    bw.push_json(mut out, f.name)
+    out.push_str(",\"import\":")
+    out.push_str(if f.imported { "true" } else { "false" })
+    out.push_byte('}')
+}
+
+/// Movement and symbol renaming are independent of the changes observed in body and metadata.
+priv fn version_pair(mut out: std.bytes.Bytes, before: VersionProject, after: VersionProject,
+    matches: VersionMatches, i: u64, j: u64, same_processor: bool) {
+    let f = before.functions[i]
+    let g = after.functions[j]
+    let basis = match matches.before[i].method {
+        VERSION_SYMBOL => "symbol",
+        VERSION_BYTES => "bytes",
+        _ => "normalized_c",
+    }
+    let body = version_code_status(f, g, same_processor)
+    let annotations = version_annotation_status(f, g)
+    let calls = version_calls_status(f, g, before, after, matches)
+    let status = if body == "changed" || annotations == "changed" || calls == "changed" { "changed" }
+        else if body == "unchanged" && calls != "uncertain" { "unchanged" }
+        else { "uncertain" }
+    let moved = if f.address != g.address { "true" } else { "false" }
+    let renamed = if f.symbol != g.symbol { "true" } else { "false" }
+    out.push_str("{\"before\":")
+    version_identity(mut out, f)
+    out.push_str(",\"after\":")
+    version_identity(mut out, g)
+    out.push_str(",\"basis\":\"$basis\",\"status\":\"$status\",\"moved\":$moved,\"renamed\":$renamed")
+    out.push_str(",\"body\":\"$body\",\"annotations\":\"$annotations\",\"calls\":\"$calls\"}")
+}
+
+priv fn version_unmatched(mut out: std.bytes.Bytes, project: VersionProject, matches: VersionMatches,
+    old: bool, uncertain: bool, first: bool) -> bool {
+    let comma = !first
+    for i in 0u64..project.functions.len() {
+        let peer = if old { version_peer(matches, i) } else { version_old_target(matches, i) }
+        if peer is .Some(_) { continue }
+        let evidence = if old { matches.before[i] } else { matches.after[i] }
+        if evidence.possible != uncertain { continue }
+        if comma { out.push_byte(',') }
+        comma = true
+        if uncertain {
+            let side = if old { "before" } else { "after" }
+            let reason = if evidence.other is .Some(_) { "conflicting_evidence" } else { "non_unique_or_incompatible_evidence" }
+            out.push_str("{\"side\":\"$side\",\"reason\":\"$reason\",\"function\":")
+        }
+        version_identity(mut out, project.functions[i])
+        if uncertain { out.push_byte('}') }
+    }
+    !comma
+}
+
+priv fn version_compare(before: VersionProject, after: VersionProject) -> std.bytes.Bytes {
+    let same_processor = before.processor == after.processor
+    let matches = version_match(before, after, same_processor)
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"bloodwork_version_comparison\":1,\"matched\":[")
+    let first = true
+    for i in 0u64..before.functions.len() {
+        let j = version_peer(matches, i) ?? continue
+        if !first { out.push_byte(',') }
+        first = false
+        version_pair(mut out, before, after, matches, i, j, same_processor)
+    }
+    out.push_str("],\"uncertain\":[")
+    let empty = version_unmatched(mut out, before, matches, true, true, true)
+    let _ = version_unmatched(mut out, after, matches, false, true, empty)
+    out.push_str("],\"added\":[")
+    let _ = version_unmatched(mut out, after, matches, false, false, true)
+    out.push_str("],\"removed\":[")
+    let _ = version_unmatched(mut out, before, matches, true, false, true)
+    out.push_str("]}\n")
+    move out
+}
+
+fn version_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() != 3 { return usage() }
+    let before = std.sys.Fs.read_regular_bounded(args[1], 16777216)?
+    let after = std.sys.Fs.read_regular_bounded(args[2], 16777216)?
+    let a = try { version_project(before.view_of())? } catch {
+        err => { std.sys.Stdio.eprintln("sanguinate compare: before: $err"); return 1 },
+    }
+    let b = try { version_project(after.view_of())? } catch {
+        err => { std.sys.Stdio.eprintln("sanguinate compare: after: $err"); return 1 },
+    }
+    std.sys.Stdio.write_out(version_compare(a, b))?
+    0
+}

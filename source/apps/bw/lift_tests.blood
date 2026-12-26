@@ -269,8 +269,8 @@ test "references: a page and offset is one read, a second half is not a second o
     assert text == " 4:read:8208 12:address:8224 16:write:8224 20:call:4096"
 }
 
-priv fn starts_of(bytes: Vec<u8>, listed: bool) -> str {
-    let im = Image { kind: "raw", arch: Arch.X64, entry: .Some(0x1000), base: 0x1000, syms: [], starts: [], listed,
+priv fn starts_of(bytes: Vec<u8>, listed: bool, starts: Vec<u64>) -> str {
+    let im = Image { kind: "raw", arch: Arch.X64, entry: .Some(0x1000), base: 0x1000, syms: [], starts: starts.clone(), listed,
         regions: [Region { name: "text", addr: 0x1000, off: 0, len: bytes.len(), exec: true, write: false }] }
     let p = Program.new(im, bytes.view_of())
     let text = ""
@@ -278,15 +278,18 @@ priv fn starts_of(bytes: Vec<u8>, listed: bool) -> str {
     text
 }
 
-test "a stripped file is split where code cannot be reached, and a call that never returns ends a function" {
+test "raw gaps alone do not prove function starts after a trap or a nonreturning call" {
     // f: push rbp; mov rbp, rsp; call dead
     // g: push rbp; mov rbp, rsp; pop rbp; ret (padding)
     // dead: ud2 (padding)
     // h, called by nobody: xor eax, eax; ret
     let bytes = from_hex("554889e5e807000000554889e55dc3cc0f0bcccccccccccccccccccccccccccc31c0c3")
-    assert starts_of(bytes, false) == " 0 9 16 32"
+    // With no ELF frame context or file records, g and h are indistinguishable
+    // from embedded data. An explicit start table must recover both.
+    assert starts_of(bytes, false, []) == " 0 16"
+    assert starts_of(bytes, true, [0x1009, 0x1020]) == " 0 9 16 32"
     // A file that lists its functions is believed.
-    assert starts_of(bytes, true) == " 0 16"
+    assert starts_of(bytes, true, []) == " 0 16"
 }
 
 test "an absurd stack offset is not a billion arguments" {

@@ -13,6 +13,7 @@
 // Keep offsets into the original buffer file so an entire table need not be copied.
 namespace sang
 
+@derive(Copy)
 struct DbRow {
     key: u64
     start: u64
@@ -37,6 +38,14 @@ priv fn db_page(src: [u8], h: DbHeader, id: u32) -> u64 fails { DocError } {
 }
 
 fn db_rows(src: [u8], h: DbHeader, root: u32) -> Vec<DbRow> fails { DocError } {
+    db_walk(src, h, root, .None)?
+}
+
+fn db_fixed_rows(src: [u8], h: DbHeader, root: u32, width: u64) -> Vec<DbRow> fails { DocError } {
+    db_walk(src, h, root, .Some(width))?
+}
+
+priv fn db_walk(src: [u8], h: DbHeader, root: u32, fixed: Option<u64>) -> Vec<DbRow> fails { DocError } {
     let rows: Vec<DbRow> = []
     if root == 0xffffffff { return move rows }
     let seen: Vec<bool> = Vec.filled(h.buffer_count, false)
@@ -56,19 +65,27 @@ fn db_rows(src: [u8], h: DbHeader, root: u32) -> Vec<DbRow> fails { DocError } {
             for i in 0u64..n { queue.push(std.bytes.load_u32_be(page, 13 + (n - i - 1) * 12)) }
             continue
         }
-        if page[0] != 1 { fail DocError.InvalidSpec }
-        if n > (page.len - 13) / 13 || std.bytes.load_u32_be(page, 5) != previous ||
+        let stride: u64 = 13
+        if fixed is .Some(width) {
+            if page[0] != 2 || width > page.len { fail DocError.InvalidSpec }
+            stride = 8 + width
+        } else if page[0] != 1 { fail DocError.InvalidSpec }
+        if n > (page.len - 13) / stride || std.bytes.load_u32_be(page, 5) != previous ||
             (previous != 0xffffffff && id != expected) { fail DocError.InvalidRecord }
         previous = id
         expected = std.bytes.load_u32_be(page, 9)
         let end = page.len
         for i in 0u64..n {
-            let at = 13 + i * 13
+            let at = 13 + i * stride
             let key = std.bytes.load_u64_be(page, at)
+            if rows.len() > 0 && rows[rows.len() - 1].key.to_i64() >= key.to_i64() { fail DocError.InvalidRecord }
+            if fixed is .Some(_) {
+                rows.push(DbRow { key, start: base + at + 8, end: base + at + stride, indirect: false })
+                continue
+            }
             let start = std.bytes.load_u32_be(page, at + 8).to_u64()
             if page[at + 12] > 1 { fail DocError.InvalidRecord }
             if start < 13 + n * 13 || start > end { fail DocError.InvalidRecord }
-            if rows.len() > 0 && rows[rows.len() - 1].key.to_i64() >= key.to_i64() { fail DocError.InvalidRecord }
             rows.push(DbRow { key, start: base + start, end: base + end, indirect: page[at + 12] == 1 })
             end = start
         }
@@ -114,7 +131,7 @@ fn db_tables(src: [u8], h: DbHeader) -> Vec<DbTable> fails { DocError } {
     move tables
 }
 
-priv fn db_comments(src: [u8], h: DbHeader, t: DbTable) -> std.bytes.Bytes fails { DocError } {
+fn db_comments(src: [u8], h: DbHeader, t: DbTable) -> std.bytes.Bytes fails { DocError } {
     if t.version != 1 || t.key_type != 3 || t.types.len() != 5 { fail DocError.InvalidSpec }
     for code in t.types { if code != 4 { fail DocError.InvalidSpec } }
     let labels: Vec<str> = ["EOL", "PRE", "POST", "PLATE", "REPEATABLE"]

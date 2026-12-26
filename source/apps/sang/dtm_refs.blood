@@ -1,0 +1,100 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0 (the "License").
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+// http://www.apache.org/licenses/LICENSE-2.0
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// Adapted from DataTypeManagerDB, BitFieldDBDataType and their table adapters.
+// These labels identify stored types and do not expand typedef definitions.
+namespace sang
+
+struct DtmRef {
+    label: str
+    base: u64
+}
+
+priv fn dtm_ref_schema(t: DbTable, version: u32, layout: [u8]) fails { DocError } {
+    if t.key_type != 3 || t.version != version || t.types.len() != layout.len { fail DocError.InvalidSpec }
+    for i in 0u64..layout.len { if t.types[i] != layout[i] { fail DocError.InvalidSpec } }
+}
+
+priv fn dtm_named_ref(b: [u8], pos: u64) -> str fails { DocError } {
+    if b.len < pos + 4 { fail DocError.InvalidRecord }
+    let n = std.bytes.load_u32_be(b, pos).to_u64()
+    if n == 0xffffffff { return "" }
+    if n > b.len - pos - 4 { fail DocError.InvalidRecord }
+    std.bytes.to_str(b[pos + 4..pos + 4 + n]) ?? fail DocError.InvalidRecord
+}
+
+fn dtm_references(src: [u8], h: DbHeader, tables: Vec<DbTable>, mut refs: Map<u64, DtmRef>) fails { DocError } {
+    for t in tables {
+        let width: u64 = 0
+        let pos: u64 = 0
+        match t.name {
+            "Built-in datatypes" => dtm_ref_schema(t, 0, [4u8,4,3])?,
+            "Typedefs" => { dtm_ref_schema(t, 2, [3u8,1,4,3,3,3,3,3])?; pos = 10 },
+            "Enumeration Data Types" => dtm_ref_schema(t, 1, [4u8,4,3,0,3,3,3,3])?,
+            "Function Definitions" => dtm_ref_schema(t, 2, [4u8,4,3,3,0,0,3,3,3,3])?,
+            "Pointers" => { dtm_ref_schema(t, 2, [3u8,3,0])?; width = 17 },
+            "Arrays" => { dtm_ref_schema(t, 1, [3u8,2,2,3])?; width = 24 },
+            _ => continue,
+        }
+        let rows = if width == 0 { db_rows(src, h, t.root)? } else { db_fixed_rows(src, h, t.root, width)? }
+        if rows.len() != t.count.to_u64() { fail DocError.InvalidRecord }
+        for row in rows {
+            if refs.contains(row.key) { fail DocError.InvalidRecord }
+            let bytes = db_record(src, h, row)?
+            let b = bytes.view_of()
+            if width == 0 {
+                let label = dtm_named_ref(b, pos)?
+                refs.insert(row.key, DtmRef { label: move label, base: 0 })
+            } else {
+                if b.len != width { fail DocError.InvalidRecord }
+                let base = std.bytes.load_u64_be(b, 0)
+                let label = " *"
+                if width == 24 {
+                    let count = std.bytes.load_u32_be(b, 8)
+                    if count > 0x7fffffff { fail DocError.InvalidRecord }
+                    label = "[$count]"
+                }
+                refs.insert(row.key, DtmRef { label: move label, base })
+            }
+        }
+    }
+}
+
+/// Preserve the raw ID alongside every display label. An unresolved base or
+/// excessively deep chain yields a JSON null, never a guessed primitive type.
+fn dtm_label(refs: Map<u64, DtmRef>, id: u64) -> str {
+    let key = id
+    let suffix = ""
+    for _ in 0u64..32 {
+        if key == 0 { return "undefined$suffix" }
+        if key == std.u64.MAX {
+            if suffix.starts_with(" *") { return "pointer${suffix[2..suffix.len]}" }
+            return ""
+        }
+        let kind = key >> 56
+        if kind == 9 {
+            let base = (key >> 21) & 3
+            let index = (key >> 24) & 0xffffffff
+            if base == 0 || index == 0xffffffff { return "" }
+            let size = key & 255
+            suffix = ":${size}$suffix"
+            let tag: u64 = if base == 1 { 5 } else if base == 2 { 8 } else { 0 }
+            key = (tag << 56) | index
+            continue
+        }
+        let r = refs.get(key) ?? return ""
+        if r.label == "" { return "" }
+        if kind != 3 && kind != 4 { return "${r.label}$suffix" }
+        suffix = "${r.label}$suffix"
+        key = r.base
+    }
+    ""
+}

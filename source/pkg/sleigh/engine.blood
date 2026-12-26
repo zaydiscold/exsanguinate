@@ -167,6 +167,7 @@ fn Engine.context_bits(e: Engine, k: u64, at: u64, size: u64) -> u32 {
     let w = at / 32
     let shift = at % 32
     let first: u64 = if w < n { e.words[k * n + w].to_u64() } else { 0 }
+    if shift + size <= 32 { return ((first << (32 + shift)) >> (64 - size)).to_u32() }
     let second: u64 = if w + 1 < n { e.words[k * n + w + 1].to_u64() } else { 0 }
     ((((first << 32) | second) << shift) >> (64 - size)).to_u32()
 }
@@ -206,7 +207,11 @@ fn Engine.value(mut e: Engine, l: Language, x: u32, part: u32, offset: u64) -> i
         ExprOp.Context => {
             let k = e.slot_of(part)
             let v: u64 = 0
-            for i in 0u64..q.b.to_u64() { v = (v << 8) | e.context_bits(k, (q.a.to_u64() + i) * 8, 8).to_u64() }
+            if q.b > 0 && q.b <= 4 {
+                v = e.context_bits(k, q.a.to_u64() * 8, q.b.to_u64() * 8).to_u64()
+            } else {
+                for i in 0u64..q.b.to_u64() { v = (v << 8) | e.context_bits(k, (q.a.to_u64() + i) * 8, 8).to_u64() }
+            }
             v = v >> q.shift.to_u64()
             let up = 63 - q.bits.to_u64()
             if q.signed { (v << up).to_i64() >> up.to_i64() } else { ((v << up) >> up).to_i64() }
@@ -340,7 +345,7 @@ fn Engine.check_table(mut e: Engine, l: Language, s: Symbol, part: u32, offset: 
 fn Engine.read_part(mut e: Engine, l: Language, k: u64, part: u32, depth: u64) fails { Fault } {
     let c = l.ctors[e.parts[part.to_u64()].ctor.to_u64()]
     let start = e.parts[part.to_u64()].offset
-    e.apply_changes(l, k, c, part)?
+    if c.n_changes != 0 { e.apply_changes(l, k, c, part)? }
     let end = start + c.min_len
     for i in 0u32..c.n_ops {
         let o = l.ctor_ops[(c.ops + i).to_u64()]
@@ -628,12 +633,25 @@ fn Engine.is_pointer(e: Engine, t: VarTpl, p: Place) -> bool { t.offset.kind == 
 @overflow(wrap)
 fn Engine.emit(mut e: Engine, l: Language, op: OpTpl, p: Place) fails { Fault } {
     let ins = e.vars.len().to_u32()
-    for _ in 0u32..op.n_ins { e.vars.push(Var { space: 0, size: 0, offset: 0 }) }
+    let padded = false
     for i in 0u32..op.n_ins {
         let t = l.vars[(op.ins + i).to_u64()]
-        let v = e.place_var(l, t, p)?
-        e.vars[(ins + i).to_u64()] = v
+        let v = try { e.place_var(l, t, p)? } catch {
+            fault => {
+                // Keep the public input block complete even on a failed operand.
+                if !padded {
+                    for _ in i..op.n_ins { e.vars.push(Var { space: 0, size: 0, offset: 0 }) }
+                }
+                fail fault
+            },
+        }
+        if padded { e.vars[(ins + i).to_u64()] = v } else { e.vars.push(v) }
         if e.is_pointer(t, p) {
+            // LOAD operands follow the entire input block, even for an early pointer.
+            if !padded {
+                for _ in (i + 1)..op.n_ins { e.vars.push(Var { space: 0, size: 0, offset: 0 }) }
+                padded = true
+            }
             let (space, ptr) = e.pointer(l, t, p)
             let at = e.vars.len().to_u32()
             e.vars.push(Var { space: 0, size: 8, offset: space.to_u64() })

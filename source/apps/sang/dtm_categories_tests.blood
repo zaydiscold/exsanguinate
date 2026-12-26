@@ -1,0 +1,137 @@
+namespace sang
+
+priv fn dtm_category_fixture_table() -> DbTable {
+    let types: Vec<u8> = [4, 3]
+    DbTable { name: "Categories", version: 0, root: 0, count: 3, key_type: 3, types: move types }
+}
+
+// Ghidra's leaf keys sort as signed longs. This fixture puts a child before
+// its parent and exercises all 64 ID bits through a negative stored long.
+priv fn dtm_category_fixture(indirect: bool) -> std.bytes.Bytes {
+    let keys: Vec<u64> = [0x8000000000000042, 1, 3]
+    let parents: Vec<u64> = [3, 0x8000000000000042, 0]
+    let names: Vec<str> = ["café/x", "leaf/", "dir"]
+    let src = std.bytes.Bytes.new()
+    src.push_u64_be(0x2f30312c34292c2a)
+    src.push_u64_be(1)
+    src.push_u32_be(1)
+    src.push_u32_be(256)
+    src.push_u32_be(0xffffffff)
+    src.resize(261, 0)
+    src.push_byte(1)
+    src.push_u32_be(3)
+    src.push_u32_be(0xffffffff)
+    src.push_u32_be(0xffffffff)
+    src.resize(if indirect { 768 } else { 512 }, 0)
+
+    let end: u64 = 512
+    for i in 0u64..keys.len() {
+        let slot = 274 + 13 * i
+        let name = names[i]
+        let len = name.len + 12
+        src.put_u64_be(slot, keys[i])
+        let start: u64 = 0
+        if indirect && i == 0 {
+            end -= 4
+            src.set(slot + 12, 1)
+            src.put_u32_be(end, 1)
+            src.put_u32_be(513, 1)
+            src.set(517, 9)
+            src.put_u32_be(518, len.to_u32())
+            start = 522
+        } else {
+            end -= len
+            start = end
+        }
+        src.put_u32_be(slot + 8, (end - 261).to_u32())
+        src.put_u32_be(start, name.len.to_u32())
+        for j in 0u64..name.len { src.set(start + 4 + j, name.byte(j)) }
+        src.put_u64_be(start + 4 + name.len, parents[i])
+    }
+    move src
+}
+
+priv fn dtm_category_error(src: [u8], h: DbHeader, tables: Vec<DbTable>) -> Option<DocError> {
+    try { let _ = dtm_categories(src, h, tables)?; .None } catch { e => .Some(e) }
+}
+
+test "DTM categories resolve implicit root, forward parents and escaped UTF-8 paths" {
+    for indirect in [false, true] {
+        let src = dtm_category_fixture(indirect)
+        let h = db_header(src.view_of())?
+        let tables: Vec<DbTable> = [dtm_category_fixture_table()]
+        let paths = dtm_categories(src.view_of(), h, tables)?
+        assert paths.len() == 4
+        assert paths.lookup(0) == .Some("/")
+        assert paths.lookup(3) == .Some("/dir")
+        assert paths.lookup(0x8000000000000042) == .Some("/dir/café\\/x")
+        assert paths.lookup(1) == .Some("/dir/café\\/x/leaf\\/")
+    }
+}
+
+test "DTM categories allow an empty table with the implicit root" {
+    let src = dtm_category_fixture(false)
+    let h = db_header(src.view_of())?
+    let t = dtm_category_fixture_table()
+    t.root = 0xffffffff
+    t.count = 0
+    let tables: Vec<DbTable> = [t.clone()]
+    let paths = dtm_categories(src.view_of(), h, tables)?
+    assert paths.len() == 1
+    assert paths.lookup(0) == .Some("/")
+}
+
+test "DTM categories reject unsupported metadata and mismatched counts" {
+    let src = dtm_category_fixture(false)
+    let h = db_header(src.view_of())?
+    let t = dtm_category_fixture_table()
+    assert dtm_category_error(src.view_of(), h, []) == .Some(DocError.InvalidSpec)
+    t.version = 1
+    assert dtm_category_error(src.view_of(), h, [t.clone()]) == .Some(DocError.InvalidSpec)
+    t.version = 0
+    t.key_type = 4
+    assert dtm_category_error(src.view_of(), h, [t.clone()]) == .Some(DocError.InvalidSpec)
+    t.key_type = 3
+    t.types[1] = 4
+    assert dtm_category_error(src.view_of(), h, [t.clone()]) == .Some(DocError.InvalidSpec)
+    t.types[1] = 3
+    assert dtm_category_error(src.view_of(), h, [t.clone(), t.clone()]) == .Some(DocError.InvalidRecord)
+    t.count = 2
+    assert dtm_category_error(src.view_of(), h, [t.clone()]) == .Some(DocError.InvalidRecord)
+}
+
+test "DTM categories reject missing parents, self-links, cycles and duplicate IDs" {
+    let src = dtm_category_fixture(false)
+    let h = db_header(src.view_of())?
+    let t = dtm_category_fixture_table()
+    let rows = db_rows(src.view_of(), h, t.root)?
+    for bad_parent in [99u64, 3u64, 1u64, 0xffffffffffffffffu64] {
+        src.put_u64_be(rows[2].end - 8, bad_parent)
+        assert dtm_category_error(src.view_of(), h, [t.clone()]) == .Some(DocError.InvalidRecord)
+    }
+    src.put_u64_be(rows[2].end - 8, 0)
+    src.put_u64_be(300, 1)
+    assert dtm_category_error(src.view_of(), h, [t.clone()]) == .Some(DocError.InvalidRecord)
+    src.put_u64_be(287, 0)
+    assert dtm_category_error(src.view_of(), h, [t.clone()]) == .Some(DocError.InvalidRecord)
+}
+
+test "DTM categories reject null, empty, truncated, blank and malformed UTF-8 names" {
+    let src = dtm_category_fixture(false)
+    let h = db_header(src.view_of())?
+    let t = dtm_category_fixture_table()
+    let rows = db_rows(src.view_of(), h, t.root)?
+    let start = rows[2].start
+    for bad_len in [0u32, 2u32, 4u32, 0xffffffffu32] {
+        src.put_u32_be(start, bad_len)
+        assert dtm_category_error(src.view_of(), h, [t.clone()]) == .Some(DocError.InvalidRecord)
+    }
+    src.put_u32_be(start, 3)
+    src.set(start + 4, 0xff)
+    assert dtm_category_error(src.view_of(), h, [t.clone()]) == .Some(DocError.InvalidRecord)
+    // U+3000 is a Java whitespace character and occupies three UTF-8 bytes.
+    src.set(start + 4, 0xe3)
+    src.set(start + 5, 0x80)
+    src.set(start + 6, 0x80)
+    assert dtm_category_error(src.view_of(), h, [t.clone()]) == .Some(DocError.InvalidRecord)
+}

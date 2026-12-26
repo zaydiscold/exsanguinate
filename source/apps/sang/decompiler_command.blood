@@ -23,11 +23,11 @@ priv fn dt_run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails {
         return 0
     }
     let listing = try { std.sys.Fs.read_text(args[3])? } catch {
-        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("sang: ${args[3]}: ${kind.message()}"); return 2 },
-        std.Malformed { .. } => { std.sys.Stdio.eprintln("sang: ${args[3]}: expected UTF-8 text"); return 2 },
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("sanguinate: ${args[3]}: ${kind.message()}"); return 2 },
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("sanguinate: ${args[3]}: expected UTF-8 text"); return 2 },
     }
     if listing == "" {
-        std.sys.Stdio.eprintln("sang: ${args[3]}: empty decompiler output")
+        std.sys.Stdio.eprintln("sanguinate: ${args[3]}: empty decompiler output")
         return 2
     }
     let report = dt_match(script, listing)
@@ -40,11 +40,11 @@ fn decompiler_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } 
     let inspect = args.len() == 3 && (args[1] == "image" || args[1] == "script" || args[1] == "trial")
     let check = args.len() == 4 && args[1] == "check"
     if !inspect && !check {
-        std.sys.Stdio.eprintln("usage: sang datatest image|script|trial TEST.xml\n       sang datatest check TEST.xml OUTPUT.c")
+        std.sys.Stdio.eprintln("usage: sanguinate datatest image|script|trial TEST.xml\n       sanguinate datatest check TEST.xml OUTPUT.c")
         return 2
     }
     try { dt_run(args)? } catch {
-        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("sang: datatest: ${kind.message()}"); 2 },
-        err => { std.sys.Stdio.eprintln("sang: ${args[2]}: ${err}"); 2 },
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("sanguinate: datatest: ${kind.message()}"); 2 },
+        err => { std.sys.Stdio.eprintln("sanguinate: ${args[2]}: ${err}"); 2 },
     }
 }

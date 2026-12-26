@@ -1,0 +1,98 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0 (the "License").
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+// http://www.apache.org/licenses/LICENSE-2.0
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// Adapted from Ghidra 12.0.3 SymbolDatabaseAdapterV4 and SparseRecord.
+namespace sang
+
+priv fn gzf_symbol_schema(t: DbTable) fails { DocError } {
+    // A schema's sparse extension lists columns 5–12 in unspecified order.
+    let layout: Vec<u8> = [4, 3, 3, 0, 0, 3, 3, 3, 2, 4, 4, 4, 4, 0xff, 1]
+    if t.version != 4 || t.key_type != 3 || t.types.len() != layout.len() + 8 {
+        fail DocError.InvalidSpec
+    }
+    for i in 0u64..layout.len() {
+        if t.types[i] != layout[i] { fail DocError.InvalidSpec }
+    }
+    let seen: u64 = 0
+    for i in layout.len()..t.types.len() {
+        let col = t.types[i].to_u64()
+        if col < 5 || col > 12 { fail DocError.InvalidSpec }
+        let bit = 1u64 << col
+        if (seen & bit) != 0 { fail DocError.InvalidSpec }
+        seen = seen | bit
+    }
+}
+
+priv fn gzf_symbol_sparse(record: [u8], at: u64) fails { DocError } {
+    let count = record[at].to_u64()
+    if count > 8 { fail DocError.InvalidRecord }
+    let pos = at + 1
+    let seen: u64 = 0
+    for i in 0u64..count {
+        if pos == record.len { fail DocError.InvalidRecord }
+        let col = record[pos].to_u64()
+        pos += 1
+        if col < 5 || col > 12 { fail DocError.InvalidRecord }
+        let bit = 1u64 << col
+        if (seen & bit) != 0 { fail DocError.InvalidRecord }
+        seen = seen | bit
+        let size: u64 = 0
+        if col <= 7 { size = 8 }
+        else if col == 8 { size = 4 }
+        else {
+            if record.len - pos < 4 { fail DocError.InvalidRecord }
+            size = std.bytes.load_u32_be(record, pos).to_u64()
+            pos += 4
+        }
+        if size > record.len - pos { fail DocError.InvalidRecord }
+        pos += size
+    }
+    if pos != record.len { fail DocError.InvalidRecord }
+}
+
+fn gzf_symbols(src: [u8], h: DbHeader, tables: Vec<DbTable>, addresses: GzfAddresses) -> std.bytes.Bytes fails { DocError } {
+    for t in tables {
+        if t.name != "Symbols" { continue }
+        gzf_symbol_schema(t)?
+        let rows = db_rows(src, h, t.root)?
+        if rows.len() != t.count.to_u64() { fail DocError.InvalidRecord }
+        let out = std.bytes.Bytes.new()
+        out.push_byte('[')
+        for row in rows {
+            let bytes = db_record(src, h, row)?
+            let record = bytes.view_of()
+            // Four-byte name length, address, namespace, type, flags, and sparse count.
+            if record.len < 23 { fail DocError.InvalidRecord }
+            let size = std.bytes.load_u32_be(record, 0)
+            let name_len = if size == 0xffffffff { 0u64 } else { size.to_u64() }
+            if name_len > record.len - 23 { fail DocError.InvalidRecord }
+            let at = 4 + name_len
+            gzf_symbol_sparse(record, at + 18)?
+            let typ = record[at + 16]
+            if typ != 0 && typ != 5 { continue }
+            let kind = if typ == 0 { "label" } else { "function" }
+            let name = std.bytes.to_str(record[4..at]) ?? fail DocError.InvalidRecord
+            let key = std.bytes.load_u64_be(record, at)
+            let address = gzf_address(addresses, key)?
+            if out.len() > 1 { out.push_byte(',') }
+            out.push_str("{\"name\":")
+            bw.push_json(mut out, name)
+            out.push_str(",\"address_key\":\"0x")
+            out.push_hex(key, 16, std.enc.Case.Lower)
+            out.push_str("\",\"address\":")
+            bw.push_json(mut out, address)
+            out.push_str(",\"kind\":\"${kind}\"}")
+        }
+        out.push_str("]\n")
+        return move out
+    }
+    fail DocError.InvalidSpec
+}

@@ -1,0 +1,22 @@
+namespace sang
+
+test "array quotient and shift-add remainder require one unsigned slot" {
+    let script = DtScript { commands: ["parse line extern void reduce(uint8 *values);", "print C"], checks: [] }
+    let body = "void reduce(uint64_t values) {\n    uint64_t v1;\n    uint64_t v2;\n    v1 = *(uint64_t *)(values + 8);\n    v2 = v1 / 7;\n    *(uint64_t *)values = *(uint64_t *)values / 5;\n    *(uint64_t *)(values + 8) = v1 - ((v2 << 3) - v2);\n    return;\n}\n"
+    let want = "void reduce(uint64_t *values) {\n    *values = *values / 5;\n    values[1] = values[1] % 7;\n    return;\n}\n"
+    assert dtprint_div(body, script, 0, "reduce") == want
+    let signed = DtScript { commands: ["parse line extern void reduce(int8 *values);", "print C"], checks: [] }
+    assert dtprint_div(body, signed, 0, "reduce") == body
+    for bad in [std.text.replace(body, "<< 3", "<< 4"), std.text.replace(body, " / 7", " / 0"),
+                std.text.replace(body, "values + 8) =", "values + 16) ="), std.text.replace(body, " / 5", " / 5 + side_effect()")] {
+        assert dtprint_div(bad, script, 0, "reduce") == bad
+    }
+}
+
+test "pre-shift high product needs the exact full-domain excess bound" {
+    let script = DtScript { commands: ["parse line extern void scale(uint8 *a);", "print C"], checks: [] }
+    let text = "void scale(uint64_t a) {\n    *(uint64_t *)a = (uint64_t)(((unsigned __int128)(*(uint64_t *)a >> 1) * 6148914691236517206ull) >> 64);\n    return;\n}\n"
+    assert dtprint_div(text, script, 0, "scale") == "void scale(uint64_t *a) {\n    *a = *a / 6;\n    return;\n}\n"
+    let bad = std.text.replace(text, "7206ull", "7207ull")
+    assert dtprint_div(bad, script, 0, "scale") == bad
+}

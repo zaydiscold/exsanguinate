@@ -1,0 +1,167 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0 (the "License").
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+// http://www.apache.org/licenses/LICENSE-2.0
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// Adapted from Ghidra 12.0.3 ProgramDB, VarKeyRecordNode and AddressMapDB.
+// Read a single Program metadata leaf and resolve flat RAM addresses only.
+namespace sang
+
+struct GzfAddresses {
+    language: str = ""
+    image: u64 = 0
+    mask: u64 = std.u64.MAX
+    segments: Vec<u64> = []
+    ram: Vec<bool> = []
+}
+
+priv fn gzf_hex(value: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("0x")
+    out.push_hex(value, 0, std.enc.Case.Lower)
+    out.to_str() ?? ""
+}
+
+priv fn gzf_metadata(src: [u8], h: DbHeader, t: DbTable, mut a: GzfAddresses) fails { DocError } {
+    if t.version != 0 || t.key_type != 4 || t.types.len() != 1 || t.types[0] != 4 ||
+        t.root.to_u64() >= h.buffer_count || h.buffer_size < 14 { fail DocError.InvalidSpec }
+    let base = (t.root.to_u64() + 1) * h.block_size + 5
+    let p = src[base..base + h.buffer_size]
+    if p[0] != 4 || p[1] != 4 || std.bytes.load_u64_be(p, 6) != std.u64.MAX { fail DocError.InvalidSpec }
+    let count = std.bytes.load_u32_be(p, 2).to_u64()
+    if count != t.count.to_u64() || count > (p.len - 14) / 5 { fail DocError.InvalidRecord }
+    let end = p.len
+    let image_seen = false
+    for i in 0u64..count {
+        let at = 14 + i * 5
+        let start = std.bytes.load_u32_be(p, at).to_u64()
+        if p[at + 4] != 0 { fail DocError.InvalidSpec }
+        if start < 14 + count * 5 || start > end || end - start < 8 { fail DocError.InvalidRecord }
+        let split = start + 4 + std.bytes.load_u32_be(p, start).to_u64()
+        if split > end - 4 || std.bytes.load_u32_be(p, split).to_u64() != end - split - 4 { fail DocError.InvalidRecord }
+        let key = std.bytes.to_str(p[start + 4..split]) ?? fail DocError.InvalidRecord
+        let value = std.bytes.to_str(p[split + 4..end]) ?? fail DocError.InvalidRecord
+        if key == "Image Offset" {
+            if image_seen { fail DocError.InvalidRecord }
+            a.image = std.num.parse_u64_radix(value, 16) ?? fail DocError.InvalidRecord
+            image_seen = true
+        } else if key == "Language ID" {
+            if a.language != "" { fail DocError.InvalidRecord }
+            a.language = value.clone()
+        }
+        end = start
+    }
+    if a.language.starts_with("x86:LE:32:") || a.language.starts_with("ARM:LE:32:") {
+        a.mask = 0xffffffff
+        if a.image > a.mask { fail DocError.InvalidRecord }
+    } else if !a.language.starts_with("x86:LE:64:") && !a.language.starts_with("AARCH64:LE:64:") {
+        fail DocError.InvalidSpec
+    }
+}
+
+priv fn gzf_segments(src: [u8], h: DbHeader, t: DbTable, mut a: GzfAddresses) fails { DocError } {
+    if t.version != 1 || t.key_type != 3 || t.types.len() != 3 ||
+        t.types[0] != 4 || t.types[1] != 2 || t.types[2] != 6 { fail DocError.InvalidSpec }
+    let rows = db_rows(src, h, t.root)?
+    if rows.len() != t.count.to_u64() { fail DocError.InvalidRecord }
+    for row in rows {
+        if row.key != a.segments.len() { fail DocError.InvalidRecord }
+        let bytes = db_record(src, h, row)?
+        let b = bytes.view_of()
+        if b.len < 9 || std.bytes.load_u32_be(b, 0).to_u64() != b.len - 9 { fail DocError.InvalidRecord }
+        let space = std.bytes.to_str(b[4..b.len - 5]) ?? fail DocError.InvalidRecord
+        a.ram.push(space == "ram" && b[b.len - 1] == 0)
+        a.segments.push(std.bytes.load_u32_be(b, b.len - 5).to_u64() << 32)
+    }
+}
+
+// AddressMapDB uses addWrapSpace for relocatable offsets only.
+@overflow(wrap)
+fn gzf_address(addresses: GzfAddresses, key: u64) -> str fails { DocError } {
+    let kind = key >> 60
+    let index = (key >> 32) & 0x0fffffff
+    if index >= addresses.segments.len() || !addresses.ram[index] { fail DocError.InvalidSpec }
+    let value = addresses.segments[index] | (key & 0xffffffff)
+    if value > addresses.mask { fail DocError.InvalidRecord }
+    if kind == 1 { return gzf_hex(value) }
+    if kind != 2 { fail DocError.InvalidSpec }
+    gzf_hex((addresses.image + value) & addresses.mask)
+}
+
+fn gzf_field(row: std.json.DocNode, key: str) -> str fails { DocError } {
+    let field = row.get(key) ?? fail DocError.InvalidRecord
+    field.as_str() ?? fail DocError.InvalidRecord
+}
+
+priv fn gzf_comments(src: [u8], h: DbHeader, tables: Vec<DbTable>, a: GzfAddresses, mut out: std.bytes.Bytes) fails { DocError } {
+    out.push_byte('[')
+    for t in tables {
+        if t.name != "Comments" { continue }
+        let data = db_comments(src, h, t)?
+        let doc = std.json.Doc.parse_bytes(data.view_of()) ?? fail DocError.InvalidRecord
+        let root = doc.root()
+        let it = root.elems()
+        let first = true
+        while it.next(root) is .Some(row) {
+            let key = gzf_field(row, "address_key")?
+            let raw = number(key) ?? fail DocError.InvalidRecord
+            let address = gzf_address(a, raw)?
+            if !first { out.push_byte(',') }
+            first = false
+            out.push_str("{\"address_key\":\"$key\",\"address\":\"$address\",\"type\":")
+            bw.push_json(mut out, gzf_field(row, "type")?)
+            out.push_str(",\"text\":")
+            bw.push_json(mut out, gzf_field(row, "text")?)
+            out.push_byte('}')
+        }
+    }
+    out.push_byte(']')
+}
+
+priv fn gzf_program(src: [u8], project: bool) -> std.bytes.Bytes fails { DocError } {
+    let packed = packed_header(src)?
+    if packed.content_type != "Program" || packed.file_type != 0 { fail DocError.InvalidSpec }
+    let plain = packed_payload(src, packed)?
+    let data = plain.view_of()
+    let h = db_header(data)?
+    let tables = db_tables(data, h)?
+    let a = GzfAddresses {}
+    let mapped = false
+    for t in tables {
+        if t.name == "Program" { gzf_metadata(data, h, t, mut a)? }
+        if t.name == "ADDRESS MAP" { gzf_segments(data, h, t, mut a)?; mapped = true }
+    }
+    if !mapped || a.language == "" { fail DocError.InvalidSpec }
+    let memory = gzf_memory(data, h, tables, a)?
+    let symbols = gzf_symbols(data, h, tables, a)?
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"name\":")
+    bw.push_json(mut out, packed.name)
+    out.push_str(",\"language\":")
+    bw.push_json(mut out, a.language)
+    out.push_str(",\"image_base\":\"${gzf_hex(a.image)}\",\"memory\":")
+    out.push_bytes(memory.view_of())
+    out.push_str(",\"symbols\":")
+    out.push_bytes(symbols.view_of())
+    out.push_str(",\"comments\":")
+    gzf_comments(data, h, tables, a, mut out)?
+    if project { gzf_project_rows(symbols.view_of(), memory.view_of(), a.language, mut out)? }
+    out.push_str("}\n")
+    move out
+}
+
+fn gzf_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() != 2 { return usage() }
+    let file = std.sys.Fs.read_regular_bounded(args[1], 134217728)?
+    let out = try { gzf_program(file.view_of(), args[0] == "import-gzf")? } catch {
+        err => { std.sys.Stdio.eprintln("sanguinate: invalid or unsupported program or address map: ${err}"); return 1 },
+    }
+    std.sys.Stdio.write_out(out)?
+    0
+}

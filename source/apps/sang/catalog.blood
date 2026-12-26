@@ -46,7 +46,7 @@ priv fn read_defs(base: str, dir: str, mut specs: Vec<Spec>) needs { std.sys.Fs 
     }
 }
 
-priv fn catalog(root: str) -> Vec<Spec> needs { std.sys.Fs } fails { std.sys.IoError, DocError } {
+fn catalog(root: str) -> Vec<Spec> needs { std.sys.Fs } fails { std.sys.IoError, DocError } {
     let specs: Vec<Spec> = []
     for entry in std.sys.Fs.list(root)? {
         if entry.kind != std.sys.FileKind.Dir { continue }
@@ -61,7 +61,7 @@ priv fn catalog(root: str) -> Vec<Spec> needs { std.sys.Fs } fails { std.sys.IoE
     move specs
 }
 
-priv fn context(src: [u8], l: sleigh.Language, mut e: sleigh.Engine) fails { DocError } {
+fn context(src: [u8], l: sleigh.Language, mut e: sleigh.Engine) fails { DocError } {
     let d = Document.open(src, "processor_spec")
     let first: u64 = 0
     let last: u64 = std.u64.MAX
@@ -110,6 +110,6 @@ fn catalog_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fai
         context(proc.view_of(), l, mut e)?
         return sweep(l, mut e, args.len() == 6)?
     }
-    std.sys.Stdio.eprintln("sang: unknown Ghidra language ${args[2]}")
+    std.sys.Stdio.eprintln("sanguinate: unknown Ghidra language ${args[2]}")
     2
 }
