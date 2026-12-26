@@ -1,5 +1,4 @@
-/// Optional source names for the decompiler's existing integer register slots.
-/// A declaration is a naming hint only. Do not infer casts or types from it.
+/// Read simple declarations for parameter names and explicit void returns.
 namespace sang
 
 priv fn dt_identifier_byte(b: u8) -> bool {
@@ -33,9 +32,10 @@ priv fn dt_integer_width(t: str) -> u64 {
 }
 
 /// Select one declaration visible at this print, never one from a later command.
-priv fn dt_declaration(script: DtScript, name: str, index: u64) -> str {
+fn dt_declaration(script: DtScript, name: str, index: u64) -> (str, bool) {
     let seen: u64 = 0
     let found = ""
+    let is_void = false
     for line in script.commands {
         let parts = std.text.split_whitespace(line)
         if parts.len() < 2 { continue }
@@ -48,12 +48,17 @@ priv fn dt_declaration(script: DtScript, name: str, index: u64) -> str {
         let left = line.find("(") ?? continue
         let head = std.text.split_whitespace(std.text.replace(line[0..left].clone(), "*", " * "))
         if head.len() < 5 || head[head.len() - 1] != name { continue }
-        if found != "" || head.len() != 5 || (head[3] != "void" && dt_integer_width(head[3]) == 0) { return "" }
+        if found != "" || head.len() != 5 || (head[3] != "void" && dt_integer_width(head[3]) == 0) { return ("", false) }
         let suffix = line[left + 1..line.len].clone().trim()
-        if !suffix.ends_with(");") || suffix.len <= 2 { return "" }
-        found = suffix[0..suffix.len - 2].clone()
+        if !suffix.ends_with(");") || suffix.len < 2 { return ("", false) }
+        let args = suffix[0..suffix.len - 2]
+        for c in std.bytes.of_str(args) {
+            if !dt_identifier_byte(c) && c != ' ' && c != 9 && c != ',' && c != '*' { return ("", false) }
+        }
+        found = if args == "" { "void" } else { args.clone() }
+        is_void = head[3] == "void"
     }
-    found
+    (found, is_void)
 }
 
 /// Generated C has simple declarations of the form uint64_t a1, uint64_t a2.
@@ -118,7 +123,7 @@ fn dt_named_trial(script: DtScript, index: u64, program: bw.Program, addr: u64, 
     }
     let name = program.name_of(addr)
     if !dt_parameter_name(name) { return text.clone() }
-    let decl = dt_declaration(script, name, index)
+    let (decl, _) = dt_declaration(script, name, index)
     if decl == "" { return text.clone() }
     let names = dt_parameter_names(decl, text, sig.ints)
     if names.len() == 0 { return text.clone() }

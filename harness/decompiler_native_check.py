@@ -85,6 +85,12 @@ def prototypes(binary, directory):
     later = emit([*commands, valid, "print C"])
     if later != baseline + renamed("left", "right"):
         raise AssertionError(f"Declaration should only affect the second print: {later!r}")
+    no_return = f"parse line extern void {name}(uint8 left, uint8 right);"
+    changed = emit([*commands, no_return, "print C"])
+    if not changed.startswith(baseline + "void ") or re.search(r"return [^;]", changed[len(baseline):]):
+        raise AssertionError(f"void must discard the result at the second print only: {changed!r}")
+    if emit([valid, no_return, *commands]) != baseline:
+        raise AssertionError("conflicting return types should leave inference unchanged")
     ignored = [
         "uint8 only", "uint8 x, uint8 y, uint8 z", "uint8 x, uint8 x",
         "uint8 a2, uint8 x", "uint8 x, uint8 a1", "uint8 a10_sum, uint8 y",
@@ -112,9 +118,9 @@ def test(binary, directory):
     report = json.loads(run(binary, "check", path, listing))
     if report["passed"] != 2 or [row["count"] for row in report["checks"]] != [1, 2]:
         raise AssertionError(report)
-    fixture(path, script=["option integerformat dec", "parse line extern void seven();", *SCRIPT])
+    fixture(path, script=["option integerformat dec", "parse line extern float8 seven();", *SCRIPT])
     if run(binary, "trial", path) != output:
-        raise AssertionError("Trial must not claim to apply type and format directives")
+        raise AssertionError("Unsupported floating-point and formatting directives must leave C unchanged")
     # mov w0, 5 / ret on AArch64.
     fixture(path, arch=A64, chunks=[(LOW, "a0008052c0035fd6")], symbols=[],
             script=["map fun r0x4000 five", "decompile", "print C"])
@@ -177,7 +183,7 @@ def installed(binary, directory, folder):
         print(f"{path.name}: " + ", ".join(f"{report[k]} {k}" for k in keys))
     if not totals["emitted"]:
         raise AssertionError(f"No usable native trial output in {folder}")
-    print("C text with parameter naming only, without Ghidra type or analysis changes:", json.dumps(totals))
+    print("Native C text with parameter names and explicit void returns:", json.dumps(totals))
 
 
 if __name__ == "__main__":
