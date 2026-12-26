@@ -107,11 +107,19 @@ priv fn fields(l: sleigh.Language) -> u8 needs { std.sys.Stdio } fails { std.sys
     0
 }
 
+fn usage() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage: sang annotations INPUT.xml OUTPUT.xml [comment|bookmark|label ADDRESS TYPE_OR_CATEGORY_OR_NAME VALUE]\n       sang fields FILE.sla\n       sang sweep|time FILE.sla CODE BASE [NAME=VALUE ...]")
+    2
+}
+
 pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if args.len() > 0 && args[0] == "annotations" {
+        return try { annotation_command(args)? } catch { e => { std.sys.Stdio.eprintln("sang: ${e.kind.message()}"); 2 } }
+    }
     if args.len() == 2 && args[0] == "fields" {
         return try { let file = std.sys.Fs.read(args[1])?; let l = try { sleigh.Language.read(file.view_of())? } catch { e => { std.sys.Stdio.eprintln("sang: ${args[1]}: ${e}"); return 1 } }; fields(l)? } catch { e => { std.sys.Stdio.eprintln("sang: ${e.kind.message()}"); 2 } }
     }
-    if args.len() < 4 || (args[0] != "sweep" && args[0] != "time") { std.sys.Stdio.eprintln("usage: sang sweep|time FILE.sla CODE BASE [NAME=VALUE ...]"); return 2 }
+    if args.len() < 4 || (args[0] != "sweep" && args[0] != "time") { return usage() }
     try {
         let file = std.sys.Fs.read(args[1])?
         let code = std.sys.Fs.read(args[2])?

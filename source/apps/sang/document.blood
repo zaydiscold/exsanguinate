@@ -1,0 +1,57 @@
+/// Structural checks shared by Ghidra XML readers. Token spans refer to the
+/// original file, so sections outside an edit can be preserved verbatim.
+namespace sang
+
+@derive(Show)
+enum DocError { InvalidXml, WrongRoot, InvalidRecord, MissingEdit, AmbiguousEdit, InvalidSpec }
+
+struct Document {
+    scan: xml.Scanner
+    stack: Vec<str>
+    root: str
+    seen: bool = false
+    depth: u64 = 0
+    tag: str = ""
+}
+
+fn Document.open(src: [u8], root: str) -> Document {
+    let scan = xml.Scanner.new()
+    scan.push(src)
+    scan.finish()
+    Document { scan: move scan, stack: [], root: root.clone() }
+}
+
+fn attr(t: xml.Token, src: [u8], key: str) -> str {
+    if t.attr_qualified(src, key) is .Some(a) { return a.value(src) }
+    ""
+}
+
+fn Document.next(mut d: Document, src: [u8]) -> Option<xml.Token> fails { DocError } {
+    let step = try { d.scan.next()? } catch { _ => fail DocError.InvalidXml }
+    match step {
+        .NeedMore => fail DocError.InvalidXml,
+        .Eof => {
+            if !d.seen || d.stack.len() != 0 { fail DocError.InvalidXml }
+            .None
+        },
+        .Token { token } => {
+            d.depth = d.stack.len()
+            d.tag = std.bytes.to_str(token.qualified(src)) ?? ""
+            if token.kind == xml.TokenKind.StartTag || token.kind == xml.TokenKind.EmptyTag {
+                if d.depth == 0 {
+                    if d.seen || d.tag != d.root { fail DocError.WrongRoot }
+                    d.seen = true
+                }
+                if token.kind == xml.TokenKind.StartTag { d.stack.push(d.tag.clone()) }
+            } else if token.kind == xml.TokenKind.EndTag {
+                let name = d.stack.pop() ?? ""
+                if name != d.tag { fail DocError.InvalidXml }
+                d.depth = d.stack.len()
+            } else if d.depth == 0 {
+                if token.kind == xml.TokenKind.Cdata { fail DocError.InvalidXml }
+                if token.kind == xml.TokenKind.Text && xml.decode(token.content(src)).trim() != "" { fail DocError.InvalidXml }
+            }
+            .Some(token)
+        },
+    }
+}

@@ -6,3 +6,4 @@ Portions of Sanguinate are adapted from [Ghidra 12.0.3](https://github.com/Natio
 - `harness/build_judge.sh` builds a local comparison executable. The changes it applies to local copies of the C++ sources are in `harness/judge_patch.py`. The installed Ghidra distribution stays unchanged.
 
 The processor specifications and Ghidra installation remain external inputs.
+- `source/apps/sang/annotations.blood` implements the annotation records from Ghidra's Java `CommentsXmlMgr`, `BookmarksXmlMgr` and `SymbolTableXmlMgr` as a Blood XML editor that leaves unrelated sections in place.

@@ -1,0 +1,126 @@
+/// Ghidra 12.0.3 PROGRAM XML. Based on CommentsXmlMgr, BookmarksXmlMgr and
+/// SymbolTableXmlMgr. Keep all attributes, including extensions, on re-export.
+namespace sang
+
+struct Edit {
+    kind: str = ""
+    address: str = ""
+    key: str = ""
+    value: str = ""
+}
+
+struct AnnotationFile {
+    out: std.bytes.Bytes
+    counts: Vec<u64>
+    changed: bool = false
+    cursor: u64 = 0
+}
+
+priv fn record_kind(parent: str, name: str) -> str {
+    if parent == "COMMENTS" && name == "COMMENT" { return "comment" }
+    if parent == "SYMBOL_TABLE" && name == "SYMBOL" { return "label" }
+    if parent == "BOOKMARKS" && name == "BOOKMARK" { return "bookmark" }
+    ""
+}
+
+priv fn attribute_out(mut out: std.bytes.Bytes, key: str, value: str) {
+    out.push_str(" $key=\"")
+    xml.escape_attr(mut out, value)
+    out.push_byte('"')
+}
+
+priv fn AnnotationFile.record(mut f: AnnotationFile, src: [u8], t: xml.Token, name: str, kind: str, ed: Edit) -> bool fails { DocError } {
+    let address = attr(t, src, "ADDRESS")
+    let key = attr(t, src, if kind == "label" { "NAME" } else if kind == "bookmark" { "CATEGORY" } else { "TYPE" })
+    if address == "" || (kind != "bookmark" && key == "") { fail DocError.InvalidRecord }
+    let change = ed.kind == kind && ed.address == address && ed.key == key
+    if change {
+        if f.changed { fail DocError.AmbiguousEdit }
+        f.changed = true
+    }
+    let i: u64 = if kind == "comment" { 0 } else if kind == "bookmark" { 1 } else { 2 }
+    f.counts[i] += 1
+    f.out.push_bytes(src[f.cursor..t.start])
+    f.out.push_str("<$name")
+    let replace = if kind == "label" { "NAME" } else if kind == "bookmark" { "DESCRIPTION" } else { "" }
+    let attrs = t.attrs(src)
+    let written = false
+    loop {
+        let a = attrs.next(src) ?? break
+        let k = std.bytes.to_str(a.qualified(src)) ?? ""
+        if change && k == replace {
+            attribute_out(mut f.out, k, ed.value)
+            written = true
+        } else { attribute_out(mut f.out, k, a.value(src)) }
+    }
+    if change && !written && replace != "" { attribute_out(mut f.out, replace, ed.value) }
+    if t.kind == xml.TokenKind.EmptyTag && kind != "comment" {
+        f.out.push_str(" />")
+    } else {
+        f.out.push_byte('>')
+        if kind == "comment" && change { xml.escape_text(mut f.out, ed.value) }
+        if t.kind == xml.TokenKind.EmptyTag { f.out.push_str("</$name>") }
+    }
+    f.cursor = t.end
+    change
+}
+
+fn annotations(src: [u8], ed: Edit) -> AnnotationFile fails { DocError } {
+    let d = Document.open(src, "PROGRAM")
+    let f = AnnotationFile { out: std.bytes.Bytes.with_capacity(src.len), counts: [0, 0, 0] }
+    let comment = false
+    let edited = false
+    loop {
+        let next = d.next(src)?
+        let t = next ?? break
+        if comment {
+            if t.kind == xml.TokenKind.EndTag {
+                comment = false
+                f.out.push_str("</COMMENT>")
+            } else if t.kind == xml.TokenKind.Text {
+                if !edited { xml.escape_text(mut f.out, xml.decode(t.content(src))) }
+            } else if t.kind == xml.TokenKind.Cdata {
+                if !edited { xml.escape_text(mut f.out, std.bytes.to_str(t.content(src)) ?? "") }
+            } else if t.kind != xml.TokenKind.Comment { fail DocError.InvalidRecord }
+            f.cursor = t.end
+        } else if d.depth == 2 && (t.kind == xml.TokenKind.StartTag || t.kind == xml.TokenKind.EmptyTag) {
+            let kind = record_kind(d.stack[1], d.tag)
+            if kind != "" {
+                edited = f.record(src, t, d.tag, kind, ed)?
+                comment = kind == "comment" && t.kind == xml.TokenKind.StartTag
+            }
+        }
+    }
+    if ed.kind != "" && !f.changed { fail DocError.MissingEdit }
+    f.out.push_bytes(src[f.cursor..src.len])
+    move f
+}
+
+fn annotation_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let ed = Edit {}
+    if args.len() == 7 {
+        ed = Edit { kind: args[3].clone(), address: args[4].clone(), key: args[5].clone(), value: args[6].clone() }
+        if (ed.kind != "label" && ed.kind != "comment" && ed.kind != "bookmark") || ed.value == "" { return usage() }
+    } else if args.len() != 3 { return usage() }
+    let parent = std.path.parent(args[1]) ?? "."
+    let dest = std.path.parent(args[2]) ?? "."
+    if parent != dest {
+        std.sys.Stdio.eprintln("sang: keep XML beside the original .bytes file")
+        return 2
+    }
+    let data = std.sys.Fs.read(args[1])?
+    let f = try { annotations(data.view_of(), ed)? } catch { err => { std.sys.Stdio.eprintln("sang: ${err}"); return 1 } }
+    let fd = std.sys.Fs.open(args[2], .CreateNew)?
+    let result = try std.sys.Fs.write_all(fd, f.out.view_of())
+    let closed = try std.sys.Fs.close(move fd)
+    match result {
+        .Err(e) => { let _ = try std.sys.Fs.remove(args[2]); fail e },
+        .Ok(_) => {},
+    }
+    match closed {
+        .Err(e) => { let _ = try std.sys.Fs.remove(args[2]); fail e },
+        .Ok(_) => {},
+    }
+    std.sys.Stdio.eprintln("comments ${f.counts[0]} bookmarks ${f.counts[1]} labels ${f.counts[2]} edited ${f.changed}")
+    0
+}
