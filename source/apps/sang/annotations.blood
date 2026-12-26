@@ -114,11 +114,11 @@ fn annotation_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } 
     let result = try std.sys.Fs.write_all(fd, f.out.view_of())
     let closed = try std.sys.Fs.close(move fd)
     match result {
-        .Err(e) => { let _ = try std.sys.Fs.remove(args[2]); fail e },
+        .Err(e) => { try { std.sys.Fs.remove(args[2])? } catch { err => std.sys.Stdio.eprintln("sang: cannot remove incomplete file: ${err.kind.message()}") }; fail e },
         .Ok(_) => {},
     }
     match closed {
-        .Err(e) => { let _ = try std.sys.Fs.remove(args[2]); fail e },
+        .Err(e) => { try { std.sys.Fs.remove(args[2])? } catch { err => std.sys.Stdio.eprintln("sang: cannot remove incomplete file: ${err.kind.message()}") }; fail e },
         .Ok(_) => {},
     }
     std.sys.Stdio.eprintln("comments ${f.counts[0]} bookmarks ${f.counts[1]} labels ${f.counts[2]} edited ${f.changed}")

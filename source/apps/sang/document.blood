@@ -2,7 +2,7 @@
 /// original file, so sections outside an edit can be preserved verbatim.
 namespace sang
 
-@derive(Show)
+@derive(Show, Copy, Eq)
 enum DocError { InvalidXml, WrongRoot, InvalidRecord, MissingEdit, AmbiguousEdit, InvalidSpec }
 
 struct Document {

@@ -87,7 +87,7 @@ priv fn context(src: [u8], l: sleigh.Language, mut e: sleigh.Engine) fails { Doc
 }
 
 fn catalog_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, DocError } {
-    if (args[0] == "languages" && args.len() != 2) || (args[0] == "listing" && args.len() != 5) { return usage() }
+    if (args[0] == "languages" && args.len() != 2) || (args[0] == "listing" && args.len() != 5 && !(args.len() == 6 && args[5] == "--fold")) { return usage() }
     let specs = catalog(args[1])?
     if args[0] == "languages" {
         let out = std.bytes.Bytes.new()
@@ -108,7 +108,7 @@ fn catalog_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fai
         let l = try { sleigh.Language.read(file.view_of())? } catch { _ => fail DocError.InvalidSpec }
         let e = sleigh.Engine.new(l, move code, base)
         context(proc.view_of(), l, mut e)?
-        return sweep(l, mut e)?
+        return sweep(l, mut e, args.len() == 6)?
     }
     std.sys.Stdio.eprintln("sang: unknown Ghidra language ${args[2]}")
     2

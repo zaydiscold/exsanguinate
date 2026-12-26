@@ -2,7 +2,11 @@ Package {
     name: "sang"
     src: "."
     entry: "sang.main"
-    deps: [Dep { name: "xml", caps: [] }, Dep { name: "sleigh", caps: [] }]
+    deps: [
+        Dep { name: "bw", caps: [.Fs, .Env, .Stdio] }
+        Dep { name: "xml", caps: [] }
+        Dep { name: "sleigh", caps: [] }
+    ]
     caps: [.Fs, .Env, .Stdio, .Clock]
     ffi: Ffi {}
 }

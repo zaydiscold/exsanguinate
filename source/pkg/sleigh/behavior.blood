@@ -1,0 +1,88 @@
+/// Scalar constant evaluation from Ghidra's opbehavior.cc and opcodes.hh.
+/// Sizes are in bytes. Unknown results stay unknown, including divide by zero
+/// and values wider than the host representation.
+namespace sleigh
+
+priv fn width_mask(size: u64) -> u64 {
+    if size == 8 { std.u64.MAX } else { (1u64 << (8 * size)) - 1 }
+}
+
+priv fn truth(bit: bool) -> u64 { if bit { 1 } else { 0 } }
+
+/// Unsigned magnitudes avoid the host's signed minimum divided by -1 trap.
+@overflow(wrap)
+priv fn signed_ratio(a: u64, b: u64, sign: u64, mask: u64, remainder: bool) -> u64 {
+    let neg_a = (a & sign) != 0
+    let neg_b = (b & sign) != 0
+    let x = if neg_a { (0 - a) & mask } else { a }
+    let y = if neg_b { (0 - b) & mask } else { b }
+    let n = if remainder { x % y } else { x / y }
+    if (if remainder { neg_a } else { neg_a != neg_b }) { 0 - n } else { n }
+}
+
+@overflow(wrap)
+pub fn evaluate(op: u64, sizeout: u64, sizein: u64, x: u64, y: u64, z: u64) -> Option<u64> {
+    if sizein == 0 || sizein > 8 || sizeout == 0 || sizeout > 8 { return .None }
+    let mask = width_mask(sizein)
+    let out = width_mask(sizeout)
+    let a = x & mask
+    let b = y & mask
+    let bits = sizein * 8
+    let sign = 1u64 << (bits - 1)
+    let value: u64 = match op {
+        1 | 17 => a,
+        11 => truth(a == b),
+        12 => truth(a != b),
+        13 => truth((a ^ sign) < (b ^ sign)),
+        14 => truth((a ^ sign) <= (b ^ sign)),
+        15 => truth(a < b),
+        16 => truth(a <= b),
+        18 => if (a & sign) == 0 { a } else { a | ~mask },
+        19 | 66 => a + b,
+        20 => a - b,
+        21 => truth(((a + b) & mask) < a),
+        22 => truth(((a ^ (a + b)) & (b ^ (a + b)) & sign) != 0),
+        23 => truth(((a ^ b) & (a ^ (a - b)) & sign) != 0),
+        24 => 0 - a,
+        25 => ~a,
+        26 | 38 => a ^ b,
+        27 | 39 => a & b,
+        28 | 40 => a | b,
+        29 => if y >= bits { 0 } else { a << y },
+        30 => if y >= bits { 0 } else { a >> y },
+        31 => {
+            let fill = if (a & sign) == 0 { 0u64 } else { mask }
+            if y >= bits { fill } else { (a >> y) | (fill ^ (fill >> y)) }
+        },
+        32 => a * b,
+        33 | 34 | 35 | 36 => {
+            if b == 0 { return .None }
+            if op == 33 { a / b } else if op == 35 { a % b } else { signed_ratio(a, b, sign, mask, op == 36) }
+        },
+        37 => a ^ 1,
+        62 => {
+            if sizeout <= sizein { return .None }
+            let low = sizeout - sizein
+            (a << (low * 8)) | (y & width_mask(low))
+        },
+        63 => if y >= sizein { 0 } else { a >> (y * 8) },
+        65 => a + y * z,
+        72 => a.popcount(),
+        73 => a.leading_zeros() - (64 - bits),
+        _ => return .None,
+    }
+    .Some(value & out)
+}
+
+/// Only fold literal inputs. Register, memory and temporary values require
+/// data flow, and must never be interpreted as their address offsets.
+pub fn Engine.literal(e: Engine, l: Language, op: Pcode) -> Option<u64> {
+    if op.out == NIL || op.n_ins == 0 || op.n_ins > 3 { return .None }
+    let values: [u64; 3] = [0, 0, 0]
+    for i in 0u32..op.n_ins {
+        let v = e.vars[(op.ins + i).to_u64()]
+        if v.size == 0 || v.size > 8 || l.spaces[v.space.to_u64()].kind != SpaceKind.Constant { return .None }
+        values[i.to_u64()] = v.offset & width_mask(v.size.to_u64())
+    }
+    evaluate(op.code.to_u64(), e.vars[op.out.to_u64()].size.to_u64(), e.vars[op.ins.to_u64()].size.to_u64(), values[0], values[1], values[2])
+}

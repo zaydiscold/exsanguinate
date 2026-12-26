@@ -1,0 +1,19 @@
+namespace sang
+
+test "parse decimal and hex without silently falling back to zero" {
+    assert (number("4096") ?? 0) == 4096
+    assert (number("0x1000") ?? 0) == 4096
+    assert (number("0XFF") ?? 0) == 255
+    assert (number("no") ?? 5) == 5
+}
+
+test "preserve missing and ambiguous annotation edits as failures" {
+    let e = Edit { kind: "comment", key: "pre", address: "0001", value: "new" }
+    let bad = "<PROGRAM><COMMENTS></PROGRAM>"
+    let row = "<COMMENT ADDRESS=\"0001\" TYPE=\"pre\">old</COMMENT>"
+    let duplicate = "<PROGRAM><COMMENTS>$row$row</COMMENTS></PROGRAM>"
+    for pair in [(bad, DocError.InvalidXml), ("<PROGRAM/>", DocError.MissingEdit), (duplicate, DocError.AmbiguousEdit)] {
+        let error: Option<DocError> = try { let _ = annotations(pair.0, e)?; .None } catch { err => .Some(err) }
+        assert error == .Some(pair.1)
+    }
+}

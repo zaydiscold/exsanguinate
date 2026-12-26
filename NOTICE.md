@@ -5,6 +5,8 @@ Portions of Sanguinate are adapted from [Ghidra 12.0.3](https://github.com/Natio
 - `source/pkg/sleigh` translates the C++ processor engine in `Ghidra/Features/Decompiler/src/decompile/cpp` to Blood. It uses indexed tables, checked reads, and a separate context map.
 - `harness/build_judge.sh` builds a local comparison executable. The changes it applies to local copies of the C++ sources are in `harness/judge_patch.py`. The installed Ghidra distribution stays unchanged.
 
-The processor specifications and Ghidra installation remain external inputs.
 - `source/apps/sang/annotations.blood` implements the annotation records from Ghidra's Java `CommentsXmlMgr`, `BookmarksXmlMgr` and `SymbolTableXmlMgr` as a Blood XML editor that leaves unrelated sections in place.
 - `source/apps/sang/catalog.blood` adapts the language definitions and context settings from `SleighLanguageProvider.java` and `SleighLanguage.java`. This reader resolves files relative to each installed processor's languages folder.
+- `source/pkg/sleigh/behavior.blood` ports scalar operations from Ghidra’s C++ `opbehavior.cc` using explicit integer sizes and unknown results.
+
+The processor specifications and Ghidra installation remain external inputs.

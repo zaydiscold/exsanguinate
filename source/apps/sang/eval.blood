@@ -1,0 +1,22 @@
+/// Batch arithmetic checks. Each little-endian record holds six u64 values:
+/// opcode, output size, input size and up to three operands.
+namespace sang
+
+fn eval_records(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let data = std.sys.Fs.read(path)?
+    let b = data.view_of()
+    if b.len % 48 != 0 { std.sys.Stdio.eprintln("sang: incomplete arithmetic record"); return 2 }
+    let out = std.bytes.Bytes.new()
+    let p: u64 = 0
+    while p < b.len {
+        let value = sleigh.evaluate(std.bytes.load_u64_le(b, p), std.bytes.load_u64_le(b, p + 8),
+            std.bytes.load_u64_le(b, p + 16), std.bytes.load_u64_le(b, p + 24),
+            std.bytes.load_u64_le(b, p + 32), std.bytes.load_u64_le(b, p + 40))
+        match value { .Some(x) => out.push_u64(x), .None => out.push_str("unknown") }
+        out.push_byte('\n')
+        if out.len() >= 65536 { std.sys.Stdio.write_out(out)?; out.clear() }
+        p += 48
+    }
+    std.sys.Stdio.write_out(out)?
+    0
+}

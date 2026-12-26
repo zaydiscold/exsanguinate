@@ -723,7 +723,7 @@ priv fn Loader.finish(mut d: Loader) fails { LoadError } {
 /// Reads a whole `.sla` file.
 pub fn Language.read(file: [u8]) -> Language fails { LoadError } {
     let d = Loader {
-        r: Reader.of_sla(file)?,
+        r: Reader.from_sla(file)?,
         l: Language {
             spaces: [], symbols: [], fields: [], chars: [], operands: [], exprs: [], ctors: [], ctor_ops: [], ctor_syms: [], pieces: [], changes: [], decisions: [], children: [],
             pairs: [], patterns: [], words: [], values: [], names: [], registers: [], templates: [], named: [], ops: [], vars: [], handles: [],

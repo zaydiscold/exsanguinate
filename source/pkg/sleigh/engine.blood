@@ -171,7 +171,6 @@ fn Engine.context_bits(e: Engine, k: u64, at: u64, size: u64) -> u32 {
     ((((first << 32) | second) << shift) >> (64 - size)).to_u32()
 }
 
-@inline
 fn Engine.kid(e: Engine, part: u32, i: u32) -> u32 { e.kids[part.to_u64() * e.stride + i.to_u64()] }
 
 @inline
@@ -501,9 +500,9 @@ fn Engine.fix_space(e: Engine, l: Language, c: Const, p: Place) -> u32 fails { F
 
 /// `HandleTpl::fix`: the value a constructor stands for.
 @overflow(wrap)
-fn Engine.export(mut e: Engine, l: Language, t: u32, part: u32) fails { Fault } {
+fn Engine.export(mut e: Engine, l: Language, handle_id: u32, part: u32) fails { Fault } {
     let p = Place { slot: e.slot_of(part).to_u32(), part: part }
-    let t = t.to_u64()
+    let t = handle_id.to_u64()
     let h = e.parts[part.to_u64()].hand
     if l.handles[t].ptr_space.kind == ConstKind.Real {
         h.space = match l.handles[t].space.kind {
@@ -590,7 +589,6 @@ fn Engine.commit(mut e: Engine, l: Language, k: u64) fails { Fault } {
     }
 }
 
-@overflow(wrap)
 fn Engine.place_var(mut e: Engine, l: Language, t: VarTpl, p: Place) -> Var fails { Fault } {
     let space = e.fix_space(l, t.space, p)?
     let size = e.fix(l, t.size, p)?.to_u32()
@@ -688,8 +686,8 @@ fn Engine.build_part(mut e: Engine, l: Language, p: Place, section: u32) fails {
 }
 
 @overflow(wrap)
-fn Engine.build(mut e: Engine, l: Language, t: u32, p: Place, section: u32) fails { Fault } {
-    let t = l.templates[t.to_u64()]
+fn Engine.build(mut e: Engine, l: Language, template_id: u32, p: Place, section: u32) fails { Fault } {
+    let t = l.templates[template_id.to_u64()]
     let old = e.label_base
     e.label_base = e.label_count
     e.label_count += t.labels.to_u64()
@@ -704,7 +702,12 @@ fn Engine.build(mut e: Engine, l: Language, t: u32, p: Place, section: u32) fail
             OP_DELAY_SLOT => e.build_delay(l, p)?,
             OP_LABEL => {
                 let id = l.vars[op.ins.to_u64()].offset.value + e.label_base
-                while e.labels.len() <= id { e.labels.push(NO_LABEL) }
+                if id >= e.label_count { fail Fault.Broken }
+                let need = id + 1
+                if e.labels.len() < need {
+                    e.labels.reserve(need - e.labels.len())
+                    while e.labels.len() < need { e.labels.push(NO_LABEL) }
+                }
                 e.labels[id] = e.ops.len()
             },
             OP_CROSSBUILD => {

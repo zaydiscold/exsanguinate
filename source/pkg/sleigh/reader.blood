@@ -32,7 +32,7 @@ struct Reader {
     depth: u64 = 0
 }
 
-fn Reader.of_sla(file: [u8]) -> Reader fails { LoadError } {
+fn Reader.from_sla(file: [u8]) -> Reader fails { LoadError } {
     if file.len < 4 || file[0] != 's' || file[1] != 'l' || file[2] != 'a' { fail LoadError.NotSla }
     if file[3] != 4 { fail LoadError.Version }
     let options = std.compress.deflate.Options { max_out: MAX_UNPACKED, size_hint: file.len * 8 }

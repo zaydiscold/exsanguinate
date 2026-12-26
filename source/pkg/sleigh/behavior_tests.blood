@@ -1,0 +1,36 @@
+namespace sleigh
+
+test "signed extremes, arithmetic right shifts and zero divisors" {
+    let min: u64 = 0x8000000000000000
+    assert evaluate(34, 8, 8, min, std.u64.MAX, 0) == .Some(min)
+    assert evaluate(36, 8, 8, min, std.u64.MAX, 0) == .Some(0)
+    assert evaluate(31, 1, 1, 128, 256, 0) == .Some(255)
+    assert evaluate(30, 1, 1, 128, 256, 0) == .Some(0)
+    assert evaluate(34, 1, 1, 249, 2, 0) == .Some(253)
+    assert evaluate(36, 1, 1, 249, 2, 0) == .Some(255)
+    for op in 33u64..37 { assert evaluate(op, 8, 8, 9, 0, 0) is .None }
+}
+
+test "odd byte widths, pieces and results unavailable for unsupported operations" {
+    assert evaluate(18, 5, 3, 0x800000, 0, 0) == .Some(0xffff800000)
+    assert evaluate(62, 5, 2, 0xabcd, 0x010203, 0) == .Some(0xabcd010203)
+    assert evaluate(63, 2, 5, 0xabcd010203, 3, 0) == .Some(0xabcd)
+    assert evaluate(73, 1, 3, 0, 0, 0) == .Some(24)
+    assert evaluate(72, 1, 3, 0xff00ff, 0, 0) == .Some(16)
+    assert evaluate(19, 8, 0, 1, 1, 0) is .None
+    assert evaluate(19, 9, 8, 1, 1, 0) is .None
+    assert evaluate(47, 4, 4, 0, 0, 0) is .None
+}
+
+test "processor context ranges preserve defaults and resume at the boundary" {
+    let m = ContextMap.new(1)
+    m.values[0] = 2
+    m.set_range(0, 2048, 0, 1, 0)
+    m.set_range(2048, 4096, 0, 1, 1)
+    let a = m.find(2047)
+    let b = m.find(2048)
+    let c = m.find(4096)
+    assert m.values[a] == 2
+    assert m.values[b] == 3
+    assert m.values[c] == 2
+}
