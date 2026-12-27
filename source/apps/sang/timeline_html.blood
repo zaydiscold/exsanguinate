@@ -1,0 +1,99 @@
+namespace sang
+
+priv fn timeline_escape(mut out: std.bytes.Bytes, value: str) {
+    for byte in std.bytes.of_str(value) {
+        match byte {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            39 => out.push_str("&#39;"),
+            _ => out.push_byte(byte),
+        }
+    }
+}
+
+priv fn timeline_time_table(mut out: std.bytes.Bytes, events: Vec<TimelineEvent>) {
+    out.push_str("<section aria-labelledby='time-heading'><h2 id='time-heading'>Time</h2>")
+    out.push_str("<div class='scroll'><table aria-labelledby='time-heading'><thead><tr><th scope='col'>Snapshot</th><th scope='col'>Recorded threads</th></tr></thead><tbody id='time'>\n")
+    let start: u64 = 0
+    while start < events.len() {
+        let snapshot = events[start].snapshot
+        let end = start + 1
+        while end < events.len() && events[end].snapshot == snapshot { end += 1 }
+        out.push_str("<tr><th scope='row'><button type='button' aria-pressed='false'>")
+        out.push_u64(snapshot)
+        out.push_str("</button></th><td>")
+        out.push_u64(end - start)
+        out.push_str("</td></tr>\n")
+        start = end
+    }
+    out.push_str("</tbody></table></div></section>\n")
+}
+
+priv fn timeline_thread_table(mut out: std.bytes.Bytes, events: Vec<TimelineEvent>) {
+    out.push_str("<section aria-labelledby='threads-heading'><h2 id='threads-heading'>Threads</h2>")
+    out.push_str("<div class='scroll'><table id='threads' aria-labelledby='threads-heading'><thead><tr><th scope='col'>Thread ID</th><th scope='col'>Label</th><th scope='col'>Source</th></tr></thead>\n")
+    let previous = events[0].snapshot
+    out.push_str("<tbody>\n")
+    for event in events {
+        if event.snapshot != previous {
+            out.push_str("</tbody><tbody hidden>\n")
+            previous = event.snapshot
+        }
+        out.push_str("<tr><th scope='row'><button type='button' aria-pressed='false'>")
+        timeline_escape(mut out, event.thread)
+        out.push_str("</button></th><td>")
+        timeline_escape(mut out, event.label)
+        out.push_str("</td><td>")
+        timeline_escape(mut out, event.file)
+        out.push_byte(':')
+        out.push_u64(event.line)
+        out.push_str("</td></tr>\n")
+    }
+    out.push_str("</tbody></table></div></section>\n")
+}
+
+fn timeline_html(events: Vec<TimelineEvent>) -> std.bytes.Bytes {
+    let script = std.bytes.Bytes.new()
+    timeline_script(mut script)
+    let digest: [u8; 32] = std.crypto.sha256(script.view_of())
+    let out = std.bytes.Bytes.new()
+    out.push_str("<!doctype html><html lang='en'><head><meta charset='utf-8'>\n")
+    out.push_str("<meta name='viewport' content='width=device-width,initial-scale=1'>\n")
+    out.push_str("<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; script-src 'sha256-")
+    out.push_str(std.enc.base64_str(digest[0..32], .Standard))
+    out.push_str("'\"><title>Exsanguinate · Offline timeline</title>\n")
+    timeline_style(mut out)
+    out.push_str("</head><body><main><h1>Offline timeline</h1>\n")
+    out.push_str("<nav aria-label='Timeline controls'><button id='previous' type='button' disabled>Previous snapshot</button> ")
+    out.push_str("<button id='next' type='button' disabled>Next snapshot</button> ")
+    out.push_str("<label for='thread-select'>Follow thread</label> <select id='thread-select' disabled></select></nav>\n")
+    out.push_str("<p id='selection' role='status'></p><div class='tables'>\n")
+    timeline_time_table(mut out, events)
+    timeline_thread_table(mut out, events)
+    out.push_str("</div></main><script>")
+    out.push_bytes(script.view_of())
+    out.push_str("</script></body></html>\n")
+    out
+}
+
+priv fn timeline_style(mut out: std.bytes.Bytes) {
+    out.push_str("<style>\n")
+    out.push_str(":root{color-scheme:light dark;font:1rem/1.55 system-ui,sans-serif}\n")
+    out.push_str("body{margin:0}main{max-width:72rem;margin:auto;padding:clamp(1rem,4vw,3rem)}\n")
+    out.push_str("h1,h2{line-height:1.15}h1{margin-top:0}h2{font-size:1.15rem;margin-top:0}\n")
+    out.push_str("nav{display:flex;align-items:center;flex-wrap:wrap;gap:.55rem}\n")
+    out.push_str("select{max-width:100%}button,select{font:inherit;padding:.25rem .45rem}\n")
+    out.push_str("button{cursor:pointer}button:disabled{cursor:default}\n")
+    out.push_str("button[aria-pressed=true]{background:Highlight;color:HighlightText;border-color:Highlight}\n")
+    out.push_str("#selection{min-height:1.55em;white-space:pre-wrap;overflow-wrap:anywhere}\n")
+    out.push_str(".tables{display:grid;grid-template-columns:minmax(12rem,1fr) minmax(0,3fr);gap:1.5rem}\n")
+    out.push_str(".scroll{max-height:55vh;overflow:auto;border:1px solid GrayText;border-radius:.4rem}\n")
+    out.push_str("table{width:100%;border-collapse:collapse}thead{position:sticky;top:0;background:Canvas}\n")
+    out.push_str("th,td{text-align:left;padding:.45rem .6rem;border-bottom:1px solid GrayText;vertical-align:top}\n")
+    out.push_str("tbody th,td{white-space:pre-wrap;overflow-wrap:anywhere}tbody button{white-space:inherit;overflow-wrap:inherit;max-width:100%}\n")
+    out.push_str("tbody:last-child tr:last-child>*{border:0}[hidden]{display:none}\n")
+    out.push_str("@media(max-width:45rem){.tables{grid-template-columns:minmax(0,1fr)}}\n")
+    out.push_str("</style>\n")
+}

@@ -12,6 +12,23 @@ build/exsanguinate batch process build/reopened build/first/1.json build/first/2
 - `process` reads existing workbench projects up to 16 MiB each. It validates them through the workbench renderer and preserves their original JSON bytes, including whitespace and edits. It needs no processor catalog. Neither mode executes a sample or starts another program.
 - Only explicit regular files are accepted. The final input path component cannot be a symbolic link. Parent directories are resolved normally. Every argument is checked before creating the output directory, so a missing input cannot be satisfied by an earlier output.
 
+## Run a saved edit on several programs
+
+Save this example as `rename.json`. It checks the entry name before renaming it. Use the address and name from the projects you want to edit.
+
+```json
+{"version":1,"operations":[
+  {"op":"assert_function","address":"0x1000","name":"decode"},
+  {"op":"rename_function","address":"0x1000","from":"decode","name":"decode_sample"}
+]}
+```
+
+```sh
+build/exsanguinate batch script build/reviewed rename.json one.json two.json
+```
+
+The [project script](script-project.md) is read once. Each input gets its own transaction. A failed assertion or invalid operation leaves no snapshot or workbench for that input. Other programs still run. Check `index.json` for individual errors and open `index.html` to review the successful programs. A script with `project_sha256` can only apply to byte-identical copies of that revision. The original files stay untouched.
+
 ## Offline project manager
 
 When one or more inputs succeed, open `index.html` in the output directory.
@@ -64,4 +81,4 @@ One macOS arm64 run with `/usr/bin/time -l` gave the following startup-inclusive
 | Exsanguinate process | 0.00 (below displayed precision) | 3,260,416 |
 | Ghidra process | 3.28 | 364,314,624 |
 
-Remaining gaps include native Ghidra project storage, recursive folder selection and per-program scripts or timeouts. Import currently reloads the installed language catalog per program as the single-file path does.
+Remaining gaps include native Ghidra project storage, recursive folder selection and per-program timeouts. Import currently reloads the installed language catalog per program as the single-file path does.

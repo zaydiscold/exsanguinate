@@ -1,0 +1,334 @@
+{
+  "executable_sha256": "32c6cc6d383dcacfe9029368fd47cc04ec88193fa001e60f18014323310e768a",
+  "trials": 300,
+  "totals": {
+    "functions": 1072,
+    "agree": 1072,
+    "differ": 0,
+    "untested": 0,
+    "matching_calls": 321068,
+    "attempts": 321600
+  },
+  "libraries": [
+    {
+      "group": "s",
+      "arch": "arm64",
+      "optimization": "O0",
+      "functions": 58,
+      "agree": 58,
+      "differ": 0,
+      "untested": 0,
+      "matching_calls": 17339
+    },
+    {
+      "group": "s",
+      "arch": "arm64",
+      "optimization": "O1",
+      "functions": 58,
+      "agree": 58,
+      "differ": 0,
+      "untested": 0,
+      "matching_calls": 17340
+    },
+    {
+      "group": "s",
+      "arch": "arm64",
+      "optimization": "O2",
+      "functions": 58,
+      "agree": 58,
+      "differ": 0,
+      "untested": 0,
+      "matching_calls": 17342
+    },
+    {
+      "group": "s",
+      "arch": "arm64",
+      "optimization": "Os",
+      "functions": 58,
+      "agree": 58,
+      "differ": 0,
+      "untested": 0,
+      "matching_calls": 17340
+    },
+    {
+      "group": "s",
+      "arch": "x86_64",
+      "optimization": "O0",
+      "functions": 58,
+      "agree": 58,
+      "differ": 0,
+      "untested": 0,
+      "matching_calls": 17338
+    },
+    {
+      "group": "s",
+      "arch": "x86_64",
+      "optimization": "O1",
+      "functions": 58,
+      "agree": 58,
+      "differ": 0,
+      "untested": 0,
+      "matching_calls": 17339
+    },
+    {
+      "group": "s",
+      "arch": "x86_64",
+      "optimization": "O2",
+      "functions": 58,
+      "agree": 58,
+      "differ": 0,
+      "untested": 0,
+      "matching_calls": 17339
+    },
+    {
+      "group": "s",
+      "arch": "x86_64",
+      "optimization": "Os",
+      "functions": 58,
+      "agree": 58,
+      "differ": 0,
+      "untested": 0,
+      "matching_calls": 17339
+    },
+    {
+      "group": "u",
+      "arch": "arm64",
+      "optimization": "O0",
+      "functions": 51,
+      "agree": 51,
+      "differ": 0,
+      "untested": 0,
+      "matching_calls": 15294
+    },
+    {
+      "group": "u",
+      "arch": "arm64",
+      "optimization": "O1",
+      "functions": 51,
+      "agree": 51,
+      "differ": 0,
+      "untested": 0,
+      "matching_calls": 15294
+    },
+    {
+      "group": "u",
+      "arch": "arm64",
+      "optimization": "O2",
+      "functions": 51,
+      "agree": 51,
+      "differ": 0,
+      "untested": 0,
+      "matching_calls": 15294
+    },
+    {
+      "group": "u",
+      "arch": "arm64",
+      "optimization": "Os",
+      "functions": 51,
+      "agree": 51,
+      "differ": 0,
+      "untested": 0,
+      "matching_calls": 15294
+    },
+    {
+      "group": "u",
+      "arch": "x86_64",
+      "optimization": "O0",
+      "functions": 51,
+      "agree": 51,
+      "differ": 0,
+      "untested": 0,
+      "matching_calls": 15294
+    },
+    {
+      "group": "u",
+      "arch": "x86_64",
+      "optimization": "O1",
+      "functions": 51,
+      "agree": 51,
+      "differ": 0,
+      "untested": 0,
+      "matching_calls": 15294
+    },
+    {
+      "group": "u",
+      "arch": "x86_64",
+      "optimization": "O2",
+      "functions": 51,
+      "agree": 51,
+      "differ": 0,
+      "untested": 0,
+      "matching_calls": 15294
+    },
+    {
+      "group": "u",
+      "arch": "x86_64",
+      "optimization": "Os",
+      "functions": 51,
+      "agree": 51,
+      "differ": 0,
+      "untested": 0,
+      "matching_calls": 15294
+    },
+    {
+      "group": "v",
+      "arch": "arm64",
+      "optimization": "O0",
+      "functions": 15,
+      "agree": 15,
+      "differ": 0,
+      "untested": 0,
+      "matching_calls": 4500
+    },
+    {
+      "group": "v",
+      "arch": "arm64",
+      "optimization": "O1",
+      "functions": 15,
+      "agree": 15,
+      "differ": 0,
+      "untested": 0,
+      "matching_calls": 4500
+    },
+    {
+      "group": "v",
+      "arch": "arm64",
+      "optimization": "O2",
+      "functions": 15,
+      "agree": 15,
+      "differ": 0,
+      "untested": 0,
+      "matching_calls": 4500
+    },
+    {
+      "group": "v",
+      "arch": "arm64",
+      "optimization": "Os",
+      "functions": 15,
+      "agree": 15,
+      "differ": 0,
+      "untested": 0,
+      "matching_calls": 4500
+    },
+    {
+      "group": "v",
+      "arch": "x86_64",
+      "optimization": "O0",
+      "functions": 15,
+      "agree": 15,
+      "differ": 0,
+      "untested": 0,
+      "matching_calls": 4500
+    },
+    {
+      "group": "v",
+      "arch": "x86_64",
+      "optimization": "O1",
+      "functions": 15,
+      "agree": 15,
+      "differ": 0,
+      "untested": 0,
+      "matching_calls": 4500
+    },
+    {
+      "group": "v",
+      "arch": "x86_64",
+      "optimization": "O2",
+      "functions": 15,
+      "agree": 15,
+      "differ": 0,
+      "untested": 0,
+      "matching_calls": 4500
+    },
+    {
+      "group": "v",
+      "arch": "x86_64",
+      "optimization": "Os",
+      "functions": 15,
+      "agree": 15,
+      "differ": 0,
+      "untested": 0,
+      "matching_calls": 4500
+    },
+    {
+      "group": "w",
+      "arch": "arm64",
+      "optimization": "O0",
+      "functions": 10,
+      "agree": 10,
+      "differ": 0,
+      "untested": 0,
+      "matching_calls": 3000
+    },
+    {
+      "group": "w",
+      "arch": "arm64",
+      "optimization": "O1",
+      "functions": 10,
+      "agree": 10,
+      "differ": 0,
+      "untested": 0,
+      "matching_calls": 3000
+    },
+    {
+      "group": "w",
+      "arch": "arm64",
+      "optimization": "O2",
+      "functions": 10,
+      "agree": 10,
+      "differ": 0,
+      "untested": 0,
+      "matching_calls": 3000
+    },
+    {
+      "group": "w",
+      "arch": "arm64",
+      "optimization": "Os",
+      "functions": 10,
+      "agree": 10,
+      "differ": 0,
+      "untested": 0,
+      "matching_calls": 3000
+    },
+    {
+      "group": "w",
+      "arch": "x86_64",
+      "optimization": "O0",
+      "functions": 10,
+      "agree": 10,
+      "differ": 0,
+      "untested": 0,
+      "matching_calls": 3000
+    },
+    {
+      "group": "w",
+      "arch": "x86_64",
+      "optimization": "O1",
+      "functions": 10,
+      "agree": 10,
+      "differ": 0,
+      "untested": 0,
+      "matching_calls": 3000
+    },
+    {
+      "group": "w",
+      "arch": "x86_64",
+      "optimization": "O2",
+      "functions": 10,
+      "agree": 10,
+      "differ": 0,
+      "untested": 0,
+      "matching_calls": 3000
+    },
+    {
+      "group": "w",
+      "arch": "x86_64",
+      "optimization": "Os",
+      "functions": 10,
+      "agree": 10,
+      "differ": 0,
+      "untested": 0,
+      "matching_calls": 3000
+    }
+  ]
+}

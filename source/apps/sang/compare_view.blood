@@ -67,9 +67,11 @@ priv fn compare_view_payload(id: str, data: [u8]) needs { std.sys.Stdio } fails 
     std.sys.Stdio.write_out(std.bytes.of_str("</div>"))?
 }
 
-priv fn compare_view(report: [u8], base: [u8], target: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv fn compare_view(report: [u8], base: [u8], target: [u8], base_digest: str, target_digest: str)
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
     let script = std.bytes.Bytes.new()
     compare_view_script(mut script)
+    compare_view_decisions(mut script)
     compare_view_evidence(mut script)
     script.push_str("\nstartReview();")
     let digest: [u8; 32] = std.crypto.sha256(script.view_of())
@@ -81,6 +83,7 @@ priv fn compare_view(report: [u8], base: [u8], target: [u8]) needs { std.sys.Std
     compare_view_style(mut page)
     page.push_str("</style><body>")
     compare_view_shell(mut page)
+    page.push_str("<div hidden id='inputs' data-base='$base_digest' data-target='$target_digest'></div>")
     std.sys.Stdio.write_out(page.view_of())?
     compare_view_payload("comparison", report)?
     compare_view_payload("base", base)?

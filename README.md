@@ -6,6 +6,12 @@ Exsanguinate reads Ghidra processor definitions, analyzes programs, opens saved 
 
 This is a partial port of Ghidra 12.0.3. [What works](#workflows) · [Measured results](docs/compatibility.md) · [Remaining work](PLAN.md) · [Blood findings](FINDINGS.md) · [Apache-2.0](LICENSE) · [Notices](NOTICE.md)
 
+## Latest measurements
+
+On all 16 installed type archives, Exsanguinate produced 32 matching database reports in 242 ms and extracted 16,806 matching type records in 126 ms. Ghidra’s Java adapters took 498 ms and 533 ms respectively. These are single-pass medians on an Apple silicon Mac, including startup and file I/O. [Repeated passes, memory use and limitations](docs/compatibility.md#database-reports-and-type-extraction) are reported separately.
+
+The native C renderer emits 55 of 62 eligible Ghidra programs and matches 169 of 530 text checks. On the local [execution fixtures](docs/run/roundtrip-reviewed.json), recompiled C agreed across 1,072 function configurations. Read the [test scope and skipped calls](docs/compatibility.md#what-passed-and-where-the-port-still-differs) before extrapolating.
+
 ## Build
 
 The pinned compiler is [Blood dev 0.0.25](https://github.com/anomalyco/blood/commit/2be9cb629007127ce459b0fe6cb4359863f5cc9d). The tested host is an Apple silicon Mac with the Xcode command-line tools, Git, Python 3, LLVM, LLD and a working Blood 0.0.24 seed compiler. The development compiler and its standard library are pinned together in [build.py](harness/build.py). The bootstrap command fetches the pinned Blood source and builds a compiler in the user’s home directory. It leaves the system compiler unchanged. No preloaded project cache is required.
@@ -30,23 +36,22 @@ build/exsanguinate info build/sample
 build/exsanguinate functions build/sample
 ```
 
-For the full example, install Ghidra 12.0.3 with its processor definitions and type archives at `/Applications/ghidra_12.0.3/Ghidra`. The showcase builds the sample workbench and generates an edited JSON snapshot. The scorecard reads recorded measurements.
+For the full example, install Ghidra 12.0.3 with its processor definitions and type archives at `/Applications/ghidra_12.0.3/Ghidra`. The showcase uses an edit script to name the GCD function, add a comment and set a bookmark. It then exports CSV, creates an offline comparison and verifies that restoring the original revision recovers the exact bytes. The scorecard reads recorded measurements.
 
 ```sh
 python3 -B harness/showcase.py build/exsanguinate
 build/exsanguinate batch process build/collection build/snapshot.json build/edited.json
 python3 -B harness/scorecard.py
-build/exsanguinate compare build/snapshot.json build/edited.json --html > build/compare.html
 ```
 
-Open `build/collection/index.html` to browse both saved programs, `build/workbench.html` for the original or `build/compare.html` for a side-by-side review. Use a new collection directory on repeat runs. Select a function, follow a reference, switch between C, assembly and graph views, or search by address. Preview a batch of name, label, comment and bookmark changes, undo it as a group or save the edited project. Renaming a function preserves its original name. Generated C stays unchanged. Programs, filenames and strings may be present in saved JSON and HTML.
+Start at `build/scorecard.html`. Open the project manager to browse both programs, the history to download an exact revision or the comparison to review changes. Use a new collection directory on repeat runs. Select a function, follow a reference, switch between C, assembly and graph views, or search by address. Preview a batch of name, label, comment and bookmark changes, undo it as a group or save the edited project. Renaming a function preserves its original name. Generated C stays unchanged. Programs, filenames and strings may be present in saved JSON and HTML.
 
 ## Workflows
 
 | Task | Command and scope |
 |---|---|
 | [Project browser](docs/lanes/workbench.md) | `workbench` opens a saved snapshot. Browse memory, types and metadata, follow references, edit and save. |
-| [Local history](docs/lanes/history.md) | `history save`, `history list` and `history export` record revisions with comments and recover exact snapshot bytes. |
+| [Local history](docs/lanes/history.md) | `history save`, `history list`, `history browse` and `history export` record revisions, open them offline and recover exact bytes. |
 | [Program trees](docs/lanes/tree-edit.md) | `tree` lists, renames and moves groups and creates folders in a saved program. |
 | [Property editor](docs/lanes/property-edit.md) | `properties` reads and changes supported typed values globally or at an address. |
 | [Comment and bookmark tables](docs/lanes/markup-table.md) | `markup-table` exports a CSV and applies changes to the same revision. Stale tables are rejected. |
@@ -55,15 +60,19 @@ Open `build/collection/index.html` to browse both saved programs, `build/workben
 | [Packed annotation edits](docs/lanes/gzf-write.md) | `export-gzf` writes a new GZF. Inline comments and bookmark descriptions can grow or shrink within their original page. |
 | [XML interchange](docs/lanes/xml.md) | `import-xml` and `export-xml` carry program records and support an explicitly supplied byte sidecar. |
 | [Headless projects](docs/lanes/batch.md) | `batch import` and `batch process` create numbered projects and offline pages with a per-input report. |
+| [Project bundles](docs/lanes/project-bundle.md) | `bundle pack` and `bundle unpack` transport collections of saved projects. The bundle uses Exsanguinate’s format. |
+| [Project scripts](docs/lanes/script-project.md) | `script` and `batch script` apply checked JSON edits to one or more saved programs. A failed edit rolls back that program. |
+| [Program differences](docs/lanes/program-diff.md) | `diff` reports changed address ranges, symbols and annotations. Supply byte files to compare initialized memory. |
 | [Version tracking](docs/lanes/transfer.md) | `compare` and `transfer` match functions and carry supported annotations to a new snapshot. Ambiguous or conflicting edits are skipped. |
-| [Visual comparison](docs/lanes/compare-view.md) | `compare --html` displays C, bytes, annotations and calls side by side in an offline viewer. |
+| [Visual comparison](docs/lanes/compare-view.md) | `compare --html` shows C, bytes, annotations and calls side by side. Save accepted matches and apply them with `transfer --review`. |
 | [Cross-archive layouts](docs/lanes/type-diff.md) | `type-diff` checks a named type across 2 to 16 archives and reports member offsets, sizes and alignment. |
 | [Type archives](docs/lanes/cheader.md) | `types`, `typeview` and `export-c` browse GDTs or emit C11 layouts. Some fields use opaque byte storage. |
-| [C declarations](docs/lanes/cparse.md) | `parse-c` reads a subset of C declarations including packed structures and fixed prototypes into a type browser or project, with explicit LP64 and ILP32 layouts. |
+| [C declarations](docs/lanes/cparse.md) | `parse-c` reads a subset of C declarations including packed structures, nested anonymous members and fixed prototypes into a type browser or project, with explicit LP64 and ILP32 layouts. |
 | [Graph interchange](docs/lanes/graphio.md) | `export-graph` emits GraphML or DOT from an existing project. |
 | [Source locations](docs/lanes/sourcemap.md) | `sourcemap` maps addresses to DWARF 2–5 line rows in supported ELF64 and thin Mach-O files. |
 | [Symbol maps](docs/lanes/symmap.md) | `symmap` imports ASCII, System.map and Apple linker labels and exports ASCII. |
 | [Textual memory images](docs/lanes/hexfile.md) | `import-hex` loads Intel HEX and Motorola S-records with an explicit new byte sidecar. [`export-hex`](docs/lanes/hex-export.md) writes either format from the saved project and bytes. |
+| [Saved event timeline](docs/lanes/timeline.md) | `timeline` opens an offline view of snapshots, threads and source locations from an event file. |
 | [Decompiler](docs/lanes/decomp-rules.md) | `decomp` emits C for supported functions. `pcode-ssa` builds SSA over raw processor operations. |
 
 For example, keep a Ghidra export next to its byte file and write new output paths.

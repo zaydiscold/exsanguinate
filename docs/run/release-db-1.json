@@ -1,0 +1,216 @@
+{
+  "task": "Compare packed db and tables reports with Ghidra on all 16 installed GDTs.",
+  "pairs": 6,
+  "passes": 1,
+  "archives": {
+    "Features/Base/data/pcodetest/EmuTesting.gdt": {
+      "bytes": 6635,
+      "sha256": "3fac4370a3ef22cadda735cc5654440d968d56323924bd3d4f3b53a88fcba22f"
+    },
+    "Features/Base/data/typeinfo/generic/generic_clib.gdt": {
+      "bytes": 1590845,
+      "sha256": "3fe6758b771fa35b482321b2f01b9a3ce42d15b588ca25953d7c4f7deab0f542"
+    },
+    "Features/Base/data/typeinfo/generic/generic_clib_64.gdt": {
+      "bytes": 1533218,
+      "sha256": "f13500b804b24a2a2dccb034783a437e30faa0e17cff79a19fb565d4f2e16810"
+    },
+    "Features/Base/data/typeinfo/golang/golang_1.15_anybit_any.gdt": {
+      "bytes": 10654,
+      "sha256": "8d00d7804eb32cfa204c8895c042b6f2670e2b898cdcd21adc2971552dc1b95b"
+    },
+    "Features/Base/data/typeinfo/golang/golang_1.16_anybit_any.gdt": {
+      "bytes": 11043,
+      "sha256": "e1004ee298129f3ab2604373e8f001e8c5e9692a45a07af665a46efb2284a603"
+    },
+    "Features/Base/data/typeinfo/golang/golang_1.17_anybit_any.gdt": {
+      "bytes": 10983,
+      "sha256": "0e65de82ea6cef692bd21778c616b3658d5f42b841eefb2e6143bd9cf6c9c667"
+    },
+    "Features/Base/data/typeinfo/golang/golang_1.18_anybit_any.gdt": {
+      "bytes": 11067,
+      "sha256": "b6d598e8660187976669f3e07b0a52d24b909efec1f7c2bd23ac33e7040a60ad"
+    },
+    "Features/Base/data/typeinfo/golang/golang_1.19_anybit_any.gdt": {
+      "bytes": 11066,
+      "sha256": "3b57b171b9d91b131c33d7d3e92f77f420671b7906b61d6966b5746bb6a9ee5b"
+    },
+    "Features/Base/data/typeinfo/golang/golang_1.20_anybit_any.gdt": {
+      "bytes": 11162,
+      "sha256": "668c026d03a4f026ededa0d15816c48af2b23491834e5579a13e4debf9b399e1"
+    },
+    "Features/Base/data/typeinfo/golang/golang_1.21_anybit_any.gdt": {
+      "bytes": 11834,
+      "sha256": "637edc46c85e61bd0b27b0c582bdc7e3a6c6e74ceb7a7f0c2134cae58e5c4251"
+    },
+    "Features/Base/data/typeinfo/golang/golang_1.22_anybit_any.gdt": {
+      "bytes": 11817,
+      "sha256": "38d5c1c7586f860b1311447502447f9548226dce580519b22c57323c2d4f6b7c"
+    },
+    "Features/Base/data/typeinfo/golang/golang_1.23_anybit_any.gdt": {
+      "bytes": 11650,
+      "sha256": "9de4f96727c96c2f4a7c85211a7cb35db2838e2621fd6754d314cf0d2bfdac1a"
+    },
+    "Features/Base/data/typeinfo/mac_10.9/mac_osx.gdt": {
+      "bytes": 3272587,
+      "sha256": "933a8adcb31c12e24246edc17606f06ce84e876a950203deb03517bcc7931c82"
+    },
+    "Features/Base/data/typeinfo/rust/rust-common.gdt": {
+      "bytes": 3652,
+      "sha256": "eb366a710f75188c58b87b323daf0f0494fde095cef1fea0415ae3f39776248e"
+    },
+    "Features/Base/data/typeinfo/win32/windows_vs12_32.gdt": {
+      "bytes": 7658260,
+      "sha256": "123b938636bef40112d1b476021191710b7a5ce1e7dfb040635c9efaa4619a17"
+    },
+    "Features/Base/data/typeinfo/win32/windows_vs12_64.gdt": {
+      "bytes": 7522026,
+      "sha256": "fd712c4ee2264aec5287ff40ea143cf249c55568a452f8e14a18471cd6715f61"
+    }
+  },
+  "input_bytes": 21688499,
+  "ghidra_version": "12.0.3",
+  "ghidra_revision": "09f14c92d3da6e5d5f6b7dea115409719db3cce1",
+  "oracle": "SangDb",
+  "oracle_source": {
+    "bytes": 2764,
+    "sha256": "7762671a924779161aabfd551f9a1b971dc40db3a4fef93e2bd872589fda4e86"
+  },
+  "executable": {
+    "bytes": 4315513,
+    "sha256": "32c6cc6d383dcacfe9029368fd47cc04ec88193fa001e60f18014323310e768a"
+  },
+  "system": "Darwin",
+  "machine": "arm64",
+  "samples": [
+    {
+      "order": [
+        "Ghidra",
+        "Blood"
+      ],
+      "Ghidra": {
+        "wall_ms": 505.074208,
+        "peak_rss_bytes": 82214912,
+        "load_before": 16.67724609375,
+        "load_after": 15.98193359375
+      },
+      "Blood": {
+        "wall_ms": 239.232375,
+        "peak_rss_bytes": 75776000,
+        "load_before": 15.98193359375,
+        "load_after": 15.98193359375
+      }
+    },
+    {
+      "order": [
+        "Blood",
+        "Ghidra"
+      ],
+      "Blood": {
+        "wall_ms": 236.089958,
+        "peak_rss_bytes": 75792384,
+        "load_before": 15.98193359375,
+        "load_after": 15.98193359375
+      },
+      "Ghidra": {
+        "wall_ms": 543.13075,
+        "peak_rss_bytes": 83410944,
+        "load_before": 15.98193359375,
+        "load_after": 15.98193359375
+      }
+    },
+    {
+      "order": [
+        "Ghidra",
+        "Blood"
+      ],
+      "Ghidra": {
+        "wall_ms": 475.792542,
+        "peak_rss_bytes": 82100224,
+        "load_before": 15.98193359375,
+        "load_after": 15.98193359375
+      },
+      "Blood": {
+        "wall_ms": 243.732417,
+        "peak_rss_bytes": 75792384,
+        "load_before": 15.98193359375,
+        "load_after": 15.98193359375
+      }
+    },
+    {
+      "order": [
+        "Blood",
+        "Ghidra"
+      ],
+      "Blood": {
+        "wall_ms": 239.647166,
+        "peak_rss_bytes": 75776000,
+        "load_before": 15.98193359375,
+        "load_after": 15.98193359375
+      },
+      "Ghidra": {
+        "wall_ms": 499.999625,
+        "peak_rss_bytes": 85295104,
+        "load_before": 15.98193359375,
+        "load_after": 15.98193359375
+      }
+    },
+    {
+      "order": [
+        "Ghidra",
+        "Blood"
+      ],
+      "Ghidra": {
+        "wall_ms": 488.15775,
+        "peak_rss_bytes": 83804160,
+        "load_before": 15.98193359375,
+        "load_after": 15.98193359375
+      },
+      "Blood": {
+        "wall_ms": 244.001458,
+        "peak_rss_bytes": 75808768,
+        "load_before": 15.98193359375,
+        "load_after": 15.98193359375
+      }
+    },
+    {
+      "order": [
+        "Blood",
+        "Ghidra"
+      ],
+      "Blood": {
+        "wall_ms": 261.940584,
+        "peak_rss_bytes": 75792384,
+        "load_before": 15.98193359375,
+        "load_after": 15.98193359375
+      },
+      "Ghidra": {
+        "wall_ms": 495.770791,
+        "peak_rss_bytes": 84246528,
+        "load_before": 15.98193359375,
+        "load_after": 15.98193359375
+      }
+    }
+  ],
+  "java": "openjdk version \"23.0.2\" 2025-01-21",
+  "processes_per_batch": {
+    "Ghidra": 1,
+    "Blood": 32
+  },
+  "matched": {
+    "reports": 32,
+    "tables": 277,
+    "records": 1009338
+  },
+  "method": "Wall time includes process startups, file I/O and JSON emission. Excludes Java compilation, validation and parsing by the harness. Peak RSS is the largest single child in a batch. Both sides matched before, during and after sampling.",
+  "Ghidra": {
+    "median_wall_ms": 497.885208,
+    "median_per_pass_ms": 497.885208,
+    "median_peak_rss_bytes": 83607552.0
+  },
+  "Blood": {
+    "median_wall_ms": 241.6897915,
+    "median_per_pass_ms": 241.6897915,
+    "median_peak_rss_bytes": 75792384.0
+  }
+}

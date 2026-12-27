@@ -43,6 +43,12 @@ section>small{margin-top:4px}
 .partial i{background:#d8892f}
 .bar{display:grid;grid-template-columns:50px 1fr 92px;gap:8px;align-items:center;font-size:13px;margin:7px 0}
 .bar b{text-align:right}
+.archive .bar{grid-template-columns:58px 1fr 89px}
+.archive button{font-size:13px}
+.archive .tools{margin-top:12px}
+#workflows table{width:100%;border-collapse:collapse;font-size:14px;margin:12px 0}
+#workflows td,#workflows th{text-align:right;padding:6px 0;border-bottom:1px solid var(--line)}
+#workflows td:first-child,#workflows th:first-child{text-align:left}
 .bar .track{height:12px}
 .cpp i{background:#647e96}
 ul{margin:12px 0 0;padding-left:18px}
@@ -52,6 +58,9 @@ li::marker{color:#d8892f}
 .kpis div{padding:14px 18px}
 .kpis b{display:block;font-size:25px;letter-spacing:-.04em}
 .tools{gap:6px}
+.tools a{color:var(--teal);font-size:14px;font-weight:600;border:1px solid var(--line);padding:7px 11px;border-radius:6px}
+.tools a:hover{background:#edf8f6}
+h2+.tools{margin-top:12px}
 button,input{font:inherit;font-size:14px;border-radius:6px;border:1px solid #c6d5df;padding:7px 11px;color:inherit;background:white}
 input{flex:1;min-width:min(210px,100%)}
 button,summary{cursor:pointer}
@@ -77,6 +86,16 @@ footer{margin-top:16px}
 """
 
 SCRIPT = """
+for (const button of document.querySelectorAll('[data-passes]')) {
+  button.addEventListener('click', () => {
+    for (const option of document.querySelectorAll('[data-passes]')) {
+      option.setAttribute('aria-pressed', String(option === button));
+    }
+    for (const panel of document.querySelectorAll('[data-batch]')) {
+      panel.hidden = panel.dataset.batch !== button.dataset.passes;
+    }
+  });
+}
 const search = document.querySelector('#search');
 const filters = document.querySelectorAll('[data-filter]');
 const measured = document.querySelector('#measured');
@@ -154,6 +173,48 @@ def timing(run):
     <small>{run['instructions']:,} instructions · {run['ops']:,} p-code operations</small>{memory}</article>"""
 
 
+def archive_panel(results):
+    runs = results.get('archive_benchmarks')
+    if not runs:
+        return ''
+    panels = []
+    for run in runs:
+        blood, java = run['blood_ms'], run['java_ms']
+        if not all(math.isfinite(t) and t > 0 for t in (blood, java)):
+            raise ValueError('Expected positive, finite archive times')
+        scale = max(blood, java)
+        change = 100 * (blood / java - 1)
+        state = 'partial' if change > 0 else 'full'
+        direction = 'less' if change < 0 else 'more'
+        passes = run['passes']
+        hide = '' if passes == 1 else ' hidden'
+        panels.append(f"""<article class="timing {state}" data-batch="{passes}"{hide}>
+<div class="row"><h3>{escape(run['task'])}</h3><b class="rate">{abs(change):.1f}% {direction} time</b></div>
+<div class="bar">Blood {bar(100 * blood / scale)}<b>{blood:.2f} ms</b></div>
+<div class="bar cpp">Ghidra {bar(100 * java / scale)}<b>{java:.2f} ms</b></div>
+<small>{run['pairs']} pairs · {run['processes']} native processes and one JVM per batch</small>
+<small>Peak RSS · Blood {run['blood_rss'] / 1048576:.1f} MiB · Java {run['java_rss'] / 1048576:.1f} MiB</small></article>""")
+    return f"""<section class="archive"><h2>Type archive performance</h2>
+<small>Median time per pass over 16 archives with matching reports. Repeat passes share one JVM.</small>
+<div class="tools" role="group" aria-label="Passes in the same JVM">
+<button data-passes="1" aria-pressed="true">One pass</button>
+<button data-passes="4" aria-pressed="false">Four passes</button></div>
+{''.join(panels)}
+<small>Wall time includes startup, file I/O and JSON. Java writes temporary databases. Peak RSS uses the largest individual process.</small></section>"""
+
+
+def workflow_panel(results):
+    runs = results.get('workflows')
+    if not runs:
+        return ''
+    rows = ''.join(f"<tr><td>{escape(r['task'])}</td><td>{r['before_ms']:.2f}</td>"
+                   f"<td>{r['after_ms']:.2f}</td></tr>" for r in runs)
+    return f"""<section id="workflows"><h2>Saved project performance</h2>
+<small>Two Exsanguinate builds with 4,096 functions per project. Median milliseconds over eight pairs.</small>
+<table><thead><tr><th>Command</th><th>Earlier</th><th>Current</th></tr></thead><tbody>{rows}</tbody></table>
+<small>All outputs matched byte for byte. The earlier executable was 3,684,473 bytes. Small timing differences can be noise.</small></section>"""
+
+
 def module(item, references):
     metrics = [('files', 'files'), ('runtime_files', 'runtime files'), ('jars', 'JARs'),
                ('java_files', 'Java files'), ('cpp_files', 'C++ files'),
@@ -205,8 +266,23 @@ def inventory(data, gates):
     {''.join('<p>' + escape(v) + '</p>' for v in data['definitions'].values())}</details></footer>"""
 
 
-def render(data, results, collection=False):
-    manager = '<a href="collection/index.html">Project manager ↗</a>' if collection else ''
+def render(data, results, folder):
+    examples = [
+        ('collection/index.html', 'Project manager'),
+        ('workbench.html', 'ARM64 workbench'),
+        ('edited.html', 'Saved edits'),
+        ('history.html', 'Revision history'),
+        ('compare.html', 'Review changes'),
+        ('types.html', 'C type archive'),
+        ('riscv.html', 'RISC-V listing'),
+        ('comparison.json', 'Comparison JSON'),
+        ('review.json', 'Edit script'),
+        ('annotations.csv', 'Annotations CSV'),
+    ]
+    links = ''.join(f'<a href="{path}">{name} ↗</a>' for path, name in examples if (folder / path).is_file())
+    action = '<a href="workbench.html">Open workbench ↗</a>' if (folder / 'workbench.html').is_file() else ''
+    local = (f'<section><h2>Explore the local build</h2><div class="tools">{links}</div></section>'
+             if links else '')
     gates = ''.join(check(g, i) for i, g in enumerate(results['gates'])) or '<p>No checks recorded.</p>'
     speeds = ''.join(map(timing, results['benchmarks'])) or '<p>No timings recorded.</p>'
     gaps = ''.join(f'<li>{escape(gap)}</li>' for gap in results['remaining'])
@@ -218,19 +294,17 @@ def render(data, results, collection=False):
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Exsanguinate · Ghidra port scorecard</title><style>{STYLE}</style>
 <body><header><nav><strong>Exsanguinate</strong><a href="#checks">Checks</a>
-<a href="#speed">Timing</a><a href="#map">Module map</a><a href="workbench.html">Open workbench ↗</a>
+<a href="#speed">Timing</a><a href="#map">Module map</a>{action}
 </nav></header><main><div class="tag">Blood / Ghidra {escape(data['version'])} · {escape(results['date'])}</div>
 <h1>Ghidra port scorecard</h1>
 <p>Each check measures a specific task. The suites use different inputs and cannot establish overall parity.</p>{size}
-<section><h2>Explore the local build</h2><div class="tools">
-{manager}<a href="workbench.html">ARM64 workbench ↗</a><a href="edited.html">Saved edits ↗</a>
-<a href="comparison.json">Version comparison ↗</a><a href="types.html">C type archive ↗</a>
-<a href="riscv.html">RISC-V listing ↗</a></div></section>
+{local}
 <div class="split"><section id="checks"><h2>Verification</h2>
 <small>Passed / tested · Pass rates apply only to the cases shown.</small>{gates}</section>
-<aside><section id="speed"><h2>SLEIGH decode time</h2>
+<aside id="speed">{archive_panel(results)}<section><h2>SLEIGH decode time</h2>
 <small>Both builds use profile-guided optimization. Medians of ten alternating pairs on the same input. Lower is better. Each architecture has its own scale.</small>
 {speeds}<small>The timed loop decodes instructions, formats assembly and emits raw p-code. It excludes loading, program analysis and decompilation. RSS is the median whole-process peak across the same runs.</small></section>
+{workflow_panel(results)}
 <section id="gaps"><div class="tag">Open work</div><h2>Remaining gaps</h2>
 <ul>{gaps or '<li>No gaps listed in this snapshot.</li>'}</ul></section></aside></div>
 {inventory(data, results['gates'])}</main><script>{SCRIPT}</script></body></html>"""
@@ -244,7 +318,7 @@ def main():
     args = parser.parse_args()
     html = render(json.loads(args.inventory.read_text(encoding='utf-8')),
                   json.loads(args.results.read_text(encoding='utf-8')),
-                  (args.output.parent / 'collection/index.html').is_file())
+                  args.output.parent)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(html, encoding='utf-8')
     print(args.output)

@@ -1,0 +1,79 @@
+namespace sang
+
+priv fn bundle_pack(dir: str, path: str)
+    needs { std.sys.Fs } fails { BundleError, std.sys.IoError } {
+    if (std.sys.Fs.lstat(dir)?).kind != .Dir { fail BundleError.InvalidCollection }
+    let index = std.sys.Fs.read_regular_bounded_nofollow("$dir/index.json", BUNDLE_MAX_INDEX)?
+    let bundle = bundle_encode(dir, index.view_of())?
+    history_write_new(path, bundle.view_of(), 384u32)?
+}
+
+priv fn bundle_save(path: str, src: [u8], restored: BundleRestore, home: [u8], mut written: Vec<str>)
+    needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    for program in restored.programs {
+        let id = program.id
+        let snapshot = "$path/$id.json"
+        save_new(snapshot, src[program.start..program.end])?
+        written.push(move snapshot)
+        let page = "$path/$id.html"
+        save_new(page, program.page.view_of())?
+        written.push(move page)
+    }
+    let index = "$path/index.json"
+    save_new(index, restored.index.view_of())?
+    written.push(move index)
+    save_new("$path/index.html", home)?
+}
+
+priv fn bundle_unpack(path: str, dir: str)
+    needs { std.sys.Fs, std.sys.Stdio } fails { BundleError, std.sys.IoError } {
+    let bundle = std.sys.Fs.read_regular_bounded_nofollow(path, BUNDLE_MAX_BYTES)?
+    let restored = bundle_decode(bundle.view_of())?
+    let home = batch_home(restored.index.view_of())
+    std.sys.Fs.create_dir_mode(dir, 448u32)?
+    let written: Vec<str> = []
+    try { bundle_save(dir, bundle.view_of(), restored, home.view_of(), mut written)? } catch {
+        e => {
+            for file in written {
+                try { std.sys.Fs.remove(file)? } catch {
+                    cleanup => std.sys.Stdio.eprintln("exsanguinate bundle: file cleanup failed: ${cleanup.kind.message()}"),
+                }
+            }
+            try { std.sys.Fs.remove(dir)? } catch {
+                cleanup => std.sys.Stdio.eprintln("exsanguinate bundle: directory cleanup failed: ${cleanup.kind.message()}"),
+            }
+            fail e
+        },
+    }
+}
+
+priv fn bundle_usage() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage: exsanguinate bundle pack COLLECTION_DIR NEW.bundle\n       exsanguinate bundle unpack FILE.bundle NEW_DIR")
+    2
+}
+
+fn bundle_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() != 4 || args[2] == "" || args[3] == "" { return bundle_usage() }
+    try {
+        match args[1] {
+            "pack" => bundle_pack(history_dir(args[2]), args[3])?,
+            "unpack" => bundle_unpack(args[2], args[3])?,
+            _ => return bundle_usage(),
+        }
+        0
+    } catch {
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+        e => {
+            let message = match e {
+                BundleError.InvalidCollection => "expected a batch collection directory",
+                BundleError.InvalidIndex => "invalid batch index or unexpected snapshot filename",
+                BundleError.InvalidBundle => "invalid bundle header, row or checksum",
+                BundleError.InvalidSnapshot { id } => "invalid workbench snapshot in row $id",
+                BundleError.TooLarge => "collection or bundle exceeds the format limits",
+                BundleError.NoSnapshots => "at least one saved snapshot is required",
+            }
+            std.sys.Stdio.eprintln("exsanguinate bundle: $message")
+            1
+        },
+    }
+}

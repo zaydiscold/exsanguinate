@@ -3,6 +3,24 @@
 // Adapted from Ghidra 12.0.3 CParser.StructOrUnionSpecifier and EnumSpecifier.
 namespace sang
 
+// The first typedef declarator supplies the owner name for nested definitions.
+priv fn cp_anonymous_alias(mut p: CpParser) -> str fails { CParseError } {
+    let start = p.at
+    let depth = 1u64
+    while p.at < p.tokens.len() && depth != 0 {
+        let token = p.tokens[p.at].text
+        if token == "{" { depth += 1 }
+        else if token == "}" { depth -= 1 }
+        p.at += 1
+    }
+    cp_qualifiers(mut p)
+    if cp_word(p) == "*" { fail CParseError.UnsupportedDeclaration }
+    let alias = cp_name(mut p)?
+    if cp_word(p) == "[" { fail CParseError.UnsupportedDeclaration }
+    p.at = start
+    move alias
+}
+
 priv fn cp_spec(mut p: CpParser, definition: bool, anonymous: bool) -> u64 fails { CParseError } {
     cp_qualifiers(mut p)
     let kind = cp_word(p)
@@ -28,13 +46,9 @@ priv fn cp_spec(mut p: CpParser, definition: bool, anonymous: bool) -> u64 fails
     if cp_take(mut p, "{") {
         if !definition { fail CParseError.UnsupportedDeclaration }
         if p.items[slot].size != 0 { fail CParseError.DuplicateName }
+        if name == "" { p.items[slot].name = cp_anonymous_alias(mut p)? }
         if kind == "enum" { cp_enum(mut p, slot)? }
-        else { cp_composite(mut p, slot)? }
-        if name == "" {
-            let alias = cp_word(p)
-            if alias == "" || alias == "*" || alias == ";" { fail CParseError.UnsupportedDeclaration }
-            p.items[slot].name = move alias
-        }
+        else { cp_composite(mut p, slot, 0)? }
     }
     cp_qualifiers(mut p)
     slot

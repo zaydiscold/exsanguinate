@@ -1,4 +1,4 @@
-/// Input evidence for a Bloodwork v1 project comparison.
+/// Input evidence for an Exsanguinate v1 project comparison.
 namespace sang
 
 @derive(Show, Copy)
@@ -42,7 +42,7 @@ priv fn version_address(value: str) -> u64 fails { VersionError } {
 }
 
 priv fn version_generated(name: str) -> bool {
-    // Bloodwork emits sub_<hex>. Also recognize the common Ghidra fallback spelling.
+    // Exsanguinate emits sub_<hex>. Also recognize the common Ghidra fallback spelling.
     if !name.starts_with("sub_") && !name.starts_with("FUN_") { return false }
     if name.len == 4 { return false }
     for i in 4u64..name.len {

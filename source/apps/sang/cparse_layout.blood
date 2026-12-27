@@ -110,18 +110,47 @@ priv fn cp_round(n: u64, align: u64) -> u64 {
     ((n + align - 1) / align) * align
 }
 
-priv fn cp_composite(mut p: CpParser, slot: u64) fails { CParseError } {
+priv fn cp_member_names(p: CpParser, mut used: Map<str, bool>, name: str, ty: u64) fails { CParseError } {
+    if name != "" {
+        if used.contains(name) { fail CParseError.DuplicateName }
+        used.insert(name.clone(), true)
+        return
+    }
+    // Only unnamed fields promote their members into the containing scope.
+    for member in p.items[ty].fields {
+        cp_member_names(p, mut used, member.name, member.ty)?
+    }
+}
+
+priv fn cp_composite(mut p: CpParser, slot: u64, depth: u64) fails { CParseError } {
+    if depth > 32 { fail CParseError.TooLarge }
     let union = p.items[slot].kind == "union"
     let fields: Vec<CpField> = []
+    let nested: Vec<u64> = []
     let used: Map<str, bool> = Map.new()
     let size = 0u64
     let align = 1u64
     while !cp_take(mut p, "}") {
-        let base = cp_spec(mut p, false, false)?
+        cp_qualifiers(mut p)
+        let kind = cp_word(p)
+        let local_definition = (kind == "struct" || kind == "union") && p.at + 1 < p.tokens.len() &&
+            p.tokens[p.at + 1].text == "{"
+        let base = if local_definition {
+            p.at += 2
+            let child = p.items.len()
+            let name = "${p.items[slot].name}.anon${nested.len() + 1}"
+            p.items.push(CpType { name: move name, kind: move kind, inline_composite: true })
+            cp_composite(mut p, child, depth + 1)?
+            cp_qualifiers(mut p)
+            nested.push(child)
+            child
+        } else { cp_spec(mut p, false, false)? }
+        let embedded = local_definition && cp_word(p) == ";"
         loop {
-            let (name, ty) = cp_declarator(mut p, base)?
-            if used.contains(name) { fail CParseError.DuplicateName }
-            used.insert(name.clone(), true)
+            let (name, ty) = if embedded {
+                ("", base)
+            } else { cp_declarator(mut p, base)? }
+            cp_member_names(p, mut used, name, ty)?
             let item = p.items[ty]
             if item.size == 0 { fail CParseError.IncompleteType }
             // The enclosing definition caps the placement of this member.
@@ -141,6 +170,7 @@ priv fn cp_composite(mut p: CpParser, slot: u64) fails { CParseError } {
     if size > 2147483647 { fail CParseError.TooLarge }
     p.items[slot].pack = p.pack
     p.items[slot].fields = move fields
+    p.items[slot].nested = move nested
     p.items[slot].size = size
     p.items[slot].alignment = align
 }

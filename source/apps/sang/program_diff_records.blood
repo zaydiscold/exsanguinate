@@ -1,0 +1,111 @@
+namespace sang
+
+const PD_COMMENT: u64 = 6
+const PD_SYMBOL: u64 = 7
+const PD_BOOKMARK: u64 = 8
+const PD_ANNOTATION: u64 = 9
+
+priv fn pd_record_sort(a: ProgramDiffRecord, b: ProgramDiffRecord) -> Ordering {
+    a.kind.cmp(b.kind).then(a.at.cmp(b.at)).then(a.identity.cmp(b.identity))
+}
+
+priv fn pd_record_fields(row: std.json.DocNode, keys: Vec<str>) -> str fails { ProgramDiffError } {
+    let out = std.bytes.Bytes.new()
+    for key in keys {
+        if row.get(key) is .Some(field) {
+            if field.is_object() || field.is_array() { fail ProgramDiffError.InvalidProject }
+            out.push_str(field.encode())
+        } else { out.push_str("null") }
+        out.push_byte(',')
+    }
+    out.to_str() ?? fail ProgramDiffError.InvalidProject
+}
+
+priv fn pd_record(mut input: ProgramDiffInput, kind: u64, at: u64, identity: str, value: str)
+    fails { ProgramDiffError } {
+    if input.records.len() >= PROGRAM_DIFF_MAX_ROWS { fail ProgramDiffError.LimitExceeded }
+    if at == std.u64.MAX || (input.model == "32" && at > 0xffffffff) ||
+        (input.model == "16" && at > 0xffff) {
+        fail ProgramDiffError.IncompatibleAddressSpace
+    }
+    input.records.push(ProgramDiffRecord { kind, at, identity: identity.clone(), value: value.clone() })
+}
+
+priv fn pd_named_records(root: std.json.DocNode, group: str, mut input: ProgramDiffInput) fails { ProgramDiffError } {
+    let rows = pd_array(root, group)? ?? return
+    let cursor = rows.elems()
+    while cursor.next(rows) is .Some(row) {
+        pd_object(row)?
+        let at = pd_address(row, "address")?
+        match group {
+            "comments" => {
+                let typ = std.text.lower(pd_text(row, "type")?)
+                let value = pd_text(row, "text")?
+                pd_record(mut input, PD_COMMENT, at, typ, value)?
+            },
+            "bookmarks" => {
+                let typ = pd_text(row, "type", "Note")?
+                let category = pd_text(row, "category")?
+                let key = std.bytes.Bytes.new()
+                bw.push_json(mut key, typ)
+                bw.push_json(mut key, category)
+                pd_record(mut input, PD_BOOKMARK, at, key.to_str() ?? "", pd_text(row, "description")?)?
+            },
+            _ => {
+                if pd_text(row, "name")? == "" { fail ProgramDiffError.InvalidProject }
+                let id = pd_record_fields(row, ["name", "namespace", "kind", "type"])?
+                let value = pd_record_fields(row, ["primary", "source", "mangled", "pinned"])?
+                pd_record(mut input, PD_SYMBOL, at, "$group:$id", value)?
+            },
+        }
+    }
+}
+
+priv fn pd_annotation_keys(node: std.json.DocNode, depth: u64) fails { ProgramDiffError } {
+    if depth > 32 { fail ProgramDiffError.LimitExceeded }
+    if node.is_object() {
+        pd_object(node)?
+        let fields = node.fields()
+        while fields.next(node) is .Some(field) {
+            pd_annotation_keys(field.value, depth + 1)?
+        }
+    } else if node.is_array() {
+        let items = node.elems()
+        while items.next(node) is .Some(item) { pd_annotation_keys(item, depth + 1)? }
+    }
+}
+
+priv fn pd_records(root: std.json.DocNode, mut input: ProgramDiffInput) fails { ProgramDiffError } {
+    for group in ["comments", "bookmarks", "labels", "symbols"] {
+        pd_named_records(root, group, mut input)?
+    }
+    let functions = pd_array(root, "functions")? ?? fail ProgramDiffError.InvalidProject
+    let has_symbols = root.get("symbols").is_some()
+    let seen: Map<u64, bool> = Map.new()
+    let rows = functions.elems()
+    while rows.next(functions) is .Some(row) {
+        pd_object(row)?
+        if pd_flag(row, "import")? == .Some(true) { continue }
+        let address = pd_address(row, "address")?
+        if seen.contains(address) { fail ProgramDiffError.AmbiguousRecord }
+        seen.insert(address, true)
+        let name = pd_text(row, "name")?
+        if !has_symbols && name != "" && pd_flag(row, "named_by_file")? != .Some(false) && !version_generated(name) {
+            pd_record(mut input, PD_SYMBOL, address, "function", name)?
+        }
+        if pd_array(row, "annotations")? is .Some(list) {
+            let notes = list.elems()
+            while notes.next(list) is .Some(note) {
+                if !note.is_object() { fail ProgramDiffError.InvalidProject }
+                pd_annotation_keys(note, 0)?
+                let at = if note.get("address").is_some() { pd_address(note, "address")? } else { address }
+                let value = try { version_annotation(note, at, 0)? } catch { _ => fail ProgramDiffError.InvalidProject }
+                pd_record(mut input, PD_ANNOTATION, at, "${address}:$value", "")?
+            }
+        }
+    }
+    input.records.sort_by(|a: ProgramDiffRecord, b: ProgramDiffRecord| -> Ordering { pd_record_sort(a, b) })
+    for i in 1u64..input.records.len() {
+        if pd_record_sort(input.records[i - 1], input.records[i]) == .Equal { fail ProgramDiffError.AmbiguousRecord }
+    }
+}

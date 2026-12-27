@@ -1,0 +1,311 @@
+// Input adapters for the native analyzer, Ghidra XML, and packed Program JSON.
+namespace sang
+
+@derive(Show, Copy)
+enum ProgramDiffError { InvalidProject, IncompatibleAddressSpace, AmbiguousMemory, AmbiguousRecord, InvalidSidecar, LimitExceeded }
+
+const PROGRAM_DIFF_MAX_JSON: u64 = 16777216
+const PROGRAM_DIFF_MAX_BYTES: u64 = 67108864
+const PROGRAM_DIFF_MAX_ROWS: u64 = 131072
+
+struct ProgramDiffRegion {
+    start: u64
+    end: u64
+    attributes: str
+    name: str
+    permissions: str
+}
+
+@derive(Copy)
+struct ProgramDiffSpan {
+    start: u64
+    end: u64
+    offset: u64 = 0
+}
+
+struct ProgramDiffRecord {
+    kind: u64
+    at: u64
+    identity: str
+    value: str
+}
+
+struct ProgramDiffInput {
+    processor: str
+    model: str
+    endian: str
+    regions: Vec<ProgramDiffRegion> = []
+    initialized: Vec<ProgramDiffSpan> = []
+    uninitialized: Vec<ProgramDiffSpan> = []
+    mapped: Vec<ProgramDiffSpan> = []
+    records: Vec<ProgramDiffRecord> = []
+}
+
+priv fn pd_object(row: std.json.DocNode) fails { ProgramDiffError } {
+    try { graphio_unique(row)? } catch { _ => fail ProgramDiffError.InvalidProject }
+}
+
+priv fn pd_text(row: std.json.DocNode, key: str, fallback: str = "") -> str fails { ProgramDiffError } {
+    let field = row.get(key) ?? return fallback.clone()
+    field.as_str() ?? fail ProgramDiffError.InvalidProject
+}
+
+priv fn pd_array(row: std.json.DocNode, key: str) -> Option<std.json.DocNode> fails { ProgramDiffError } {
+    let field = row.get(key) ?? return .None
+    if !field.is_array() { fail ProgramDiffError.InvalidProject }
+    if field.len() > PROGRAM_DIFF_MAX_ROWS { fail ProgramDiffError.LimitExceeded }
+    .Some(field)
+}
+
+priv fn pd_flag(row: std.json.DocNode, key: str) -> Option<bool> fails { ProgramDiffError } {
+    let field = row.get(key) ?? return .None
+    .Some(field.as_bool() ?? fail ProgramDiffError.InvalidProject)
+}
+
+priv fn pd_number(row: std.json.DocNode, key: str) -> u64 fails { ProgramDiffError } {
+    let field = row.get(key) ?? fail ProgramDiffError.InvalidProject
+    field.as_u64() ?? fail ProgramDiffError.InvalidProject
+}
+
+priv fn pd_address(row: std.json.DocNode, key: str) -> u64 fails { ProgramDiffError } {
+    let field = row.get(key) ?? fail ProgramDiffError.InvalidProject
+    if field.as_str() is .Some(s) {
+        let start = if s.starts_with("ram:") { 4u64 } else { 0u64 }
+        let tail = s[start..s.len]
+        if tail.starts_with("0x") || tail.starts_with("0X") { start += 2 }
+        let digits = s[start..s.len]
+        if digits.len == 0 || digits.len > 16 { fail ProgramDiffError.IncompatibleAddressSpace }
+        for digit in std.bytes.of_str(digits) {
+            if !std.text.is_ascii_hexdigit(digit) { fail ProgramDiffError.IncompatibleAddressSpace }
+        }
+        return std.num.parse_u64_radix(digits, 16) ?? fail ProgramDiffError.IncompatibleAddressSpace
+    }
+    field.as_u64() ?? fail ProgramDiffError.InvalidProject
+}
+
+priv fn pd_model(value: str) -> str fails { ProgramDiffError } {
+    match std.text.lower(value) {
+        "" => "",
+        "16" | "16-bit" => "16",
+        "32" | "32-bit" => "32",
+        "64" | "64-bit" => "64",
+        _ => fail ProgramDiffError.IncompatibleAddressSpace,
+    }
+}
+
+priv fn pd_language(root: std.json.DocNode) -> ProgramDiffInput fails { ProgramDiffError } {
+    let language = pd_text(root, "language")?
+    let processor = std.text.lower(pd_text(root, "processor")?)
+    if processor == "" || processor.len > 128 || processor == "other" || processor == "unknown" {
+        fail ProgramDiffError.IncompatibleAddressSpace
+    }
+    let endian = std.text.lower(pd_text(root, "endian")?)
+    let endian = match endian { "little" | "le" => "le", "big" | "be" => "be", "" => "", _ => fail ProgramDiffError.IncompatibleAddressSpace }
+    let bits = if processor == "x86-64" || processor == "aarch64" { "64" } else { "" }
+    let processor = if processor == "x86-64" { "x86" } else { processor }
+    if language != "" {
+        let family = language.split_once(":") ?? fail ProgramDiffError.IncompatibleAddressSpace
+        let order = family.after.split_once(":") ?? fail ProgramDiffError.IncompatibleAddressSpace
+        let width = order.after.split_once(":") ?? fail ProgramDiffError.IncompatibleAddressSpace
+        if std.text.lower(family.before) != processor || (bits != "" && bits != width.before) {
+            fail ProgramDiffError.IncompatibleAddressSpace
+        }
+        let actual = std.text.lower(order.before)
+        if (actual != "le" && actual != "be") || (endian != "" && endian != actual) {
+            fail ProgramDiffError.IncompatibleAddressSpace
+        }
+        let model = pd_model(width.before)?
+        if model == "" { fail ProgramDiffError.IncompatibleAddressSpace }
+        return ProgramDiffInput { processor, model, endian: move actual }
+    }
+    let model = pd_model(pd_text(root, "address_model", bits)?)?
+    if bits != "" && model != "" && model != bits { fail ProgramDiffError.IncompatibleAddressSpace }
+    ProgramDiffInput { processor, model, endian: endian.clone() }
+}
+
+priv fn pd_permissions(row: std.json.DocNode) -> str fails { ProgramDiffError } {
+    let exec = pd_flag(row, "code")?
+    let write = pd_flag(row, "writable")?
+    let n = row.get("permissions") ?? return "r${if (write ?? false) { "w" } else { "" }}${if (exec ?? false) { "x" } else { "" }}"
+    let p = n.as_str() ?? fail ProgramDiffError.InvalidProject
+    let normalized = std.bytes.Bytes.new()
+    for c in ["r", "w", "x"] {
+        if p.contains(c) { normalized.push_str(c) }
+    }
+    let flags = normalized.to_str() ?? fail ProgramDiffError.InvalidProject
+    if p.len != flags.len || (exec.is_some() && exec != .Some(flags.contains("x"))) ||
+        (write.is_some() && write != .Some(flags.contains("w"))) { fail ProgramDiffError.AmbiguousMemory }
+    flags
+}
+
+priv fn pd_region(row: std.json.DocNode, packed: bool, model: str) -> ProgramDiffRegion fails { ProgramDiffError } {
+    pd_object(row)?
+    if row.get("mapping").is_some() || row.get("mapped_from").is_some() {
+        fail ProgramDiffError.AmbiguousMemory
+    }
+    let start = pd_address(row, if packed { "start" } else { "address" })?
+    let size = pd_number(row, "size")?
+    if size == 0 || size > std.u64.MAX - start { fail ProgramDiffError.AmbiguousMemory }
+    let end = start + size
+    if (model == "32" && end > 0x100000000) || (model == "16" && end > 0x10000) { fail ProgramDiffError.IncompatibleAddressSpace }
+    let name = pd_text(row, "name")?
+    let permissions = pd_permissions(row)?
+    let attrs = std.bytes.Bytes.new()
+    bw.push_json(mut attrs, name)
+    bw.push_json(mut attrs, permissions)
+    for key in ["comment", "volatile", "artificial"] { bw.push_json(mut attrs, pd_text(row, key)?) }
+    let attributes = attrs.to_str() ?? fail ProgramDiffError.InvalidProject
+    ProgramDiffRegion { start, end, attributes, name, permissions }
+}
+
+priv fn pd_add_span(mut spans: Vec<ProgramDiffSpan>, span: ProgramDiffSpan) fails { ProgramDiffError } {
+    if spans.len() >= PROGRAM_DIFF_MAX_ROWS { fail ProgramDiffError.LimitExceeded }
+    spans.push(span)
+}
+
+priv fn pd_contents(row: std.json.DocNode, block: ProgramDiffRegion, mut input: ProgramDiffInput,
+    known_layout: bool, sidecar: bool) fails { ProgramDiffError } {
+    let explicit = pd_flag(row, "initialized")?
+    let first = input.mapped.len()
+    let parts = pd_array(row, "contents")?
+    let file_offset = row.get("file_offset")
+    if sidecar && parts.is_some() && !known_layout { fail ProgramDiffError.InvalidSidecar }
+    if (parts.is_some() && file_offset.is_some()) ||
+        (explicit == .Some(false) && (parts.is_some() || file_offset.is_some())) {
+        fail ProgramDiffError.AmbiguousMemory
+    }
+    let size = block.end - block.start
+    if explicit == .Some(true) || file_offset.is_some() {
+        pd_add_span(mut input.initialized, ProgramDiffSpan { start: block.start, end: block.end })?
+    }
+    if explicit == .Some(false) {
+        pd_add_span(mut input.uninitialized, ProgramDiffSpan { start: block.start, end: block.end })?
+    }
+    if file_offset is .Some(n) {
+        let offset = n.as_u64() ?? fail ProgramDiffError.InvalidProject
+        if offset > std.u64.MAX - size { fail ProgramDiffError.AmbiguousMemory }
+        pd_add_span(mut input.mapped, ProgramDiffSpan { start: block.start, end: block.end, offset })?
+    }
+    if parts is .Some(list) {
+        let it = list.elems()
+        while it.next(list) is .Some(part) {
+            pd_object(part)?
+            let relative = pd_number(part, "relative")?
+            let length = pd_number(part, "length")?
+            let offset = pd_number(part, "file_offset")?
+            if length == 0 || relative >= size || length > size - relative ||
+                offset > std.u64.MAX - length { fail ProgramDiffError.AmbiguousMemory }
+            let start = block.start + relative
+            let span = ProgramDiffSpan { start, end: start + length, offset }
+            pd_add_span(mut input.mapped, span)?
+            if explicit != .Some(true) { pd_add_span(mut input.initialized, span)? }
+        }
+    }
+    if known_layout && explicit != .Some(true) && explicit != .Some(false) && !file_offset.is_some() {
+        pd_unmapped(mut input, block, first)?
+    }
+}
+
+priv fn pd_unmapped(mut input: ProgramDiffInput, block: ProgramDiffRegion, first: u64) fails { ProgramDiffError } {
+    // The XML digest binds the mapped pieces to this sidecar. Uncovered holes
+    // in that imported image are the complement of those pieces.
+    let end = input.mapped.len()
+    let sorted: Vec<ProgramDiffSpan> = []
+    for i in first..end { sorted.push(input.mapped[i]) }
+    sorted.sort_by(|a: ProgramDiffSpan, b: ProgramDiffSpan| -> Ordering { a.start.cmp(b.start) })
+    let start = block.start
+    for span in sorted {
+        if span.start < start { fail ProgramDiffError.AmbiguousMemory }
+        if span.start > start { pd_add_span(mut input.uninitialized, ProgramDiffSpan { start, end: span.start })? }
+        start = span.end
+    }
+    if start < block.end { pd_add_span(mut input.uninitialized, ProgramDiffSpan { start, end: block.end })? }
+}
+
+priv fn pd_sort_regions(mut rows: Vec<ProgramDiffRegion>) fails { ProgramDiffError } {
+    rows.sort_by(|a: ProgramDiffRegion, b: ProgramDiffRegion| -> Ordering { a.start.cmp(b.start) })
+    for i in 1u64..rows.len() {
+        if rows[i].start < rows[i - 1].end { fail ProgramDiffError.AmbiguousMemory }
+    }
+}
+
+priv fn pd_sort_spans(mut rows: Vec<ProgramDiffSpan>) fails { ProgramDiffError } {
+    rows.sort_by(|a: ProgramDiffSpan, b: ProgramDiffSpan| -> Ordering { a.start.cmp(b.start) })
+    for i in 1u64..rows.len() {
+        if rows[i].start < rows[i - 1].end { fail ProgramDiffError.AmbiguousMemory }
+    }
+}
+
+priv fn pd_memory(root: std.json.DocNode, mut input: ProgramDiffInput, side: [u8], explicit: bool) fails { ProgramDiffError } {
+    let digest = root.get("sidecar_sha256")
+    if digest.is_some() {
+        let expected = pd_text(root, "sidecar_sha256")?
+        if expected.len != 64 { fail ProgramDiffError.InvalidSidecar }
+        for digit in std.bytes.of_str(expected) {
+            if !std.text.is_ascii_hexdigit(digit) { fail ProgramDiffError.InvalidSidecar }
+        }
+        if explicit && std.text.lower(expected) != ix_digest(side) { fail ProgramDiffError.InvalidSidecar }
+    }
+    let native = pd_array(root, "regions")? ?? fail ProgramDiffError.InvalidProject
+    let packed = pd_array(root, "memory")?
+    let it = native.elems()
+    while it.next(native) is .Some(row) {
+        let block = pd_region(row, false, input.model)?
+        if !packed.is_some() {
+            pd_contents(row, block, mut input, digest.is_some(), explicit)?
+        } else if row.get("file_offset").is_some() || row.get("contents").is_some() || row.get("initialized").is_some() {
+            fail ProgramDiffError.AmbiguousMemory
+        }
+        input.regions.push(move block)
+    }
+    pd_sort_regions(mut input.regions)?
+    if packed is .Some(list) {
+        let rows: Vec<ProgramDiffRegion> = []
+        let cursor = list.elems()
+        while cursor.next(list) is .Some(row) {
+            let block = pd_region(row, true, input.model)?
+            let _ = pd_flag(row, "initialized")? ?? fail ProgramDiffError.InvalidProject
+            pd_contents(row, block, mut input, digest.is_some(), explicit)?
+            rows.push(move block)
+        }
+        pd_sort_regions(mut rows)?
+        if rows.len() != input.regions.len() { fail ProgramDiffError.AmbiguousMemory }
+        for i in 0u64..rows.len() {
+            let a = rows[i]
+            let b = input.regions[i]
+            if a.start != b.start || a.end != b.end || a.name != b.name || a.permissions != b.permissions {
+                fail ProgramDiffError.AmbiguousMemory
+            }
+        }
+        input.regions = move rows
+    }
+    pd_sort_spans(mut input.mapped)?
+    pd_sort_spans(mut input.initialized)?
+    pd_sort_spans(mut input.uninitialized)?
+    if digest.is_some() && input.mapped.len() == 0 { fail ProgramDiffError.InvalidSidecar }
+    if explicit {
+        if input.mapped.len() == 0 && (side.len != 0 || input.initialized.len() != 0) {
+            fail ProgramDiffError.InvalidSidecar
+        }
+        let length = 0u64
+        for span in input.mapped {
+            let n = span.end - span.start
+            if span.offset > side.len || n > side.len - span.offset { fail ProgramDiffError.InvalidSidecar }
+            if n > PROGRAM_DIFF_MAX_BYTES - length { fail ProgramDiffError.LimitExceeded }
+            length += n
+        }
+    }
+}
+
+priv fn pd_read(src: [u8], side: [u8], explicit: bool) -> ProgramDiffInput fails { ProgramDiffError } {
+    let doc = std.json.Doc.parse_bytes_with(src, std.json.ParseOptions { surrogates: .Reject }) ??
+        fail ProgramDiffError.InvalidProject
+    let root = doc.root()
+    pd_object(root)?
+    let version = root.get("bloodwork_project") ?? fail ProgramDiffError.InvalidProject
+    if version.as_u64() != .Some(1) { fail ProgramDiffError.InvalidProject }
+    let input = pd_language(root)?
+    pd_memory(root, mut input, side, explicit)?
+    pd_records(root, mut input)?
+    move input
+}

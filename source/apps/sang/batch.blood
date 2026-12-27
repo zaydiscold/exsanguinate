@@ -11,12 +11,21 @@ priv fn batch_input(path: str, limit: u64) -> str needs { std.sys.Fs } {
     ""
 }
 
-priv fn batch_item(path: str, processors: str, limit: u64, snapshot: str, page: str, mut info: std.bytes.Bytes) -> str
+priv fn batch_item(path: str, processors: str, script: [u8], limit: u64, snapshot: str, page: str, mut info: std.bytes.Bytes) -> str
     needs { std.sys.Fs, std.sys.Stdio } {
     let input = try { std.sys.Fs.read_regular_bounded_nofollow(path, limit)? } catch {
         e => return "read: ${e.kind.message()}",
     }
-    let json = if processors == "" { move input } else {
+    let json = if script.len != 0 {
+        let operation = 0u64
+        try { script_project_apply(input.view_of(), script, mut operation)? } catch {
+            std.json.Bad { at, .. } => return "script: invalid JSON at byte $at",
+            err => {
+                if operation == 0 { return "script: ${err}" }
+                return "script operation $operation: ${err}"
+            },
+        }
+    } else if processors == "" { move input } else {
         let bytes = input.view_of()
         let .Some(im) = bw.load(bytes, bw.Arch.Other) else { return "snapshot: unsupported executable" }
         let id = match im.arch {
@@ -42,7 +51,7 @@ priv fn batch_item(path: str, processors: str, limit: u64, snapshot: str, page: 
     ""
 }
 
-priv fn batch_run(args: Vec<str>, first: u64, processors: str) -> u8
+priv fn batch_run(args: Vec<str>, first: u64, processors: str, script: [u8]) -> u8
     needs { std.sys.Fs, std.sys.Stdio } {
     let dir = args[2]
     let limit: u64 = if processors == "" { OPEN_MAX_JSON } else { 2 << 20 }
@@ -66,7 +75,7 @@ priv fn batch_run(args: Vec<str>, first: u64, processors: str) -> u8
         bw.push_json(mut index, args[i])
         let info = std.bytes.Bytes.new()
         let error = if checks[i - first] == "" {
-            batch_item(args[i], processors, limit, "$dir/$n.json", "$dir/$n.html", mut info)
+            batch_item(args[i], processors, script, limit, "$dir/$n.json", "$dir/$n.html", mut info)
         } else { checks[i - first].clone() }
         if error == "" {
             succeeded += 1
@@ -98,9 +107,20 @@ priv fn batch_run(args: Vec<str>, first: u64, processors: str) -> u8
 fn batch_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let process = args.len() >= 4 && args[1] == "process"
     let ingest = args.len() >= 5 && args[1] == "import" && args[3] != ""
-    if (!process && !ingest) || args[2] == "" {
-        std.sys.Stdio.eprintln("usage: exsanguinate batch process NEW_DIR PROJECT.json [PROJECT.json ...]\n       exsanguinate batch import NEW_DIR PROCESSORS_DIR PROGRAM [PROGRAM ...]")
+    let scripted = args.len() >= 5 && args[1] == "script" && args[3] != ""
+    if (!process && !ingest && !scripted) || args[2] == "" {
+        std.sys.Stdio.eprintln("usage: exsanguinate batch process NEW_DIR PROJECT.json [PROJECT.json ...]\n       exsanguinate batch script NEW_DIR SCRIPT.json PROJECT.json [PROJECT.json ...]\n       exsanguinate batch import NEW_DIR PROCESSORS_DIR PROGRAM [PROGRAM ...]")
         return 2
     }
-    if process { batch_run(args, 3, "") } else { batch_run(args, 4, args[3]) }
+    if scripted {
+        let script = try { std.sys.Fs.read_regular_bounded_nofollow(args[3], SCRIPT_PROJECT_MAX)? } catch {
+            e => { std.sys.Stdio.eprintln("exsanguinate batch: cannot read script: ${e.kind.message()}"); return 2 },
+        }
+        if script.len() == 0 {
+            std.sys.Stdio.eprintln("exsanguinate batch: empty script")
+            return 2
+        }
+        return batch_run(args, 4, "", script.view_of())
+    }
+    if process { batch_run(args, 3, "", std.bytes.of_str("")) } else { batch_run(args, 4, args[3], std.bytes.of_str("")) }
 }

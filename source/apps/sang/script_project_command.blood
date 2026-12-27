@@ -1,0 +1,105 @@
+namespace sang
+
+priv fn script_finish(project: std.json.DocNode, src: [u8], edits: Map<str, std.bytes.Bytes>)
+    -> std.bytes.Bytes fails { ScriptProjectError } {
+    let out = std.bytes.Bytes.new()
+    if edits.len() == 0 {
+        out.push_bytes(src)
+        return move out
+    }
+    out.push_byte('{')
+    let fields = project.fields()
+    let first = true
+    while fields.next(project) is .Some(field) {
+        let key = field.key_str()
+        if !first { out.push_byte(',') }
+        first = false
+        bw.push_json(mut out, key)
+        out.push_byte(':')
+        if edits.get_view(key) is .Some(data) { out.push_bytes(data.view_of()) }
+        else { out.push_bytes(field.value.raw_bytes()) }
+    }
+    for key in ["labels", "comments", "bookmarks"] {
+        if project.get(key).is_none() && edits.get_view(key) is .Some(data) {
+            out.push_byte(',')
+            bw.push_json(mut out, key)
+            out.push_byte(':')
+            out.push_bytes(data.view_of())
+        }
+    }
+    out.push_str("}\n")
+    if out.len() > OPEN_MAX_JSON { fail ScriptProjectError.TooLarge }
+    move out
+}
+
+fn script_project_apply(project: [u8], script: [u8], mut operation: u64)
+    -> std.bytes.Bytes fails { ScriptProjectError, std.json.Bad } {
+    operation = 0
+    if project.len > OPEN_MAX_JSON || script.len > SCRIPT_PROJECT_MAX { fail ScriptProjectError.TooLarge }
+    let strict = std.json.ParseOptions { surrogates: .Reject }
+    let job = std.json.Doc.parse_bytes_with(script, strict)?
+    let manifest = job.root()
+    if !script_keys(manifest, ["version", "project_sha256", "operations"]) { fail ScriptProjectError.InvalidManifest }
+    let version = manifest.get("version") ?? fail ScriptProjectError.InvalidManifest
+    let ops = manifest.get("operations") ?? fail ScriptProjectError.InvalidManifest
+    if version.as_u64() != .Some(1) || !ops.is_array() { fail ScriptProjectError.InvalidManifest }
+    if ops.len() > SCRIPT_OPERATION_MAX { fail ScriptProjectError.TooManyOperations }
+    if manifest.get("project_sha256") is .Some(field) {
+        let digest = field.as_str() ?? fail ScriptProjectError.InvalidManifest
+        if digest.len != 64 { fail ScriptProjectError.InvalidManifest }
+        for b in std.bytes.of_str(digest) {
+            if !(b >= '0' && b <= '9') && !(b >= 'a' && b <= 'f') { fail ScriptProjectError.InvalidManifest }
+        }
+        if ix_digest(project) != digest { fail ScriptProjectError.StaleProject }
+    }
+    let doc = std.json.Doc.parse_bytes_with(project, strict)?
+    let root = doc.root()
+    try {
+        graphio_unique(root)?
+        desk_validate_root(root)?
+        for key in ["functions", "labels", "comments", "bookmarks"] {
+            let list = root.get(key) ?? continue
+            let rows = list.elems()
+            while rows.next(list) is .Some(row) { graphio_unique(row)? }
+        }
+    } catch { _ => fail ScriptProjectError.InvalidProject }
+    let edits: Map<str, std.bytes.Bytes> = Map.new()
+    let actions = ops.elems()
+    while actions.next(ops) is .Some(action) {
+        operation += 1
+        let op = script_operation(action)?
+        let group = op.group.clone()
+        let updated = if edits.get_view(group) is .Some(data) {
+            let staged = std.json.Doc.parse_bytes_with(data.view_of(), strict)?
+            script_edit_group(staged.root(), op)?
+        } else if root.get(group) is .Some(list) {
+            script_edit_group(list, op)?
+        } else {
+            let empty = std.json.Doc.parse("[]")?
+            script_edit_group(empty.root(), op)?
+        }
+        if updated is .Some(data) { edits.insert(move group, move data) }
+    }
+    operation = 0
+    script_finish(root, project, edits)?
+}
+
+fn script_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() != 3 {
+        std.sys.Stdio.eprintln("usage: exsanguinate script PROJECT.json SCRIPT.json")
+        return 2
+    }
+    let project = std.sys.Fs.read_regular_bounded_nofollow(args[1], OPEN_MAX_JSON)?
+    let script = std.sys.Fs.read_regular_bounded_nofollow(args[2], SCRIPT_PROJECT_MAX)?
+    let operation = 0u64
+    let out = try { script_project_apply(project.view_of(), script.view_of(), mut operation)? } catch {
+        std.json.Bad { at, .. } => { std.sys.Stdio.eprintln("exsanguinate script: invalid JSON at byte $at"); return 1 },
+        err => {
+            if operation > 0 { std.sys.Stdio.eprintln("exsanguinate script: operation $operation: $err") }
+            else { std.sys.Stdio.eprintln("exsanguinate script: $err") }
+            return 1
+        },
+    }
+    std.sys.Stdio.write_out(out.view_of())?
+    0
+}

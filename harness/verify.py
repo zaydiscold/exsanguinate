@@ -51,6 +51,14 @@ def suite(gd, headless, extra):
     yield 'compare_view.mjs', SAMPLE
     yield ('transfer_check',)
     yield ('history_check',)
+    yield ('script_project_check',)
+    yield ('batch_script_check',)
+    yield 'project_bundle_check', '--processors', PROCESSORS
+    yield ('timeline_check.mjs',)
+    yield ('history_view.mjs',)
+    yield ('docs_check',)
+    yield ('cparse_layout_check', *(['--headless'] if headless else []))
+    yield ('program_diff_check', *(['--ghidra', GHIDRA.parent] if headless else []))
     yield ('project_workflow',)
     yield ('tree_edit_check', '--workbench',
            *(['--headless', GHIDRA.parent / 'support/analyzeHeadless'] if headless else []))
@@ -93,6 +101,8 @@ def run(binary, name, *args):
     print(f'▶ {name}', flush=True)
     if name.endswith('.mjs'):
         cmd = ['node', HERE / name]
+    elif name == 'docs_check':
+        cmd = [sys.executable, '-B', HERE / 'docs_check.py', '--binary']
     elif name == 'graphio_check':
         cmd = ['uv', 'run', '--no-project', '--with', 'networkx', '--with', 'pydot',
                'python', '-B', HERE / 'graphio_check.py']

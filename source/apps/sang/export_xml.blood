@@ -1,4 +1,4 @@
-/// Serialize Bloodwork v1 metadata as Ghidra PROGRAM XML with an optional verified sidecar.
+/// Serialize Exsanguinate v1 metadata as Ghidra PROGRAM XML with an optional verified sidecar.
 namespace sang
 
 priv fn export_xml_text(node: std.json.DocNode, key: str) -> str {
@@ -350,7 +350,7 @@ fn export_xml_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } 
     let name = path[name_start..path.len]
     let data = try { export_xml_document(file.view_of(), name, side, bytes.view_of())? } catch {
         _ => {
-            std.sys.Stdio.eprintln("exsanguinate export-xml: invalid Bloodwork v1 project")
+            std.sys.Stdio.eprintln("exsanguinate export-xml: invalid Exsanguinate v1 project")
             return 1
         },
     }

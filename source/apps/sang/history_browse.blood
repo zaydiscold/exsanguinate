@@ -1,0 +1,74 @@
+/// Package validated snapshots in a single offline page, without repeating the workbench.
+namespace sang
+
+priv const HISTORY_PAGE_MAX: u64 = 67108864
+
+/// Generate the normal workbench once. Only its base64 payload varies by version.
+/// A blob window inherits the history page's script policy, so authorize both bundled scripts.
+priv fn history_template(mut out: std.bytes.Bytes) fails { HistoryError } {
+    let seed = std.bytes.of_str("{\"bloodwork_project\":1,\"functions\":[],\"strings\":[]}")
+    let page = try { desk_page(seed.view_of())? } catch { _ => fail HistoryError.InvalidTemplate }
+    let bytes = page.view_of()
+    let html = std.bytes.to_str(bytes) ?? fail HistoryError.InvalidTemplate
+    let payload = std.enc.base64_str(seed.view_of(), .Standard)
+    let marker = "<div hidden id='payload'>"
+    let pos = html.find("${marker}${payload}</div><script>") ?? fail HistoryError.InvalidTemplate
+    let start = pos + marker.len
+    let end = start + payload.len
+    let script = end + "</div><script>".len
+    let close = html.find("</script>") ?? fail HistoryError.InvalidTemplate
+    if close <= script { fail HistoryError.InvalidTemplate }
+    let digest = std.crypto.sha256(bytes[script..close])
+    out.push_str("' 'sha256-")
+    out.push_str(std.enc.base64_str(digest[0..32], .Standard))
+    out.push_str("'\"><title>Project history · Exsanguinate</title><style>")
+    history_style(mut out)
+    out.push_str("</style><body>")
+    history_shell(mut out)
+    out.push_str("<div hidden id='prefix'>")
+    out.push_str(std.enc.base64_str(bytes[0..start], .Standard))
+    out.push_str("</div><div hidden id='suffix'>")
+    out.push_str(std.enc.base64_str(bytes[end..bytes.len], .Standard))
+    out.push_str("</div><div hidden id='snapshots'>")
+}
+
+priv fn history_browse(dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { HistoryError, std.sys.IoError } {
+    let last = history_count(dir, false)?
+    let script = std.bytes.Bytes.new()
+    history_script(mut script)
+    let digest = std.crypto.sha256(script.view_of())
+    let out = std.bytes.Bytes.new()
+    out.push_str("<!doctype html><html lang='en'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>")
+    out.push_str("<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; script-src 'sha256-")
+    out.push_str(std.enc.base64_str(digest[0..32], .Standard))
+    history_template(mut out)?
+    let footer = "</div><script>"
+    let close = "</script></body></html>\n"
+    let tail = footer.len + script.len() + close.len
+    for version in 1u64..last + 1 {
+        let entry = history_read(dir, version, true)?
+        let size = entry.end - entry.start
+        let row = std.bytes.Bytes.new()
+        row.push_str("<div data-bytes='$size' data-note='")
+        row.push_str(std.enc.base64_str(std.bytes.of_str(entry.comment), .Standard))
+        row.push_str("' data-counts='")
+        for group in entry.groups { row.push_u64(group.count); row.push_byte(' ') }
+        row.push_str("' data-stamps='")
+        for group in entry.groups { row.push_str(group.stamp); row.push_byte(' ') }
+        row.push_str("'>")
+        let encoded = std.enc.base64_encoded_len(size, .Standard)
+        if out.len() + row.len() + encoded + "</div>".len + tail > HISTORY_PAGE_MAX { fail HistoryError.PageTooLarge }
+        out.push_bytes(row.view_of())
+        let at = out.len()
+        out.resize(at + encoded, 0)
+        let dest: [u8] = out.slice_mut(at, at + encoded)
+        let _ = std.enc.base64_encode_into(entry.raw.view_of()[entry.start..entry.end], .Standard, mut dest)
+        out.push_str("</div>")
+    }
+    out.push_str(footer)
+    out.push_bytes(script.view_of())
+    out.push_str(close)
+    if out.len() > HISTORY_PAGE_MAX { fail HistoryError.PageTooLarge }
+    std.sys.Stdio.write_out(out)?
+    0
+}

@@ -16,11 +16,36 @@ The standalone project contains declarations and no program bytes. The workbench
 
 ## Supported declarations
 
-The parser adapts Ghidra 12.0.3 CParser's composite and enum specifiers, declaration lists and typedef handling. It accepts named structs, unions, enums, anonymous types with a direct typedef, forward tags completed in the same header, pointers, fixed-size arrays, ordinary scalar fields and typedef chains. Enum values accept signed C integer literals and earlier enum names within signed 32-bit range. The parser recognizes the exact include lines for `<stdint.h>` and `<stddef.h>` and supplies common fixed-width and pointer-size names internally. It opens no included files and invokes no external program.
+The parser adapts Ghidra 12.0.3 CParser's composite and enum specifiers, declaration lists and typedef handling. It accepts named structs, unions, enums, anonymous types with a direct typedef, inline anonymous structs and unions, forward tags completed in the same header, pointers, fixed-size arrays, ordinary scalar fields and typedef chains. Enum values accept signed C integer literals and earlier enum names within signed 32-bit range. The parser recognizes the exact include lines for `<stdint.h>` and `<stddef.h>` and supplies common fixed-width and pointer-size names internally. It opens no included files and invokes no external program.
 
 The default LP64 layout uses x86-64 System V sizes and natural alignment. ILP32 uses i386 System V alignment with four-byte pointers and four-byte alignment for double and long long. Both use four-byte enums. The tested declarations also match Apple arm64 LP64. Pointers and arrays keep their byte extents. Storage types omit qualifiers. Prototype declarations preserve them.
 
 Unsupported syntax, missing definitions, bitfields, flexible arrays, function-pointer declarators and oversized layouts fail without producing a partial project. The input limit is 2 MiB and 131,072 tokens. The project and browser payload limit is 16 MiB. The main remaining gaps are preprocessing, bitfields, custom alignment attributes and nested declarators.
+
+## Nested anonymous structs and unions
+
+```c
+typedef struct {
+    char tag;
+    union {
+        struct { short code; short flags; };
+        unsigned int raw;
+    };
+    struct { short value; } rows[2];
+} Record;
+```
+
+Both x86 profiles place `Record.code`, `Record.flags` and `Record.raw` at bytes 4, 6 and 4. `rows` starts at byte 8 and contains two two-byte elements. The structure has size 12 and alignment 4. A member without a declarator promotes the child names into the enclosing C scope. Duplicate promoted names, including collisions with named members, fail without a partial project. A named member such as `rows` keeps its own scope.
+
+Each inline definition receives a stable storage name from its enclosing type and its order among that type's inline definitions. For example, `Record.anon1` and `Record.anon1.anon1` appear under `/C/Anonymous`. An unnamed member is stored at its byte offset without a `name` attribute. Follow the member's type link in the browser to see its nested fields. Ghidra PROGRAM XML preserves these components as nested storage and can reorder union members whose type references resolve on a later pass. The compiler's C member lookup rules apply to the original header. Top-level anonymous definitions require a direct first typedef declarator. Local tagged definitions and nesting past 32 levels are refused.
+
+```sh
+python3 -B harness/cparse_layout_check.py build/exsanguinate --headless
+```
+
+The fixture compiles with Clang on x86-64 and i386. It checks 13 record layouts on each ABI, including nested unions, packing, arrays, shared declarations, recursive pointers and promoted member offsets. It also verifies browser links, workbench data, XML round trips and project merges. With `--headless`, Ghidra 12.0.3 reads back the composite sizes, direct member offsets and lengths, and references to generated types.
+
+The implementation follows the unnamed member handling in Ghidra 12.0.3 `CParser.StructDeclaration` and the PROGRAM member representation in `DataTypesXmlMgr`, both inspected in the distribution's `Base-src.zip`. Clang serves as the C11 layout reference. Bitfield declarations still fail at the lexer. Ghidra's `DataTypesXmlMgr.writerMember` leaves bitfield encoding unspecified, and its `DtParser` uses a datatype mode that rejects bitfield modifiers. PROGRAM XML cannot faithfully carry adjacent bit positions through this path. [Ghidra 12.0.3 source](https://github.com/NationalSecurityAgency/ghidra/tree/Ghidra_12.0.3_build).
 
 ## Packing declarations
 

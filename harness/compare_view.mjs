@@ -230,6 +230,7 @@ try{
     project([fn('0x40','source',{bytes:'cc'})],{processor:'aarch64'})).url);
   assert.match(await text('#context'),/unavailable/i);
   assert.match(await text('#explanation'),/Uncertain/);
+  assert.match(await text('#decisionLabel'),/Transfer needs the same processor/);
   console.log('Verified pagination across 125 results, 165 annotations and large bodies, empty and cross-processor comparisons, and widths from 320 to 1280.');
   const sourceWithLines=(n,changed)=>Array.from({length:n},(_,i)=>i===125&&changed?'    return 12345;':'    a += '+i+';');
   const list=old=>project([
@@ -268,6 +269,7 @@ try{
   assert.deepEqual(await titles(),['alpha','beta','zebra']);
   await click('#reset');
   assert.deepEqual(await titles(),['zebra','alpha','beta']);
+  await checkDecisions(page,layout);
   if(demo){
     const snapshot=JSON.parse(run('analyze',resolve(demo)));
     const same=build(snapshot,snapshot);
@@ -294,4 +296,215 @@ try{
 }finally{
   await browser?.close();
   rmSync(root,{recursive:true,force:true});
+}
+
+async function checkDecisions(page,layout){
+  const el=id=>page.locator('#'+id);
+  const click=id=>el(id).click();
+  const key=value=>page.keyboard.press(value);
+  const counts=()=>el('decisionCounts').textContent();
+  const choose=value=>el('decisionFilter').selectOption(value);
+  const hash=file=>createHash('sha256').update(readFileSync(file)).digest('hex');
+  async function download(id,expectedName){
+    const event=page.waitForEvent('download');
+    await click(id);
+    const file=await event;
+    assert.equal(file.suggestedFilename(),expectedName);
+    return readFileSync(await file.path());
+  }
+  const save=()=>download('saveDecisions','exsanguinate-review.json');
+  const asBytes=data=>Buffer.isBuffer(data)?data:Buffer.from(typeof data==='string'?data:JSON.stringify(data));
+  async function load(data,answer){
+    let prompted=false;
+    if(answer!==undefined)page.once('dialog',async dialog=>{
+      assert.equal(dialog.type(),'confirm');
+      prompted=true;
+      if(answer)await dialog.accept();else await dialog.dismiss();
+    });
+    await el('decisionFile').setInputFiles({name:'review.json',mimeType:'application/json',buffer:asBytes(data)});
+    await page.waitForFunction(()=>!document.getElementById('loadDecisions').disabled&&!document.getElementById('decisionNotice').hidden);
+    assert.equal(prompted,answer!==undefined);
+    return el('decisionNotice').textContent();
+  }
+  const fixture=old=>project(['decode','skipped','implicit'].map((name,i)=>{
+    const address='0x'+((1+i)*(old?16:256)).toString(16);
+    return fn(address,old?name:'sub_'+address.slice(2),{named_by_file:old,blocks:[],bytes:['aa112233','bb334455','cc556677'][i],
+      end:'0x'+(BigInt(address)+4n).toString(16)});
+  }),{strings:[],comments:old?['0x11','0x21','0x31'].map(address=>({address,text:'reviewed λ '+address,type:'end-of-line'})):[]});
+  const a=fixture(true),b=fixture(false);
+  const {url,normal}=build(a,b);
+  await page.goto(url);
+  assert.match(await counts(),/^0 accepted · 0 rejected · 3 undecided$/);
+  await click('accept');
+  await key('m');
+  await key('j');
+  await key('r');
+  await key('j');
+  await key('a');
+  await key('x');
+  assert.match(await counts(),/^1 accepted · 1 rejected · 1 undecided · Unsaved$/);
+  await choose('accept');
+  assert.match(await el('identities').textContent(),/decode/);
+  await choose('reject');
+  assert.match(await el('identities').textContent(),/skipped/);
+  await choose('undecided');
+  assert.match(await el('identities').textContent(),/implicit/);
+  await click('reset');
+  assert.match(await el('progress').textContent(),/^1 of 3/);
+  const downloaded=await save();
+  const expected={
+    exsanguinate_review:1,base_sha256:hash(baseFile),target_sha256:hash(targetFile),
+    decisions:[
+      {before:'0x10',after:'0x100',decision:'accept'},
+      {before:'0x20',after:'0x200',decision:'reject'}
+    ]
+  };
+  assert.deepEqual(JSON.parse(downloaded),expected);
+  assert(downloaded.length<512);
+  assert.equal((await download('download','exsanguinate-comparison.json')).toString(),normal);
+  assert(!(await counts()).includes('Unsaved'));
+  const review=join(root,'review.json');
+  const args=['transfer',baseFile,targetFile,'--review',review];
+  writeFileSync(review,downloaded);
+  const separate=await page.context().browser().newContext({offline:true,viewport:{width:390,height:800}});
+  try{
+    const session=await separate.newPage();
+    session.setDefaultTimeout(3500);
+    session.on('pageerror',e=>errors.push(e.message));
+    await session.route(/^https?:/,route=>{errors.push(route.request().url());return route.abort();});
+    const movedBase=join(root,'moved-base.json'),movedTarget=join(root,'moved-target.json');
+    writeFileSync(movedBase,readFileSync(baseFile));
+    writeFileSync(movedTarget,readFileSync(targetFile));
+    const other=join(root,'reopened.html');
+    writeFileSync(other,run('compare',movedBase,movedTarget,'--html'));
+    await session.goto(pathToFileURL(other).href);
+    const selected=session.waitForEvent('filechooser');
+    await session.locator('#loadDecisions').click();
+    await (await selected).setFiles(review);
+    await session.waitForFunction(()=>document.getElementById('decisionNotice').textContent.startsWith('Loaded'));
+    assert.equal(await session.locator('#decisionCounts').textContent(),'1 accepted · 1 rejected · 1 undecided');
+    assert.equal(await session.locator('#progress').textContent(),'0 of 3 reviewed');
+    assert.equal(await session.locator('#accept').getAttribute('aria-pressed'),'true');
+    await session.locator('#next').click();
+    assert.equal(await session.locator('#reject').getAttribute('aria-pressed'),'true');
+    await session.locator('#next').click();
+    assert(await session.locator('#clearDecision').isDisabled());
+  }finally{await separate.close();}
+  const transfer=JSON.parse(run(...args));
+  assert.deepEqual(transfer.functions.map(f=>f.name),['decode','sub_200','sub_300']);
+  assert.deepEqual(transfer.comments,[{address:'0x101',text:'reviewed λ 0x11',type:'end-of-line'}]);
+  assert.deepEqual(transfer.functions.slice(1),b.functions.slice(1));
+  const saved=join(root,'transferred.json');
+  writeFileSync(saved,JSON.stringify(transfer));
+  assert(run('workbench',saved).startsWith('<!doctype html>'));
+  await page.reload();
+  assert.equal(await counts(),'0 accepted · 0 rejected · 3 undecided');
+  assert.match(await load(downloaded),/^Loaded 2 decisions/);
+  assert.equal(await el('accept').getAttribute('aria-pressed'),'true');
+  assert.match(await el('progress').textContent(),/^0 of 3/);
+  await click('review');
+  await click('clearDecision');
+  assert.match(await load(downloaded,false),/canceled/);
+  assert.match(await counts(),/^0 accepted · 1 rejected · 2 undecided · Unsaved$/);
+  assert.match(await load(downloaded,true),/^Loaded/);
+  assert.match(await el('progress').textContent(),/^1 of 3/);
+  assert.deepEqual(await save(),downloaded);
+  await choose('undecided');
+  await click('accept');
+  assert(await el('empty').isVisible());
+  await click('reset');
+  await key('j');await key('j');await click('clearDecision');
+  assert.deepEqual(await save(),downloaded);
+  for(const width of [320,820,1280])await layout(width);
+  const [yes,no]=expected.decisions;
+  const one=change=>({...expected,decisions:[{...yes,...change}]});
+  const both=(first,second)=>({...expected,decisions:[first,second]});
+  const raw=downloaded.toString();
+  const bad=[
+    '[]','{','null',raw+'{}',raw.slice(0,-1)+',}',raw.replace(':1,',':1.0,'),raw.replace(':1,',':1e0,'),
+    raw.replace('{"exsanguinate_review"','{"exsanguinate_\\u0072eview":1,"exsanguinate_review"'),
+    raw.replace('"before"','"be\\u0066ore":"0x10","before"'),
+    raw.replace('"decision":"accept"','"decision":"reject","decision":"accept"'),
+    '\ufeff'+raw,Buffer.from([0xff,0xfe]),{...expected,exsanguinate_review:2},{...expected,extra:0},
+    {...expected,base_sha256:expected.target_sha256,target_sha256:expected.base_sha256},
+    {...expected,base_sha256:expected.base_sha256.toUpperCase()},
+    {...expected,target_sha256:expected.target_sha256.slice(0,-1)},
+    {...expected,decisions:null},{...expected,decisions:[null]},
+    {...expected,decisions:[{before:yes.before,decision:'accept'}]},
+    one({decision:'Accept'}),one({decision:true}),one({extra:'unknown'}),
+    one({before:16}),one({before:'0X10'}),one({before:'0x0010'}),one({after:'0x0100'}),
+    one({before:yes.after,after:yes.before}),one({before:'0x9999'}),one({after:'0x9999'}),
+    both(yes,yes),both(yes,{...yes,decision:'reject'}),both(no,{...yes,after:no.after}),
+    both({...yes,after:no.after},{...no,after:yes.after}),both(no,{...yes,before:no.before})
+  ];
+  const rejectNative=bytes=>{
+    writeFileSync(review,bytes);
+    const result=spawnSync(binary,args,{timeout:10000});
+    assert(result.status>0&&!result.stdout.length&&result.stderr.length,'Native transfer accepted invalid review '+bytes.subarray(0,300).toString());
+  };
+  await click('reset');
+  assert.match(await el('identities').textContent(),/decode/);
+  await click('reject');
+  const prior=await counts();
+  for(const value of bad){
+    const bytes=asBytes(value);
+    assert.match(await load(bytes),/^Load failed/);
+    assert.equal(await counts(),prior);
+    assert.equal(await el('reject').getAttribute('aria-pressed'),'true');
+    rejectNative(bytes);
+  }
+  const tooLarge=join(root,'oversize.json');
+  writeFileSync(tooLarge,Buffer.alloc(16*1024*1024+1,32));
+  await el('decisionFile').setInputFiles(tooLarge);
+  assert.match(await el('decisionNotice').textContent(),/16 MiB/);
+  assert.equal(await counts(),prior);
+  await click('accept');
+  assert.deepEqual(await save(),downloaded);
+  for(const path of [baseFile,targetFile]){
+    const original=readFileSync(path);
+    writeFileSync(path,Buffer.concat([original,Buffer.from('\n')]));
+    const same=run('compare',baseFile,targetFile);
+    assert.equal(same,normal);
+    const stale=join(root,'stale.html');
+    writeFileSync(stale,run('compare',baseFile,targetFile,'--html'));
+    await page.goto(pathToFileURL(stale).href);
+    assert.match(await load(downloaded),path===baseFile?/Base project differs/:/Target project differs/);
+    assert.equal(await counts(),'0 accepted · 0 rejected · 3 undecided');
+    rejectNative(downloaded);
+    writeFileSync(path,original);
+  }
+  await page.goto(url);
+  const reordered=JSON.stringify({...expected,decisions:[no,yes]},null,2)
+    .replace('"before"','"be\\u0066ore"').replace('"accept"','"\\u0061ccept"');
+  assert.match(await load(reordered),/^Loaded 2/);
+  assert.deepEqual(await save(),downloaded);
+  writeFileSync(review,reordered);
+  assert.deepEqual(JSON.parse(run(...args)),transfer);
+  assert.match(await load({...expected,decisions:[]}),/^Loaded 0/);
+  writeFileSync(review,await save());
+  assert.deepEqual(JSON.parse(run(...args)),b);
+  console.log('Browser review reopened and transferred only the accepted pair. Rejected '+bad.length+' malformed reviews, both stale inputs and a file over 16 MiB.');
+  const comparison=build(testProject(true),testProject(false));
+  await page.goto(comparison.url);
+  await choose('unpaired');
+  assert.equal(await el('accept').isDisabled(),true);
+  assert.equal(await el('reject').isDisabled(),true);
+  await click('reset');
+  await el('search').fill('swap_a');
+  assert.equal(await el('accept').isDisabled(),true);
+  await click('next');await key('a');
+  const empty=JSON.parse(await save());
+  assert.deepEqual(empty.decisions,[]);
+  assert.match(await load({...empty,decisions:[{before:'0x60',after:'0x60',decision:'accept'}]}),/^Load failed/);
+  await el('search').fill('external');
+  assert.equal(await el('accept').isEnabled(),true);
+  await click('reject');
+  await el('search').fill(before);
+  await click('accept');
+  const wide=await save();
+  assert.deepEqual(JSON.parse(wide).decisions,[{before,after,decision:'accept'},{before:'0x40',after:'0x40',decision:'reject'}]);
+  await page.reload();
+  assert.match(await load(wide),/^Loaded 2/);
+  assert.match(await counts(),/^1 accepted · 1 rejected · 6 undecided$/);
+  console.log('Verified conflict refusal, 64-bit decision addresses and independent session marks.');
 }

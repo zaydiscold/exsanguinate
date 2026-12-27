@@ -70,3 +70,6 @@ The following files use Ghidra's Apache-2.0 sources as references or adapt their
 - `type_diff*.blood` follows Ghidra's datatype database adapters and BitFieldDBDataType for named references and bitfield identities.
 - The local history commands follow the check-in and copy-out workflows of CheckInTask, VersionHistoryPanel, VersionHistoryTableModel and DomainFile. Exsanguinate uses its own snapshot format.
 - `dtprint_div_convert.blood` adapts single-edge constant lookup and rendering from `ifacedecomp.cc`, `dynamic.cc`, `crc32.hh` and `printc.cc`.
+- `program_diff*.blood` follows ProgramDiff and ProgramMemoryComparator for address sets and comparison categories.
+- The project script operations follow selected GhidraScript, FlatProgramAPI and Function behaviors. The JSON script language is specific to Exsanguinate.
+- The local timeline follows DebuggerTimeProvider, DebuggerSnapshotTablePanel and DebuggerThreadsPanel for snapshot and thread selection. It uses its own event schema.

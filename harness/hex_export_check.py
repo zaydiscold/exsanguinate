@@ -174,7 +174,7 @@ def invalid_cases(binary, work, obj, data):
         return candidate
 
     cases += [
-        (change('bloodwork_project', 2), b'invalid Bloodwork'),
+        (change('bloodwork_project', 2), b'invalid Exsanguinate'),
         (change('sidecar_sha256', '0' * 64), b'sidecar digest'),
         (change('entry_points', ['0x11', '0x12']), b'start address'),
         (change('entry_points', ['0x11']), b'start address'),
@@ -198,7 +198,7 @@ def invalid_cases(binary, work, obj, data):
     duplicate = json.dumps(obj).replace('"entry":', '"entry": null, "entry":', 1)
     path.write_text(duplicate, encoding='utf-8')
     run = subprocess.run(cmd, capture_output=True)
-    assert run.returncode == 1 and not run.stdout and b'invalid Bloodwork' in run.stderr
+    assert run.returncode == 1 and not run.stdout and b'invalid Exsanguinate' in run.stderr
     path.write_text(json.dumps(obj), encoding='utf-8')
     side.write_bytes(bytes([data[0] ^ 1]) + data[1:])
     run = subprocess.run(cmd, capture_output=True)

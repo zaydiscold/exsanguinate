@@ -1,0 +1,181 @@
+// Address-set comparison, following Ghidra 12.0.3 ProgramDiff and
+// ProgramMemoryComparator (Apache-2.0). This implementation reads Exsanguinate projects.
+namespace sang
+
+const PD_ADDED: u64 = 0
+const PD_REMOVED: u64 = 1
+const PD_ATTRIBUTES: u64 = 2
+const PD_BYTES: u64 = 3
+const PD_INITIALIZED: u64 = 4
+const PD_UNINITIALIZED: u64 = 5
+const PD_MAX_RANGES: u64 = 512
+
+struct ProgramDiffChanges {
+    count: u64 = 0
+    addresses: u64 = 0
+    last: u64 = 0
+    ranges: Vec<ProgramDiffSpan> = []
+}
+
+struct ProgramDiffReport {
+    changes: Vec<ProgramDiffChanges>
+    compared: u64 = 0
+}
+
+priv fn pd_change(mut row: ProgramDiffChanges, start: u64, end: u64) {
+    if row.count != 0 && start <= row.last {
+        if end <= row.last { return }
+        row.addresses += end - row.last
+        if row.count <= PD_MAX_RANGES { row.ranges[row.count - 1].end = end }
+    } else {
+        row.addresses += end - start
+        row.count += 1
+        if row.count <= PD_MAX_RANGES { row.ranges.push(ProgramDiffSpan { start, end }) }
+    }
+    row.last = end
+}
+
+priv fn pd_layout(a: Vec<ProgramDiffRegion>, b: Vec<ProgramDiffRegion>, mut report: ProgramDiffReport) {
+    let i = 0u64
+    let j = 0u64
+    let previous = 0u64
+    while i < a.len() || j < b.len() {
+        let aa = if i < a.len() { std.num.max(previous, a[i].start) } else { std.u64.MAX }
+        let bb = if j < b.len() { std.num.max(previous, b[j].start) } else { std.u64.MAX }
+        let start = std.num.min(aa, bb)
+        let end = if aa < bb {
+            let end = std.num.min(a[i].end, bb)
+            pd_change(mut report.changes[PD_REMOVED], start, end)
+            end
+        } else if bb < aa {
+            let end = std.num.min(b[j].end, aa)
+            pd_change(mut report.changes[PD_ADDED], start, end)
+            end
+        } else {
+            let end = std.num.min(a[i].end, b[j].end)
+            if a[i].attributes != b[j].attributes { pd_change(mut report.changes[PD_ATTRIBUTES], start, end) }
+            end
+        }
+        previous = end
+        if i < a.len() && a[i].end == end { i += 1 }
+        if j < b.len() && b[j].end == end { j += 1 }
+    }
+}
+
+priv fn pd_overlaps(a: Vec<ProgramDiffSpan>, b: Vec<ProgramDiffSpan>, kind: u64,
+    left: [u8], right: [u8], mut report: ProgramDiffReport) {
+    let i = 0u64
+    let j = 0u64
+    while i < a.len() && j < b.len() {
+        let x = a[i]
+        let y = b[j]
+        let start = std.num.max(x.start, y.start)
+        let end = std.num.min(x.end, y.end)
+        if start < end {
+            if kind == PD_BYTES {
+                let off_a = x.offset + (start - x.start)
+                let off_b = y.offset + (start - y.start)
+                let count = end - start
+                report.compared += count
+                let run = 0u64
+                for k in 0u64..count {
+                    if left[off_a + k] != right[off_b + k] { run += 1 }
+                    else if run != 0 {
+                        pd_change(mut report.changes[kind], start + k - run, start + k)
+                        run = 0
+                    }
+                }
+                if run != 0 { pd_change(mut report.changes[kind], end - run, end) }
+            } else { pd_change(mut report.changes[kind], start, end) }
+        }
+        if x.end <= y.end { i += 1 }
+        if y.end <= x.end { j += 1 }
+    }
+}
+
+priv fn pd_record_changes(a: Vec<ProgramDiffRecord>, b: Vec<ProgramDiffRecord>, mut report: ProgramDiffReport) {
+    let i = 0u64
+    let j = 0u64
+    while i < a.len() || j < b.len() {
+        let order = if i == a.len() { Ordering.Greater } else if j == b.len() { Ordering.Less }
+            else { pd_record_sort(a[i], b[j]) }
+        if order == .Less || (order == .Equal && a[i].value != b[j].value) {
+            pd_change(mut report.changes[a[i].kind], a[i].at, a[i].at + 1)
+        } else if order == .Greater {
+            pd_change(mut report.changes[b[j].kind], b[j].at, b[j].at + 1)
+        }
+        if order != .Greater { i += 1 }
+        if order != .Less { j += 1 }
+    }
+}
+
+priv fn pd_emit(report: ProgramDiffReport, processor: str, explicit: bool) -> std.bytes.Bytes {
+    let kinds: Vec<str> = ["memory_added", "memory_removed", "memory_attributes", "bytes",
+        "initialized", "uninitialized", "comments", "symbols", "bookmarks", "annotations"]
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"bloodwork_program_diff\":1,\"processor\":")
+    bw.push_json(mut out, processor)
+    out.push_str(",\"sidecars\":")
+    out.push_str(if explicit { "true" } else { "false" })
+    out.push_str(",\"compared_bytes\":${report.compared},\"changes\":[")
+    let first = true
+    let ranges = 0u64
+    let omitted = 0u64
+    for i in 0u64..kinds.len() {
+        let row = report.changes[i]
+        if row.count == 0 { continue }
+        if !first { out.push_byte(',') }
+        first = false
+        ranges += row.count
+        omitted += row.count - row.ranges.len()
+        out.push_str("{\"type\":\"${kinds[i]}\",\"ranges_total\":${row.count},\"addresses_total\":${row.addresses},\"ranges\":[")
+        for j in 0u64..row.ranges.len() {
+            if j != 0 { out.push_byte(',') }
+            let span = row.ranges[j]
+            out.push_str("{\"start\":\"${ix_hex(span.start)}\",\"end\":\"${ix_hex(span.end)}\"}")
+        }
+        out.push_str("]}")
+    }
+    out.push_str("],\"ranges_total\":$ranges,\"ranges_omitted\":$omitted}\n")
+    move out
+}
+
+priv fn pd_compare(a: ProgramDiffInput, b: ProgramDiffInput, left: [u8], right: [u8], explicit: bool)
+    -> std.bytes.Bytes fails { ProgramDiffError } {
+    if a.processor != b.processor || (a.model != "" && b.model != "" && a.model != b.model) ||
+        (a.endian != "" && b.endian != "" && a.endian != b.endian) {
+        fail ProgramDiffError.IncompatibleAddressSpace
+    }
+    let changes: Vec<ProgramDiffChanges> = []
+    for _ in 0u64..10 { changes.push(ProgramDiffChanges {}) }
+    let report = ProgramDiffReport { changes: move changes }
+    pd_layout(a.regions, b.regions, mut report)
+    pd_overlaps(a.initialized, b.uninitialized, PD_UNINITIALIZED, left, right, mut report)
+    pd_overlaps(a.uninitialized, b.initialized, PD_INITIALIZED, left, right, mut report)
+    if explicit { pd_overlaps(a.mapped, b.mapped, PD_BYTES, left, right, mut report) }
+    pd_record_changes(a.records, b.records, mut report)
+    pd_emit(report, a.processor, explicit)
+}
+
+fn program_diff_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() != 3 && args.len() != 5 {
+        std.sys.Stdio.eprintln("usage: exsanguinate diff BASE.json TARGET.json [BASE.bytes TARGET.bytes]")
+        return 2
+    }
+    let base = std.sys.Fs.read_regular_bounded(args[1], PROGRAM_DIFF_MAX_JSON)?
+    let target = std.sys.Fs.read_regular_bounded(args[2], PROGRAM_DIFF_MAX_JSON)?
+    let explicit_sidecars = args.len() == 5
+    let left = if explicit_sidecars { std.sys.Fs.read_regular_bounded(args[3], PROGRAM_DIFF_MAX_BYTES)? }
+        else { std.bytes.Bytes.new() }
+    let right = if explicit_sidecars { std.sys.Fs.read_regular_bounded(args[4], PROGRAM_DIFF_MAX_BYTES)? }
+        else { std.bytes.Bytes.new() }
+    let report = try {
+        let a = pd_read(base.view_of(), left.view_of(), explicit_sidecars)?
+        let b = pd_read(target.view_of(), right.view_of(), explicit_sidecars)?
+        pd_compare(a, b, left.view_of(), right.view_of(), explicit_sidecars)?
+    } catch {
+        err => { std.sys.Stdio.eprintln("exsanguinate diff: $err"); return 1 },
+    }
+    std.sys.Stdio.write_out(report.view_of())?
+    0
+}

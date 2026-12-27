@@ -140,12 +140,19 @@ fn usage() -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("       exsanguinate tree mkdir PROJECT.json /TREE/DEST_FOLDER NAME")
     std.sys.Stdio.eprintln("       exsanguinate markup-table export PROJECT.json")
     std.sys.Stdio.eprintln("       exsanguinate markup-table apply PROJECT.json annotations.csv")
+    std.sys.Stdio.eprintln("       exsanguinate script PROJECT.json SCRIPT.json")
+    std.sys.Stdio.eprintln("       exsanguinate timeline EVENTS.json")
+    std.sys.Stdio.eprintln("       exsanguinate bundle pack COLLECTION_DIR NEW.bundle")
+    std.sys.Stdio.eprintln("       exsanguinate bundle unpack FILE.bundle NEW_DIR")
+    std.sys.Stdio.eprintln("       exsanguinate history browse HISTORY_DIR")
+    std.sys.Stdio.eprintln("       exsanguinate batch script NEW_DIR SCRIPT.json PROJECT.json [PROJECT.json ...]")
+    std.sys.Stdio.eprintln("       exsanguinate diff BASE.json TARGET.json [BASE.bytes TARGET.bytes]")
     std.sys.Stdio.eprintln("       exsanguinate archive PROJECT.gar|PROJECT.gpr|PROJECT.rep")
     std.sys.Stdio.eprintln("       exsanguinate export-c ARCHIVE.gdt [NAME|/CATEGORY/NAME]")
     std.sys.Stdio.eprintln("       exsanguinate parse-c HEADER.h [--abi lp64|ilp32] [--html|--project PROJECT.json]")
     std.sys.Stdio.eprintln("       exsanguinate symmap import PROJECT.json ascii|system|ld64 MAP")
     std.sys.Stdio.eprintln("       exsanguinate symmap export PROJECT.json")
-    std.sys.Stdio.eprintln("       exsanguinate transfer BASE.json TARGET.json")
+    std.sys.Stdio.eprintln("       exsanguinate transfer BASE.json TARGET.json [--review DECISIONS.json]")
     std.sys.Stdio.eprintln("       exsanguinate batch process NEW_DIR PROJECT.json [PROJECT.json ...]")
     std.sys.Stdio.eprintln("       exsanguinate batch import NEW_DIR PROCESSORS_DIR PROGRAM [PROGRAM ...]")
     std.sys.Stdio.eprintln("       exsanguinate open PROGRAM PROCESSORS_DIR")
@@ -186,6 +193,10 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         "export-hex" => return try { hex_export_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },
         "tree" => return try { tree_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },
         "markup-table" => return try { markup_table_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },
+        "script" => return try { script_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate script: ${e.kind.message()}"); 2 } },
+        "timeline" => return try { timeline_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate timeline: ${e.kind.message()}"); 2 } },
+        "bundle" => return try { bundle_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate bundle: ${e.kind.message()}"); 2 } },
+        "diff" => return try { program_diff_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate diff: ${e.kind.message()}"); 2 } },
         "archive" => return archive_command(args),
         "batch" => return batch_command(args),
         "export-c" => return try { cheader_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },

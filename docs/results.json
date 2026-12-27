@@ -4,9 +4,9 @@
     {
       "area": "Decompiler",
       "label": "Native C text expectations",
-      "passed": 148,
+      "passed": 169,
       "total": 530,
-      "note": "264 mismatches and 118 skipped. All eligible expectations count. The prior build passed 59. The C++ reference passed 528.",
+      "note": "293 mismatches and 68 skipped checks. The earlier decode benchmark build matched 148. The C++ reference matched 528.",
       "modules": [
         "Features/Decompiler"
       ]
@@ -14,9 +14,9 @@
     {
       "area": "Decompiler",
       "label": "Eligible programs emitting native C",
-      "passed": 51,
+      "passed": 55,
       "total": 62,
-      "note": "11 refused. The remaining 17 of Ghidra’s 79 fixtures are outside the eligible language pairs.",
+      "note": "Seven refused. Another 17 of the 79 source programs are outside the eligible language pairs.",
       "modules": [
         "Features/Decompiler"
       ]
@@ -119,15 +119,15 @@
     {
       "area": "Build",
       "label": "Native tests",
-      "passed": 310,
-      "total": 310,
+      "passed": 317,
+      "total": 317,
       "note": "Zero skipped or refused. Targeted lint passed on the paired development compiler."
     },
     {
       "area": "Integration",
       "label": "Regression suites",
-      "passed": 52,
-      "total": 52,
+      "passed": 68,
+      "total": 68,
       "note": "Includes Ghidra headless, offline Chromium and comparison checks. Coverage measurements are separate."
     },
     {
@@ -154,10 +154,10 @@
     },
     {
       "area": "Projects",
-      "label": "GZF annotation replacements",
-      "passed": 4,
-      "total": 4,
-      "note": "Two comments and two bookmark descriptions verified by reopening in Ghidra. Equal byte lengths, inline records only.",
+      "label": "GZF annotations after resizing",
+      "passed": 99,
+      "total": 99,
+      "note": "93 comments and six bookmarks verified after reopening both resized and restored copies. Inline records must fit on their existing page.",
       "modules": [
         "Framework/DB",
         "Features/Base"
@@ -230,9 +230,9 @@
     {
       "area": "Source",
       "label": "DWARF line rows",
-      "passed": 95,
-      "total": 95,
-      "note": "Eight ELF and Mach-O debug fixtures at versions 2 through 4. No wrong or omitted rows.",
+      "passed": 175,
+      "total": 175,
+      "note": "DWARF 2–5 line rows across ELF and Mach-O fixtures compared with LLVM. Uncompressed DWARF32 only.",
       "modules": [
         "Features/SourceCodeLookup"
       ]
@@ -246,35 +246,186 @@
       "modules": [
         "Framework/SoftwareModeling"
       ]
+    },
+    {
+      "area": "Version Tracking",
+      "label": "Transfer decisions enforced",
+      "passed": 1500,
+      "total": 1500,
+      "note": "500 accepted pairs transferred, 500 rejected and 500 undecided pairs retained their target data.",
+      "modules": [
+        "Features/VersionTracking"
+      ]
+    },
+    {
+      "area": "Project differences",
+      "label": "Program Diff address sets",
+      "passed": 4,
+      "total": 4,
+      "note": "Compared byte and extent changes, comments, symbols and bookmarks with Ghidra. Flat addresses on one synthetic pair.",
+      "modules": [
+        "Features/ProgramDiff"
+      ]
+    },
+    {
+      "area": "Data types",
+      "label": "Packed layout checks",
+      "passed": 128,
+      "total": 128,
+      "note": "64 layouts on each of two x86 targets. Byte sizes and offsets matched. Ghidra XML lost packing settings.",
+      "modules": [
+        "Framework/SoftwareModeling",
+        "Features/Base"
+      ]
+    },
+    {
+      "area": "Projects",
+      "label": "Typed property changes",
+      "passed": 8,
+      "total": 8,
+      "note": "Reopened in Ghidra with 18 properties. Updates cover existing entries only.",
+      "modules": [
+        "Features/Base"
+      ]
+    },
+    {
+      "area": "Projects",
+      "label": "Revision exports",
+      "passed": 2,
+      "total": 2,
+      "note": "Byte-exact restores including C declarations, annotations and stale CSV rejection. Local format only.",
+      "modules": [
+        "Framework/Project"
+      ]
+    },
+    {
+      "area": "Projects",
+      "label": "Batch script outcomes",
+      "passed": 3,
+      "total": 3,
+      "note": "Two successful edits and one expected rollback. All project data and local pages survived a bundle round trip.",
+      "modules": [
+        "Framework/Project",
+        "Features/Base"
+      ]
+    },
+    {
+      "area": "Interchange",
+      "label": "Intel HEX and S-record imports",
+      "passed": 2,
+      "total": 2,
+      "note": "Both loaders recovered 54 bytes in three ranges. Ghidra did not expose the Motorola start address.",
+      "modules": [
+        "Features/Base"
+      ]
+    },
+    {
+      "area": "Offline timeline",
+      "label": "Saved timeline navigation suite",
+      "passed": 1,
+      "total": 1,
+      "note": "Synthetic snapshots, threads and source locations. This tests one interface workflow. Native traces and live debugging remain open.",
+      "modules": [
+        "Debug/Debugger"
+      ]
     }
   ],
   "benchmarks": [
     {
       "arch": "x86-64",
-      "blood_ms": 29.7435,
-      "cpp_ms": 48.6,
+      "blood_ms": 29.3105,
+      "cpp_ms": 47.45,
       "instructions": 69052,
       "ops": 466950,
-      "blood_rss": 22913024,
-      "cpp_rss": 31285248
+      "blood_rss": 22872064,
+      "cpp_rss": 31195136
     },
     {
       "arch": "ARM64",
-      "blood_ms": 39.739,
-      "cpp_ms": 52.1,
+      "blood_ms": 39.2465,
+      "cpp_ms": 52.45,
       "instructions": 59925,
       "ops": 309495,
-      "blood_rss": 22921216,
-      "cpp_rss": 29687808
+      "blood_rss": 22888448,
+      "cpp_rss": 29802496
     }
   ],
   "remaining": [
-    "Close the 264 native C text mismatches, 118 skipped expectations and 11 refused programs. Broaden architecture and calling convention support.",
-    "Recover disconnected functions on held-out inputs without treating padding or unreachable data as code.",
-    "Support general database updates, variable-length GZF edits, typed listing changes and multi-program transactions.",
-    "Port broader desktop, shared project, extension, scripting, debugger and trace workflows."
+    "Close 293 native C text differences and 68 skipped expectations. Emit the seven remaining eligible programs and expand the supported language pairs.",
+    "Recover disconnected functions on held-out inputs without adding false starts.",
+    "Support database page allocation, shared projects, editable types and transactions across programs.",
+    "Port the wider desktop, extension system, full scripting API and native trace and debugger workflows."
   ],
-  "binary_bytes": 3684473,
-  "binary_sha256": "2576a8cb8bec5ab3b43495e943f49c5952f41e2da4dc4bb07919488fd7c7891b",
-  "compiler": "2be9cb629007127ce459b0fe6cb4359863f5cc9d"
+  "binary_bytes": 4315513,
+  "binary_sha256": "32c6cc6d383dcacfe9029368fd47cc04ec88193fa001e60f18014323310e768a",
+  "compiler": "2be9cb629007127ce459b0fe6cb4359863f5cc9d",
+  "archive_benchmarks": [
+    {
+      "task": "32 database reports",
+      "passes": 1,
+      "pairs": 6,
+      "processes": 32,
+      "blood_ms": 241.6897915,
+      "java_ms": 497.885208,
+      "blood_rss": 75792384,
+      "java_rss": 83607552
+    },
+    {
+      "task": "16,806 type records",
+      "passes": 1,
+      "pairs": 6,
+      "processes": 16,
+      "blood_ms": 126.1661465,
+      "java_ms": 532.7879375,
+      "blood_rss": 76193792,
+      "java_rss": 111329280
+    },
+    {
+      "task": "32 database reports",
+      "passes": 4,
+      "pairs": 4,
+      "processes": 128,
+      "blood_ms": 244.567447875,
+      "java_ms": 379.1374115,
+      "blood_rss": 75808768,
+      "java_rss": 94380032
+    },
+    {
+      "task": "16,806 type records",
+      "passes": 4,
+      "pairs": 4,
+      "processes": 64,
+      "blood_ms": 134.220765625,
+      "java_ms": 418.848921875,
+      "blood_rss": 76562432,
+      "java_rss": 150159360
+    }
+  ],
+  "workflows": [
+    {
+      "task": "compare",
+      "before_ms": 15.358625,
+      "after_ms": 15.5323335
+    },
+    {
+      "task": "transfer",
+      "before_ms": 22.0965415,
+      "after_ms": 21.7849165
+    },
+    {
+      "task": "export-graph",
+      "before_ms": 15.590021,
+      "after_ms": 15.602229
+    },
+    {
+      "task": "workbench",
+      "before_ms": 6.2919585,
+      "after_ms": 6.480875
+    },
+    {
+      "task": "batch",
+      "before_ms": 9.1899375,
+      "after_ms": 9.1805625
+    }
+  ]
 }

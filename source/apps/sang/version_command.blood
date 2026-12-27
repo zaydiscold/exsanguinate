@@ -1,9 +1,9 @@
-/// Version Tracking for saved Bloodwork projects.
+/// Version Tracking for saved Exsanguinate projects.
 /// Reference: Ghidra 12.0.3 SymbolNameProgramCorrelator and
 /// ExactMatchBytesProgramCorrelatorFactory. Both use one-to-one evidence. Here
 /// names come from JSON rather than a program symbol table. Byte evidence is
 /// compared directly, with no hash collision or minimum length. Complete
-/// normalized C is a Bloodwork fallback when exact bytes are unavailable.
+/// normalized C is an Exsanguinate fallback when exact bytes are unavailable.
 namespace sang
 
 priv const VERSION_SYMBOL: u8 = 0
@@ -249,7 +249,8 @@ fn version_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fai
         err => { std.sys.Stdio.eprintln("exsanguinate compare: after: $err"); return 1 },
     }
     let report = version_compare(a, b)
-    if html { compare_view(report.view_of(), base.view_of(), target.view_of())? }
-    else { std.sys.Stdio.write_out(report.view_of())? }
+    if html {
+        compare_view(report.view_of(), base.view_of(), target.view_of(), ix_digest(before.view_of()), ix_digest(after.view_of()))?
+    } else { std.sys.Stdio.write_out(report.view_of())? }
     0
 }

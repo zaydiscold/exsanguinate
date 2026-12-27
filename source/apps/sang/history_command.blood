@@ -78,6 +78,7 @@ priv fn history_export(dir: str, version: u64, destination: str) -> u8
 priv fn history_usage() -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("usage: exsanguinate history save PROJECT.json HISTORY_DIR COMMENT")
     std.sys.Stdio.eprintln("       exsanguinate history list HISTORY_DIR")
+    std.sys.Stdio.eprintln("       exsanguinate history browse HISTORY_DIR")
     std.sys.Stdio.eprintln("       exsanguinate history export HISTORY_DIR VERSION NEW.json")
     2
 }
@@ -98,6 +99,10 @@ fn history_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fai
                 if args.len() != 3 { return history_usage() }
                 history_list(history_dir(args[2]))?
             },
+            "browse" => {
+                if args.len() != 3 { return history_usage() }
+                history_browse(history_dir(args[2]))?
+            },
             "export" => {
                 if args.len() != 5 || args[4] == "" { return history_usage() }
                 let version = std.num.parse_u64_radix(args[3], 10) ?? return history_usage()
@@ -116,6 +121,8 @@ fn history_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fai
                 HistoryError.CorruptVersion => "history record is corrupt",
                 HistoryError.InvalidProject => "expected valid workbench JSON",
                 HistoryError.TooManyVersions => "history already has the maximum number of versions",
+                HistoryError.PageTooLarge => "offline history would exceed 64 MiB. Use history list and history export instead",
+                HistoryError.InvalidTemplate => "could not prepare the offline workbench",
                 HistoryError.OutputInsideHistory => "choose an output file outside the history directory",
             }
             std.sys.Stdio.eprintln("exsanguinate history: $message")

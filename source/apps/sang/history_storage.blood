@@ -14,7 +14,14 @@ enum HistoryError {
     CorruptVersion,
     InvalidProject,
     TooManyVersions,
+    PageTooLarge,
+    InvalidTemplate,
     OutputInsideHistory,
+}
+
+struct HistoryGroup {
+    count: u64
+    stamp: str
 }
 
 struct HistoryRecord {
@@ -22,6 +29,7 @@ struct HistoryRecord {
     comment: str
     start: u64
     end: u64
+    groups: Vec<HistoryGroup>
 }
 
 priv fn history_name(version: u64) -> str {
@@ -58,6 +66,11 @@ priv fn history_record_bytes(version: u64, comment: str, snapshot: [u8]) -> std.
 
 priv fn history_record(dir: str, version: u64) -> HistoryRecord
     needs { std.sys.Fs, std.sys.Stdio } fails { HistoryError, std.sys.IoError } {
+    history_read(dir, version, false)?
+}
+
+priv fn history_read(dir: str, version: u64, summarize: bool) -> HistoryRecord
+    needs { std.sys.Fs, std.sys.Stdio } fails { HistoryError, std.sys.IoError } {
     let path = "$dir/${history_name(version)}"
     let limit = HISTORY_PREFIX_SIZE + HISTORY_COMMENT_MAX + OPEN_MAX_JSON + HISTORY_DIGEST_SIZE
     let raw = try { std.sys.Fs.read_regular_bounded_nofollow(path, limit)? } catch {
@@ -78,8 +91,21 @@ priv fn history_record(dir: str, version: u64) -> HistoryRecord
         fail HistoryError.CorruptVersion
     }
     let comment = std.bytes.to_str(bytes[HISTORY_PREFIX_SIZE..start]) ?? fail HistoryError.CorruptVersion
-    try { desk_validate(bytes[start..end])? } catch { _ => fail HistoryError.CorruptVersion }
-    HistoryRecord { raw: move raw, comment: comment.clone(), start, end }
+    let doc = std.json.Doc.parse_bytes(bytes[start..end]) ?? fail HistoryError.CorruptVersion
+    let root = doc.root()
+    try { desk_validate_root(root)? } catch { _ => fail HistoryError.CorruptVersion }
+    let groups: Vec<HistoryGroup> = []
+    if summarize {
+        for key in ["functions", "instructions", "strings", "references", "labels", "comments", "bookmarks"] {
+            if root.get(key) is .Some(items) && items.len() > 0 {
+                let digest = std.crypto.sha256(items.raw_bytes())
+                groups.push(HistoryGroup { count: items.len(), stamp: std.enc.base64_str(digest[0..32], .Standard) })
+            } else {
+                groups.push(HistoryGroup { count: 0, stamp: "-" })
+            }
+        }
+    }
+    HistoryRecord { raw: move raw, comment: comment.clone(), start, end, groups: move groups }
 }
 
 priv fn history_head_bytes(version: u64) -> std.bytes.Bytes {

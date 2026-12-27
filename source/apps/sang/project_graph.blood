@@ -1,4 +1,4 @@
-/// A standalone function graph from the basic blocks in a Bloodwork v1 project.
+/// A standalone function graph from the basic blocks in an Exsanguinate v1 project.
 namespace sang
 
 @derive(Show, Copy, Eq)

@@ -1,4 +1,4 @@
-/// Program-tree edits on local Bloodwork v1 snapshots.
+/// Program-tree edits on local Exsanguinate v1 snapshots.
 namespace sang
 
 @derive(Show, Copy)

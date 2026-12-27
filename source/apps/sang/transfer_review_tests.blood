@@ -1,0 +1,23 @@
+namespace sang
+
+test "review gates both transfer directions and validates every decision before narrowing matches" {
+    let old = "{\"bloodwork_project\":1,\"functions\":[{\"name\":\"a\",\"address\":\"0x1\"},{\"name\":\"b\",\"address\":\"0x2\"}]}"
+    let new = "{\"bloodwork_project\":1,\"functions\":[{\"name\":\"b\",\"address\":\"0xb\"},{\"name\":\"a\",\"address\":\"0xa\"}]}"
+    let a = version_project(std.bytes.of_str(old))?
+    let b = version_project(std.bytes.of_str(new))?
+    let matches = version_match(a, b, true)
+    let left = ix_digest(std.bytes.of_str(old))
+    let right = ix_digest(std.bytes.of_str(new))
+    let prefix = "{\"exsanguinate_review\":1,\"base_sha256\":\"$left\",\"target_sha256\":\"$right\",\"decisions\":["
+    let row = "{\"before\":\"0x1\",\"after\":\"0xa\",\"decision\":\"accept\"}"
+    let bad = "$prefix$row,$row]}"
+    let rejected = try {
+        let _ = transfer_review(std.bytes.of_str(bad), std.bytes.of_str(old), std.bytes.of_str(new), a, b, mut matches)?
+        false
+    } catch { TransferReviewError.DuplicateDecision => true, err => fail err }
+    assert rejected && version_peer(matches, 1) == .Some(0)
+    let good = "$prefix$row]}"
+    assert transfer_review(std.bytes.of_str(good), std.bytes.of_str(old), std.bytes.of_str(new), a, b, mut matches)?
+    assert version_peer(matches, 0) == .Some(1) && version_old_target(matches, 1) == .Some(0)
+    assert version_peer(matches, 1) == .None && version_old_target(matches, 0) == .None
+}

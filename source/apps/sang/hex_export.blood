@@ -222,7 +222,7 @@ fn hex_export_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } 
     let out = try { hex_export_document(src.view_of(), side.view_of(), args[3] == "intel")? } catch {
         error => {
             let message = match error {
-                HexExportError.InvalidProject => "invalid Bloodwork v1 project",
+                HexExportError.InvalidProject => "invalid Exsanguinate v1 project",
                 HexExportError.InvalidSidecar => "missing or mismatched sidecar digest",
                 HexExportError.InvalidMapping => "invalid or unsupported flat byte mapping",
                 HexExportError.InvalidStart => "ambiguous or unsupported start address",

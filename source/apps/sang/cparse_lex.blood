@@ -33,6 +33,8 @@ struct CpType {
     pack: u64 = 0
     base: u64 = 0
     fields: Vec<CpField> = []
+    inline_composite: bool = false
+    nested: Vec<u64> = []
     values: Vec<CpValue> = []
     params: Vec<CpParameter> = []
     declaration: str = ""

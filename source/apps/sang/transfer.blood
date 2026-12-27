@@ -37,17 +37,17 @@ priv fn transfer_side(src: [u8], root: std.json.DocNode) -> TransferSide fails {
 }
 
 priv fn transfer_function(mut out: std.bytes.Bytes, row: std.json.DocNode, a: TransferSide,
-    b: TransferSide, matches: VersionMatches, j: u64) fails { VersionError } {
+    b: TransferSide, matches: VersionMatches, j: u64) -> bool fails { VersionError } {
     let g = b.project.functions[j]
-    let i = version_old_target(matches, j) ?? { out.push_str(row.encode()); return }
+    let i = version_old_target(matches, j) ?? { out.push_bytes(row.raw_bytes()); return false }
     let f = a.project.functions[i]
     if g.imported || version_flag(row, "named_by_file", false)? || !version_generated(g.name) ||
         row.get("original_name") is .Some(_) ||
         row.get("original_readable") is .Some(_) || row.get("readable") is .Some(_) ||
         (f.symbol == "" && !a.edited[i]) || f.name.trim() == "" || f.name.len > 65536 || version_generated(f.name) ||
         (a.names.get(f.name) ?? 0) != 1 || b.names.contains(f.name) {
-        out.push_str(row.encode())
-        return
+        out.push_bytes(row.raw_bytes())
+        return false
     }
     out.push_str("{\"name\":")
     bw.push_json(mut out, f.name)
@@ -60,9 +60,10 @@ priv fn transfer_function(mut out: std.bytes.Bytes, row: std.json.DocNode, a: Tr
         out.push_byte(',')
         bw.push_json(mut out, key)
         out.push_byte(':')
-        out.push_str(field.value.encode())
+        out.push_bytes(field.value.raw_bytes())
     }
     out.push_byte('}')
+    true
 }
 
 priv fn transfer_entry(side: TransferSide, index: u64, at: u64) -> bool {
@@ -98,7 +99,8 @@ priv fn transfer_at(a: TransferSide, b: TransferSide, matches: VersionMatches, a
 }
 
 priv fn transfer_group(mut out: std.bytes.Bytes, base: std.json.DocNode, target: std.json.DocNode,
-    key: str, a: TransferSide, b: TransferSide, matches: VersionMatches) fails { VersionError } {
+    key: str, a: TransferSide, b: TransferSide, matches: VersionMatches) -> bool fails { VersionError } {
+    let added = false
     let data = std.bytes.Bytes.new()
     let occupied: Map<u64, bool> = Map.new()
     let counts: Map<u64, u64> = Map.new()
@@ -110,7 +112,7 @@ priv fn transfer_group(mut out: std.bytes.Bytes, base: std.json.DocNode, target:
             let at = version_address(version_text(row, "address", "")?)?
             occupied.insert(at, true)
             if data.len() > 0 { data.push_byte(',') }
-            data.push_str(row.encode())
+            data.push_bytes(row.raw_bytes())
         }
     }
     if base.get(key) is .Some(list) {
@@ -134,6 +136,7 @@ priv fn transfer_group(mut out: std.bytes.Bytes, base: std.json.DocNode, target:
                 if typ != "Note" || (category != "Exsanguinate" && category != "Sanguinate") ||
                     version_text(row, "description", "")? != "" { continue }
             }
+            added = true
             if data.len() > 0 { data.push_byte(',') }
             data.push_str("{\"address\":\"0x")
             sleigh.push_hex(mut data, dest)
@@ -148,28 +151,45 @@ priv fn transfer_group(mut out: std.bytes.Bytes, base: std.json.DocNode, target:
     }
     if present || data.len() > 0 {
         out.push_str(",\"$key\":[")
-        out.push_str(data.to_str() ?? fail VersionError.InvalidProject)
+        out.push_bytes(data.view_of())
         out.push_byte(']')
     }
+    added
 }
 
-priv fn transfer_snapshot(before: [u8], after: [u8]) -> std.bytes.Bytes fails { VersionError } {
+priv fn transfer_unmodified(target: std.json.DocNode, src: [u8]) -> std.bytes.Bytes fails { VersionError } {
+    try { desk_validate_root(target)? } catch { _ => fail VersionError.InvalidProject }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(src)
+    move out
+}
+
+priv fn transfer_snapshot(before: [u8], after: [u8], reviewed: bool, review: [u8])
+    -> std.bytes.Bytes fails { VersionError, TransferReviewError } {
     let left = std.json.Doc.parse_bytes(before) ?? fail VersionError.InvalidProject
     let right = std.json.Doc.parse_bytes(after) ?? fail VersionError.InvalidProject
     let base = left.root()
     let target = right.root()
+    if reviewed {
+        transfer_review_input(base)?
+        transfer_review_input(target)?
+    }
     let a = transfer_side(before, base)?
     let b = transfer_side(after, target)?
     if a.project.processor == "" || a.project.processor != b.project.processor { fail VersionError.InvalidProject }
     let matches = version_match(a.project, b.project, true)
+    if reviewed && !transfer_review(review, before, after, a.project, b.project, mut matches)? {
+        return transfer_unmodified(target, after)?
+    }
     let out = std.bytes.Bytes.new()
+    let changed = false
     out.push_str("{\"functions\":[")
     let list = target.get("functions") ?? fail VersionError.InvalidProject
     let items = list.elems()
     let j: u64 = 0
     while items.next(list) is .Some(row) {
         if j > 0 { out.push_byte(',') }
-        transfer_function(mut out, row, a, b, matches, j)?
+        if transfer_function(mut out, row, a, b, matches, j)? { changed = true }
         j += 1
     }
     out.push_byte(']')
@@ -180,11 +200,12 @@ priv fn transfer_snapshot(before: [u8], after: [u8]) -> std.bytes.Bytes fails { 
         out.push_byte(',')
         bw.push_json(mut out, key)
         out.push_byte(':')
-        out.push_str(field.value.encode())
+        out.push_bytes(field.value.raw_bytes())
     }
     for key in ["comments", "bookmarks"] {
-        transfer_group(mut out, base, target, key, a, b, matches)?
+        if transfer_group(mut out, base, target, key, a, b, matches)? { changed = true }
     }
+    if reviewed && !changed { return transfer_unmodified(target, after)? }
     out.push_str("}\n")
     if out.len() > 16777216 { fail VersionError.InvalidProject }
     try { desk_validate(out.view_of())? } catch { _ => fail VersionError.InvalidProject }
@@ -192,10 +213,20 @@ priv fn transfer_snapshot(before: [u8], after: [u8]) -> std.bytes.Bytes fails { 
 }
 
 fn transfer_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
-    if args.len() != 3 { return usage() }
+    let reviewed = args.len() == 5 && args[3] == "--review"
+    if !reviewed && args.len() != 3 { return usage() }
     let before = std.sys.Fs.read_regular_bounded(args[1], 16777216)?
     let after = std.sys.Fs.read_regular_bounded(args[2], 16777216)?
-    let result = try { transfer_snapshot(before.view_of(), after.view_of())? } catch {
+    let review = std.bytes.Bytes.new()
+    if reviewed { review = std.sys.Fs.read_regular_bounded(args[4], 16777216)? }
+    let result = try { transfer_snapshot(before.view_of(), after.view_of(), reviewed, review.view_of())? } catch {
+        TransferReviewError.InvalidReview => return transfer_refuse("invalid review document"),
+        TransferReviewError.StaleBase => return transfer_refuse("base project does not match the review"),
+        TransferReviewError.StaleTarget => return transfer_refuse("target project does not match the review"),
+        TransferReviewError.InvalidDecision => return transfer_refuse("invalid decision or address spelling"),
+        TransferReviewError.DuplicateDecision => return transfer_refuse("duplicate source or target decision"),
+        TransferReviewError.UnmatchedPair => return transfer_refuse("pair is not a reciprocal match"),
+        TransferReviewError.AmbiguousInput => return transfer_refuse("ambiguous project fields"),
         err => { std.sys.Stdio.eprintln("exsanguinate transfer: $err"); return 1 },
     }
     std.sys.Stdio.write_out(result)?

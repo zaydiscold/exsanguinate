@@ -5,6 +5,7 @@ namespace sang
 // builtin, including when it appears underneath an array or pointer.
 priv fn cp_xml_namespace(t: CpType) -> str {
     if t.kind == "builtin" { return "/" }
+    if t.inline_composite { return "/C/Anonymous" }
     match t.name {
         "bool" | "sbyte" | "uchar" | "ushort" | "uint" | "ulong" | "longlong" | "ulonglong" => "/C",
         _ => "/",
@@ -33,6 +34,13 @@ priv fn cp_xml_reference(mut out: std.bytes.Bytes, p: CpParser, id: u64) {
     ix_field(mut out, "datatype_namespace", cp_xml_namespace(root))
 }
 
+// Ghidra's XML loader sizes arrays using their element types. Write each
+// nested definition before any member that uses it, especially unions.
+priv fn cp_xml_order(p: CpParser, slot: u64, mut order: Vec<u64>) {
+    for nested in p.items[slot].nested { cp_xml_order(p, nested, mut order) }
+    order.push(slot)
+}
+
 priv fn cp_project(p: CpParser, filename: str, abi: str) -> std.bytes.Bytes fails { CParseError } {
     let out = std.bytes.Bytes.new()
     out.push_str("{\"bloodwork_project\":1,\"source\":\"c_header\"")
@@ -43,7 +51,12 @@ priv fn cp_project(p: CpParser, filename: str, abi: str) -> std.bytes.Bytes fail
     ix_field(mut out, "language", "x86:LE:${p.word * 8}:default:gcc")
     out.push_str(",\"endian\":\"little\",\"entry\":null,\"entry_points\":[],\"regions\":[],\"functions\":[],\"references\":[],\"strings\":[],\"labels\":[],\"comments\":[],\"bookmarks\":[]")
     out.push_str(",\"data_types\":[")
-    for t in p.items {
+    let order: Vec<u64> = []
+    for i in 0u64..p.items.len() {
+        if !p.items[i].inline_composite { cp_xml_order(p, i, mut order) }
+    }
+    for i in order {
+        let t = p.items[i]
         if t.kind == "pointer" || t.kind == "array" || t.kind == "builtin" || t.variadic { continue }
         if out.byte(out.len() - 1) != '[' { out.push_byte(',') }
         if t.kind == "function" {
@@ -67,7 +80,7 @@ priv fn cp_project(p: CpParser, filename: str, abi: str) -> std.bytes.Bytes fail
             let field = p.items[f.ty]
             if field.size > largest { largest = field.size }
             out.push_str("{\"kind\":\"member\",\"offset\":\"${f.offset}\",\"size\":\"${field.size}\"")
-            ix_field(mut out, "name", f.name)
+            if f.name != "" { ix_field(mut out, "name", f.name) }
             cp_xml_reference(mut out, p, f.ty)
             out.push_byte('}')
             if out.len() > 16777216 { fail CParseError.TooLarge }
@@ -109,6 +122,12 @@ priv fn cp_catalog(p: CpParser, filename: str, abi: str) -> std.bytes.Bytes fail
     bw.push_json(mut out, "$filename · $abi")
     out.push_str(",\"categories\":[{\"path\":\"/\",\"parent\":null}")
     if p.functions.len() > 0 { out.push_str(",{\"path\":\"/functions\",\"parent\":\"/\"}") }
+    for t in p.items {
+        if t.nested.len() != 0 {
+            out.push_str(",{\"path\":\"/C\",\"parent\":\"/\"},{\"path\":\"/C/Anonymous\",\"parent\":\"/C\"}")
+            break
+        }
+    }
     out.push_str("],\"types\":[")
     for i in 0u64..p.items.len() {
         let t = p.items[i]
@@ -116,7 +135,8 @@ priv fn cp_catalog(p: CpParser, filename: str, abi: str) -> std.bytes.Bytes fail
         if t.kind == "pointer" || t.kind == "typedef" || t.kind == "array" || t.kind == "function" { base = .Some(t.base + 1) }
         let size = if t.size == 0 { -1i64 } else { t.size.to_i64() }
         let alignment = if t.size == 0 { -1i64 } else { t.alignment.to_i64() }
-        let folder = if t.kind == "function" { "/functions" } else { "/" }
+        let folder = if t.kind == "function" { "/functions" }
+            else if t.inline_composite { "/C/Anonymous" } else { "/" }
         let note = if t.pack == 0 { t.declaration.clone() } else { "#pragma pack(${t.pack})" }
         typeview_entry(mut out, i + 1, t.name, folder, t.kind, size, alignment, note, base)
         if out.len() > 16777216 { fail CParseError.TooLarge }
@@ -130,7 +150,8 @@ priv fn cp_catalog(p: CpParser, filename: str, abi: str) -> std.bytes.Bytes fail
             if out.byte(out.len() - 1) != '[' { out.push_byte(',') }
             out.push_str("{\"parent\":")
             typeview_id(mut out, i + 1)
-            out.push_str(",\"field\":{\"ordinal\":$j,\"offset\":${f.offset},\"length\":${field.size},\"comment\":\"\",\"type_id\":")
+            let comment = if f.name == "" { "Anonymous C member" } else { "" }
+            out.push_str(",\"field\":{\"ordinal\":$j,\"offset\":${f.offset},\"length\":${field.size},\"comment\":\"$comment\",\"type_id\":")
             typeview_id(mut out, f.ty + 1)
             ix_field(mut out, "name", f.name)
             ix_field(mut out, "type", field.name)

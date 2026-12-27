@@ -1,0 +1,207 @@
+namespace sang
+
+const SCRIPT_PROJECT_MAX: u64 = 524288
+priv const SCRIPT_OPERATION_MAX: u64 = 64
+
+@derive(Show, Copy)
+enum ScriptProjectError {
+    InvalidProject, InvalidManifest, InvalidOperation, InvalidAddress, InvalidText,
+    TooManyOperations, TooLarge, StaleProject, StaleFunctionName, AssertionFailed,
+    MissingFunction, AmbiguousTarget
+}
+
+struct ScriptProjectOp {
+    group: str
+    address: u64
+    value: str
+    typ: str = ""
+    category: str = ""
+    previous: str = ""
+    assertion: bool
+}
+
+priv fn script_required(row: std.json.DocNode, key: str) -> str fails { ScriptProjectError } {
+    let field = row.get(key) ?? fail ScriptProjectError.InvalidOperation
+    field.as_str() ?? fail ScriptProjectError.InvalidOperation
+}
+
+priv fn script_keys(row: std.json.DocNode, allowed: [str]) -> bool {
+    if !row.is_object() { return false }
+    let seen: Map<str, bool> = Map.new()
+    let fields = row.fields()
+    while fields.next(row) is .Some(field) {
+        let key = field.key_str()
+        let known = for candidate in allowed {
+            if key == candidate { break true }
+        } else { false }
+        if !known || seen.contains(key) { return false }
+        seen.insert(move key, true)
+    }
+    true
+}
+
+priv fn script_text(text: str, limit: u64, empty: bool) fails { ScriptProjectError } {
+    if text.len > limit || (!empty && text == "") || !property_xml_text(text) { fail ScriptProjectError.InvalidText }
+}
+
+priv fn script_operation(row: std.json.DocNode) -> ScriptProjectOp fails { ScriptProjectError } {
+    let op = script_required(row, "op")?
+    let group = match op {
+        "set_label" | "assert_label" => "labels",
+        "set_comment" | "assert_comment" => "comments",
+        "set_bookmark" | "assert_bookmark" => "bookmarks",
+        "rename_function" | "assert_function" => "functions",
+        _ => fail ScriptProjectError.InvalidOperation,
+    }
+    let allowed: Vec<str> = match group {
+        "comments" => ["op", "address", "type", "text"],
+        "bookmarks" => ["op", "address", "type", "category", "description"],
+        _ => {
+            if op == "rename_function" { ["op", "address", "from", "name"] }
+            else { ["op", "address", "name"] }
+        },
+    }
+    if !script_keys(row, allowed.view_of()) { fail ScriptProjectError.InvalidOperation }
+    let address = script_required(row, "address")?
+    let at = try { graphio_address(address)? } catch { _ => fail ScriptProjectError.InvalidAddress }
+    for i in 2u64..address.len {
+        if !std.text.is_ascii_hexdigit(address.byte(i)) { fail ScriptProjectError.InvalidAddress }
+    }
+    let value = script_required(row, script_value_key(group))?
+    let limit: u64 = if group == "labels" { 1024 } else if group == "functions" { 65536 } else { 4096 }
+    script_text(value, limit, group == "comments" || group == "bookmarks" || op == "assert_function")?
+    let typ = if group == "comments" || group == "bookmarks" { script_required(row, "type")? } else { "" }
+    let category = if group == "bookmarks" { script_required(row, "category")? } else { "" }
+    script_text(typ, 256, group != "comments" && group != "bookmarks")?
+    script_text(category, 256, true)?
+    let previous = if op == "rename_function" { script_required(row, "from")? } else { "" }
+    script_text(previous, 65536, true)?
+    ScriptProjectOp {
+        group: move group, address: at, value: move value, typ: move typ,
+        category: move category, previous: move previous, assertion: op.starts_with("assert_"),
+    }
+}
+
+priv fn script_value_key(group: str) -> str {
+    match group {
+        "comments" => "text",
+        "bookmarks" => "description",
+        _ => "name",
+    }
+}
+
+priv fn script_comment_type(typ: str) -> str {
+    if typ == "EOL" { "end-of-line" } else { typ.clone() }
+}
+
+priv fn script_row_text(row: std.json.DocNode, key: str) -> str {
+    let field = row.get(key) ?? return ""
+    field.as_str() ?? ""
+}
+
+priv fn script_matches(row: std.json.DocNode, op: ScriptProjectOp) -> bool fails { ScriptProjectError } {
+    let at = try { graphio_address(script_row_text(row, "address"))? } catch { _ => fail ScriptProjectError.InvalidProject }
+    if at != op.address { return false }
+    match op.group {
+        "labels" => {
+            let flag = row.get("exsanguinate_label") ?? return false
+            flag.as_bool() == .Some(true)
+        },
+        "comments" => script_comment_type(script_row_text(row, "type")) == script_comment_type(op.typ),
+        "bookmarks" => script_row_text(row, "type") == op.typ && script_row_text(row, "category") == op.category,
+        _ => true,
+    }
+}
+
+priv fn script_text_member(mut out: std.bytes.Bytes, key: str, value: str) {
+    bw.push_json(mut out, key)
+    out.push_byte(':')
+    bw.push_json(mut out, value)
+}
+
+priv fn script_add_row(mut out: std.bytes.Bytes, op: ScriptProjectOp) {
+    out.push_byte('{')
+    script_text_member(mut out, "address", ix_hex(op.address))
+    out.push_byte(',')
+    if op.group == "labels" {
+        out.push_str("\"type\":\"global\",\"namespace\":\"Exsanguinate\",\"source\":\"USER_DEFINED\",\"primary\":false,\"exsanguinate_label\":true,")
+    } else {
+        script_text_member(mut out, "type", if op.group == "comments" { script_comment_type(op.typ) } else { op.typ.clone() })
+        out.push_byte(',')
+        if op.group == "bookmarks" {
+            script_text_member(mut out, "category", op.category)
+            out.push_byte(',')
+        }
+    }
+    script_text_member(mut out, script_value_key(op.group), op.value)
+    out.push_byte('}')
+}
+
+priv fn script_update_row(mut out: std.bytes.Bytes, row: std.json.DocNode, op: ScriptProjectOp) {
+    let value_key = script_value_key(op.group)
+    let rename = op.group == "functions"
+    out.push_byte('{')
+    script_text_member(mut out, value_key, op.value)
+    let fields = row.fields()
+    while fields.next(row) is .Some(field) {
+        let key = field.key_str()
+        if key == value_key || (rename && key == "readable") { continue }
+        out.push_byte(',')
+        bw.push_json(mut out, key)
+        out.push_byte(':')
+        out.push_bytes(field.value.raw_bytes())
+    }
+    if rename && row.get("original_name").is_none() {
+        out.push_byte(',')
+        script_text_member(mut out, "original_name", script_row_text(row, "name"))
+    }
+    if rename && row.get("original_readable").is_none() {
+        if row.get("readable") is .Some(readable) {
+            out.push_str(",\"original_readable\":")
+            out.push_bytes(readable.raw_bytes())
+        }
+    }
+    out.push_byte('}')
+}
+
+priv fn script_edit_group(list: std.json.DocNode, op: ScriptProjectOp) -> Option<std.bytes.Bytes> fails { ScriptProjectError } {
+    let out = std.bytes.Bytes.new()
+    if !op.assertion { out.push_byte('[') }
+    let rows = list.elems()
+    let seen = false
+    let changed = false
+    let assertion_holds = false
+    let first = true
+    while rows.next(list) is .Some(row) {
+        let target = script_matches(row, op)?
+        let same = true
+        if target {
+            if seen { fail ScriptProjectError.AmbiguousTarget }
+            seen = true
+            let current = script_row_text(row, script_value_key(op.group))
+            if op.group == "functions" && !op.assertion && current != op.previous { fail ScriptProjectError.StaleFunctionName }
+            same = current == op.value
+            assertion_holds = same
+        }
+        if op.assertion { continue }
+        if !first { out.push_byte(',') }
+        first = false
+        if !same {
+            script_update_row(mut out, row, op)
+            changed = true
+        } else { out.push_bytes(row.raw_bytes()) }
+    }
+    if op.assertion {
+        if !assertion_holds { fail ScriptProjectError.AssertionFailed }
+        return .None
+    }
+    if !seen {
+        if op.group == "functions" { fail ScriptProjectError.MissingFunction }
+        if !first { out.push_byte(',') }
+        script_add_row(mut out, op)
+        changed = true
+    }
+    if !changed { return .None }
+    out.push_byte(']')
+    .Some(move out)
+}
