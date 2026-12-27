@@ -1,12 +1,8 @@
-> Historical results from the first prototype. For the current build and measurements, see [Exsanguinate](README.md).
+# Exsanguinate prototype status
 
-# Bloodwork status
+This December 25, 2026 status update (11:04 PST) describes the first prototype, then called Bloodwork and run as `bw`. At 12:05 PST that day, the project took the name Sanguinate and shifted to porting all of Ghidra from source. See the [current Exsanguinate build](README.md), [measurements](docs/compatibility.md) and [roadmap](PLAN.md).
 
-Updated: 2026-12-25, 11:04 PST
-
-**New direction since 12:05: port all of Ghidra from its source, under the name Sanguinate. See `PLAN.md`.** What follows describes the first version.
-
-The decompiler works. Recompiled with clang, its C behaves like the original function in 1,069 of 1,072 cases. See "Decompiler checks" for what that does and does not show.
+In the prototype round trip, C recompiled with Clang behaved like the original function in 1,069 of 1,072 cases. See [Decompiler checks](#decompiler-checks) for the test inputs and limits.
 
 ## Where it stands
 
@@ -17,7 +13,7 @@ The decompiler works. Recompiled with clang, its C behaves like the original fun
 | 2. x86-64 decoder | Done for everything up to AVX2, FMA and BMI. Text is identical to LLVM (Intel syntax) on 23,982 of 23,982 freshly compiled instructions and 1,364,768 instructions of system tools. |
 | 2. `bw disasm` | ELF, Mach-O and PE, whole program or one function by name or address. Checked on Mach-O, ELF and one small PE file. |
 | 3. Intermediate language, both lifters | Done for integer, memory, control flow and scalar floating point. `bw lift FILE [PLACE]`. See the checks below. |
-| 4. Analysis | Done: function starts, basic blocks, jump tables, functions that never return, stack slots, signatures (integer, float, two-register results, printf-style calls, stack arguments). Cross-references agree with Ghidra on nearly every call. Commands `functions`, `cfg`, `ssa`, `sigs`, `xrefs`. In stripped files with no function list, `sweep.blood` finds 99% of the functions on two unseen Blood builds and 95% on two small C ones (`VERSUS-GHIDRA.md`). ELF import stubs get their names. C++ and Rust symbol names are read (see "Symbol names"). Missing: pointers stored in data, Swift names. |
+| 4. Analysis | Done: function starts, basic blocks, jump tables, functions that never return, stack slots, signatures (integer, float, two-register results, printf-style calls, stack arguments). Cross-references agree with Ghidra on nearly every call. Commands `functions`, `cfg`, `ssa`, `sigs`, `xrefs`. In stripped files with no function list, `sweep.blood` finds 99% of the functions on two unseen Blood builds and 95% on two small C ones ([prototype comparison](VERSUS-GHIDRA.md)). ELF import stubs get their names. C++ and Rust symbol names are read (see "Symbol names"). Missing: pointers stored in data, Swift names. |
 | 5. Decompiler | Works: `bw decomp FILE [NAME or ADDRESS]`. Prints C that compiles. A function it cannot vouch for is marked `not complete` with the reason. x86-64 Windows functions are always marked, because their argument registers are not supported yet. |
 | 6. The tool | `info`, `symbols`, `strings`, `functions`, `disasm`, `lift`, `cfg`, `ssa`, `sigs`, `xrefs`, `decomp`, `names`, and `analyze`, which writes everything about one file as a single JSON document (see "Project file"). Missing: JSON for the single commands, a text interface, reading a project file back in. |
 
@@ -38,7 +34,7 @@ The x86-64 check in full. On the system tools 39 instructions differ and 6,954 d
 - These runs came before the last decompiler changes, which did not touch the lifters.
 - 85 instructions with two input sets each, answers from Unicorn, are now package tests (`lift_tests.blood`, written by `harness/lift_rows.py`).
 
-Limits of the AArch64 check: SVE, SME and anything newer than the M3 are out of scope. Lines where LLVM prints only a different system register name are counted apart (752 to 793 per 800,000 random words), not as matches. Against Ghidra 12.0.3, 998,992 of 1,000,000 real words agree fully; the rest are named in `VERSUS-GHIDRA.md`. Capstone has not been compared.
+Limits of the AArch64 check: SVE, SME and anything newer than the M3 are out of scope. Lines where LLVM prints only a different system register name are counted apart (752 to 793 per 800,000 random words), not as matches. Against Ghidra 12.0.3, 998,992 of 1,000,000 real words agree fully; the rest are named in the [prototype comparison](VERSUS-GHIDRA.md). Capstone has not been compared.
 
 ## Decompiler checks
 
@@ -99,6 +95,8 @@ A name taken from a damaged or hostile file cannot break out of its comment in t
 `harness/mutate.py` flips bytes in ELF, Mach-O and PE files and runs the tool on them: 4,800 runs of `info`, `symbols` and `functions`, 2,500 of `disasm`, `xrefs` and `decomp`. It found five overflow traps, all in `apps/bw` and none in Blood's library. Repeated after the function sweep was added, with fresh damage, in 2,500 and 1,500 runs. That found one more fault, in `decomp`: a damaged stack offset was read as billions of arguments and used up memory. It is fixed and has a test; a further 7,800 runs of `disasm`, `xrefs` and `decomp` were clean.
 
 ## Findings about Blood
+
+The original report directories below are historical references. The [Blood findings](FINDINGS.md) page links to the upstream issues.
 
 - `hunt/r4-bw/01-while-true-body`, posted as #5743.
 - `hunt/r4-bw/02-later-read-four-errors`, posted as #5832.
@@ -180,11 +178,11 @@ Every output was compared before and after, on the 220 files and on `rg`, `nvim`
 - `harness/rtp.sh TRIALS NAME...`: the round trip on eight builds each; `X=--plant` plants a fault in every function. Sources in `harness/samples/`.
 - `harness/whole.sh`: completeness on whole programs. `harness/blocks_diff.py`, `harness/tables_diff.py`, `harness/ghidra_blocks.sh`: blocks and jump tables against Ghidra. `harness/refs_diff.py`, `harness/ghidra_refs.sh`: cross-references. `harness/starts_truth.py`, `harness/starts_diff.py`: function starts in stripped files. `harness/mutate.py`: damaged files. `harness/names_diff.py`, `harness/names_mutate.py`: symbol names against LLVM, whole and damaged. `harness/project_check.py`: the JSON document against the text commands.
 - `harness/sweephash.py`, `harness/sweepcmp.py`, `harness/renum.py`: time, memory and output of many files, before and after a change; `renum.py` ignores value numbers. `harness/ar_diff.py`, `dyn_diff.py`, `sum_diff.py`, `sign_diff.py`, `lines_diff.py`, `delay_mutate.py`: the loader checks above.
-- `harness/mirror.sh`: copies the working checkout into this folder.
+- `harness/mirror.sh`: the prototype used this helper to copy source into the project. It was removed from later checkouts.
 
 ## Reproduction
 
-From a Blood checkout at `49c5ff1` with `source/` copied over it:
+The original commands used a Blood checkout at `49c5ff1` with the prototype’s `source/` overlay copied over it. The prototype snapshot is in this repository’s history at `78400ea`.
 
 ```sh
 blood-dev-head build apps/bw -o /tmp/bw
@@ -195,6 +193,8 @@ python3 harness/a64_diff.py /tmp/bw 1 800000
 Last package runs: `apps/bw` 21 of 21, `pkg/binfmt` 186 of 186 (all four patches), both with the verdict cache off.
 
 ## Next
+
+The prototype update listed the following open work.
 
 1. Arguments in x86-64 Windows functions.
 2. JSON for the single commands, and reading a project file back in.

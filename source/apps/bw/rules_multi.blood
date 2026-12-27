@@ -150,3 +150,26 @@ fn Ssa.pull_sub_multi(mut s: Ssa, op: RuleOp) -> u32 {
     let value = s.merge_pair(op.a, a, b)
     s.low(op, value)
 }
+
+/// ActionMultiCse::findMatch. Use the least shared incoming definition
+/// to bound the search. Equal sets of incoming values are insufficient,
+/// since the predecessor order determines the value on each path.
+fn RulePool.common_phi(p: RulePool, s: Ssa, id: u32) -> u32 {
+    let target = s.nodes[id.to_u64()]
+    if target.args.len() < 2 { return NIL }
+    let key = s.real(target.args[0]).to_u64()
+    for arg in target.args {
+        let i = s.real(arg).to_u64()
+        if p.users[i].len() < p.users[key].len() { key = i }
+    }
+    for other in p.users[key] {
+        if other >= id { continue }
+        let n = s.nodes[other.to_u64()]
+        if n.tag != Tag.Phi || n.to != NIL || n.block != target.block || n.args.len() != target.args.len() { continue }
+        let same = for j in 0u64..n.args.len() {
+            if s.real(n.args[j]) != s.real(target.args[j]) { break false }
+        } else { true }
+        if same { return other }
+    }
+    NIL
+}

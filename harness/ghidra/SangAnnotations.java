@@ -1,5 +1,5 @@
 // Seed a synthetic program or verify a fresh XML import.
-//@category Sanguinate
+//@category Exsanguinate
 import java.io.File;
 import ghidra.app.script.GhidraScript;
 import ghidra.app.util.exporter.XmlExporter;

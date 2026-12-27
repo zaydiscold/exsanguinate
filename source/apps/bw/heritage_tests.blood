@@ -269,3 +269,24 @@ test "conditional facts propagate through earlier operations only on a proven ed
         }
     }
 }
+
+test "merge CSE compares each predecessor and retains swapped values" {
+    let l = Lifted.new()
+    l.act(.CJump, 8, .Const(1), .Slot(2))
+    for (a,b) in [(0u32,1u32),(1u32,0u32)] {
+        l.set(3, .Copy, 8, .Slot(a), .None)
+        l.set(4, .Copy, 8, .Slot(a), .None)
+        l.set(5, .Copy, 8, .Slot(b), .None)
+    }
+    l.act(.Return, 8, .None, .None)
+    let flow = Flow { entry: 0, temps: l.temps, count: 8, missed: 0, at: [0,1,2,3,4,5,6,7], ops: l.ops.clone(),
+        blocks: [heritage_block(0,[1,4]),heritage_block(1,[2]),heritage_block(2,[3]),heritage_block(3,[7]),
+                 heritage_block(4,[5]),heritage_block(5,[6]),heritage_block(6,[7]),heritage_block(7,[])] }
+    let s = build_ssa(.A64, flow)
+    s.settle()
+    let out = s.nodes[s.blocks[7].last.to_u64()]
+    assert s.real(out.args[3]) == s.real(out.args[4])
+    assert s.real(out.args[3]) != s.real(out.args[5])
+    let result = s.pack()
+    assert result.blocks[7].phis.len() == 2
+}

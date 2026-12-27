@@ -1,5 +1,5 @@
 // Export entry points only, avoiding ambiguity with the bundled ListFunctions script.
-//@category Sanguinate
+//@category Exsanguinate
 import ghidra.app.script.GhidraScript;
 import java.io.PrintWriter;
 import java.io.File;

@@ -43,7 +43,13 @@ int main(void) {{
     exe = folder / label
     file.write_text(PRELUDE + source + driver)
     run(['clang','-arch','arm64','-std=c11','-O2','-fwrapv',file,'-o',exe])
-    out = run([exe], input=b''.join(struct.pack('<QQ', *p) for p in values))
+    # The driver writes twelve words per pair. Supply a seekable input so the
+    # two ends cannot block each other when their pipe buffers fill.
+    with tempfile.TemporaryFile(dir=folder) as source_values:
+        for pair in values:
+            source_values.write(struct.pack('<QQ', *pair))
+        source_values.seek(0)
+        out = run([exe], stdin=source_values)
     if len(out) != 8*len(NAMES)*len(values):
         raise RuntimeError(f'{label} returned incomplete results')
     return list(struct.iter_unpack('<' + 'Q'*len(NAMES), out))
@@ -65,7 +71,7 @@ def compare(sang, folder):
     values.extend((rng.getrandbits(64),rng.getrandbits(64)) for _ in range(4096))
     ref = execute(folder,'Original',SRC.read_text(),values)
     failures = 0
-    for label, out in [('Sanguinate', text), ('Ghidra', c)]:
+    for label, out in [('Exsanguinate', text), ('Ghidra', c)]:
         got = execute(folder,label,out,values)
         wrong = [(NAMES[k], values[i], a, b) for i,(xs,ys) in enumerate(zip(ref,got))
                  for k, (a,b) in enumerate(zip(xs,ys)) if a != b]

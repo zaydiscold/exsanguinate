@@ -1,14 +1,14 @@
 # Decompiler rules and heritage
 
-Measured on macOS arm64 on 2026-12-27 with Ghidra 12.0.3. The base is e3f670f. This is a partial port. The native decompiler still uses its existing AArch64 and x86-64 lifters. The separate `pcode-ssa` command runs SLEIGH directly through the same SSA and simplification machinery. It prints the graph, including observable stores, branch edges, and register values at return or slice exit. It assumes no ABI.
+Measured on macOS arm64 on 2026-12-27 with Ghidra 12.0.3. The initial release used the earlier native decompiler. The initial binary used Blood 0.0.24 and the final binary used Blood 0.0.25. Both used the same checked-out harness and standard library tree. Rebuilding the base on the final compiler gave byte-identical results for the native fixture report and all 96 inputs to the round-trip harness (functions, signatures and decompiled code for 32 libraries). This is a partial port. The native decompiler still uses its existing AArch64 and x86-64 lifters. The separate `pcode-ssa` command runs SLEIGH directly through the same SSA and simplification machinery. It prints the graph, including observable stores, branch edges, and register values at return or slice exit. It assumes no ABI.
 
 ## Coverage
 
 * The function graph keeps definitions, uses, predecessors, dominators, ordered memory operations and call effects. Heritage places candidate merges for normalized register, flag and promoted stack ranges on iterated dominance frontiers, renames on demand, and fills loop inputs after all blocks have definitions.
-* The opcode registry runs ordered rule families and revisits transitive users of replacements, including newly created expressions. Conditional constants propagate to dominated uses and individual incoming phi edges. Determined branches trigger reachability, predecessor and memory repair. Pure common expressions can be shared within one block.
-* Value rules cover constants, nonzero masks, boolean algebra, comparisons and circular ranges, shifts, extension, deferred subvariable replacement, piece extraction and joining, additive terms, reciprocal division and remainder, paired precision arithmetic and exact floating conversions. The arithmetic checks include signed bias, bounds of the reciprocal error and operand widths.
+* The opcode registry runs ordered rule families and batches retries for transitive users of replacements, including new expressions. Nonzero masks reach a fixed point over loop back edges before rewriting. Conditional facts propagate through conjunctions, disjunctions and earlier computations to dominated uses and individual incoming phi edges. Determined branches trigger reachability, predecessor and memory repair. Pure common expressions can be shared within one block. Merge elimination checks the value on every incoming edge in predecessor order.
+* Value rules cover constants, nonzero masks, boolean algebra, comparisons and circular ranges, shifts, extension, deferred subvariable replacement, piece extraction and joining, additive terms, reciprocal division and remainder, paired precision arithmetic and exact floating conversions. Split operations include independently stored halves with matched carries or borrows, complementary shifts with a proven count bound and comparisons ordered by high word then unsigned low word. The arithmetic checks include signed bias, bounds of the reciprocal error and operand widths.
 * When the script permits it, fully backed read-only data loads become constants before rebuilding the final graph. Volatile directives, ambiguous mappings, executable ranges and conflicting direct writes prevent this. String recovery checks consecutive SSA stores for boundaries, overlap and intervening memory effects. Explicit integer map addr ranges are checked for overlapping extents and name collisions. An array subscript needs a unique SSA term matching each byte stride. The native trial printer recovers scalar array updates only with an explicit matching prototype and proven load and store order. An intervening store through another pointer blocks the rewrite.
-* Raw p-code handles scalar 1, 2, 4 and 8 byte ranges, overlapping register writes, paired 16 byte registers and selected 16 byte unique temporaries, address-based branches, intra-instruction branches, loops and returns. It refuses unrepresented effects including calls, user operations, indirect branches, memory operations wider than eight bytes and registers wider than sixteen and non-byte-addressed memory. Register slots are sized per function. Up to 64 distinct scalar unique ranges can cross branches within one instruction. The XML trial printer and raw path use independent input decoders.
+* Raw p-code handles scalar 1, 2, 4 and 8 byte ranges, overlapping register writes, paired 16 byte registers and selected 16 byte unique temporaries, address-based branches, intra-instruction branches, loops and returns. It refuses unsupported operations including calls, user operations, indirect branches, dynamic divisors, memory operations wider than eight bytes, registers wider than sixteen bytes and non-byte-addressed memory. Register slots are sized per function. Up to 64 distinct scalar unique ranges can cross branches within one instruction. The XML trial printer and raw path use independent input decoders.
 
 ## Results
 
@@ -18,20 +18,23 @@ Measured on macOS arm64 on 2026-12-27 with Ghidra 12.0.3. The base is e3f670f. T
 | Lane | 51 | 11 | 148 | 264 | 118 |
 | Ghidra C++ captured checks | 62 | 0 | 528 | 2 | 0 |
 
-The 530 checks concern text. Ghidra's two failures are in floatprint. Division went from 34 to 68 of 68, modulo from 0 to 40 of 40. All original checks still pass. The additional 89 matches include scalar and pointer stores from conditional constants, a mapped global in a loop, and a three-dimensional array. An intermediate two-dimensional array regression was fixed by matching the address terms against declared row-major strides. Emission coverage is unchanged.
+The 530 checks concern text. The base and lane refer to this worktree alone. Other lanes on the integration branch may have different outcomes. Ghidra's two failures are in floatprint. Division went from 34 to 68 of 68, modulo from 0 to 40 of 40. All original checks still pass. The additional 89 matches include scalar and pointer stores from conditional constants, a mapped global in a loop, and a three-dimensional array. An intermediate two-dimensional array regression was fixed by matching the address terms against declared row-major strides. Emission coverage is unchanged.
 
 | Recompile and execute | Result |
 | --- | --- |
 | Existing unsigned division check, each architecture, base and lane | 22/22 direct quotients, 188,496 correct returns |
-| Existing s/u/v/w, 2 architectures × 4 optimization levels, base and lane | 1,069 of 1,072 function configurations agree, 3 differ, 0 skipped, 320,170 agreeing invocations |
+| Existing s/u/v/w, 2 architectures × 4 optimization levels, base and lane | 1,069 of 1,072 function configurations agree, 3 differ, 0 untested. Agreeing invocations totaled 320,170 on the base and 320,167 on the lane |
 | Fresh signed 32/64-bit quotients and remainders, both architectures | 998,104 of 998,104 returns agree with an integer oracle, 41/41 direct quotients and 41/41 direct remainders per build |
 | Original divopt and modulo fixture bytes vs compiled native C | 50,000 calls covering 1,080,000 updates, zero whole-buffer differences |
 | Three heapstring functions vs original bytes | 768 of 768 guarded buffers agree |
 | All three floatconv functions vs original bytes | 300,000 of 300,000 return bit patterns agree |
 | Native vs Ghidra C++ recompiled two- and three-dimensional arrays and conditional stores | 210,075 comparisons of state and observable return bits, zero mismatches |
+| Original orcompare bytes vs recompiled Ghidra C++ and native C | 7,290 of 7,290 results agree for both comparison trees across five memory values |
 | Original arm64 dylib vs recompiled Ghidra headless C vs recompiled native C | 336,446 of 336,446 signed results agree across all three, 82/82 functions present |
 
-The three existing differences are arm64 cpy at O1, O2 and Os, 300 return discrepancies each. Its destination register is unchanged at exit and return type recovery misses it. The memory checks agree. The in-tree Blood tests include 10,000 deterministic mixed-width graphs, comparing all 14 values on six input pairs before and after simplification.
+This measurement preceded [the indexed copy fix](returns.md). The three differences here are arm64 cpy at O1, O2 and Os, 300 return discrepancies each. Its destination register is unchanged at exit and return type recovery misses it. The memory checks agree. The harness skips individual inputs when the original raises a signal or reaches its timeout. The exact number of agreeing invocations varied slightly over repeated runs.
+
+All 308 Blood tests passed, with no lint findings in the build and the extra check of the changed bw modules. The regular suite includes 10,000 deterministic mixed-width graphs. A separate staged run covered 100,000 graphs with additional operand reversals, comparing 14 values on six input pairs per graph. That run exposed a wide right shift incorrectly restoring high bits from a narrower OR. The corrected rule defers this rewrite to the nonzero-mask pass and the expanded run now passes. The two orcompare checks still prefer the opposite branch order. The native code removes the redundant flag computations and gives the same results as the reference on the tested inputs.
 
 The two XML arithmetic files also have 108/108 identical assignment lines after trimming indentation. On their five functions the direct SLEIGH sweeps match 11,531 lines of stock disassembly and p-code byte for byte. The simplified graph matches all 108 ordered non-stack updates in Ghidra C, comparing base, displacement, width, operation, sign and constant. The raw comparison trims post-return padding using the reference instruction boundaries. On the fresh arm64 signed dylib the simple direct-return recognizer counts 35 divisions and 34 remainders in Ghidra C and 41 of each in native C. The other Ghidra expressions also run correctly.
 
@@ -40,46 +43,50 @@ The two XML arithmetic files also have 108/108 identical assignment lines after 
 | Same input within each group | Wall s | Maximum resident bytes |
 | --- | ---: | ---: |
 | Ghidra C++ gtest, divopt and modulo together | 0.08 | 39,387,136 |
-| Native trial, divopt | 0.00 | 5,029,888 |
-| Native trial, modulo | 0.00 | 4,784,128 |
+| Native trial, divopt | 0.00 | 5,275,648 |
+| Native trial, modulo | 0.00 | 5,029,888 |
 | Ghidra headless, 82-function arm64 dylib | 4.55 | 603,504,640 |
-| Native decomp, same dylib | 0.00 | 4,259,840 |
+| Native decomp, same dylib | 0.00 | 4,554,752 |
 
 These are process measurements. A displayed 0.00 is below timer resolution. Ghidra headless includes project import and analysis. Its log also mentioned an unrelated script compilation failure, but the selected script produced all 82 functions. The C++ driver includes running the XML tests. There is no speed ratio inferred from these runs.
 
 ## Reproduce
 
-Run from the checkout root with the installed dev Blood compiler, clang, Rosetta and Ghidra. The short drivers below are included inline so they can be extracted to ignored build files. Use a fresh capture directory since the C++ capture appends results. For the baseline use the same fixture and sample commands on a binary built from e3f670f. The bare native check runs synthetic cases only.
+Run from the checkout root with the installed dev Blood compiler, clang, Rosetta and Ghidra. The short drivers below are included inline so they can be extracted to ignored build files. Use a fresh capture directory since the C++ capture appends results. The baseline driver temporarily stages source files from e3f670f in the private build tree. It restores the lane sources on exit. For the initial compiler comparison only, save the earlier binary in `build/baseline` and its fixture report in `build/before`. For the baseline execution check repeat the sample loop with `build/base25` as the executable. The bare native check runs synthetic cases only.
 
 ```sh
-python3 -I harness/build.py --compiler blood-dev-head --test
+python3 -I harness/build.py --compiler blood-dev-head --test --lint
+DB=$(python3 -B -c "import sys;sys.path.insert(0,'harness'); from build import private_store; print(private_store())")
+(cd build/workspace && BLOOD_DB="$DB" BLOOD_OFFLINE=1 BLOOD_JOBS=2 BLOOD_NO_VERDICT_CACHE=1 python3 -B ../../harness/slot.py blood -- blood-dev-head lint apps/bw/rules_*.blood apps/bw/heritage_*.blood apps/bw/ssa.blood apps/bw/divopt.blood)
 G=/Applications/ghidra_12.0.3
 D="$G/Ghidra/Features/Decompiler/src/decompile/datatests"
-python3 -B harness/decompiler_native_check.py build/sanguinate
-python3 -B harness/decompiler_native_check.py build/sanguinate --fixtures "$D" >build/after
+python3 -B harness/decompiler_native_check.py build/exsanguinate
+python3 -B harness/decompiler_native_check.py build/exsanguinate --fixtures "$D" >build/after
 tail -1 build/after
-python3 -B harness/dtprint_check.py build/sanguinate
-python3 -B harness/dtprint_proto_check.py build/sanguinate
-python3 -B harness/divopt_check.py build/sanguinate
+python3 -B harness/dtprint_check.py build/exsanguinate
+python3 -B harness/dtprint_proto_check.py build/exsanguinate
+for case in image script match corpus; do python3 -B harness/decompiler_${case}_check.py build/exsanguinate; done
+python3 -B harness/divopt_check.py build/exsanguinate
 mkdir -p build/rt
 for i in s u v w; do
   cp harness/samples/$i.c build/rt/
   sh harness/samples/build.sh build/rt/$i
   for a in arm64 x86_64; do for o in 0 1 2 s; do
-    python3 -B harness/roundtrip.py build/sanguinate build/rt/$i.c build/rt/${i}_${a}_$o.dylib "$a" 300
+    python3 -B harness/roundtrip.py build/exsanguinate build/rt/$i.c build/rt/${i}_${a}_$o.dylib "$a" 300
   done; done
 done >build/rt/after
 awk '/functions/{a+=$3;b+=$5;c+=$7;d+=$13}END{print a,b,c,d}' build/rt/after
 
 P="$G/Ghidra/Processors"
 printf '\023\005\020\000\023\005\065\000\147\200\000\000' >build/raw-r
-build/sanguinate pcode-ssa "$P/RISCV/data/languages/riscv.lp64d.sla" build/raw-r 0
+build/exsanguinate pcode-ssa "$P/RISCV/data/languages/riscv.lp64d.sla" build/raw-r 0
 python3 -B - <<'PY'
 from pathlib import Path
 import re
 for file,body in re.findall(r'\x60{3}python\n# (build/\w+\.py)\n(.*?)\n\x60{3}',Path('docs/lanes/decomp-rules.md').read_text(),re.S):
     Path(file).write_text(body+'\n')
 PY
+python3 -B build/stress.py
 zsh harness/ghidra_engine.sh "$PWD/build/gd"
 zsh harness/stock_judge.sh "$PWD/build/gd"
 mkdir -p build/ghproj build/scripts build/measure build/selected
@@ -93,21 +100,22 @@ capture(Path('build/gd').resolve(),Path('/Applications/ghidra_12.0.3'),Path('bui
 PY
 /usr/bin/time -l build/gd/gtest -sleighpath "$G" -path "$PWD/build/selected" datatests >build/measure/cpp.log 2>build/measure/cpp.time
 for f in divopt modulo; do
-  /usr/bin/time -l build/sanguinate datatest trial build/selected/$f.xml >build/measure/$f.c 2>build/measure/$f.time
+  /usr/bin/time -l build/exsanguinate datatest trial build/selected/$f.xml >build/measure/$f.c 2>build/measure/$f.time
 done
 python3 -B build/raw_check.py
 python3 -B build/wide_check.py
-python3 -B build/fixture_check.py build/sanguinate
+python3 -B build/fixture_check.py build/exsanguinate
 python3 -B build/string_check.py
 python3 -B build/float_check.py
 python3 -B build/array_check.py
-# With the earlier binary saved at build/baseline
+python3 -B build/logic_check.py
+python3 -B build/base_check.py
 python3 -B build/deltas.py
-python3 -B build/signed_check.py build/sanguinate
+python3 -B build/signed_check.py build/exsanguinate
 clang -O2 -arch arm64 -dynamiclib build/signed.c -o build/orig64.dylib
 cp ~/ghidra_scripts/DecompileAllToArg.java build/scripts/
 python3 -B harness/slot.py ghidra -- /usr/bin/time -l "$G/support/analyzeHeadless" "$PWD/build/ghproj" Arithmetic -import "$PWD/build/orig64.dylib" -scriptPath "$PWD/build/scripts" -postScript DecompileAllToArg.java "$PWD/build/measure" -deleteProject >build/measure/headless.log 2>build/measure/headless.time
-/usr/bin/time -l build/sanguinate decomp build/orig64.dylib >build/measure/native64.c 2>build/measure/native64.time
+/usr/bin/time -l build/exsanguinate decomp build/orig64.dylib >build/measure/native64.c 2>build/measure/native64.time
 grep -E 'real|maximum resident' build/measure/*.time
 python3 -B build/compare.py
 ```
@@ -149,9 +157,9 @@ for name,key,data,want in [
  raw=Path('build/raw-'+name);raw.write_bytes(bytes.fromhex(data))
  args=[sla,raw,'0']
  stock=sp.check_output(['build/gd/stock-judge',*args,'sweep',*flags])
- native=sp.check_output(['build/sanguinate','sweep',*args,*flags])
+ native=sp.check_output(['build/exsanguinate','sweep',*args,*flags])
  assert stock==native,(name,stock,native)
- result=sp.run(['build/sanguinate','pcode-ssa',*args,*flags],text=True,capture_output=True)
+ result=sp.run(['build/exsanguinate','pcode-ssa',*args,*flags],text=True,capture_output=True)
  if want is None: assert result.returncode==1 and not result.stdout
  else: assert result.returncode==0 and (want if want.endswith('%') else want+'\n') in result.stdout
  print(name, len(stock.splitlines()), 'raw lines match and SSA check passed')
@@ -183,9 +191,9 @@ for case in ['divopt','modulo']:
   ret=re.search(r'^([0-9a-f]+) (\d+)\|RET\|',listing,re.M)
   raw.write_bytes(raw.read_bytes()[:int(ret[1],16)+int(ret[2])])
   listing=sp.check_output(['build/gd/stock-judge',*args,'sweep',*flags])
-  assert listing==sp.check_output(['build/sanguinate','sweep',*args,*flags])
+  assert listing==sp.check_output(['build/exsanguinate','sweep',*args,*flags])
   lines+=len(listing.splitlines())
-  graph=sp.check_output(['build/sanguinate','pcode-ssa',*args,*flags],text=True)
+  graph=sp.check_output(['build/exsanguinate','pcode-ssa',*args,*flags],text=True)
   part=stock.split('void '+name+'(')[1].split('}')[0]
   regs=['register:'+s+':8' for s in ['38','30','10','8']]
   params={p:(regs[k],int(t[-1]),'s' if t[0]=='i' else 'u') for k,(t,p) in enumerate(re.findall(r'(u?int[48]) \*(\w+)',part.split(')')[0]))}
@@ -277,7 +285,7 @@ sp.run(['build/fixture_rt'],check=True)
 import subprocess as sp, xml.etree.ElementTree as ET,re
 from pathlib import Path
 f=Path('/Applications/ghidra_12.0.3/Ghidra/Features/Decompiler/src/decompile/datatests/heapstring.xml')
-c=sp.check_output(['build/sanguinate','datatest','trial',f],text=True)
+c=sp.check_output(['build/exsanguinate','datatest','trial',f],text=True)
 out='#include <stdint.h>\n#include <string.h>\n'; asm='.text\n'
 for name,x in [('fillin',0x100000),('overlap',0x1000a0),('fillin_wide',0x1000c5)]:
  code=bytes.fromhex(ET.parse(f).find(f'.//bytechunk[@offset="{hex(x)}"]').text)
@@ -311,7 +319,7 @@ print('768 heap string writes and guard buffers agree')
 from pathlib import Path
 import subprocess as sp,xml.etree.ElementTree as ET
 fixture=Path('build/gd/datatests/floatconv.xml')
-graph=sp.check_output(['build/sanguinate','datatest','trial',fixture],text=True)
+graph=sp.check_output(['build/exsanguinate','datatest','trial',fixture],text=True)
 assert 'if (' not in graph and graph.count('(double)')==2
 code={int(n.get('offset'),0):bytes.fromhex(n.text) for n in ET.parse(fixture).findall('.//bytechunk')}
 asm='.text\n'
@@ -352,7 +360,7 @@ from pathlib import Path
 import subprocess as sp
 for name,shape,rows,cols in [('twodim','[3][5]',3,5),('threedim','[100][200][10]',100,10),('condmulti','',0,0),('condconst','',0,0)]:
  stock=Path('build/measure/'+name+'.xml.text').read_text()
- native=sp.check_output(['build/sanguinate','datatest','trial','build/gd/datatests/'+name+'.xml'],text=True)
+ native=sp.check_output(['build/exsanguinate','datatest','trial','build/gd/datatests/'+name+'.xml'],text=True)
  src='#include <stdint.h>\n#include <string.h>\ntypedef int32_t int4;\n'
  names=['array_access','myarray','globindex'] if shape else ['glob1','glob2','glob3','glob4','condconst_multi','condconst1','condconst_copy','condconst_conn']
  symbols='int4 myarray'+shape+',globindex;\n' if shape else 'int4 glob1,glob2,glob3,glob4;\n'
@@ -398,6 +406,137 @@ for name,shape,rows,cols in [('twodim','[3][5]',3,5),('threedim','[100][200][10]
 </details>
 
 <details>
+<summary>logic_check.py</summary>
+
+```python
+# build/logic_check.py
+from pathlib import Path
+import subprocess as sp
+import xml.etree.ElementTree as ET
+path=Path('build/gd/datatests/orcompare.xml')
+tree=ET.parse(path)
+chunk=tree.find('.//bytechunk')
+code=bytes.fromhex(chunk.text)
+base=int(chunk.get('offset'),0)
+symbols={int(s.get('offset'),0)-base:s.get('name') for s in tree.findall('.//symbol')}
+stock=Path('build/measure/orcompare.xml.text').read_text()
+native=sp.check_output(['build/exsanguinate','datatest','trial',path],text=True)
+asm='.text\n'
+src='''#include <stdint.h>
+typedef int32_t int4;
+typedef uint32_t uint4;
+static uint32_t word;
+#define data_101000 (&word)
+#define iRam0000000000101000 word
+#define comp2 stock2
+#define comp3 stock3
+'''+stock+'''
+#undef comp2
+#undef comp3
+'''+native
+vals=[0,1,7,0x80000000,0xffffffff]
+test='''int main(void) {
+ uint32_t values[]={0,1,10,20,100,200,300,0x80000000,0xffffffff};
+ for (int i=0;i<9;i++)for(int j=0;j<9;j++)for(int k=0;k<9;k++){
+    uint32_t a=values[i],b=values[j],c=values[k],x,y;
+'''
+for idx,v in enumerate(vals):
+ for i,b in enumerate(code):
+  if i in symbols:
+   sym=f'original{idx}_{symbols[i]}'
+   asm+=f'.globl _{sym}\n_{sym}:\n'
+   src+=f'extern uint32_t {sym}(uint32_t,uint32_t'+(',uint32_t' if symbols[i]=='comp3' else '')+');\n'
+  asm+=f'.byte {b}\n'
+ asm+=f'.space {0x1000-len(code)}\n.long {v}\n'
+ test+=f'''
+    word={v}u;
+    x=original{idx}_comp2(a,b);y=original{idx}_comp3(a,b,c);
+    if(comp2(a,b)!=x||stock2(a,b)!=x||comp3(a,b,c)!=y||stock3(a,b,c)!=y)return 1;
+ '''
+Path('build/logic.s').write_text(asm)
+Path('build/logic.c').write_text(src+test+'}}\n')
+sp.run(['clang','-arch','x86_64','-O2','-Werror','build/logic.c','build/logic.s','-o','build/logic'],check=True)
+sp.run(['build/logic'],check=True)
+print('7290 original, native and Ghidra split flag returns agree')
+```
+
+</details>
+
+<details>
+<summary>stress.py</summary>
+
+```python
+# build/stress.py
+from pathlib import Path
+import subprocess as sp
+import os,sys
+sys.path.insert(0,'harness')
+from build import private_store
+work=Path('build/workspace')
+tests=work/'apps/bw/rules_tests.blood'
+src=tests.read_text()
+assert src==Path('source/apps/bw/rules_tests.blood').read_text()
+name='bw.rewritten mixed-width expressions agree with the IL interpreter'
+env=dict(os.environ,BLOOD_DB=str(private_store()),BLOOD_OFFLINE='1',BLOOD_JOBS='2',BLOOD_NO_VERDICT_CACHE='1')
+expanded=src.replace('for trial in 0u64..10000 {','for trial in 0u64..100000 {').replace('            let value = match k {','''            if rule_random(mut seed) % 4 == 0 {
+                let t = a; a = b; b = t
+            }
+            let value = match k {''')
+assert expanded!=src and expanded.count('let t = a; a = b; b = t')==1
+try:
+ tests.write_text(expanded)
+ sp.run(['python3','-B','../../harness/slot.py','blood','--','blood-dev-head','test',name,'--engine','native'],cwd=work,env=env,check=True)
+finally:
+ tests.write_text(src)
+```
+
+</details>
+
+<details>
+<summary>base_check.py</summary>
+
+```python
+# build/base_check.py
+from pathlib import Path
+import os,subprocess as sp,sys,shutil
+sys.path.insert(0,'harness')
+from build import private_store,stage as prepare,DEFAULT_TREE
+env=dict(os.environ,BLOOD_DB=str(private_store()),BLOOD_OFFLINE='1',BLOOD_JOBS='2',BLOOD_NO_VERDICT_CACHE='1')
+compiler=Path(shutil.which('blood-dev-head')).resolve()
+out=Path('build/base25').resolve()
+stage=Path('build/workspace').resolve()
+try:
+ files=sp.check_output(['git','diff','--name-only','e3f670f','HEAD','--','source/'],text=True).splitlines()
+ for name in files:
+  p=stage/Path(name).relative_to('source')
+  src=sp.run(['git','show','e3f670f:'+name],capture_output=True)
+  if src.returncode==0:p.write_bytes(src.stdout)
+  else:
+   assert src.stderr.startswith(b'fatal: path') and b'not in' in src.stderr,src.stderr
+   p.unlink()
+ sp.run(['python3','-B',str(Path('harness/slot.py').resolve()),'blood','--',compiler,'build','sang.main','--release','-o',out],cwd=stage,env=env,check=True)
+finally:
+ prepare(DEFAULT_TREE,stage)
+D='/Applications/ghidra_12.0.3/Ghidra/Features/Decompiler/src/decompile/datatests'
+log=sp.check_output(['python3','-B','harness/decompiler_native_check.py',out,'--fixtures',D])
+print(log.splitlines()[-1])
+Path('build/before25').write_bytes(log)
+if Path('build/before').is_file():
+ assert log==Path('build/before').read_bytes()
+if not Path('build/baseline').is_file():
+ raise SystemExit(0)
+count=0
+for f in sorted(Path('build/rt').glob('*_*.dylib')):
+ for cmd in ['functions','sigs','decomp']:
+  assert sp.check_output([out,cmd,f])==sp.check_output(['build/baseline',cmd,f]),(f,cmd)
+  count+=1
+print(count,'baseline roundtrip inputs identical across compiler builds')
+assert count==96
+```
+
+</details>
+
+<details>
 <summary>deltas.py</summary>
 
 ```python
@@ -417,7 +556,7 @@ def checks(binary):
   for i,row in enumerate(json.loads(m.stdout)['checks']):
    if row['status']=='pass':passed.add((case,i))
  return passed
-old,new=map(checks,['build/baseline','build/sanguinate'])
+old,new=map(checks,['build/base25','build/exsanguinate'])
 print('before',len(old),'after',len(new),'gained',len(new-old),'lost',sorted(old-new))
 assert len(old)==59 and old<=new
 ```

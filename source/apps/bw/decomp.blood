@@ -582,6 +582,9 @@ pub fn decompile_from(p: Program, bytes: [u8], sigs: Vec<Sig>, i: u64, work: Wor
     let neat = tidy(mut h, list)
     let o = std.bytes.Bytes.with_capacity(4096)
     o.push_str(header(p, s, cx, i)); o.push_str(" {\n")
+    if cx.own.preserved_destination && cx.own.ret == Ret.Int {
+        o.push_str("    /* x0 retains the destination. The original return type is unknown. */\n")
+    }
     // Explicit per-thread inputs keep the generated C independent of the host ABI.
     if cx.fs_used { o.push_str("    extern _Thread_local uint64_t sang_fs_base;\n") }
     if cx.gs_used { o.push_str("    extern _Thread_local uint64_t sang_gs_base;\n") }

@@ -1,0 +1,12 @@
+blood 0.0.25 (#ce715ede, store vintage #e480e909)
+ok: 0 lint findings
+query-v2 test scope=reaching
+binfmt.pe rva sweep matches brute force across deterministic layouts (depth 0, Direct) native
+  pass cases=16
+ok listed=0 picked=310 executed=310 passed=310 failed=0 skipped=0 refused=0
+ok: built sang.main -> $BUILD/tmptb50nnhs/instrumented
+warning: pgo: 1 stale fn(s) [llvm discard bound: up to 184 count], 1946 live fn(s) unprofiled across 146/156 unit(s) (coverage: provenance unknown)
+  top stale: blood$std.list_into$9b1c25a3ea0a975cfddf546a2fd2b273 (up to 184)
+  re-collect with --pgo=generate, merge with the compiler's matching llvm-profdata (e.g. `xcrun llvm-profdata` for Apple clang on macOS), and pass --pgo=use
+ok: built sang.main -> $BUILD/tmptb50nnhs/exsanguinate
+$BUILD/exsanguinate

@@ -44,8 +44,13 @@ priv fn cp_project(p: CpParser, filename: str, abi: str) -> std.bytes.Bytes fail
     out.push_str(",\"endian\":\"little\",\"entry\":null,\"entry_points\":[],\"regions\":[],\"functions\":[],\"references\":[],\"strings\":[],\"labels\":[],\"comments\":[],\"bookmarks\":[]")
     out.push_str(",\"data_types\":[")
     for t in p.items {
-        if t.kind == "pointer" || t.kind == "array" || t.kind == "builtin" { continue }
+        if t.kind == "pointer" || t.kind == "array" || t.kind == "builtin" || t.variadic { continue }
         if out.byte(out.len() - 1) != '[' { out.push_byte(',') }
+        if t.kind == "function" {
+            cp_function_xml(mut out, p, t)
+            if out.len() > 16777216 { fail CParseError.TooLarge }
+            continue
+        }
         let kind = match t.kind { "struct" => "structure", "typedef" => "type_def", _ => t.kind.clone() }
         out.push_str("{\"kind\":\"$kind\"")
         ix_field(mut out, "namespace", cp_xml_namespace(t))
@@ -84,13 +89,15 @@ priv fn cp_project(p: CpParser, filename: str, abi: str) -> std.bytes.Bytes fail
     }
     out.push_str("],\"c_layouts\":[")
     for t in p.items {
-        if t.kind == "pointer" || t.kind == "array" || t.kind == "builtin" { continue }
+        if t.kind == "pointer" || t.kind == "array" || t.kind == "builtin" || t.kind == "function" { continue }
         if out.byte(out.len() - 1) != '[' { out.push_byte(',') }
         out.push_str("{\"size\":${t.size},\"alignment\":${t.alignment}")
         ix_field(mut out, "name", t.name)
         out.push_byte('}')
     }
-    out.push_str("]}\n")
+    out.push_byte(']')
+    cp_prototypes(mut out, p)?
+    out.push_str("}\n")
     if out.len() > 16777216 { fail CParseError.TooLarge }
     move out
 }
@@ -99,14 +106,17 @@ priv fn cp_catalog(p: CpParser, filename: str, abi: str) -> std.bytes.Bytes fail
     let out = std.bytes.Bytes.new()
     out.push_str("{\"archive\":")
     bw.push_json(mut out, "$filename · $abi")
-    out.push_str(",\"categories\":[{\"path\":\"/\",\"parent\":null}],\"types\":[")
+    out.push_str(",\"categories\":[{\"path\":\"/\",\"parent\":null}")
+    if p.functions.len() > 0 { out.push_str(",{\"path\":\"/functions\",\"parent\":\"/\"}") }
+    out.push_str("],\"types\":[")
     for i in 0u64..p.items.len() {
         let t = p.items[i]
         let base: Option<u64> = .None
-        if t.kind == "pointer" || t.kind == "typedef" || t.kind == "array" { base = .Some(t.base + 1) }
+        if t.kind == "pointer" || t.kind == "typedef" || t.kind == "array" || t.kind == "function" { base = .Some(t.base + 1) }
         let size = if t.size == 0 { -1i64 } else { t.size.to_i64() }
         let alignment = if t.size == 0 { -1i64 } else { t.alignment.to_i64() }
-        typeview_entry(mut out, i + 1, t.name, "/", t.kind, size, alignment, "", base)
+        let folder = if t.kind == "function" { "/functions" } else { "/" }
+        typeview_entry(mut out, i + 1, t.name, folder, t.kind, size, alignment, t.declaration, base)
         if out.len() > 16777216 { fail CParseError.TooLarge }
     }
     out.push_str("],\"members\":[")
@@ -128,6 +138,10 @@ priv fn cp_catalog(p: CpParser, filename: str, abi: str) -> std.bytes.Bytes fail
     }
     out.push_str("],\"details\":[")
     for i in 0u64..p.items.len() {
+        if p.items[i].kind == "function" {
+            cp_parameter_rows(mut out, p, i)
+            if out.len() > 16777216 { fail CParseError.TooLarge }
+        }
         for v in p.items[i].values {
             if out.byte(out.len() - 1) != '[' { out.push_byte(',') }
             out.push_str("{\"parent\":")
@@ -136,7 +150,9 @@ priv fn cp_catalog(p: CpParser, filename: str, abi: str) -> std.bytes.Bytes fail
             out.push_str(",\"value\":\"${v.value}\",\"comment\":\"\"}")
         }
     }
-    out.push_str("]}")
+    out.push_byte(']')
+    cp_prototypes(mut out, p)?
+    out.push_byte('}')
     if out.len() > 16777216 { fail CParseError.TooLarge }
     typeview_page(out.view_of())
 }
@@ -182,6 +198,9 @@ fn cparse_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fail
             std.sys.Stdio.eprintln("exsanguinate parse-c: $filename:${line}: ${err}")
             return 1
         },
+    }
+    if !html && p.has_variadic {
+        std.sys.Stdio.eprintln("exsanguinate parse-c: variadic declarations are preserved in c_prototypes only. Ghidra PROGRAM XML has no variadic flag.")
     }
     if project != "" {
         let base = std.sys.Fs.read_regular_bounded(project, 16777216)?

@@ -1,16 +1,16 @@
 # Blood findings
 
-The port exercises Blood's compiler, standard library and binary format readers. Upstream [accepts issue reports and declines outside pull requests](https://github.com/anomalyco/blood#issues-and-license). A local candidate patch is distinct from an upstream fix.
+Exsanguinate exercises Blood's compiler, standard library and binary format readers. Upstream [accepts issue reports and declines outside pull requests](https://github.com/anomalyco/blood#issues-and-license). A local candidate patch is distinct from an upstream fix.
 
 ## Compiler checks on 2026-12-27
 
-- [Fresh profile warning](docs/lanes/profile-blood.md). A nine-line directory listing reproduces a stale profile warning in an unchanged build. Two copies of the same function receive different instrumentation hashes. The controlled runs returned correct results.
-- [Substring clone advice](docs/blood-split/README.md). Following the lint advice causes an ownership refusal. A [candidate change](docs/blood-split/fix.patch) passed 489 compiler lint tests, retained the ownership rule and removed the misleading advice on the sample. [Issue 2719](https://github.com/anomalyco/blood/issues/2719) documents a related case involving an enum.
-- [Generic vector shift](docs/blood-copy/README.md). The generic loop rejects a later assignment with a live view. The concrete and temporary-variable controls pass. [Issue 1273](https://github.com/anomalyco/blood/issues/1273) covers a related generic shift. These cases do not establish a memory defect.
+- [Fresh profile warning](docs/lanes/profile-blood.md). A nine-line directory listing reproduces a stale profile warning in an unchanged build. Two copies of the same function receive different instrumentation hashes. The controlled runs returned correct results. [Reported upstream as 9397](https://github.com/anomalyco/blood/issues/9397).
+- [Substring clone advice](docs/blood-split/README.md). Following the lint advice causes an ownership refusal. A [candidate change](docs/blood-split/fix.patch) passed 489 compiler lint tests, retained the ownership rule and removed the misleading advice on the sample. [Issue 2719](https://github.com/anomalyco/blood/issues/2719#issuecomment-8129406799) documents a related case involving an enum.
+- [Generic vector shift](docs/blood-copy/README.md). The generic loop rejects a later assignment with a live view. The concrete and explicit-clone controls pass. [Issue 1273](https://github.com/anomalyco/blood/issues/1273#issuecomment-8129409736) covers a related generic shift. These cases do not establish a memory defect.
 
 ## Earlier reports
 
-The [prototype notes](STATUS.md) describe eight submitted issues. Their tracker states below were checked on 2026-12-27. A closed issue can have several resolutions.
+The [Bloodwork prototype notes](STATUS.md#findings-about-blood) describe eight submitted issues. Their tracker states below were checked on 2026-12-27. A closed issue can have several resolutions.
 
 | Workflow | Report | State |
 |---|---|---|

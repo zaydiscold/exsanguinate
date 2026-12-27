@@ -12,7 +12,7 @@ Both v1 projects need the same nonempty processor. Transfer uses compare's recip
 
 - A unique source symbol or saved rename can replace a generated sub_ or FUN_ name. The previous spelling becomes original_name. Imports, existing edits, readable names and destination name collisions are skipped.
 - Entry comments and bookmarks follow a matched function even when its body changed. Interior records require matching bytes covering the offset and unique ownership in both contiguous ranges. Explicit split ranges disable interior transfer.
-- Only EOL comments up to 4096 UTF-8 bytes and empty Exsanguinate Note bookmarks are copied. Multiple source records of the same group at an address or any existing destination record in that group block the copy. Other source metadata stays behind.
+- Transfer copies only EOL comments up to 4096 UTF-8 bytes and Note bookmarks with empty descriptions in the `Exsanguinate` or legacy `Sanguinate` category. Copied bookmarks use the `Exsanguinate` category. Multiple source records of the same group at an address or any existing destination record in that group block the copy. Other source metadata stays behind.
 
 The name policy follows Ghidra 12.0.3 VersionTracking FunctionNameMarkupType.java (replace default only). CommentMarkupType.java supplies the source and destination comment model. This implementation skips occupied addresses. Workbench bookmarks are a local extension. Signatures, labels, other comment types and interactive conflict resolution remain outside this subset.
 

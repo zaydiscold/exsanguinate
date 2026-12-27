@@ -43,7 +43,7 @@ def suite(gd, headless, extra):
                  'project_list_check', 'project_summary_check', 'desk_check',
                  'decompiler_image_check', 'decompiler_script_check', 'decompiler_match_check',
                  'decompiler_corpus_check', 'decompiler_native_check', 'dtprint_check',
-                 'dtprint_proto_check', 'divopt_check', 'segment_check'):
+                 'dtprint_proto_check', 'divopt_check', 'return_check', 'segment_check'):
         yield (name,)
     yield ('import_xml_check',)
     yield ('export_xml_check',)
@@ -56,7 +56,7 @@ def suite(gd, headless, extra):
     yield ('hexfile_check', *(['--ghidra'] if headless else []))
     yield ('batch_check', PROCESSORS, *(['--headless'] if headless else []))
     yield ('cheader_check', *(['--all'] if headless else []))
-    yield ('cparse_check', *(['--headless'] if headless else []))
+    yield ('cparse_check', *(['--headless', '--bulk'] if headless else []))
     yield 'typeview_check', '--all', '--runtime'
     yield 'raw_check', PROCESSORS, '--all'
     yield 'project_graph_check', SAMPLE

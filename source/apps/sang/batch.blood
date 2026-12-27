@@ -11,7 +11,7 @@ priv fn batch_input(path: str, limit: u64) -> str needs { std.sys.Fs } {
     ""
 }
 
-priv fn batch_item(path: str, processors: str, limit: u64, snapshot: str, page: str) -> str
+priv fn batch_item(path: str, processors: str, limit: u64, snapshot: str, page: str, mut info: std.bytes.Bytes) -> str
     needs { std.sys.Fs, std.sys.Stdio } {
     let input = try { std.sys.Fs.read_regular_bounded_nofollow(path, limit)? } catch {
         e => return "read: ${e.kind.message()}",
@@ -29,7 +29,7 @@ priv fn batch_item(path: str, processors: str, limit: u64, snapshot: str, page: 
             err => return "snapshot: $id: ${err}",
         }
     }
-    let html = try { desk_page(json.view_of())? } catch { err => return "workbench: ${err}" }
+    let html = try { desk_page_indexed(json.view_of(), true, mut info)? } catch { err => return "workbench: ${err}" }
     try { save_new(snapshot, json.view_of())? } catch { e => return "write snapshot: ${e.kind.message()}" }
     try { save_new(page, html.view_of())? } catch {
         e => {
@@ -64,11 +64,13 @@ priv fn batch_run(args: Vec<str>, first: u64, processors: str) -> u8
         if n > 1 { index.push_byte(',') }
         index.push_str("\n{\"id\":$n,\"input\":")
         bw.push_json(mut index, args[i])
+        let info = std.bytes.Bytes.new()
         let error = if checks[i - first] == "" {
-            batch_item(args[i], processors, limit, "$dir/$n.json", "$dir/$n.html")
+            batch_item(args[i], processors, limit, "$dir/$n.json", "$dir/$n.html", mut info)
         } else { checks[i - first].clone() }
         if error == "" {
             succeeded += 1
+            index.push_bytes(info.view_of())
             index.push_str(",\"ok\":true,\"snapshot\":\"$n.json\",\"workbench\":\"$n.html\",\"error\":null}")
         } else {
             index.push_str(",\"ok\":false,\"snapshot\":null,\"workbench\":null,\"error\":")
@@ -78,6 +80,12 @@ priv fn batch_run(args: Vec<str>, first: u64, processors: str) -> u8
     }
     let total = args.len() - first
     index.push_str("\n],\"total\":$total,\"succeeded\":$succeeded,\"failed\":${total - succeeded}}\n")
+    if succeeded > 0 {
+        let home = batch_home(index.view_of())
+        try { save_new("$dir/index.html", home.view_of())? } catch {
+            e => { std.sys.Stdio.eprintln("exsanguinate batch: cannot save index.html: ${e.kind.message()}"); return 2 },
+        }
+    }
     try { save_new("$dir/index.json", index.view_of())? } catch {
         e => { std.sys.Stdio.eprintln("exsanguinate batch: cannot save index.json: ${e.kind.message()}"); return 2 },
     }

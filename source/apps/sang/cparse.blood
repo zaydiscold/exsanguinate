@@ -3,7 +3,7 @@
 // Adapted from Ghidra 12.0.3 CParser.StructOrUnionSpecifier and EnumSpecifier.
 namespace sang
 
-priv fn cp_spec(mut p: CpParser, definition: bool) -> u64 fails { CParseError } {
+priv fn cp_spec(mut p: CpParser, definition: bool, anonymous: bool) -> u64 fails { CParseError } {
     cp_qualifiers(mut p)
     let kind = cp_word(p)
     if kind != "enum" && kind != "struct" && kind != "union" {
@@ -13,13 +13,14 @@ priv fn cp_spec(mut p: CpParser, definition: bool) -> u64 fails { CParseError } 
     }
     p.at += 1
     let name = if cp_word(p) == "{" { "" } else { cp_name(mut p)? }
+    if name == "" && !anonymous { fail CParseError.UnsupportedDeclaration }
     let slot = p.items.len()
     if p.tags.lookup(name) is .Some(prior) {
         if p.items[prior].kind != kind { fail CParseError.DuplicateName }
         slot = prior
     } else {
         if name != "" {
-            if p.names.contains(name) { fail CParseError.DuplicateName }
+            if p.names.contains(name) || p.functions.contains(name) { fail CParseError.DuplicateName }
             p.tags.insert(name.clone(), slot)
         }
         p.items.push(CpType { name: name.clone(), kind: kind.clone() })
@@ -43,12 +44,14 @@ priv fn cp_parse(mut p: CpParser) fails { CParseError } {
     let records = false
     while p.at < p.tokens.len() {
         if cp_take(mut p, ";") { continue }
-        let alias = cp_take(mut p, "typedef")
-        let base = cp_spec(mut p, true)?
+        let start = p.at
+        let storage = cp_take(mut p, "extern") || cp_take(mut p, "static")
+        let alias = !storage && cp_take(mut p, "typedef")
+        let base = cp_spec(mut p, true, alias)?
         if alias {
             loop {
                 let (name, ty) = cp_declarator(mut p, base)?
-                if p.enums.contains(name) || p.names.contains(name) { fail CParseError.DuplicateName }
+                if p.enums.contains(name) || p.names.contains(name) || p.functions.contains(name) { fail CParseError.DuplicateName }
                 if p.tags.lookup(name) is .Some(tag) {
                     if tag != ty { fail CParseError.DuplicateName }
                 }
@@ -62,7 +65,9 @@ priv fn cp_parse(mut p: CpParser) fails { CParseError } {
                 }
                 if !cp_take(mut p, ",") { break }
             }
-        } else if p.items[base].kind == "builtin" || p.items[base].kind == "typedef" {
+        } else if cp_word(p) != ";" {
+            cp_function(mut p, base, start)?
+        } else if storage || p.items[base].kind == "builtin" || p.items[base].kind == "typedef" {
             fail CParseError.UnsupportedDeclaration
         }
         cp_expect(mut p, ";")?
@@ -71,7 +76,7 @@ priv fn cp_parse(mut p: CpParser) fails { CParseError } {
         cp_refresh(mut p, i)
         let item = p.items[i]
         if item.kind == "builtin" || item.kind == "pointer" || item.kind == "array" { continue }
-        if item.size == 0 { fail CParseError.IncompleteType }
+        if item.kind != "function" && item.size == 0 { fail CParseError.IncompleteType }
         records = true
     }
     if !records { fail CParseError.EmptyHeader }

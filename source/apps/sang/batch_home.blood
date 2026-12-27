@@ -1,0 +1,111 @@
+/// A local project list for the programs opened by the headless batch.
+namespace sang
+
+priv fn batch_summary(root: std.json.DocNode, mut out: std.bytes.Bytes) {
+    for key in ["format", "processor", "language"] {
+        out.push_str(",\"$key\":")
+        let value = if root.get(key) is .Some(item) { item.as_str() ?? "" } else { "" }
+        if value.len <= 256 { bw.push_json(mut out, value) } else { out.push_str("\"\"") }
+    }
+    for key in ["functions", "comments", "bookmarks"] {
+        out.push_str(",\"$key\":")
+        let count: u64 = 0
+        if root.get(key) is .Some(items) && items.is_array() { count = items.len() }
+        out.push_u64(count)
+    }
+}
+
+priv fn batch_home(src: [u8]) -> std.bytes.Bytes {
+    let script = std.bytes.Bytes.new()
+    batch_script(mut script)
+    let digest: [u8; 32] = std.crypto.sha256(script.view_of())
+    let out = std.bytes.Bytes.new()
+    out.push_str("<!doctype html><html lang='en'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>")
+    out.push_str("<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; script-src 'sha256-")
+    out.push_str(std.enc.base64_str(digest[0..32], .Standard))
+    out.push_str("'\"><title>Exsanguinate · Projects</title><style>")
+    batch_style(mut out)
+    out.push_str("</style><body><header><div><strong>Exsanguinate</strong><a href='index.json' download>Save index</a></div></header><main>")
+    out.push_str("<h1>Project manager</h1><p id='summary'></p><div class='tools'>")
+    out.push_str("<input id='search' type='search' aria-label='Find a program' placeholder='Find a file, path or processor'>")
+    out.push_str("<select id='state' aria-label='Status'><option value='all'>All programs</option><option value='ok'>Ready</option><option value='fail'>Failed</option></select>")
+    out.push_str("<select id='sort' aria-label='Sort by'><option value='id'>Input order</option><option value='name'>File name</option><option value='functions'>Most functions</option><option value='notes'>Most annotations</option></select></div>")
+    out.push_str("<p id='count' role='status'></p><ol id='rows'></ol><button id='more' hidden>Show more</button></main><div hidden id='projects'>")
+    out.push_str(std.enc.base64_str(src, .Standard))
+    out.push_str("</div><script>")
+    out.push_bytes(script.view_of())
+    out.push_str("</script></body></html>\n")
+    move out
+}
+
+priv fn batch_style(mut out: std.bytes.Bytes) {
+    out.push_str("*{box-sizing:border-box}body{margin:0;background:#f3f6f9;color:#142c40;font:15px/1.5 system-ui,sans-serif}\n")
+    out.push_str("header{background:#142c40;color:white}header div,main{margin:auto;width:min(94%,1040px)}\n")
+    out.push_str("header div,.tools,li,.actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}\n")
+    out.push_str("header div{padding:17px 0;justify-content:space-between}strong{font-size:20px;border-left:4px solid #ef776d;padding-left:10px}\n")
+    out.push_str("header a{color:#c7eae6}main{padding:30px 0 60px}h1{font-size:clamp(27px,4vw,38px);margin:0;letter-spacing:-.045em}\n")
+    out.push_str("p{margin:5px 0 22px;color:#456277}input,button,select,.actions a{font:inherit;border-radius:7px;padding:9px 12px}\n")
+    out.push_str("input,select{border:1px solid #beced9;background:white;color:inherit;min-width:0}input{flex:1 1 280px}\n")
+    out.push_str("ol{padding:0;list-style:none;margin:12px 0}li{border:1px solid #dbe4eb;background:white;border-radius:10px;padding:17px;margin-bottom:10px;gap:17px}\n")
+    out.push_str(".file{min-width:0;flex:1 1 260px;overflow-wrap:anywhere}h2{font-size:17px;margin:0}small{display:block;color:#526b7e;white-space:pre-wrap}\n")
+    out.push_str(".details{color:#486478;font-size:14px;margin-top:8px}li.fail{border-left:4px solid #b24e26}.fail .details{color:#973d18}\n")
+    out.push_str(".actions{gap:8px}.actions a,button{color:#124255;border:0;cursor:pointer;text-decoration:none;font-weight:600;background:#e7f0f5}\n")
+    out.push_str(".actions a:first-child,button{background:#096458;color:white}#count{font-size:14px;margin:18px 0 0}\n")
+    out.push_str(":focus-visible{outline:3px solid #db8534;outline-offset:3px}@media(max-width:500px){.tools{gap:7px}select{flex:1;font-size:14px;padding:8px}li{gap:10px}.actions{width:100%}.actions a{flex:1;text-align:center;padding:8px 4px}}\n")
+}
+
+priv fn batch_script(mut out: std.bytes.Bytes) {
+    out.push_str("'use strict';\n")
+    out.push_str("const byId=id=>document.getElementById(id);\n")
+    out.push_str("const manifest=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(byId('projects').textContent), c=>c.charCodeAt(0))));\n")
+    out.push_str("const entries=manifest.items;\n")
+    out.push_str("const filename=row=>row.input.split('/').pop() || row.input;\n")
+    out.push_str("const notes=row=>(row.comments || 0)+(row.bookmarks || 0);\n")
+    out.push_str("const sorts={\n")
+    out.push_str("  id:(a,b)=>a.id-b.id,\n")
+    out.push_str("  name:(a,b)=>filename(a).localeCompare(filename(b)),\n")
+    out.push_str("  functions:(a,b)=>(b.functions??-1)-(a.functions??-1),\n")
+    out.push_str("  notes:(a,b)=>notes(b)-notes(a)\n")
+    out.push_str("};\n")
+    out.push_str("function add(parent,tag,text,css){\n")
+    out.push_str("  const elem=document.createElement(tag);\n")
+    out.push_str("  elem.textContent=text;\n")
+    out.push_str("  if(css)elem.className=css;\n")
+    out.push_str("  parent.append(elem);\n")
+    out.push_str("  return elem;\n")
+    out.push_str("}\n")
+    out.push_str("function render(row){\n")
+    out.push_str("  const item=add(byId('rows'),'li','',row.ok?'ready':'fail');\n")
+    out.push_str("  const file=add(item,'div','','file');\n")
+    out.push_str("  add(file,'h2',row.id+' · '+filename(row));\n")
+    out.push_str("  add(file,'small',row.input);\n")
+    out.push_str("  if(!row.ok){add(file,'div',row.error,'details');return}\n")
+    out.push_str("  const stats=[row.format,row.processor,row.language,row.functions+' functions',row.comments+' comments',row.bookmarks+' bookmarks'];\n")
+    out.push_str("  add(file,'div',stats.filter(Boolean).join(' · '),'details');\n")
+    out.push_str("  const actions=add(item,'div','','actions');\n")
+    out.push_str("  const open=add(actions,'a','Open');\n")
+    out.push_str("  open.href=row.id+'.html';\n")
+    out.push_str("  open.setAttribute('aria-label','Open program '+row.id+' '+filename(row));\n")
+    out.push_str("  const save=add(actions,'a','Save JSON');\n")
+    out.push_str("  save.href=row.id+'.json'; save.download=row.id+'.json';\n")
+    out.push_str("  save.setAttribute('aria-label','Save program '+row.id+' as JSON');\n")
+    out.push_str("}\n")
+    out.push_str("let found=[],shown=0;\n")
+    out.push_str("function more(){\n")
+    out.push_str("  const end=Math.min(shown+100,found.length);\n")
+    out.push_str("  while(shown<end) render(found[shown++]);\n")
+    out.push_str("  byId('more').hidden=shown>=found.length;\n")
+    out.push_str("  byId('count').textContent=found.length?shown+' of '+found.length+' shown':'No programs match these filters.';\n")
+    out.push_str("}\n")
+    out.push_str("function filter(){\n")
+    out.push_str("  const query=byId('search').value.trim().toLowerCase(), state=byId('state').value;\n")
+    out.push_str("  found=entries.filter(row=>(state==='all'||row.ok===(state==='ok'))&&[row.input,row.processor,row.language,row.format,row.error].some(v=>v&&v.toLowerCase().includes(query)));\n")
+    out.push_str("  found.sort(sorts[byId('sort').value]);\n")
+    out.push_str("  shown=0;byId('rows').replaceChildren();more();\n")
+    out.push_str("}\n")
+    out.push_str("byId('summary').textContent=manifest.succeeded+' ready · '+manifest.failed+' failed · '+manifest.total+' total';\n")
+    out.push_str("byId('search').addEventListener('input',filter);\n")
+    out.push_str("for(const key of ['state','sort']) byId(key).addEventListener('change',filter);\n")
+    out.push_str("byId('more').addEventListener('click',more);\n")
+    out.push_str("filter();\n")
+}

@@ -10,7 +10,7 @@ build/exsanguinate symmap import named.json ascii symbols.txt > replay.json
 python3 -B harness/symmap_check.py build/exsanguinate --ghidra
 ```
 
-Use a different output path from either input. Shell redirection truncates files before the program starts. Projects are Bloodwork v1 up to 64 MiB and maps up to 16 MiB. Addresses are absolute hexadecimal with optional 0x or ram: prefix. Match the image base yourself. The importer does no rebasing or region validation.
+Use a different output path from either input. Shell redirection truncates files before the program starts. Exsanguinate v1 projects use the `bloodwork_project` version field and can be up to 64 MiB. Maps can be up to 16 MiB. Addresses are absolute hexadecimal with optional 0x or ram: prefix. Match the image base yourself. The importer does no rebasing or region validation.
 
 * ASCII follows Ghidra 12.0.3 Jython/ghidra_scripts/ImportSymbolsScript.py with name, address and optional f or l. Export emits functions first, then labels. Identical address/name pairs collapse. Only existing function records produce f.
 * System follows Base/ghidra_scripts/LinuxSystemMapImportScript.java with address, optional single-letter type and name. A trailing bracketed module becomes name__[module].

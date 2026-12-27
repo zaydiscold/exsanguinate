@@ -1,4 +1,4 @@
-"""Read installed Ghidra archives through the Sanguinate type browser."""
+"""Read installed Ghidra archives through the Exsanguinate type browser."""
 import argparse
 import json
 from pathlib import Path

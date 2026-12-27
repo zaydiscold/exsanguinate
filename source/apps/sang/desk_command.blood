@@ -48,7 +48,10 @@ priv fn desk_annotations(root: std.json.DocNode, key: str) fails { GraphError } 
 
 priv fn desk_validate(src: [u8]) fails { GraphError } {
     let doc = std.json.Doc.parse_bytes(src) ?? fail GraphError.InvalidProject
-    let root = doc.root()
+    desk_validate_root(doc.root())?
+}
+
+priv fn desk_validate_root(root: std.json.DocNode) fails { GraphError } {
     let version = root.get("bloodwork_project") ?? fail GraphError.InvalidProject
     let fs = root.get("functions") ?? fail GraphError.InvalidProject
     let strings = root.get("strings") ?? fail GraphError.InvalidProject
@@ -108,10 +111,22 @@ priv fn desk_validate(src: [u8]) fails { GraphError } {
     }
 }
 
-/// The only project-dependent HTML is base64. Authorize exactly the bundled script.
 fn desk_page(src: [u8]) -> std.bytes.Bytes fails { GraphError } {
-    if src.len > 16777216 { fail GraphError.TooLarge }
-    desk_validate(src)?
+    let ignored = std.bytes.Bytes.new()
+    desk_page_indexed(src, false, mut ignored)?
+}
+
+priv fn desk_check_index(src: [u8], include: bool, mut info: std.bytes.Bytes) fails { GraphError } {
+    let doc = std.json.Doc.parse_bytes(src) ?? fail GraphError.InvalidProject
+    let root = doc.root()
+    desk_validate_root(root)?
+    if include { batch_summary(root, mut info) }
+}
+
+/// The only project-dependent HTML is base64. Authorize exactly the bundled script.
+priv fn desk_page_indexed(src: [u8], include: bool, mut info: std.bytes.Bytes) -> std.bytes.Bytes fails { GraphError } {
+    if src.len > OPEN_MAX_JSON { fail GraphError.TooLarge }
+    desk_check_index(src, include, mut info)?
     let script = std.bytes.Bytes.new()
     desk_core(mut script)
     script.push_str(desk_editor())

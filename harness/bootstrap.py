@@ -1,4 +1,4 @@
-"""Install Sanguinate's pinned development compiler without replacing the system Blood."""
+"""Install Exsanguinate's pinned development compiler without replacing the system Blood."""
 import argparse
 import os
 from pathlib import Path

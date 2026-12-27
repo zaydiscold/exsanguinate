@@ -14,6 +14,8 @@ pub struct Sig {
     /// More arguments follow: 1 for one more integer, 2 when the last fixed argument is a `printf` format.
     pub more: u8
     pub known: bool
+    /// An observed ABI value when the original C return type is ambiguous.
+    pub preserved_destination: bool = false
     /// Argument registers other than the first that it sets for its caller, one bit each.
     pub extra: u32
     /// Which of the 32 integer registers it can change, one bit each.
@@ -417,6 +419,8 @@ priv fn read_sig(p: Program, bytes: [u8], s0: Ssa, sigs: Vec<Sig>, float_used: b
     if left.0 > 0 && left.1 == 0 { ret = Ret.Int }
     if left.1 > 0 && left.0 == 0 { ret = if (if fw != 0 { fw } else { left.1 }) == 4 { Ret.F32 } else { Ret.F64 } }
     if (int_used || pair) && ret == Ret.Nothing { ret = Ret.Int }
+    let preserve = ret == Ret.Nothing && s.arch == Arch.A64 && indexed_copy(s)
+    if preserve { ret = Ret.Int }
     trim(p, bytes, mut s, sigs, ret, pair)
     let live = live_nodes(s)
     let ints: u64 = 0; let floats: Vec<u8> = []
@@ -432,6 +436,7 @@ priv fn read_sig(p: Program, bytes: [u8], s0: Ssa, sigs: Vec<Sig>, float_used: b
     }
     let g = sig(ints, ret, 0)
     g.floats = move floats; g.pair = pair
+    g.preserved_destination = preserve; g.known = !preserve
     // Above the return address on x86-64, from the stack pointer up on arm64.
     let first: i64 = if s.arch == Arch.X64 { 8 } else { 0 }
     for i in 0u64..s.nodes.len() {
@@ -555,7 +560,7 @@ pub fn signatures_with(p: Program, bytes: [u8], explicit: Map<u64, Sig>) -> Vec<
             tick += 1; read_at[i] = tick
             let g = read_sig(p, bytes, all[i], sigs, float_used[i], int_used[i], left[i], sigs[i].pair)
             g.extra = sigs[i].extra; g.writes = sigs[i].writes
-            if g.ints != sigs[i].ints || g.over != sigs[i].over || g.ret != sigs[i].ret || g.floats != sigs[i].floats { changed = true; changed_at[i] = tick; sigs[i] = move g }
+            if g.ints != sigs[i].ints || g.over != sigs[i].over || g.ret != sigs[i].ret || g.preserved_destination != sigs[i].preserved_destination || g.floats != sigs[i].floats { changed = true; changed_at[i] = tick; sigs[i] = move g }
         }
         if !changed { break }
     }
@@ -656,4 +661,55 @@ priv fn keeps_first(s: Ssa) -> bool {
         }
     }
     false
+}
+
+/// Split a full-width address into its argument register and loop-carried byte offset.
+priv fn indexed_argument(s: Ssa, addr: u32) -> Option<(u32, u32)> {
+    if !s.has_width(addr, Il.Add, 8) { return .None }
+    let add = s.rule_op(addr.to_u64())
+    let (base, offset) = if s.nodes[add.a.to_u64()].tag == Tag.Param { (add.a, add.b) } else { (add.b, add.a) }
+    let p = s.nodes[base.to_u64()]
+    if p.tag != Tag.Param || p.x >= arg_count(s.arch) || s.nodes[offset.to_u64()].tag != Tag.Phi { return .None }
+    .Some((base, offset))
+}
+
+/// A sentinel copy may advance a shared offset instead of either pointer.
+/// Preserve the actual x0 value only when every exit carries the original destination.
+priv fn indexed_copy(s: Ssa) -> bool {
+    if s.memory.len() != 2 { return false }
+    let read = s.memory[0].0
+    let write = s.memory[1].0
+    if !s.is_op(read, Il.Load) || !s.is_op(write, Il.Store) { return false }
+    let load = s.rule_op(read.to_u64())
+    let store = s.rule_op(write.to_u64())
+    if store.b != read || store.w != load.w || store.block != load.block { return false }
+    let .Some((dst, index)) = indexed_argument(s, store.a) else { return false }
+    let .Some((src, offset)) = indexed_argument(s, load.a) else { return false }
+    if index != offset || s.nodes[dst.to_u64()].x != 0 || src == dst { return false }
+
+    let b = s.blocks[store.block]
+    let phi = s.nodes[index.to_u64()]
+    if phi.block.to_u64() != store.block || b.preds.len() != 2 || phi.args.len() != 2 { return false }
+    let back: u64 = if b.preds[0] == store.block { 0 } else { 1 }
+    if b.preds[back] != store.block || s.value(phi.args[1 - back]) != .Some(0) { return false }
+    let step = s.real(phi.args[back])
+    if !s.has_width(step, Il.Add, 8) { return false }
+    let inc = s.rule_op(step.to_u64())
+    if inc.a != index || s.value(inc.b) != .Some(store.w.to_u64()) { return false }
+    if !s.is_op(b.last, Il.CJump) || b.next.len() != 2 { return false }
+    let check_id = s.real(s.nodes[b.last.to_u64()].b)
+    if !s.is_op(check_id, if b.next[0] == store.block { Il.Ne } else { Il.Eq }) { return false }
+    let cond = s.rule_op(check_id.to_u64())
+    if cond.a != read || s.value(cond.b) != .Some(0) || cond.w < load.w { return false }
+
+    let returns = false
+    for block in s.blocks {
+        for id in block.body { if id != read && id != write { return false } }
+        if block.next.len() != 0 { continue }
+        if !s.is_op(block.last, Il.Return) { return false }
+        let out = s.nodes[block.last.to_u64()]
+        if out.args.len() == 0 || s.real(out.args[0]) != dst { return false }
+        returns = true
+    }
+    returns
 }

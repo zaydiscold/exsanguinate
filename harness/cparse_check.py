@@ -14,11 +14,13 @@ HERE = Path(__file__).resolve().parent
 HEADER = HERE / "cparse_fixture.h"
 
 
-def execute(binary, *args, status=0):
+def execute(binary, *args, status=0, diagnostic=None):
     result = subprocess.run([binary, *args], capture_output=True, timeout=60)
     assert result.returncode == status, (args, result.returncode, result.stderr[:500])
     if status:
         assert not result.stdout and result.stderr
+    if diagnostic:
+        assert diagnostic in result.stderr, result.stderr
     return result.stdout
 
 
@@ -75,7 +77,7 @@ def compare_html(page, layouts, fields, values):
     assert {(by_id[row["parent"]], row["name"]): int(row["value"]) for row in data["details"]} == values
 
 
-def compare_ghidra(directory, xml, layouts, fields, values):
+def ghidra_read(directory, xml, script, paths):
     # Ghidra's program loader expects a memory map. Supply four fixture bytes
     # without altering the exported type records.
     memory = (b'<MEMORY_MAP><MEMORY_SECTION NAME=".data" START_ADDR="00001000" '
@@ -84,16 +86,21 @@ def compare_ghidra(directory, xml, layouts, fields, values):
     (directory / "test.bytes").write_bytes(b"test")
     program = directory / "program.xml"
     program.write_bytes(xml.replace(b"</PROGRAM>", memory + b"</PROGRAM>"))
-    paths = [node.get("NAMESPACE", "/").rstrip("/") + "/" + node.attrib["NAME"]
-             for node in ET.fromstring(xml).findall("DATATYPES/*")]
     with slot("ghidra"):
         result = subprocess.run([
             "analyzeHeadless", directory, "CLayouts", "-import", program, "-noanalysis",
             "-max-cpu", "1", "-deleteProject", "-scriptPath", HERE / "cparse_ghidra",
-            "-postScript", "CParseLayouts.java", *paths
+            "-postScript", script, *paths
         ], capture_output=True, text=True, timeout=180)
     log = result.stdout + result.stderr
     assert result.returncode == 0 and "REPORT: Import succeeded" in log, log[-2500:]
+    return log
+
+
+def compare_ghidra(directory, xml, layouts, fields, values):
+    paths = [node.get("NAMESPACE", "/").rstrip("/") + "/" + node.attrib["NAME"]
+             for node in ET.fromstring(xml).findall("DATATYPES/*")]
+    log = ghidra_read(directory, xml, "CParseLayouts.java", paths)
     sizes = {k: int(v) for k, v in re.findall(r"CP_LAYOUT (\w+) (\d+)", log)}
     got = {(owner, key): (int(o), int(s)) for owner, key, o, s in
            re.findall(r"CP_FIELD (\w+) (\w+) (\d+) (\d+)", log)}
@@ -219,6 +226,96 @@ def check_merge(binary, directory):
     print("AArch64 LP64 Clang and project merge passed, conflicts and ABI mismatches refused")
 
 
+def check_prototypes(binary, abi, headless, directory):
+    header = HERE / "cparse_prototypes.h"
+    raw = execute(binary, "parse-c", header, "--abi", abi, diagnostic=b"no variadic flag")
+    project = json.loads(raw)
+    functions = project["c_prototypes"]
+    assert len(functions) == 10 and sum(len(f["parameters"]) for f in functions) == 18
+    fixed = [f["name"] for f in functions if not f["variadic"]]
+    assert len(fixed) == 9
+    assert [t["name"] for t in project["data_types"] if t["kind"] == "function_def"] == fixed
+    assert not set(fixed).intersection(t["name"] for t in project["c_layouts"])
+    target = "x86_64-unknown-linux-gnu" if abi == "lp64" else "i386-unknown-linux-gnu"
+    clang = ["clang", "-I", HERE, "-target", target, "-ffreestanding", "-std=c11",
+             "-Wall", "-Wextra", "-Werror", "-fsyntax-only", "-x", "c"]
+    ast = json.loads(subprocess.check_output(clang + ["-Xclang", "-ast-dump=json", header], timeout=60))
+    refs = {d["name"]: d for d in ast["inner"] if d["kind"] == "FunctionDecl"}
+    assert set(refs) == {f["name"] for f in functions}
+    declarations = [f'#include "{header.name}"']
+    size_t = "unsigned long" if abi == "lp64" else "unsigned int"
+
+    def check_type(item, spelling):
+        expected = spelling.replace("const ", "").replace("uint32_t", "unsigned int").replace("size_t", size_t)
+        assert item["type"].replace(" ", "") == expected.replace(" ", ""), (item, expected)
+        if item["type"] == "void":
+            assert item["size"] == 0
+        else:
+            declarations.append(f'_Static_assert(sizeof({spelling}) == {item["size"]}, "width");')
+
+    for f in functions:
+        declarations.append(f["declaration"])
+        ref = refs[f["name"]]
+        assert ref.get("variadic", False) == f["variadic"]
+        check_type(f["return_type"], ref["type"]["qualType"].split("(")[0])
+        params = [p for p in ref.get("inner", []) if p["kind"] == "ParmVarDecl"]
+        assert len(params) == len(f["parameters"])
+        for i, (p, arg) in enumerate(zip(params, f["parameters"])):
+            assert arg["ordinal"] == i and arg.get("name") == p.get("name")
+            check_type(arg, p["type"]["qualType"])
+    subprocess.run(clang + ["-"], input="\n".join(declarations).encode(), check=True, timeout=60)
+    path = directory / "prototypes.json"
+    path.write_bytes(raw)
+    assert payload(execute(binary, "workbench", path)) == project
+    catalog = payload(execute(binary, "parse-c", header, "--abi", abi, "--html"))
+    assert catalog["c_prototypes"] == functions
+    comments = {t["name"]: t["comment"] for t in catalog["types"] if t["kind"] == "function"}
+    assert comments == {f["name"]: f["declaration"] for f in functions}
+    by_id = {t["id"]: t["name"] for t in catalog["types"]}
+    assert {t["name"]: by_id[t["base"]] for t in catalog["types"] if t["kind"] == "function"} == {
+        f["name"]: f["return_type"]["type"] for f in functions}
+    assert [(by_id[r["parent"]], r["ordinal"], r["name"], by_id[r["type_id"]], r["length"])
+            for r in catalog["details"]] == [(f["name"], p["ordinal"], p.get("name", ""), p["type"], p["size"])
+                                              for f in functions for p in f["parameters"]]
+    xml = execute(binary, "export-xml", path)
+    assert b"trace_values" not in xml
+    saved = directory / "prototypes.xml"
+    saved.write_bytes(xml)
+    assert json.loads(execute(binary, "import-xml", saved))["data_types"] == project["data_types"]
+    extra = directory / "extra.h"
+    extra.write_text("int second(void);")
+    merged = json.loads(execute(binary, "parse-c", extra, "--abi", abi, "--project", path))
+    assert merged["c_prototypes"][:-1] == functions and merged["c_prototypes"][-1]["name"] == "second"
+    extra.write_text("struct Entry { int value; };")
+    types = execute(binary, "parse-c", extra, "--abi", abi)
+    plain = directory / "plain.json"
+    plain.write_bytes(types)
+    for source, base in [(header, plain), (extra, path)]:
+        mixed = json.loads(execute(binary, "parse-c", source, "--project", base, "--abi", abi))
+        assert mixed["c_prototypes"] == functions and any(t["name"] == "Entry" for t in mixed["c_layouts"])
+    for name in ("trace_values", "sum"):
+        extra.write_text(f"int {name}(void);")
+        execute(binary, "parse-c", extra, "--abi", abi, "--project", path, status=1)
+    if headless:
+        log = ghidra_read(directory, xml, "CParsePrototypes.java", fixed)
+
+        def shape(item):
+            root = item["type"].split("*")[0].strip()
+            name = {"unsigned int": "uint", "unsigned long": "ulonglong",
+                    "unsigned long long": "ulonglong"}.get(root, root)
+            return str(item["size"]), str(item["type"].count("*")), name
+
+        returns = {(f["name"], str(f["variadic"]).lower(), *shape(f["return_type"])) for f in functions}
+        args = {(f["name"], str(p["ordinal"]), p.get("name", f'param_{p["ordinal"]+1}'), *shape(p))
+                for f in functions for p in f["parameters"]}
+        got = set(re.findall(r"CP_RETURN (\w+) (\w+) (\d+) (\d+) (\w+)", log))
+        actual = set(re.findall(r"CP_ARG (\w+) (\d+) (\w+) (\d+) (\d+) (\w+)", log))
+        assert got == returns, (got ^ returns, log[-1200:])
+        assert actual == args, (actual ^ args, log[-1200:])
+    print(f"{abi} verified 10 prototypes and 18 parameters with Clang, project merge, browser, XML"
+          + (" and Ghidra (9 XML, 1 CParser)" if headless else ""))
+
+
 def check_bulk(binary, directory):
     header = directory / "bulk.h"
     header.write_text("".join(
@@ -243,6 +340,7 @@ def main():
         for abi in ("lp64", "ilp32"):
             check(binary, abi, args.headless, directory)
             check_collisions(binary, abi, args.headless, directory)
+            check_prototypes(binary, abi, args.headless, directory)
         check_merge(binary, directory)
         if args.bulk:
             check_bulk(binary, directory)
@@ -254,6 +352,13 @@ def main():
             "struct T { int a[]; };", "struct T { void (*callback)(void); };",
             "#pragma pack(1)", "/* unclosed", "enum E { A = 2147483647, B };",
             "typedef int I; typedef short I;",
+            "int legacy();", "int bad(...);", "void bad(void, int);", "int repeat(int x, int x);",
+            "int callback(int (*fn)(int));", "int dimensions(int m[2][3]);", "int body(void) { return 1; }",
+            "int bad(int, ..., int);", "typedef int Vector[4]; Vector bad(void);",
+            "int repeated(void); int repeated(void);", "struct { int v; } anonymous(void);",
+            "int scoped(struct Local *p); struct Local { int x; };", "int hidden(int Good, const Good value);",
+            "void f(void v);", "int f(int x,);", "int f(int a[0]);",
+            "int longlist(" + ",".join(["int"] * 257) + ");",
         ]:
             invalid.write_text("typedef int Good;\n" + suffix)
             execute(binary, "parse-c", invalid, status=1)

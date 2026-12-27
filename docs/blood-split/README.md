@@ -77,3 +77,7 @@ git apply --check "$EXSANGUINATE/docs/blood-split/fix.patch"
 git apply "$EXSANGUINATE/docs/blood-split/fix.patch"
 BLOOD_DB="$(mktemp -d)" BLOOD_OFFLINE=1 BLOOD_JOBS=2 blood-dev-head test compiler/lint/
 ```
+
+The three diagnostics matched again on upstream dev `2be9cb629007` on
+2026-12-27. Both working variants ran successfully. The [upstream comment](https://github.com/anomalyco/blood/issues/2719#issuecomment-8129406799)
+links the candidate and records which revision was tested.

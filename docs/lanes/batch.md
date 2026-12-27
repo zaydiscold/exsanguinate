@@ -12,11 +12,24 @@ build/exsanguinate batch process build/reopened build/first/1.json build/first/2
 - `process` reads existing workbench projects up to 16 MiB each. It validates them through the workbench renderer and preserves their original JSON bytes, including whitespace and edits. It needs no processor catalog. Neither mode executes a sample or starts another program.
 - Only explicit regular files are accepted. The final input path component cannot be a symbolic link. Parent directories are resolved normally. Every argument is checked before creating the output directory, so a missing input cannot be satisfied by an earlier output.
 
+## Offline project manager
+
+When one or more inputs succeed, open `index.html` in the output directory.
+It lists all inputs in order, including failures. Filter by file name, path,
+processor, language ID, format, status or error. Sort by file name, function count or total
+comments and bookmarks. Each successful item opens its own workbench or
+downloads its saved JSON. Keep the directory together when moving it.
+
+The page uses the manifest captured when the batch finished. It shows 100
+entries at a time and loads no scripts or data from a server. Processing
+the edited snapshots into a new directory refreshes the counts. If every
+item fails, only the JSON report is produced.
+
 ## Output and failure handling
 
 The command creates the directory with mode 0700 on POSIX and uses exclusive file creation. It refuses to reuse a directory, file or symlink. Inputs are numbered from 1 in argument order, including failures and repeats. Successful input 3 produces `3.json` and `3.html` even if input 2 failed. On a page write failure, the command removes the just-created snapshot and reports any cleanup failure.
 
-The last file is `index.json`. Standard output carries the same JSON bytes. The index contains `exsanguinate_batch` version 1, `mode`, `items`, `total`, `succeeded` and `failed`. Each item contains its numeric `id`, exact `input` argument, boolean `ok`, relative `snapshot` and `workbench` filenames and an `error`. Success has a null error. Failure has null filenames and a message identifying the failed step. The index includes supplied paths, and project files may contain program bytes, strings and annotations.
+The last file is `index.json`. Standard output carries the same JSON bytes. The index contains `exsanguinate_batch` version 1, `mode`, `items`, `total`, `succeeded` and `failed`. Each item contains its numeric `id`, exact `input` argument, boolean `ok`, relative `snapshot` and `workbench` filenames and an `error`. Successful rows include the format, processor, language ID, function count, comment count and bookmark count. Absent or overlong format, processor and language strings (over 256 bytes) are shown as empty. Success has a null error. Failure has null filenames and a message identifying the failed step. The index includes supplied paths, and project files may contain program bytes, strings and annotations.
 
 Exit 0 means every item succeeded. Exit 1 means one or more failed and the rest were attempted. Exit 2 indicates invalid usage, directory creation failure, index save failure or a stdout error. The last diagnostic distinguishes a saved index from a failed save. An interrupted run can leave individual files. Check for a complete, parseable index before consuming the directory.
 

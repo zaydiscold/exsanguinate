@@ -1,0 +1,69 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0. See LICENSE.
+// Ghidra's DataTypesXmlMgr.writeFunctionDefinition uses zero-based ordinals.
+namespace sang
+
+priv fn cp_function_xml(mut out: std.bytes.Bytes, p: CpParser, t: CpType) {
+    out.push_str("{\"kind\":\"function_def\",\"namespace\":\"/functions\"")
+    ix_field(mut out, "name", t.name)
+    out.push_str(",\"children\":[{\"kind\":\"return_type\",\"size\":\"${p.items[t.base].size}\"")
+    cp_xml_reference(mut out, p, t.base)
+    out.push_byte('}')
+    for i in 0u64..t.params.len() {
+        let arg = t.params[i]
+        out.push_str(",{\"kind\":\"parameter\",\"ordinal\":\"$i\",\"size\":\"${p.items[arg.ty].size}\"")
+        if arg.name != "" { ix_field(mut out, "name", arg.name) }
+        cp_xml_reference(mut out, p, arg.ty)
+        out.push_byte('}')
+    }
+    out.push_str("]}")
+}
+
+priv fn cp_signature_type(mut out: std.bytes.Bytes, p: CpParser, slot: u64) {
+    out.push_str("{\"size\":${p.items[slot].size}")
+    ix_field(mut out, "type", p.items[slot].name)
+    out.push_byte('}')
+}
+
+// Ghidra 12.0.3 PROGRAM XML has no variadic flag. Never turn the named
+// prefix of a variadic function into a purported fixed-arity definition.
+priv fn cp_prototypes(mut out: std.bytes.Bytes, p: CpParser) fails { CParseError } {
+    if p.functions.len() == 0 { return }
+    out.push_str(",\"c_prototypes\":[")
+    for t in p.items {
+        if t.kind != "function" { continue }
+        if out.byte(out.len() - 1) != '[' { out.push_byte(',') }
+        out.push_str("{\"variadic\":")
+        out.push_str(if t.variadic { "true" } else { "false" })
+        ix_field(mut out, "name", t.name)
+        ix_field(mut out, "declaration", t.declaration)
+        out.push_str(",\"return_type\":")
+        cp_signature_type(mut out, p, t.base)
+        out.push_str(",\"parameters\":[")
+        for i in 0u64..t.params.len() {
+            let arg = t.params[i]
+            if i > 0 { out.push_byte(',') }
+            out.push_str("{\"ordinal\":$i,\"size\":${p.items[arg.ty].size}")
+            if arg.name != "" { ix_field(mut out, "name", arg.name) }
+            ix_field(mut out, "type", p.items[arg.ty].name)
+            out.push_byte('}')
+        }
+        out.push_str("]}")
+        if out.len() > 16777216 { fail CParseError.TooLarge }
+    }
+    out.push_byte(']')
+}
+
+priv fn cp_parameter_rows(mut out: std.bytes.Bytes, p: CpParser, id: u64) {
+    for i in 0u64..p.items[id].params.len() {
+        let arg = p.items[id].params[i]
+        if out.byte(out.len() - 1) != '[' { out.push_byte(',') }
+        out.push_str("{\"parent\":")
+        typeview_id(mut out, id + 1)
+        out.push_str(",\"ordinal\":$i,\"length\":${p.items[arg.ty].size},\"comment\":\"\",\"type_id\":")
+        typeview_id(mut out, arg.ty + 1)
+        ix_field(mut out, "name", arg.name)
+        ix_field(mut out, "type", p.items[arg.ty].name)
+        out.push_byte('}')
+    }
+}

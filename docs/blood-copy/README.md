@@ -1,6 +1,6 @@
 # Checking a generic Vec shift in Blood
 
-This isolates the post-loop write in `source/pkg/sleigh/context.blood` from the rest of Bloodwork. [Blood issue 1273](https://github.com/anomalyco/blood/issues/1273) already covers a related generic shift. Its second write is in another branch. Here the second write is `v[at] = x` after the loop. The issue was open when checked on 2026-12-26 with `gh issue view 1273 --repo anomalyco/blood`.
+This isolates the post-loop write in `source/pkg/sleigh/context.blood` from the rest of Exsanguinate. [Blood issue 1273](https://github.com/anomalyco/blood/issues/1273) already covers a related generic shift. Its second write is in another branch. Here the second write is `v[at] = x` after the loop. The issue was open when checked on 2026-12-26 with `gh issue view 1273 --repo anomalyco/blood`.
 
 ## Observed on 2026-12-26
 
@@ -12,7 +12,7 @@ The fresh u64 check took 2.762 seconds and peaked at 521.03 MiB. All five subseq
 
 ## Reproduce
 
-From the Bloodwork root, run
+From the Exsanguinate root, run
 
 ```sh
 rev=03387bc887277b090c1e6f9d33672c4a271ec12a
@@ -48,3 +48,11 @@ The diagnostic establishes the rejection. The source explanation remains a hypot
 ## Reversed order
 
 On dev e53b5cd2dfb14255c34b1b4b2061b04f689830f8, the same command with matching std and `--first direct` starts with the generic shift. It fails twice and both controls pass twice. The [log](direct-first.jsonl) records a 527.92 MiB cold check and a 51.25 MiB repeat. The std directory retained its original checkout name while the checkout advanced to e53b5cd2. Neither cold run demonstrates a separate memory defect.
+
+## Development compiler recheck
+
+On 2026-12-27 the same six checks on dev `2be9cb629007` gave the same result.
+The two direct cases returned 1 with `live_view`. All four control runs returned
+0. The script returns 1 when one or more cases are rejected. The [upstream
+comment](https://github.com/anomalyco/blood/issues/1273#issuecomment-8129409736)
+includes the variant without a branch.

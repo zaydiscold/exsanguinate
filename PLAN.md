@@ -1,6 +1,6 @@
 # Exsanguinate roadmap
 
-The goal is to port Ghidra to Blood, identify limits in the language and measure the cost of producing equivalent results. The [installed module inventory](docs/ghidra-inventory.json) covers Ghidra 12.0.3. The [scorecard](docs/results.json) reports separate checks for each workflow. No single percentage describes the entire port.
+Exsanguinate aims to port Ghidra to Blood, identify limits in the language and measure the cost of producing equivalent results. The [installed module inventory](docs/ghidra-inventory.json) covers Ghidra 12.0.3. The [scorecard](docs/results.json) reports separate checks for each workflow. No single percentage describes the entire port.
 
 ## What the next build has to demonstrate
 

@@ -5,6 +5,8 @@ build. Apple Clang generates two control-flow hashes under one function name.
 Following the diagnostic's suggestion to recollect and merge with the matching
 `xcrun llvm-profdata` leaves the same warning on this toolchain.
 
+[Blood issue 9397](https://github.com/anomalyco/blood/issues/9397) includes the second run on dev `2be9cb629007` (0.0.25, `#ce715ede`). The same two hashes and 184-count bound appeared on that build. The unprofiled function count was 338 in the plain run and 339 in the control.
+
 ## Reproduce on macOS arm64
 
 Tested with Blood [c537862fb438](https://github.com/anomalyco/blood/commit/c537862fb4387f676f8c5e5ebb939e36bf36c0c2)

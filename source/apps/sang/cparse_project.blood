@@ -58,6 +58,20 @@ priv fn cp_join(mut out: std.bytes.Bytes, root: std.json.DocNode, additions: std
             out.push_str(row.encode())
         }
     }
+    // Function names span two records. A variadic prototype exists only in
+    // c_prototypes, while a pre-existing XML project has only data_types.
+    if key == "data_types" || key == "c_prototypes" {
+        let other = if key == "data_types" { "c_prototypes" } else { "data_types" }
+        if root.get(other) is .Some(previous) {
+            if !previous.is_array() { fail CParseError.InvalidProject }
+            let rows = previous.elems()
+            while rows.next(previous) is .Some(row) {
+                let name = export_xml_text(row, "name")
+                if name == "" { fail CParseError.InvalidProject }
+                known.insert(name.clone(), true)
+            }
+        }
+    }
     let new = additions.get(key) ?? fail CParseError.InvalidProject
     let rows = new.elems()
     while rows.next(new) is .Some(row) {
@@ -88,13 +102,18 @@ priv fn cp_merge(src: [u8], types: [u8], abi: str) -> std.bytes.Bytes fails { CP
     cp_join(mut out, root, additions.root(), "data_types")?
     out.push_byte(',')
     cp_join(mut out, root, additions.root(), "c_layouts")?
+    let prototypes = additions.root().get("c_prototypes") is .Some(_)
+    if prototypes {
+        out.push_byte(',')
+        cp_join(mut out, root, additions.root(), "c_prototypes")?
+    }
     let fields = root.fields()
     let seen: Map<str, bool> = Map.new()
     while fields.next(root) is .Some(field) {
         let key = field.key_str()
         if seen.contains(key) { fail CParseError.InvalidProject }
         seen.insert(key.clone(), true)
-        if key == "data_types" || key == "c_layouts" { continue }
+        if key == "data_types" || key == "c_layouts" || (prototypes && key == "c_prototypes") { continue }
         out.push_byte(',')
         bw.push_json(mut out, key)
         out.push_byte(':')

@@ -696,6 +696,7 @@ priv fn Ssa.rewrite(mut s: Ssa) {
         let phi = s.nodes[i].tag == Tag.Phi
         let op = s.rule_op(i)
         let v = if phi { s.rule_multi(id) } else { s.apply_rules(op) }
+        if v == NIL && phi { v = pool.common_phi(s, id) }
         if v == NIL && phi { v = s.push_multi(pool, id) }
         if v == NIL && !phi && i < count { v = pool.common(s, id, op) }
         pool.index(s, id)

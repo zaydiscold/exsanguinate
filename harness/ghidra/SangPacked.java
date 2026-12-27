@@ -1,5 +1,5 @@
 // Export a small annotated fixture or check it after a fresh packed-file import.
-//@category Sanguinate
+//@category Exsanguinate
 import java.io.File;
 import java.io.OutputStream;
 import java.security.DigestOutputStream;

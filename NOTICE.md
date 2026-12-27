@@ -50,7 +50,7 @@ The processor specifications and Ghidra installation remain external inputs.
 The following files use Ghidra's Apache-2.0 sources as references or adapt their behavior.
 
 - `archive*.blood` uses ArchiveTask, RestoreTask, JarWriter, IndexedLocalFileSystem, IndexedV1LocalFileSystem, LocalFileSystem, IndexedPropertyFile, ItemPropertyFile, PropertyFile, LocalFolderItem, Database and MetadataManager for project indexes and archive contents.
-- `batch.blood` follows local import and processing in AnalyzeHeadless and HeadlessAnalyzer, writing an Exsanguinate JSON index and offline workbenches.
+- `batch.blood` follows local import and processing in AnalyzeHeadless and HeadlessAnalyzer, writing an Exsanguinate JSON index and offline workbenches. The project list in `batch_home.blood` uses that index.
 - `cheader*.blood` adapts composite C declarations and field ordering from SoftwareModeling's DataTypeWriter.
 - `desk*.blood` follows the navigation behavior of Base's NavigationHistoryPlugin.
 - `transfer.blood` uses VersionTracking's FunctionNameMarkupType and CommentMarkupType for function annotations.
@@ -61,6 +61,6 @@ The following files use Ghidra's Apache-2.0 sources as references or adapt their
 - The GZF reader also uses SymbolTableXmlMgr, SymbolType, MemorySymbol, ExternalLocationDB and MarkupXmlMgr for scoped symbols and external links.
 - The offline project tree follows the behavior of ProgramNode and CategoryNode.
 - `sourcemap.blood` uses source map filtering and address correlation from Base's DWARFImporter.
-- `cparse*.blood` adapts composite and enum specifiers, declarators and typedefs from Base's CParser.
+- `cparse*.blood` adapts composite and enum specifiers, declarators, typedefs and parameter lists from Base's CParser, and function type records from DataTypesXmlMgr.
 - `graphio*.blood` follows AttributedGraph, AttributedVertex, AttributedEdge, AbstractAttributedGraphExporter, GraphMlGraphExporter and DotGraphExporter for graph interchange.
 - `gzf_write.blood` uses CommentsDBAdapterV1, BookmarkDBAdapterV3 and VarRecNode for equal-length annotation updates and ItemSerializer for repacking.

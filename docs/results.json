@@ -1,28 +1,280 @@
 {
-  "date": "2026-12-26",
+  "date": "2026-12-27",
   "gates": [
-    {"area":"Decompiler","label":"Native C text expectations","passed":59,"total":530,"note":"353 mismatches and 118 skipped checks. All eligible checks count in the denominator."},
-    {"area":"Decompiler","label":"Eligible programs emitting native C","passed":51,"total":62,"note":"11 refused. The remaining 17 of Ghidra’s 79 fixtures are outside the eligible language pairs."},
-    {"area":"Analysis","label":"Stripped C function starts","passed":68,"total":72,"note":"Six builds from one source. Both tools missed the same four disconnected starts, with zero extras. Earlier build recovered 50."},
-    {"area":"Analysis","label":"Stripped assembly with embedded data","passed":8,"total":8,"note":"Two synthetic files. Sanguinate reported zero extras. Ghidra reported one extra on x86-64."},
-    {"area":"Processors","label":"Stock engine listing comparisons","passed":185,"total":185,"note":"Short samples across 181 catalog IDs, including 12 deprecated IDs."},
-    {"area":"Processors","label":"Compiled processor and context pairs","passed":148,"total":148,"note":"4,096 seeded bytes per pair, 1,734,473 equal lines against the patched comparison engine. Includes decode and p-code failures."},
-    {"area":"P-code","label":"Scalar operations against Ghidra C++","passed":106924,"total":106924,"note":"37 opcodes, including 256 zero divisor cases."},
-    {"area":"Recompiled C","label":"ARM64 arithmetic return values","passed":52620,"total":52620,"note":"12 functions on 4,385 input pairs. Ghidra matched the same expected results."},
-    {"area":"Recompiled C","label":"Unsigned constant arithmetic","passed":376992,"total":376992,"note":"22 divisors on x86-64 and ARM64. Compares generated code with expected arithmetic."},
-    {"area":"Projects","label":"Database and table reports","passed":34,"total":34,"note":"17 files, 326 main tables and 1,009,400 records counted. Record contents are a separate check."},
-    {"area":"Types","label":"Composite type records","passed":16806,"total":16806,"note":"16,002 structs and 804 unions across 16 archives. Names, sizes, kinds and stored component counts."},
-    {"area":"Build","label":"Native tests","passed":264,"total":264,"note":"Zero skipped or refused. Targeted lint passed."},
-    {"area":"Integration","label":"Regression suites","passed":37,"total":37,"note":"Includes real Ghidra XML re-import, GZF, offline editing, version comparison and language selection. Coverage measurements are separate."}
+    {
+      "area": "Decompiler",
+      "label": "Native C text expectations",
+      "passed": 148,
+      "total": 530,
+      "note": "264 mismatches and 118 skipped. All eligible expectations count. The prior build passed 59. The C++ reference passed 528.",
+      "modules": [
+        "Features/Decompiler"
+      ]
+    },
+    {
+      "area": "Decompiler",
+      "label": "Eligible programs emitting native C",
+      "passed": 51,
+      "total": 62,
+      "note": "11 refused. The remaining 17 of Ghidra’s 79 fixtures are outside the eligible language pairs.",
+      "modules": [
+        "Features/Decompiler"
+      ]
+    },
+    {
+      "area": "Analysis",
+      "label": "Stripped C function starts",
+      "passed": 68,
+      "total": 72,
+      "note": "Six builds from one source. Both tools missed the same four disconnected starts and added zero. The earlier build recovered 50.",
+      "modules": [
+        "Features/Base",
+        "Processors/x86",
+        "Processors/AARCH64"
+      ]
+    },
+    {
+      "area": "Analysis",
+      "label": "Stripped assembly with embedded data",
+      "passed": 8,
+      "total": 8,
+      "note": "Two synthetic files. Exsanguinate reported zero extras. Ghidra reported one extra on x86-64.",
+      "modules": [
+        "Features/Base",
+        "Processors/x86",
+        "Processors/AARCH64"
+      ]
+    },
+    {
+      "area": "Processors",
+      "label": "Stock engine listing comparisons",
+      "passed": 185,
+      "total": 185,
+      "note": "Short samples across 181 catalog IDs, including 12 deprecated IDs.",
+      "modules": [
+        "Framework/SoftwareModeling"
+      ]
+    },
+    {
+      "area": "Processors",
+      "label": "Compiled processor and context pairs",
+      "passed": 148,
+      "total": 148,
+      "note": "4,096 seeded bytes per pair, 1,734,473 equal lines against the patched comparison engine. Includes decode and p-code failures.",
+      "modules": [
+        "Framework/SoftwareModeling"
+      ]
+    },
+    {
+      "area": "P-code",
+      "label": "Scalar operations against Ghidra C++",
+      "passed": 106924,
+      "total": 106924,
+      "note": "37 opcodes, including 256 zero divisor cases.",
+      "modules": [
+        "Framework/Emulation"
+      ]
+    },
+    {
+      "area": "Recompiled C",
+      "label": "ARM64 arithmetic return values",
+      "passed": 52620,
+      "total": 52620,
+      "note": "12 functions on 4,385 input pairs. Ghidra matched the same expected results.",
+      "modules": [
+        "Features/Decompiler",
+        "Processors/AARCH64"
+      ]
+    },
+    {
+      "area": "Recompiled C",
+      "label": "Unsigned constant arithmetic",
+      "passed": 376992,
+      "total": 376992,
+      "note": "22 divisors on x86-64 and ARM64. Compares generated code with expected arithmetic.",
+      "modules": [
+        "Features/Decompiler"
+      ]
+    },
+    {
+      "area": "Projects",
+      "label": "Database and table reports",
+      "passed": 34,
+      "total": 34,
+      "note": "17 files, 326 main tables and 1,009,400 records counted. Record contents are a separate check.",
+      "modules": [
+        "Framework/DB"
+      ]
+    },
+    {
+      "area": "Types",
+      "label": "Composite type records",
+      "passed": 16806,
+      "total": 16806,
+      "note": "16,002 structs and 804 unions across 16 archives. Names, sizes, kinds and stored component counts.",
+      "modules": [
+        "Framework/SoftwareModeling"
+      ]
+    },
+    {
+      "area": "Build",
+      "label": "Native tests",
+      "passed": 310,
+      "total": 310,
+      "note": "Zero skipped or refused. Targeted lint passed on the paired development compiler."
+    },
+    {
+      "area": "Integration",
+      "label": "Regression suites",
+      "passed": 52,
+      "total": 52,
+      "note": "Includes Ghidra headless, offline Chromium and comparison checks. Coverage measurements are separate."
+    },
+    {
+      "area": "Recompiled C",
+      "label": "Function configurations with agreeing results",
+      "passed": 1072,
+      "total": 1072,
+      "note": "Four local sources at four optimization levels on arm64 and x86-64. See the execution report for skipped invocations and low variation.",
+      "modules": [
+        "Features/Decompiler",
+        "Processors/AARCH64",
+        "Processors/x86"
+      ]
+    },
+    {
+      "area": "Projects",
+      "label": "Private project and archive inputs",
+      "passed": 4,
+      "total": 4,
+      "note": "Four folders, three programs and 81 metadata pairs on each Ghidra input. Checks readback only.",
+      "modules": [
+        "Framework/Project"
+      ]
+    },
+    {
+      "area": "Projects",
+      "label": "GZF annotation replacements",
+      "passed": 4,
+      "total": 4,
+      "note": "Two comments and two bookmark descriptions verified by reopening in Ghidra. Equal byte lengths, inline records only.",
+      "modules": [
+        "Framework/DB",
+        "Features/Base"
+      ]
+    },
+    {
+      "area": "Projects",
+      "label": "GraphML and DOT reference graphs",
+      "passed": 4,
+      "total": 4,
+      "note": "Four graphs exported in both formats. Same input, 25 vertices and 25 edges across the four graphs.",
+      "modules": [
+        "Features/GraphServices",
+        "Features/FunctionGraph"
+      ]
+    },
+    {
+      "area": "Projects",
+      "label": "Successful programs reopened after batch import",
+      "passed": 2,
+      "total": 2,
+      "note": "Two small executables checked against Ghidra. The invalid third input was rejected while the valid programs completed.",
+      "modules": [
+        "Features/Base",
+        "Framework/Project"
+      ]
+    },
+    {
+      "area": "Projects",
+      "label": "Offline project browser rows",
+      "passed": 102,
+      "total": 102,
+      "note": "Two valid programs and 100 failed inputs. Paging, language search, sorting and navigation in offline Chromium.",
+      "modules": [
+        "Framework/Project"
+      ]
+    },
+    {
+      "area": "Types",
+      "label": "C prototypes on two ABIs",
+      "passed": 20,
+      "total": 20,
+      "note": "Ten signatures on each ABI with Clang and Ghidra. Nine fixed signatures per ABI through XML. Variadic declaration through the C parser.",
+      "modules": [
+        "Features/Base",
+        "Framework/SoftwareModeling"
+      ]
+    },
+    {
+      "area": "Types",
+      "label": "Generated C struct layouts",
+      "passed": 1000,
+      "total": 1000,
+      "note": "3,000 field layouts against Clang on LP64. Restricted C grammar.",
+      "modules": [
+        "Features/Base"
+      ]
+    },
+    {
+      "area": "Types",
+      "label": "Type archives exported to C headers",
+      "passed": 16,
+      "total": 16,
+      "note": "Clang compared generated layouts against Ghidra. Unsupported definitions may need opaque storage.",
+      "modules": [
+        "Features/Base",
+        "Framework/SoftwareModeling"
+      ]
+    },
+    {
+      "area": "Source",
+      "label": "DWARF line rows",
+      "passed": 95,
+      "total": 95,
+      "note": "Eight ELF and Mach-O debug fixtures at versions 2 through 4. No wrong or omitted rows.",
+      "modules": [
+        "Features/SourceCodeLookup"
+      ]
+    },
+    {
+      "area": "Projects",
+      "label": "Interchange of memory references",
+      "passed": 1711,
+      "total": 1711,
+      "note": "Memory reference records from a single packed program. External and register references counted separately.",
+      "modules": [
+        "Framework/SoftwareModeling"
+      ]
+    }
   ],
-  "benchmarks":[
-    {"arch":"x86-64","blood_ms":28.934,"cpp_ms":47.3,"instructions":69052,"ops":466950},
-    {"arch":"ARM64","blood_ms":38.626,"cpp_ms":51.4,"instructions":59925,"ops":309495}
+  "benchmarks": [
+    {
+      "arch": "x86-64",
+      "blood_ms": 29.7435,
+      "cpp_ms": 48.6,
+      "instructions": 69052,
+      "ops": 466950,
+      "blood_rss": 22913024,
+      "cpp_rss": 31285248
+    },
+    {
+      "arch": "ARM64",
+      "blood_ms": 39.739,
+      "cpp_ms": 52.1,
+      "instructions": 59925,
+      "ops": 309495,
+      "blood_rss": 22921216,
+      "cpp_rss": 29687808
+    }
   ],
-  "remaining":[
-    "Reconstruct typed expressions, control flow and calling conventions on more than two target families.",
-    "Recover disconnected functions without treating alignment or unreachable bytes as sufficient evidence.",
-    "Complete project database writes, desktop tools and extension support.",
-    "Port source-level debugging, trace storage, script execution and the remaining processor toolchain."
-  ]
+  "remaining": [
+    "Close the 264 native C text mismatches, 118 skipped expectations and 11 refused programs. Broaden architecture and calling convention support.",
+    "Recover disconnected functions on held-out inputs without treating padding or unreachable data as code.",
+    "Support general database updates, variable-length GZF edits, typed listing changes and multi-program transactions.",
+    "Port broader desktop, shared project, extension, scripting, debugger and trace workflows."
+  ],
+  "binary_bytes": 3684473,
+  "binary_sha256": "2576a8cb8bec5ab3b43495e943f49c5952f41e2da4dc4bb07919488fd7c7891b",
+  "compiler": "2be9cb629007127ce459b0fe6cb4359863f5cc9d"
 }

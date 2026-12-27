@@ -73,6 +73,13 @@ def batch(sang, out, paths, success, *, processors=None, **kwargs):
     assert index['succeeded'] == sum(success) and index['failed'] == len(paths) - sum(success)
     assert not (out.stat().st_mode & 0o077)
     names = {'index.json'}
+    if any(success):
+        import base64
+        names.add('index.html')
+        home = (out / 'index.html').read_bytes()
+        encoded = re.search(rb"<div hidden id='projects'>([a-zA-Z0-9+/=]+)</div>", home)
+        assert encoded and base64.b64decode(encoded[1], validate=True) == result
+        assert b"Content-Security-Policy" in home and b"script-src 'sha256-" in home
     saved = []
     for n, (row, path, ok) in enumerate(zip(index['items'], paths, success), 1):
         assert (row['id'], row['input']) == (n, str(path)) and row['ok'] is ok, row
@@ -90,6 +97,11 @@ def batch(sang, out, paths, success, *, processors=None, **kwargs):
         else:
             assert snapshot.read_bytes() == path.read_bytes()
         assert html == run([sang, 'workbench', snapshot])
+        project = json.loads(snapshot.read_bytes())
+        for key in ('format', 'processor', 'language'):
+            assert row[key] == project.get(key, '')
+        for key in ('functions', 'comments', 'bookmarks'):
+            assert row[key] == len(project.get(key, []))
         saved.append(snapshot)
     assert {p.name for p in out.iterdir()} == names
     return saved

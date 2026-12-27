@@ -1,6 +1,6 @@
 # Exsanguinate
 
-**Exsanguinate, a Ghidra rewrite in Blood.**
+**Exsanguinate, a Ghidra rewrite in Blood**
 
 Exsanguinate reads Ghidra processor definitions, analyzes programs, opens saved projects and generates an offline workbench. The command-line tool and analysis engine are written in [Blood](https://github.com/anomalyco/blood). The workbench embeds JavaScript and CSS in a self-contained HTML file.
 
@@ -8,7 +8,7 @@ This is a partial port of Ghidra 12.0.3. [What works](#workflows) · [Measured r
 
 ## Build
 
-The tested host is an Apple silicon Mac with the Xcode command-line tools, Git, Python 3, LLVM, LLD and a working Blood 0.0.24 seed compiler. The development compiler and its standard library are pinned together in [build.py](harness/build.py). The bootstrap command fetches the pinned Blood source and builds a compiler in the user’s home directory. It leaves the system compiler unchanged. No preloaded project cache is required.
+The pinned compiler is [Blood dev 0.0.25](https://github.com/anomalyco/blood/commit/2be9cb629007127ce459b0fe6cb4359863f5cc9d). The tested host is an Apple silicon Mac with the Xcode command-line tools, Git, Python 3, LLVM, LLD and a working Blood 0.0.24 seed compiler. The development compiler and its standard library are pinned together in [build.py](harness/build.py). The bootstrap command fetches the pinned Blood source and builds a compiler in the user’s home directory. It leaves the system compiler unchanged. No preloaded project cache is required.
 
 ```sh
 git clone https://github.com/zaydiscold/exsanguinate.git
@@ -18,7 +18,7 @@ python3 -I harness/build.py --test --lint
 build/exsanguinate --help
 ```
 
-To use a separate compiler and matching source checkout, pass `--compiler PATH` and the source directory to [build.py](harness/build.py). Set `EXSANGUINATE_STORE` to an external directory to select a separate cache. The build creates `sanguinate` and `sang` as compatibility aliases in a fresh build directory. Add `build/` to PATH to use the commands from elsewhere.
+To use a separate compiler and matching source checkout, pass `--compiler PATH` and the source directory to [build.py](harness/build.py). Set `EXSANGUINATE_STORE` to an external directory to select a separate cache. The default build writes `build/exsanguinate` and creates the `sanguinate` and `sang` aliases in the same directory. Older setups can still use `SANGUINATE_STORE` to select the cache. Add the absolute path to `build/` to `PATH` to use `exsanguinate` from another directory.
 
 ## Try it
 
@@ -30,19 +30,16 @@ build/exsanguinate info build/sample
 build/exsanguinate functions build/sample
 ```
 
-For the full example, install Ghidra 12.0.3 at the location below. The processor definitions and type archives stay external. Generate a workbench, save edits to JSON and reopen them. The scorecard reads recorded measurements.
+For the full example, install Ghidra 12.0.3 with its processor definitions and type archives at `/Applications/ghidra_12.0.3/Ghidra`. The showcase builds the sample workbench and generates an edited JSON snapshot. The scorecard reads recorded measurements.
 
 ```sh
-G=/Applications/ghidra_12.0.3/Ghidra
 python3 -B harness/showcase.py build/exsanguinate
+build/exsanguinate batch process build/collection build/snapshot.json build/edited.json
 python3 -B harness/scorecard.py
-build/exsanguinate open build/sample "$G/Processors" > build/workbench.html
-build/exsanguinate snapshot build/sample "$G/Processors" > build/snapshot.json
-build/exsanguinate workbench build/edited.json > build/edited.html
 build/exsanguinate compare build/snapshot.json build/edited.json
 ```
 
-Open `build/workbench.html` locally. Select a function, follow a reference, switch between C, assembly and graph views, or search by address. Names, comments, labels and bookmarks travel with the downloaded project. Renaming a function preserves its original name. Generated C stays unchanged. Programs, filenames and strings may be present in saved JSON and HTML.
+Open `build/collection/index.html` to browse both saved programs or `build/workbench.html` for the original. Use a new collection directory on repeat runs. Select a function, follow a reference, switch between C, assembly and graph views, or search by address. Preview a batch of name, label, comment and bookmark changes, undo it as a group or save the edited project. Renaming a function preserves its original name. Generated C stays unchanged. Programs, filenames and strings may be present in saved JSON and HTML.
 
 ## Workflows
 
@@ -72,7 +69,7 @@ build/exsanguinate workbench initial.json > program.html
 build/exsanguinate export-xml edited.json program.bytes > edited.xml
 ```
 
-The exporter checks the digest and byte ranges. Omitting the sidecar produces metadata-only XML. A metadata-only file lacks the initialized memory Ghidra needs to reopen the original program.
+Exsanguinate v1 project JSON keeps the `bloodwork_project` version field for compatibility. The exporter checks the digest and byte ranges. Omitting the sidecar produces metadata-only XML. A metadata-only file lacks the initialized memory Ghidra needs to reopen the original program.
 
 ## What remains
 

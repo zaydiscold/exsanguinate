@@ -1,0 +1,108 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0. See LICENSE.
+// Adapted from Ghidra 12.0.3 CParser.ParameterTypeList/ParameterDeclaration.
+namespace sang
+
+priv fn cp_definition(p: CpParser, id: u64) -> u64 {
+    let slot = id
+    while p.items[slot].kind == "typedef" { slot = p.items[slot].base }
+    slot
+}
+
+priv fn cp_stars(mut p: CpParser, base: u64) -> u64 fails { CParseError } {
+    let ty = base
+    while cp_take(mut p, "*") {
+        ty = cp_pointer(mut p, ty)?
+        cp_qualifiers(mut p)
+    }
+    ty
+}
+
+priv fn cp_declaration(p: CpParser, start: u64) -> str fails { CParseError } {
+    let result = std.bytes.Bytes.new()
+    let prev = ""
+    for i in start..p.at {
+        let token = p.tokens[i].text
+        if i != start && token != "," && token != "(" && token != ")" && token != "[" && token != "]" &&
+            prev != "*" && prev != "(" && prev != "[" { result.push_byte(' ') }
+        result.push_str(token)
+        prev = token.clone()
+        if result.len() > 65535 { fail CParseError.TooLarge }
+    }
+    result.push_byte(';')
+    result.to_str() ?? fail CParseError.Syntax
+}
+
+priv fn cp_parameter(mut p: CpParser, seen: Map<str, bool>) -> CpParameter fails { CParseError } {
+    // A preceding parameter can hide a file-scope typedef. A tag first
+    // declared inside a prototype ends its scope at the closing parenthesis.
+    cp_qualifiers(mut p)
+    if seen.contains(cp_word(p)) { fail CParseError.UnknownType }
+    let tags = p.tags.len()
+    let base = cp_spec(mut p, false, false)?
+    if p.tags.len() != tags { fail CParseError.UnsupportedDeclaration }
+    let ty = cp_stars(mut p, base)?
+    let word = cp_word(p)
+    let name = if word == "," || word == ")" || word == "[" { "" } else { cp_name(mut p)? }
+    if p.items[ty].size == 0 { fail CParseError.IncompleteType }
+    // C adjusts a parameter declared as T a[N] or T a[] to T *. A second
+    // dimension requires a pointer-to-array declarator, which we refuse.
+    if cp_take(mut p, "[") {
+        if !cp_take(mut p, "]") {
+            let dim = cp_number(mut p)?
+            if dim < 1 || dim > 2147483647 { fail CParseError.InvalidNumber }
+            cp_expect(mut p, "]")?
+        }
+        ty = cp_pointer(mut p, ty)?
+    } else {
+        let underlying = cp_definition(p, ty)
+        if p.items[underlying].kind == "array" {
+            if p.items[underlying].name.contains("][") { fail CParseError.UnsupportedDeclaration }
+            let element = p.items[underlying].base
+            ty = cp_pointer(mut p, element)?
+        }
+    }
+    CpParameter { name: move name, ty }
+}
+
+priv fn cp_function(mut p: CpParser, base: u64, start: u64) fails { CParseError } {
+    let result = cp_stars(mut p, base)?
+    let real = cp_definition(p, result)
+    if p.items[real].kind == "array" || (p.items[real].size == 0 && p.items[real].name != "void") {
+        fail CParseError.UnsupportedDeclaration
+    }
+    let name = cp_name(mut p)?
+    if p.functions.contains(name) || p.tags.contains(name) || p.names.contains(name) || p.enums.contains(name) {
+        fail CParseError.DuplicateName
+    }
+    cp_expect(mut p, "(")?
+    // In C11 f() does not promise an empty parameter list.
+    if cp_word(p) == ")" { fail CParseError.UnsupportedDeclaration }
+    let params: Vec<CpParameter> = []
+    let seen: Map<str, bool> = Map.new()
+    let variadic = false
+    if cp_word(p) == "void" && p.at + 1 < p.tokens.len() && p.tokens[p.at + 1].text == ")" {
+        p.at += 1
+    } else {
+        loop {
+            if params.len() > 0 && cp_take(mut p, "...") {
+                variadic = true
+                p.has_variadic = true
+                break
+            }
+            if params.len() >= 256 { fail CParseError.TooLarge }
+            let arg = cp_parameter(mut p, seen)?
+            if arg.name != "" {
+                if seen.contains(arg.name) { fail CParseError.DuplicateName }
+                seen.insert(arg.name.clone(), true)
+            }
+            params.push(move arg)
+            if !cp_take(mut p, ",") { break }
+        }
+    }
+    cp_expect(mut p, ")")?
+    let declaration = cp_declaration(p, start)?
+    p.functions.insert(name.clone(), true)
+    p.items.push(CpType { kind: "function", name: move name, base: result,
+        params: move params, variadic, declaration: move declaration })
+}

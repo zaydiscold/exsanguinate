@@ -1,5 +1,5 @@
 // Synthetic program with a nonzero image base and two 4 GiB address-map segments.
-//@category Sanguinate
+//@category Exsanguinate
 import java.io.File;
 import ghidra.app.script.GhidraScript;
 import ghidra.program.model.listing.CommentType;

@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'harness'))
 from slot import slot  # noqa: E402
 
-REVISION = 'c537862fb4387f676f8c5e5ebb939e36bf36c0c2'
+REVISION = '2be9cb629007127ce459b0fe6cb4359863f5cc9d'
 TOOLCHAINS = Path.home() / '.blood/sanguinate-dev'
 DEFAULT_TREE = Path(os.environ.get('BLOOD_TREE', TOOLCHAINS / REVISION)).expanduser()
 SHARED_STORE = Path.home() / '.cache/sanguinate/blood-store'

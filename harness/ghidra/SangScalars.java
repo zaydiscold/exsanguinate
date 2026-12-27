@@ -1,5 +1,5 @@
 // Export C for the local unsigned scalar fixture only.
-//@category Sanguinate
+//@category Exsanguinate
 import ghidra.app.decompiler.DecompInterface;
 import ghidra.app.script.GhidraScript;
 import java.nio.file.Files;

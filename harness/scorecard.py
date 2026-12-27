@@ -63,6 +63,11 @@ button[aria-pressed=true]{color:white;background:var(--ink);border-color:var(--i
 .modules{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(175px,100%),1fr));gap:6px;align-items:start;border-left:2px solid #a8cfc9;padding-left:14px}
 details{font-size:13px;border-radius:5px;border:1px solid var(--line)}
 summary{font-weight:600;padding:8px}
+summary small{display:inline;margin-left:10px;color:var(--muted);font-weight:500}
+details a{display:block;color:var(--teal);padding:4px 8px;text-decoration:underline}
+.gate:target{background:#edf8f6;outline:4px solid #edf8f6}
+#measured{flex:0 0 auto;min-width:0;accent-color:var(--teal)}
+label{font-size:14px}
 details[open]{grid-column:1/-1;background:#f4fbfa;border-color:#8bbcb4}
 details p{padding:0 8px 9px}
 code{display:block;color:var(--teal);margin-bottom:6px}
@@ -74,6 +79,7 @@ footer{margin-top:16px}
 SCRIPT = """
 const search = document.querySelector('#search');
 const filters = document.querySelectorAll('[data-filter]');
+const measured = document.querySelector('#measured');
 let area = '';
 function update() {
   const term = search.value.trim().toLowerCase();
@@ -82,7 +88,8 @@ function update() {
     let visible = 0;
     for (const item of group.querySelectorAll('details')) {
       item.hidden = (area && group.dataset.area !== area) ||
-                    !item.querySelector('code').textContent.toLowerCase().includes(term);
+                    (measured.checked && !item.querySelector('a')) ||
+                    !item.textContent.toLowerCase().includes(term);
       if (!item.hidden) visible++;
     }
     group.hidden = visible === 0;
@@ -101,6 +108,7 @@ for (const button of filters) {
   });
 }
 search.addEventListener('input', update);
+measured.addEventListener('change', update);
 update();
 """
 
@@ -109,7 +117,7 @@ def bar(percent):
     return f'<div class="track"><i style="width:{percent:.6f}%"></i></div>'
 
 
-def check(gate):
+def check(gate, index):
     passed, total = gate['passed'], gate['total']
     if not (isinstance(passed, int) and isinstance(total, int) and 0 <= passed <= total):
         raise ValueError(f"Invalid counts for {gate['label']}")
@@ -121,7 +129,7 @@ def check(gate):
         rate = '&lt;0.1%'
     state = 'full' if total and passed == total else 'partial'
     note = ' · '.join(escape(gate[k]) for k in ('note', 'owner') if gate.get(k))
-    return f"""<article class="gate {state}">
+    return f"""<article id="gate-{index}" class="gate {state}">
     <div class="row"><span class="area">{escape(gate['area'])}</span>
     <b>{passed:,} / {total:,} &nbsp; <span class="rate">{rate}</span></b></div>
     <h3>{escape(gate['label'])}</h3>{bar(percent)}<small>{note}</small></article>"""
@@ -146,18 +154,32 @@ def timing(run):
     <small>{run['instructions']:,} instructions · {run['ops']:,} p-code operations</small>{memory}</article>"""
 
 
-def module(item):
+def module(item, references):
     metrics = [('files', 'files'), ('runtime_files', 'runtime files'), ('jars', 'JARs'),
                ('java_files', 'Java files'), ('cpp_files', 'C++ files'),
                ('sleigh_files', 'SLEIGH sources'), ('sla', 'compiled SLA files'),
                ('gdt', 'type archives')]
     facts = [f"{item['bytes']:,} bytes"]
     facts.extend(f'{item[key]:,} {name}' for key, name in metrics if item[key])
-    return f"""<details><summary>{escape(item['module'])}</summary>
-    <p><code>{escape(item['path'])}</code>{' · '.join(facts)}</p></details>"""
+    links = ''.join(f'<a href="#gate-{index}">{escape(label)}</a>' for index, label in references)
+    if links:
+        status = 'Related checks'
+    elif item['area'] == 'Processors' and item['sla']:
+        status = 'External processor data'
+    else:
+        status = 'No linked check'
+    return f"""<details><summary>{escape(item['module'])}<small>{status}</small></summary>
+    {links}<p><code>{escape(item['path'])}</code>{' · '.join(facts)}</p></details>"""
 
 
-def inventory(data):
+def inventory(data, gates):
+    evidence = {m['path']: [] for m in data['modules']}
+    for i, g in enumerate(gates):
+        for key in g.get('modules', []):
+            path = 'Ghidra/' + key
+            if path not in evidence:
+                raise ValueError(f'Unknown Ghidra module {key}')
+            evidence[path].append((i, g['label']))
     totals = data['totals']
     metrics = [('modules', 'Modules'), ('files', 'Physical files'), ('java_files', 'Java files'),
                ('cpp_files', 'C++ files'), ('sla', 'Compiled SLA files')]
@@ -166,7 +188,7 @@ def inventory(data):
     groups = []
     for area in data['areas']:
         name = escape(area['area'])
-        rows = [module(m) for m in data['modules'] if m['area'] == area['area']]
+        rows = [module(m, evidence[m["path"]]) for m in data['modules'] if m['area'] == area['area']]
         if len(rows) != area['modules']:
             raise ValueError(f'Inconsistent inventory for {name}')
         buttons.append(f'<button data-filter="{name}" aria-pressed="false">{name}</button>')
@@ -174,16 +196,18 @@ def inventory(data):
         <div><h3>{name}</h3><small><span>{len(rows)}</span> / {len(rows)} shown</small></div>
         <div class="modules">{''.join(rows)}</div></div>""")
     return f"""<section id="map"><h2>Ghidra {escape(data['version'])} module map</h2>
-    <small>Upstream inventory only. Module counts describe the distribution and carry no port status.</small>
+    <small>Expand a module to see related workflow checks. These links cover individual behaviors. A module can have passing checks and large areas still missing.</small>
     <div class="kpis">{stats}</div><div class="tools">
-    <input id="search" type="search" placeholder="Search module paths" aria-label="Search module paths">
+    <input id="search" type="search" placeholder="Find modules or workflows" aria-label="Find modules or workflows">
+    <label><input id="measured" type="checkbox"> With checks</label>
     {''.join(buttons)}</div><small id="count" role="status"></small>{''.join(groups)}</section>
     <footer><details><summary>Inventory scope and counting rules</summary>
     {''.join('<p>' + escape(v) + '</p>' for v in data['definitions'].values())}</details></footer>"""
 
 
-def render(data, results):
-    gates = ''.join(map(check, results['gates'])) or '<p>No checks recorded.</p>'
+def render(data, results, collection=False):
+    manager = '<a href="collection/index.html">Project manager ↗</a>' if collection else ''
+    gates = ''.join(check(g, i) for i, g in enumerate(results['gates'])) or '<p>No checks recorded.</p>'
     speeds = ''.join(map(timing, results['benchmarks'])) or '<p>No timings recorded.</p>'
     gaps = ''.join(f'<li>{escape(gap)}</li>' for gap in results['remaining'])
     size = ''
@@ -199,7 +223,7 @@ def render(data, results):
 <h1>Ghidra port scorecard</h1>
 <p>Each check measures a specific task. The suites use different inputs and cannot establish overall parity.</p>{size}
 <section><h2>Explore the local build</h2><div class="tools">
-<a href="workbench.html">ARM64 workbench ↗</a><a href="edited.html">Saved edits ↗</a>
+{manager}<a href="workbench.html">ARM64 workbench ↗</a><a href="edited.html">Saved edits ↗</a>
 <a href="comparison.json">Version comparison ↗</a><a href="types.html">C type archive ↗</a>
 <a href="riscv.html">RISC-V listing ↗</a></div></section>
 <div class="split"><section id="checks"><h2>Verification</h2>
@@ -209,7 +233,7 @@ def render(data, results):
 {speeds}<small>The timed loop decodes instructions, formats assembly and emits raw p-code. It excludes loading, program analysis and decompilation. RSS is the median whole-process peak across the same runs.</small></section>
 <section id="gaps"><div class="tag">Open work</div><h2>Remaining gaps</h2>
 <ul>{gaps or '<li>No gaps listed in this snapshot.</li>'}</ul></section></aside></div>
-{inventory(data)}</main><script>{SCRIPT}</script></body></html>"""
+{inventory(data, results['gates'])}</main><script>{SCRIPT}</script></body></html>"""
 
 
 def main():
@@ -219,7 +243,8 @@ def main():
     parser.add_argument('--output', type=Path, default=ROOT / 'build/scorecard.html')
     args = parser.parse_args()
     html = render(json.loads(args.inventory.read_text(encoding='utf-8')),
-                  json.loads(args.results.read_text(encoding='utf-8')))
+                  json.loads(args.results.read_text(encoding='utf-8')),
+                  (args.output.parent / 'collection/index.html').is_file())
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(html, encoding='utf-8')
     print(args.output)

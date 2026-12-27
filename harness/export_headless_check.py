@@ -1,4 +1,4 @@
-"""Compare native Ghidra import of the original XML and of its Sanguinate round trip."""
+"""Compare native Ghidra import of the original XML and of its Exsanguinate round trip."""
 from pathlib import Path
 import subprocess
 import sys
