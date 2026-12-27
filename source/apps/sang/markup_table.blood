@@ -1,0 +1,179 @@
+/// Saved-project counterparts of Ghidra 12.0.3 BookmarkTableModel and
+/// CommentTableModel. CSV interchange and revision checks are local.
+namespace sang
+
+@derive(Show, Copy, Eq)
+enum MarkupError {
+    InvalidProject, AmbiguousField, BadHeader, BadColumns, BadQuote, BadSeparator,
+    BadUtf8, BadId, DuplicateId, MissingId, UnknownId, StaleProjectOrId,
+    ChangedMetadata, InvalidText, TooLarge
+}
+
+priv fn markup_reason(err: MarkupError) -> str {
+    match err {
+        .InvalidProject => "invalid project",
+        .AmbiguousField => "duplicate project or annotation field",
+        .BadHeader => "expected $MARKUP_HEADER",
+        .BadColumns => "expected seven comma-separated fields",
+        .BadQuote => "invalid CSV quoting",
+        .BadSeparator => "expected LF, CRLF or end of file after the revision",
+        .BadUtf8 => "invalid UTF-8",
+        .BadId => "invalid annotation ID",
+        .DuplicateId => "duplicate annotation ID",
+        .MissingId => "missing row in CSV",
+        .UnknownId => "unexpected row in CSV",
+        .StaleProjectOrId => "stale project or changed ID or revision. Export a fresh table from the original JSON",
+        .ChangedMetadata => "only the text column can be changed",
+        .InvalidText => "edited text contains characters unavailable in PROGRAM XML",
+        .TooLarge => "project exceeds 16 MiB or table exceeds 128 MiB",
+    }
+}
+
+struct MarkupRow {
+    address: str = ""
+    typ: str = ""
+    category: str = ""
+    text: str = ""
+    start: u64 = 0
+    end: u64 = 0
+}
+
+struct MarkupTable {
+    digest: str
+    applying: bool
+    index: Map<str, u64>
+    out: std.bytes.Bytes
+    copied: u64 = 0
+    current: str = "project"
+}
+
+priv fn markup_revision(digest: str, id: str) -> str {
+    ix_digest(std.bytes.of_str("$digest/$id"))
+}
+
+/// The desk validator checks types and addresses. Track the actual JSON
+/// token boundaries too, including escaped keys and repeated equal values.
+priv fn markup_row(mut p: std.json.Pull, bookmark: bool) -> MarkupRow fails { MarkupError, std.json.Bad } {
+    let row = MarkupRow {}
+    let seen: Map<str, bool> = Map.new()
+    let body = if bookmark { "description" } else { "text" }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(raw) {
+        let key = std.json.key_str(raw)?
+        if key != "address" && key != "type" && key != body && !(bookmark && key == "category") {
+            p.skip_value()?
+            continue
+        }
+        if seen.contains(key) { fail MarkupError.AmbiguousField }
+        seen.insert(key.clone(), true)
+        if key == "address" { row.address = p.read_str()? }
+        else if key == "type" { row.typ = p.read_str()? }
+        else if key == "category" { row.category = p.read_str()? }
+        else {
+            row.start = p.offset()
+            row.text = p.read_str()?
+            row.end = p.offset()
+        }
+    }
+    if row.start == 0 {
+        if !bookmark { fail MarkupError.InvalidProject }
+        row.start = p.offset() - 1
+        row.end = row.start
+    }
+    move row
+}
+
+priv fn MarkupTable.export_row(mut table: MarkupTable, kind: str, row: MarkupRow) fails { MarkupError } {
+    table.out.push_str("${table.current},$kind,")
+    markup_csv_quote(mut table.out, row.address)
+    table.out.push_byte(',')
+    markup_csv_quote(mut table.out, row.typ)
+    table.out.push_byte(',')
+    markup_csv_quote(mut table.out, row.category)
+    table.out.push_byte(',')
+    markup_csv_quote(mut table.out, row.text)
+    table.out.push_byte(',')
+    table.out.push_str(markup_revision(table.digest, table.current))
+    table.out.push_str("\r\n")
+    if table.out.len() > MARKUP_CSV_LIMIT { fail MarkupError.TooLarge }
+}
+
+priv fn MarkupTable.apply_row(mut table: MarkupTable, src: [u8], csv: [u8], kind: str, row: MarkupRow) fails { MarkupError } {
+    let at = table.index.remove(table.current) ?? fail MarkupError.MissingId
+    let fields = markup_csv_record(csv, mut at)?
+    if fields[1] != kind || fields[2] != row.address || fields[3] != row.typ || fields[4] != row.category {
+        fail MarkupError.ChangedMetadata
+    }
+    let text = fields[5]
+    if text == row.text { return }
+    // Exclude new controls that the PROGRAM XML exporter would replace.
+    for b in std.bytes.of_str(text) {
+        if b < 32 && b != '\t' && b != '\n' && b != '\r' { fail MarkupError.InvalidText }
+    }
+    if text.contains("\u{fffe}") || text.contains("\u{ffff}") { fail MarkupError.InvalidText }
+    table.out.push_bytes(src[table.copied..row.start])
+    if row.start == row.end { table.out.push_str(",\"description\":") }
+    bw.push_json(mut table.out, text)
+    table.copied = row.end
+    if table.out.len() > OPEN_MAX_JSON { fail MarkupError.TooLarge }
+}
+
+priv fn MarkupTable.scan(mut table: MarkupTable, src: [u8], csv: [u8]) fails { MarkupError, std.json.Bad } {
+    let p = std.json.Pull.with_surrogates(src, .Reject)
+    let seen: Map<str, bool> = Map.new()
+    p.enter_object()?
+    while p.next_field_key()? is .Some(raw) {
+        let key = std.json.key_str(raw)?
+        if key == "comments" || key == "bookmarks" || key == "bloodwork_project" || key == "functions" || key == "strings" {
+            if seen.contains(key) { fail MarkupError.AmbiguousField }
+            seen.insert(key.clone(), true)
+        }
+        if key != "comments" && key != "bookmarks" { p.skip_value()?; continue }
+        let kind = if key == "comments" { "comment" } else { "bookmark" }
+        let n = 0u64
+        p.enter_array()?
+        while p.next_elem_kind()? is .Some(_) {
+            n += 1
+            table.current = "$kind-$n"
+            let row = markup_row(mut p, key == "bookmarks")?
+            if table.applying { table.apply_row(src, csv, kind, row)? }
+            else { table.export_row(kind, row)? }
+        }
+        table.current = "project"
+    }
+    if !p.at_end() { fail MarkupError.InvalidProject }
+    if table.applying {
+        if table.index.len() != 0 { fail MarkupError.UnknownId }
+        table.out.push_bytes(src[table.copied..src.len])
+        if table.out.len() > OPEN_MAX_JSON { fail MarkupError.TooLarge }
+    }
+}
+
+fn markup_table_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let applying = args.len() == 4 && args[1] == "apply"
+    if !applying && (args.len() != 3 || args[1] != "export") {
+        std.sys.Stdio.eprintln("usage: exsanguinate markup-table export PROJECT.json")
+        std.sys.Stdio.eprintln("       exsanguinate markup-table apply PROJECT.json TABLE.csv")
+        return 2
+    }
+    let file = std.sys.Fs.read_regular_bounded(args[2], OPEN_MAX_JSON)?
+    let src = file.view_of()
+    try { desk_validate(src)? } catch {
+        _ => { std.sys.Stdio.eprintln("markup-table: invalid v1 workbench project"); return 1 },
+    }
+    let table = MarkupTable { digest: ix_digest(src), applying, index: Map.new(), out: std.bytes.Bytes.new() }
+    let csv = std.bytes.Bytes.new()
+    if applying {
+        csv = std.sys.Fs.read_regular_bounded(args[3], MARKUP_CSV_LIMIT)?
+        let record = 0u64
+        table.index = try { markup_csv_index(csv.view_of(), table.digest, mut record)? } catch {
+            err => { std.sys.Stdio.eprintln("markup-table: CSV record $record: ${markup_reason(err)}"); return 1 },
+        }
+    } else { table.out.push_str(MARKUP_HEADER); table.out.push_str("\r\n") }
+    try { table.scan(src, csv.view_of())? } catch {
+        std.json.Bad { at, .. } => { std.sys.Stdio.eprintln("markup-table: invalid JSON at byte $at"); return 1 },
+        err => { std.sys.Stdio.eprintln("markup-table: ${table.current}: ${markup_reason(err)}"); return 1 },
+    }
+    std.sys.Stdio.write_out(table.out)?
+    0
+}

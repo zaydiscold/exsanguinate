@@ -1,0 +1,91 @@
+/// Keep the native comparison as the sole source of pairings and outcomes.
+/// The side tables preserve function evidence for offline inspection.
+namespace sang
+
+priv fn compare_view_text(row: std.json.DocNode, key: str) -> str {
+    let field = row.get(key) ?? return ""
+    field.as_str() ?? ""
+}
+
+priv fn compare_view_details(mut out: std.bytes.Bytes, f: VersionFunction, row: std.json.DocNode) {
+    out.push_str("\"0x")
+    sleigh.push_hex(mut out, f.address)
+    out.push_str("\":{\"bytes\":")
+    bw.push_json(mut out, f.bytes)
+    out.push_str(",\"c\":")
+    bw.push_json(mut out, compare_view_text(row, "c"))
+    out.push_str(",\"normalized\":")
+    out.push_str(if f.code != "" { "true" } else { "false" })
+    out.push_str(",\"calls\":")
+    if f.calls is .Some(calls) {
+        out.push_byte('[')
+        for i in 0u64..calls.len() {
+            if i != 0 { out.push_byte(',') }
+            out.push_str("[\"0x")
+            sleigh.push_hex(mut out, calls[i].offset)
+            out.push_str("\",\"0x")
+            sleigh.push_hex(mut out, calls[i].target)
+            out.push_str("\"]")
+        }
+        out.push_byte(']')
+    } else { out.push_str("null") }
+    out.push_str(",\"annotations\":")
+    if f.annotations is .Some(notes) {
+        out.push_byte('[')
+        for i in 0u64..notes.len() {
+            if i != 0 { out.push_byte(',') }
+            bw.push_json(mut out, notes[i])
+        }
+        out.push_byte(']')
+    } else { out.push_str("null") }
+    out.push_byte('}')
+}
+
+priv fn compare_view_side(mut out: std.bytes.Bytes, path: str, root: std.json.DocNode,
+    list: std.json.DocNode, functions: Vec<VersionFunction>) {
+    out.push_str("{\"file\":")
+    bw.push_json(mut out, std.path.file_name(path) ?? "")
+    for key in ["processor", "format", "language"] {
+        out.push_str(",\"$key\":")
+        bw.push_json(mut out, compare_view_text(root, key))
+    }
+    out.push_str(",\"functions\":{")
+    let rows = list.elems()
+    let i: u64 = 0
+    while rows.next(list) is .Some(row) {
+        if i != 0 { out.push_byte(',') }
+        compare_view_details(mut out, functions[i], row)
+        i += 1
+    }
+    out.push_str("}}")
+}
+
+priv fn compare_view_payload(id: str, data: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(std.bytes.of_str("<div hidden id='$id'>"))?
+    let text = std.enc.base64_str(data, .Standard)
+    std.sys.Stdio.write_out(std.bytes.of_str(text))?
+    std.sys.Stdio.write_out(std.bytes.of_str("</div>"))?
+}
+
+priv fn compare_view(report: [u8], base: [u8], target: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let script = std.bytes.Bytes.new()
+    compare_view_script(mut script)
+    compare_view_evidence(mut script)
+    script.push_str("\nstartReview();")
+    let digest: [u8; 32] = std.crypto.sha256(script.view_of())
+    let page = std.bytes.Bytes.new()
+    page.push_str("<!doctype html><html lang='en'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>")
+    page.push_str("<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; script-src 'sha256-")
+    page.push_str(std.enc.base64_str(digest[0..32], .Standard))
+    page.push_str("'\"><title>Exsanguinate · Version comparison</title><style>")
+    compare_view_style(mut page)
+    page.push_str("</style><body>")
+    compare_view_shell(mut page)
+    std.sys.Stdio.write_out(page.view_of())?
+    compare_view_payload("comparison", report)?
+    compare_view_payload("base", base)?
+    compare_view_payload("target", target)?
+    std.sys.Stdio.write_out(std.bytes.of_str("<script>"))?
+    std.sys.Stdio.write_out(script.view_of())?
+    std.sys.Stdio.write_out(std.bytes.of_str("</script></body></html>\n"))?
+}

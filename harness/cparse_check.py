@@ -97,10 +97,13 @@ def ghidra_read(directory, xml, script, paths):
     return log
 
 
-def compare_ghidra(directory, xml, layouts, fields, values):
+def compare_ghidra(directory, xml, layouts, fields, values, properties=None):
     paths = [node.get("NAMESPACE", "/").rstrip("/") + "/" + node.attrib["NAME"]
              for node in ET.fromstring(xml).findall("DATATYPES/*")]
     log = ghidra_read(directory, xml, "CParseLayouts.java", paths)
+    if properties is not None:
+        properties.update({name: (int(alignment), enabled == "true") for name, alignment, enabled in
+                           re.findall(r"CP_ALIGNMENT (\w+) (\d+) (true|false)", log)})
     sizes = {k: int(v) for k, v in re.findall(r"CP_LAYOUT (\w+) (\d+)", log)}
     got = {(owner, key): (int(o), int(s)) for owner, key, o, s in
            re.findall(r"CP_FIELD (\w+) (\w+) (\d+) (\d+)", log)}
@@ -226,6 +229,92 @@ def check_merge(binary, directory):
     print("AArch64 LP64 Clang and project merge passed, conflicts and ABI mismatches refused")
 
 
+def packing_matrix(binary, directory, abi, base):
+    # Cross all member-alignment caps on the array element and its containing
+    # structure. Numbered labels also exercise pops through nested saves.
+    header = directory / "matrix.h"
+    cases = []
+    limits = (0, 1, 2, 4, 8, 16)
+    for i in limits:
+        cases += [f"#pragma pack(push, outer, {i})",
+                  f"typedef struct {{ char a; long b; double c; void *d; char e; }} Row{i};"]
+        for j in limits:
+            cases += [f"#pragma pack(push, inner_{j})", f"#pragma pack({j})",
+                      f"typedef struct {{ char a; Row{i} b[2]; long long c; char d; }} Pair{i}_{j};",
+                      "#pragma pack(push, 1)", f"#pragma pack(pop, inner_{j})"]
+        cases += [f"typedef struct {{ char a; double b; char c; }} After{i};", "#pragma pack(pop, outer)"]
+    header.write_bytes(("\r\n".join(cases) + "\r\n").encode())
+    generated = json.loads(execute(binary, "parse-c", header, "--abi", abi))
+    layouts, fields, values = records(generated)
+    assert len(layouts) == 48 and len(fields) == 192
+    compare_clang(abi, layouts, fields, values, header)
+    combined = json.loads(execute(binary, "parse-c", header, "--abi", abi, "--project", base))
+    original = json.loads(base.read_bytes())
+    for key in ("c_layouts", "data_types"):
+        assert combined[key] == original[key] + generated[key]
+    return combined
+
+
+def check_packing(binary, abi, headless, directory):
+    header = HERE / "cparse_packing.h"
+    raw = execute(binary, "parse-c", header, "--abi", abi)
+    project = json.loads(raw)
+    layouts, fields, values = records(project)
+    assert len(layouts) == 16 and len(fields) == 50
+    caps = {row["name"]: row["pack"] for row in project["c_layouts"] if "pack" in row}
+    assert caps == {"Deferred": 2, "Two": 2, "ContainsPlain": 2, "OddTwo": 2, "ContainsUnion": 2,
+                    "One": 1, "OddOne": 1, "Four": 4, "BackToOne": 1, "BackToTwo": 2,
+                    "Eight": 8, "Sixteen": 16}
+    assert layouts["Plain"] == layouts["Reset"] == layouts["Restored"] == layouts["Sixteen"]
+    assert layouts["OddTwo"] == (10, 2) and layouts["OddOne"] == (9, 1)
+    assert fields["ContainsPlain", "row"] == (2, layouts["Plain"][0])
+    assert fields["Combined", "rows"] == (1, 2 * layouts["One"][0])
+    assert fields["BackToOne", "value"] == (1, 8) and fields["BackToTwo", "value"] == (2, 8)
+    compare_clang(abi, layouts, fields, values, header)
+    if abi == "lp64":
+        compare_clang("apple", layouts, fields, values, header)
+    page = execute(binary, "parse-c", header, "--abi", abi, "--html")
+    compare_html(page, layouts, fields, values)
+    assert {t["name"]: t["comment"] for t in payload(page)["types"] if t["comment"]} == {
+        name: f"#pragma pack({cap})" for name, cap in caps.items()}
+    path = directory / "packed.json"
+    path.write_bytes(raw)
+    assert payload(execute(binary, "workbench", path)) == project
+    execute(binary, "parse-c", header, "--abi", abi, "--project", path, status=1)
+    other = "lp64" if abi == "ilp32" else "ilp32"
+    execute(binary, "parse-c", header, "--abi", other, "--project", path, status=1)
+    target = directory / "target.json"
+    incompatible = ("ELF32", "ELF 32", "Mach-O 32") if abi == "lp64" else ("ELF64", "ELF 64", "Mach-O 64")
+    conflicts = [{"format": fmt} for fmt in (*incompatible, "Portable Executable (PE)", "PE")]
+    conflicts += [{"endian": "big"}, {"language": ""}, {"language": "x86:LE:64:default:windows"}]
+    for changes in conflicts:
+        target.write_text(json.dumps(dict(project, **changes)))
+        execute(binary, "parse-c", header, "--abi", abi, "--project", target,
+                status=1, diagnostic=b"IncompatibleAbi")
+    combined = packing_matrix(binary, directory, abi, path)
+    layouts, fields, values = records(combined)
+    path.write_text(json.dumps(combined))
+    xml = execute(binary, "export-xml", path)
+    saved = directory / "packed.xml"
+    saved.write_bytes(xml)
+    assert json.loads(execute(binary, "import-xml", saved))["data_types"] == combined["data_types"]
+    comparison = ""
+    if headless:
+        properties = {}
+        compare_ghidra(directory, xml, layouts, fields, values, properties)
+        assert properties.keys() == layouts.keys()
+        # PROGRAM XML exports fixed offsets. Ghidra can retain the byte layout
+        # while treating the imported components as manually placed.
+        for name, (alignment, enabled) in properties.items():
+            if not enabled and alignment == 1:
+                continue
+            assert alignment == layouts[name][1], (name, alignment, layouts[name])
+        matches = sum(alignment == layouts[name][1] for name, (alignment, _) in properties.items())
+        enabled = sum(packing for _, packing in properties.values())
+        comparison = f", Ghidra XML retained all sizes and offsets ({matches} alignments match, {enabled} packed)"
+    print(f"{abi} Clang verified {len(layouts)} packing layouts and {len(fields)} fields{comparison}")
+
+
 def check_prototypes(binary, abi, headless, directory):
     header = HERE / "cparse_prototypes.h"
     raw = execute(binary, "parse-c", header, "--abi", abi, diagnostic=b"no variadic flag")
@@ -341,6 +430,7 @@ def main():
             check(binary, abi, args.headless, directory)
             check_collisions(binary, abi, args.headless, directory)
             check_prototypes(binary, abi, args.headless, directory)
+            check_packing(binary, abi, args.headless, directory)
         check_merge(binary, directory)
         if args.bulk:
             check_bulk(binary, directory)
@@ -350,7 +440,14 @@ def main():
             "struct T { Unknown x; };", "struct Loop { struct Loop next; };",
             "struct T { int *a[0]; };", "struct T { int a[2147483647]; };",
             "struct T { int a[]; };", "struct T { void (*callback)(void); };",
-            "#pragma pack(1)", "/* unclosed", "enum E { A = 2147483647, B };",
+            "#pragma pack(3)", "#pragma pack(32)", "#pragma pack(-1)", "#pragma pack(show)",
+            "#pragma pack(push,)", "#pragma pack(pop)", "#pragma pack(push, 1)",
+            "#pragma pack(push, named, 1)\n#pragma pack(pop, other)",
+            "#pragma pack(push, 1)\n#pragma pack(pop, 2)",
+            "#pragma pack(1) bad", "#pragma pack(1\n)", "#pragma pack(1);",
+            "struct S { char x;\n#pragma pack(1)\nint y; };",
+            "typedef int Z; #pragma pack(1)", "#pragma pack(CAP)", "#pragma once",
+            "/* unclosed", "enum E { A = 2147483647, B };",
             "typedef int I; typedef short I;",
             "int legacy();", "int bad(...);", "void bad(void, int);", "int repeat(int x, int x);",
             "int callback(int (*fn)(int));", "int dimensions(int m[2][3]);", "int body(void) { return 1; }",

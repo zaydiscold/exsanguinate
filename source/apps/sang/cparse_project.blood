@@ -7,7 +7,16 @@ priv fn cp_check_abi(root: std.json.DocNode, abi: str) fails { CParseError } {
     let endian = export_xml_text(root, "endian")
     let existing = export_xml_text(root, "abi")
     if (existing != "" && existing != abi) || (endian != "" && endian != "little") ||
-        format.starts_with("PE") || language.contains("windows") { fail CParseError.IncompatibleAbi }
+        format.starts_with("PE") || format.starts_with("Portable Executable") ||
+        language.contains("windows") { fail CParseError.IncompatibleAbi }
+    // The language provider can identify an ISA without settling the C ABI.
+    // A conflicting file class (including x32) must not inherit LP64 offsets.
+    let elf32 = format.starts_with("ELF32") || format.starts_with("ELF 32")
+    let elf64 = format.starts_with("ELF64") || format.starts_with("ELF 64")
+    if (elf32 && abi != "ilp32") || (elf64 && abi != "lp64") ||
+        (format.starts_with("Mach-O") && (format != "Mach-O 64" || abi != "lp64")) {
+        fail CParseError.IncompatibleAbi
+    }
     if abi == "lp64" && (processor == "aarch64" || processor == "AARCH64") {
         if format != "Mach-O 64" && !format.starts_with("ELF") { fail CParseError.IncompatibleAbi }
         if language == "" || language == "AARCH64:LE:64:v8A" ||

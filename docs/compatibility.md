@@ -1,6 +1,24 @@
 # Exsanguinate measurements
 
-## Measured build on 2026-12-27
+## Project and decompiler checkpoint on 2026-12-27
+
+The [optimized executable](run/native-projects.txt) is 4,083,177 bytes. It passed 316 native tests with zero lint findings and [60 integrated checks](run/verification-projects.txt) with Ghidra 12.0.3 and offline Chromium. This build includes local history, the project comparison viewer, typed properties, program trees, CSV editing, layout comparisons, DWARF 5 line programs, hex export and GZF page edits. The earlier decode timings below belong to their original executable.
+
+| Check | Earlier build | Project build |
+|---|---:|---:|
+| Eligible programs emitting C | 51 / 62 | 55 / 62 |
+| Native text expectations matched | 148 / 530 | 169 / 530 |
+| Native mismatches | 264 | 293 |
+| Skipped text expectations | 118 | 68 |
+| Refused programs | 11 | 7 |
+| Stripped C starts found | 68 / 72 | 68 / 72 |
+| Extra stripped C starts | 0 | 0 |
+
+Four newly emitted programs exposed 50 more checks. Of those, 21 passed and 29 differed. [The fixture-by-fixture comparison](lanes/decomp-rules.md) found no lost passes. Ghidra’s C++ reference passed 528 of 530. Both tools missed the same four stripped starts.
+
+All [1,072 recompiled configurations](run/roundtrip-projects.json) agreed on their comparable calls. Of 321,600 attempts, 321,062 agreed and 538 were skipped. The [processor comparison](run/sleigh-projects.txt) matched 1,734,473 lines. Ghidra independently reopened the resized and restored programs with 93 comments, six bookmarks and both memory blocks. The [packing tests](lanes/cparse.md#packing-comparison) preserved the byte layouts in Ghidra XML and lost the packing settings.
+
+## Earlier measured build on 2026-12-27
 
 Apple silicon, [Blood dev 0.0.25](https://github.com/anomalyco/blood/commit/2be9cb629007127ce459b0fe6cb4359863f5cc9d) and Ghidra 12.0.3. This checkpoint includes the project manager, bulk editing, fixed C prototype import and indexed copy return fix. It predates the subsequent project history, packing and data interchange changes. The [scorecard data](results.json) and [benchmark samples](run/matched-pgo.json) identify the executable by SHA-256.
 
@@ -76,4 +94,4 @@ The saved run additionally used `--extra-gzf` with a synthetic packed program an
 
 ## What the comparison projects actually demonstrate
 
-The [original post](https://x.com/i2cjak/status/2136608231178821972) points to a useful way to demonstrate a port. [KiCad Blood](https://github.com/BackplaneWorks/kicad-blood/blob/6f6ee3b4562f21e2ffcaa7175d22b6e5a9e38fd0/README.md#L3-L30) separates Blood board and schematic functionality from a Rust interface and an optional bridge. Its [parity matrix](https://github.com/BackplaneWorks/kicad-blood/blob/6f6ee3b4562f21e2ffcaa7175d22b6e5a9e38fd0/PARITY_MATRIX.md#L167-L184) scopes the headline speed measurement to version reporting. For Exsanguinate the demonstration runs a real decode and p-code workload. [rz-ghidra](https://github.com/rizinorg/rz-ghidra) and [r2ghidra](https://github.com/radareorg/r2ghidra) show how to reuse Ghidra's native C++ without JVM startup. Those implementations informed the choice of an independent native comparator. The Sanguinate executable implements its own engine in Blood.
+The [original post](https://x.com/i2cjak/status/2136608231178821972) points to a useful way to demonstrate a port. [KiCad Blood](https://github.com/BackplaneWorks/kicad-blood/blob/6f6ee3b4562f21e2ffcaa7175d22b6e5a9e38fd0/README.md#L3-L30) separates Blood board and schematic functionality from a Rust interface and an optional bridge. Its [parity matrix](https://github.com/BackplaneWorks/kicad-blood/blob/6f6ee3b4562f21e2ffcaa7175d22b6e5a9e38fd0/PARITY_MATRIX.md#L167-L184) scopes the headline speed measurement to version reporting. For Exsanguinate the demonstration runs a real decode and p-code workload. [rz-ghidra](https://github.com/rizinorg/rz-ghidra) and [r2ghidra](https://github.com/radareorg/r2ghidra) show how to reuse Ghidra's native C++ without JVM startup. Those implementations informed the choice of an independent native comparator. The Exsanguinate executable implements its own engine in Blood.

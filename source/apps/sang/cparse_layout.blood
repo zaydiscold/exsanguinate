@@ -1,7 +1,7 @@
 // IP: GHIDRA
 // Licensed under the Apache License, Version 2.0. See LICENSE.
 // Adapted from Ghidra CParser's declaration specifiers and declarator lists.
-// The two supported ABIs use x86 System V alignment, without packing.
+// Apply the active packing cap to the x86 System V member alignment.
 namespace sang
 
 priv fn cp_qualifiers(mut p: CpParser) {
@@ -124,9 +124,12 @@ priv fn cp_composite(mut p: CpParser, slot: u64) fails { CParseError } {
             used.insert(name.clone(), true)
             let item = p.items[ty]
             if item.size == 0 { fail CParseError.IncompleteType }
-            let offset = if union { 0u64 } else { cp_round(size, item.alignment) }
+            // The enclosing definition caps the placement of this member.
+            // Its type retains the stride and internal offsets it had at definition.
+            let place = if p.pack != 0 && p.pack < item.alignment { p.pack } else { item.alignment }
+            let offset = if union { 0u64 } else { cp_round(size, place) }
             if offset + item.size > 2147483647 { fail CParseError.TooLarge }
-            if item.alignment > align { align = item.alignment }
+            if place > align { align = place }
             if offset + item.size > size { size = offset + item.size }
             fields.push(CpField { name: move name, ty, offset })
             if !cp_take(mut p, ",") { break }
@@ -136,6 +139,7 @@ priv fn cp_composite(mut p: CpParser, slot: u64) fails { CParseError } {
     if fields.len() == 0 { fail CParseError.IncompleteType }
     size = cp_round(size, align)
     if size > 2147483647 { fail CParseError.TooLarge }
+    p.items[slot].pack = p.pack
     p.items[slot].fields = move fields
     p.items[slot].size = size
     p.items[slot].alignment = align

@@ -9,10 +9,10 @@ Exsanguinate aims to port Ghidra to Blood, identify limits in the language and m
 | Processor model | Loads compiled languages and displays assembly and p-code with context | Compile source definitions and compare typed operands, register use, flow and references on complete programs |
 | Decompiler | Native C on selected x86-64 and AArch64 functions, plus a separate raw p-code SSA path | Account for all 79 upstream fixtures, emit more typed functions, compare output against the compiled original and report refusals |
 | Analysis | Function discovery, evidence, symbols and source locations for supported inputs | Recover disconnected starts without converting padding and unreferenced data into functions on a held-out set |
-| Project storage | Batch projects, archive inspection, XML with byte sidecars and limited edits to a copy of a GZF | Reopen a changed database in Ghidra, including length-changing edits, and verify other records remain intact |
-| Code Browser | Offline project tree, navigation, comments, labels, bookmarks and saved edits | Make listing and type updates transactional across multiple programs, including cancel, undo and reload |
-| Data types | Read type archives, import selected C declarations and export headers | Compare fields, prototypes, calling conventions and bitfields against Clang and Ghidra on multiple ABIs |
-| Version Tracking | Reciprocal matches, change reports and conservative markup transfer | Persist reviewed matches and conflicts, then verify repeated application does not overwrite user decisions |
+| Project storage | Local history, batch projects, archive inspection, XML with bytes and page-local GZF edits verified by reopening in Ghidra | Allocate records and split pages, then check all neighboring data across save and reopen |
+| Code Browser | Offline navigation, tree edits, labels, typed properties and revision-checked CSV editing | Make listing and type updates transactional across multiple programs, including cancel, undo and reload |
+| Data types | Compare archive layouts, import selected C prototypes and packed structs, export headers | Compare fields, prototypes, calling conventions and bitfields against Clang and Ghidra on multiple ABIs |
+| Version Tracking | Reciprocal matches, offline side-by-side review and conservative markup transfer | Persist reviewed matches and conflicts, then verify repeated application does not overwrite user decisions |
 | Wider application | Most extension, scripting, shared project, debugger and trace modules are still unported | Open a multi-program project, run a local script against its project API and replay a saved trace with source navigation |
 
 ## How to compare

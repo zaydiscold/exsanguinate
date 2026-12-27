@@ -151,7 +151,9 @@ fn dt_native(image: DtImage, script: DtScript) -> str needs { std.sys.Stdio } fa
             fail DocError.InvalidSpec
         }
         let named = dt_named_trial(calls, program, addr, sigs[i], text)
-        out.push_str(dtprint_c(named, script, index, program.name_of(addr)))
+        let rendered = dtprint_c(named, script, index, program.name_of(addr))
+        let mapped = dt_convert_literals(program, bytes.view_of(), i, script, index, calls, rendered)
+        out.push_str(mapped ?? rendered)
     }
     out.to_str() ?? fail DocError.InvalidSpec
 }

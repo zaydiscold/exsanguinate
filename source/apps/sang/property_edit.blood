@@ -1,0 +1,205 @@
+// Ghidra 12.0.3 PropertiesXmlMgr, XmlUtilities and XmlAttributes (Apache-2.0).
+// A property map has one type across its addresses. A program option with
+// the same name belongs to a separate namespace.
+namespace sang
+
+@derive(Show, Copy)
+enum PropertyError {
+    InvalidProject, InvalidProperty, InvalidAddress, DuplicateKey, InconsistentMapType,
+    MissingProperty, UnsupportedType, InvalidOptionName, MissingValue, InvalidValue, TooLarge
+}
+
+struct PropertyRow {
+    name: str = ""
+    scope: str = "global"
+    typ: str = "void"
+    start: u64 = 0
+    end: u64 = 0
+}
+
+priv fn property_address(s: str) -> str fails { PropertyError } {
+    let tail = if s.starts_with("ram:") { s[4..s.len] } else { s }
+    let prefix: u64 = if tail.starts_with("0x") || tail.starts_with("0X") { 2 } else { 0 }
+    if tail.len == prefix { fail PropertyError.InvalidAddress }
+    for i in prefix..tail.len {
+        if !std.text.is_ascii_hexdigit(tail.byte(i)) { fail PropertyError.InvalidAddress }
+    }
+    let n = try { ix_address(s)? } catch { _ => fail PropertyError.InvalidAddress }
+    ix_hex(n)
+}
+
+priv fn property_xml_text(value: str) -> bool {
+    for b in std.bytes.of_str(value) {
+        if b < 32 && b != '\n' && b != '\t' && b != '\r' { return false }
+    }
+    !value.contains("\u{fffe}") && !value.contains("\u{ffff}")
+}
+
+// Check the unsigned magnitude so the negative endpoint is representable.
+// XmlUtilities.parseInt narrows a long. Reject overflow before that narrowing.
+priv fn property_number(value: str, maximum: u64) -> bool {
+    let negative = value.starts_with("-")
+    let pos: u64 = if negative { 1 } else { 0 }
+    let hex = value[pos..value.len].starts_with("0x")
+    if hex { pos += 2 }
+    if pos == value.len { return false }
+    for i in pos..value.len {
+        let b = value.byte(i)
+        if !std.text.is_ascii_hexdigit(b) || (!hex && b > '9') { return false }
+    }
+    let n = std.num.parse_u64_radix(value[pos..value.len], if hex { 16 } else { 10 }) ?? return false
+    n <= maximum || (negative && n == maximum + 1)
+}
+
+priv fn property_check(row: PropertyRow, value: str) fails { PropertyError } {
+    let global = row.scope == "global"
+    if global && (!row.name.contains(".") || row.name.starts_with(".") || row.name.ends_with(".") ||
+        row.name.contains("..")) { fail PropertyError.InvalidOptionName }
+    let valid = match row.typ {
+        "string" => property_xml_text(value),
+        "int" => property_number(value, 2147483647),
+        "long" => property_number(value, 9223372036854775807),
+        "date" => {
+            if !global { fail PropertyError.UnsupportedType }
+            property_number(value, 9223372036854775807)
+        },
+        "bool" => {
+            if !global { fail PropertyError.UnsupportedType }
+            let v = std.text.lower(value)
+            v == "true" || v == "false" || v == "y" || v == "n"
+        },
+        _ => fail PropertyError.UnsupportedType,
+    }
+    if row.start == 0 { fail PropertyError.MissingValue }
+    if !valid { fail PropertyError.InvalidValue }
+}
+
+priv fn property_row(mut p: std.json.Pull) -> PropertyRow fails { PropertyError, std.json.Bad } {
+    let row = PropertyRow {}
+    let keys: Map<str, bool> = Map.new()
+    p.enter_object()?
+    while p.next_field_key()? is .Some(raw) {
+        let key = std.json.key_str(raw)?
+        if keys.contains(key) { fail PropertyError.DuplicateKey }
+        keys.insert(key.clone(), true)
+        let at = p.offset()
+        let value = p.read_str()?
+        if !property_xml_text(value) { fail PropertyError.InvalidProperty }
+        match key {
+            "name" => row.name = move value,
+            "address" => row.scope = property_address(value)?,
+            "type" => row.typ = std.text.lower(value),
+            "value" => { row.start = at; row.end = p.offset() },
+            _ => fail PropertyError.InvalidProperty,
+        }
+    }
+    if row.name == "" { fail PropertyError.InvalidProperty }
+    move row
+}
+
+struct PropertyEdit {
+    requested: Map<str, str> = Map.new()
+    seen: Map<str, bool> = Map.new()
+    types: Map<str, str> = Map.new()
+    out: std.bytes.Bytes = std.bytes.Bytes.new()
+    cursor: u64 = 0
+}
+
+priv fn PropertyEdit.rows(mut edit: PropertyEdit, mut p: std.json.Pull, src: [u8], action: str)
+    fails { PropertyError, std.json.Bad } {
+    let start = p.offset()
+    p.enter_array()?
+    while p.next_elem_kind()? is .Some(_) {
+        let at = p.offset()
+        let row = property_row(mut p)?
+        let key = "${row.scope}:${row.name}"
+        if edit.seen.contains(key) { fail PropertyError.DuplicateKey }
+        edit.seen.insert(key.clone(), true)
+        if row.scope != "global" {
+            if edit.types.get_view(row.name) is .Some(typ) {
+                if typ != row.typ { fail PropertyError.InconsistentMapType }
+            } else { edit.types.insert(row.name.clone(), row.typ.clone()) }
+        }
+        let value = edit.requested.remove(key) ?? continue
+        if action == "get" {
+            edit.out.push_bytes(src[at..p.offset()])
+        } else {
+            property_check(row, value)?
+            edit.out.push_bytes(src[edit.cursor..row.start])
+            bw.push_json(mut edit.out, value)
+            edit.cursor = row.end
+        }
+    }
+    if action == "list" { edit.out.push_bytes(src[start..p.offset()]) }
+}
+
+// Copy source spans around each changed JSON string. In particular, keep
+// large numbers, opaque options, escaped keys and unrelated sections intact.
+priv fn property_apply(src: [u8], args: Vec<str>) -> std.bytes.Bytes fails { PropertyError, std.json.Bad } {
+    let action = args[1]
+    let edit = PropertyEdit {}
+    let i: u64 = if action == "set" { 4 } else { 3 }
+    while i < args.len() {
+        let scope = if args[i] == "global" { "global" } else { property_address(args[i])? }
+        let key = "${scope}:${args[i + 1]}"
+        if edit.requested.contains(key) { fail PropertyError.DuplicateKey }
+        edit.requested.insert(move key, if action == "get" { "" } else { args[i + 2].clone() })
+        i += 3
+    }
+    let p = std.json.Pull.with_surrogates(src, .Reject)
+    let keys: Map<str, bool> = Map.new()
+    p.enter_object()?
+    while p.next_field_key()? is .Some(raw) {
+        let key = std.json.key_str(raw)?
+        if keys.contains(key) { fail PropertyError.DuplicateKey }
+        keys.insert(key.clone(), true)
+        match key {
+            "bloodwork_project" => { if p.read_u64()? != 1 { fail PropertyError.InvalidProject } },
+            "functions" => {
+                if p.peek_kind()? != std.json.Kind.Array { fail PropertyError.InvalidProject }
+                p.skip_value()?
+            },
+            "properties" => edit.rows(mut p, src, action)?,
+            _ => p.skip_value()?,
+        }
+    }
+    if !p.at_end() || !keys.contains("bloodwork_project") || !keys.contains("functions") {
+        fail PropertyError.InvalidProject
+    }
+    if edit.requested.len() != 0 { fail PropertyError.MissingProperty }
+    if action == "set" {
+        edit.out.push_bytes(src[edit.cursor..src.len])
+        if edit.out.len() > OPEN_MAX_JSON { fail PropertyError.TooLarge }
+    } else {
+        if action == "list" && !keys.contains("properties") { edit.out.push_str("[]") }
+        edit.out.push_byte('\n')
+    }
+    move edit.out
+}
+
+// Publish the complete sibling file exclusively. A rename would overwrite
+// an existing snapshot or a destination created during validation.
+priv fn property_save(path: str, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let staged = std.sys.AtomicFile.create(path, 384u32)?
+    let (temp, fd) = std.sys.AtomicFile.into_parts(move staged)
+    defer { let _ = try std.sys.Fs.remove_os(temp) }
+    let written = try std.sys.Fs.write_all(fd, data)
+    let closed = try std.sys.Fs.close(move fd)
+    if written is .Err(e) { fail e }
+    if closed is .Err(e) { fail e }
+    std.sys.Fs.link_os(temp, std.path.OsPath.from_str(path))?
+}
+
+fn properties_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let n = args.len()
+    if n < 3 || !((args[1] == "list" && n == 3) || (args[1] == "get" && n == 5) ||
+        (args[1] == "set" && n >= 7 && (n - 4) % 3 == 0)) { return usage() }
+    let file = std.sys.Fs.read_regular_bounded_nofollow(args[2], OPEN_MAX_JSON)?
+    let out = try { property_apply(file.view_of(), args)? } catch {
+        std.json.Bad { at, .. } => { std.sys.Stdio.eprintln("exsanguinate properties: invalid project at byte $at"); return 1 },
+        e => { std.sys.Stdio.eprintln("exsanguinate properties: $e"); return 1 },
+    }
+    if args[1] == "set" { property_save(args[3], out.view_of())? }
+    else { std.sys.Stdio.write_out(out.view_of())? }
+    0
+}

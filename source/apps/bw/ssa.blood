@@ -709,6 +709,15 @@ priv fn Ssa.rewrite(mut s: Ssa) {
         pool.replace(id, to)
     }
     if s.nodes.len() > count { s.schedule(count, pool.origin) }
+    // A narrow store consumes only the low bytes. Do not make an
+    // untouched high lane into a spurious function parameter.
+    for (id, _) in s.memory {
+        let i = id.to_u64()
+        if s.nodes[i].k != Il.Store || s.nodes[i].w >= 8 { continue }
+        let value = s.real(s.nodes[i].b)
+        let low = s.narrow(value, s.nodes[i].w)
+        if low != value { s.nodes[i].b = low }
+    }
 }
 
 /// Funcdata::findSpacebaseInput. The builder interns a single input

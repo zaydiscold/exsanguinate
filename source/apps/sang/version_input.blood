@@ -310,6 +310,11 @@ priv fn version_annotations(row: std.json.DocNode, address: u64, notes: VersionN
 }
 
 fn version_project(src: [u8]) -> VersionProject fails { VersionError } {
+    let ignored = std.bytes.Bytes.new()
+    version_read_project(src, "", mut ignored)?
+}
+
+priv fn version_read_project(src: [u8], path: str, mut details: std.bytes.Bytes) -> VersionProject fails { VersionError } {
     let doc = std.json.Doc.parse_bytes(src) ?? fail VersionError.InvalidProject
     let root = doc.root()
     let version = root.get("bloodwork_project") ?? fail VersionError.InvalidProject
@@ -338,5 +343,6 @@ fn version_project(src: [u8]) -> VersionProject fails { VersionError } {
             calls: version_calls(row, address)?, annotations: move annotations
         })
     }
+    if path != "" { compare_view_side(mut details, path, root, list, functions) }
     VersionProject { processor: move processor, functions: move functions, addresses: move addresses }
 }

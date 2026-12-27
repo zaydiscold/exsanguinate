@@ -1,0 +1,364 @@
+Preparing build/sample, build/demo.json and build/workbench.html
+▶ annotations_cases
+Annotation escaping, extensions, empty comments, no-clobber and nine rejection checks passed
+▶ project_command_check
+Project dispatch, failure statuses, escaping and read-only checks passed
+▶ project_diff_check
+sang project diff checks passed
+▶ project_list_check
+Project list ordering, fields, escaping, exact filtering and rejection checks passed
+▶ project_summary_check
+Project summary passed 3 valid and 18 invalid XML cases
+▶ desk_check
+desk checks passed
+▶ decompiler_image_check
+79 Ghidra fixtures, 1 valid edge case, and 21 invalid cases passed
+▶ decompiler_script_check
+79 Ghidra fixtures and 1 synthetic fixture matched, 18 invalid inputs rejected
+▶ decompiler_match_check
+sang datatest check passed 4 cases
+▶ decompiler_corpus_check
+599 synthetic text matches across 79 fixtures, 79 altered counts detected
+▶ decompiler_native_check
+3 synthetic trials, 2 C text checks and 13 refusals passed
+5 parameter naming checks and 18 ignored declarations passed
+Call arity, symbol visibility, conflicts and unsupported declarations passed
+▶ dtprint_check
+▶ dtprint_proto_check
+Scalar prototype checks passed
+▶ divopt_check
+arm64 22 of 22 direct quotients, 188496 correct returns
+x86_64 22 of 22 direct quotients, 188496 correct returns
+▶ return_check
+probe.dylib functions 6 agree 6 differ 0 not compared 0 runs agreeing 1800 gotos 0 lines 89
+Identical pointer and void bodies, explicit void override and distinct x0 exits verified.
+▶ segment_check
+32768 synthetic segment load, sum and store checks passed on two threads
+▶ import_xml_check
+PROGRAM XML import and workbench payload checks passed
+▶ export_xml_check
+Ghidra Program XML export and round trip passed
+▶ version_check
+Version comparison passed
+▶ compare_view.mjs
+Native JSON preserved. Verified status counts, body views, annotation offsets, call navigation, filtering, local review marks and escaping.
+Verified pagination across 125 results, 165 annotations and large bodies, empty and cross-processor comparisons, and widths from 320 to 1280.
+Verified repeated annotation counts, added call alignment, cross-page C search and differences-only filtering.
+Verified 3 matched pairs on the analyzed sample.
+Rejected invalid flags and projects without emitting partial HTML. No runtime errors or network requests.
+▶ transfer_check
+Transfer workflow passed
+▶ history_check
+History save, list, byte-identical export, concurrency, and refusal checks passed
+▶ project_workflow
+Project workflow passed. Packed C types, two signatures and one reviewed comment survived two history exports and batch reopen. Compare isolated the edit and stale CSV was refused.
+▶ tree_edit_check
+Offline workbench renders the edited path and both inclusive ranges
+Ghidra API edit and fresh edited XML import have the same hierarchy and inclusive ranges
+Layout/Code renamed | Layout/Archive | Layout/Archive/Middle=1003-100f | Layout/Archive/Staging & café | Layout/Archive/Staging & café/Sparse=1000-1002,1010-1013 | Layout/Archive/Nested | Layout/Archive/Nested/Tail=1014-101f | Reference/Archive=1000-101f
+Ghidra retained the block-named fragment under the root and Staging
+Native edits, unchanged inputs, disjoint ranges, project fields and XML round trip verified
+▶ markup_table_check
+Byte preservation, duplicate rows, no-op, workbench and 24 rejected CSVs passed
+PROGRAM XML, function comments, bookmark description and comparison passed
+Legacy bookmark property, same-address siblings, types and trees passed
+512 shuffled rows with mixed Unicode and line endings passed
+Project, output and CSV byte limits passed
+100,000 duplicate rows, byte identity and final-row edit passed
+Fresh GZF, complete payload and headless Ghidra readback passed
+▶ property_edit_check
+Properties passed scope, token fidelity, XML and no-clobber checks, 30 failed transactions and 19 invalid projects.
+Ghidra 12.0.3 verified the source and 8 edits across 18 properties with fresh imports.
+▶ hex_export_check
+IntelHexLoader: 3 runs, 54 bytes, entries [65572]
+Ghidra Intel exporter reread: [('0xfff8', 40), ('0x1002c', 11), ('0x1000000', 3)]
+MotorolaHexLoader: 3 runs, 54 bytes, entries []
+hex export checks passed
+▶ type_diff_check
+All 16 installed archives passed search, including Windows 32/64-bit layouts, ambiguous and qualified names, basename resolution and error cases
+Ghidra reopened ILP32 and LP64 archives and verified record layouts, namespace collisions, same-sized member types, typedefs, bitfields, additions and removals
+▶ build_check
+[slot] waiting for a free ghidra slot (1 in use)
+CLI aliases, upgrade backup, conflict handling and concurrent slot release passed
+▶ graphio_check
+Sample graphs (vertices, edges): {'program': (4, 3), '0x100000460': (5, 5), '0x1000004b4': (12, 14), '0x100000568': (4, 3)}
+Ghidra GraphML and DOT matched for 4 graphs, JGraphT schema imports passed
+PROGRAM XML import preserved both operands and suppressed both mirrored copies
+Edited names, labels, parallel edges, loops, exact reference records, stable IDs and rejections passed
+NetworkX recovered the 4096-function cycle
+▶ sourcemap_check
+v2-O0.elf correct 12 omitted 0 wrong 0 dwarfdump probes 75 addr2line probes 70
+v2-O0.dSYM/Contents/Resources/DWARF/v2-O0 correct 15 omitted 0 wrong 0 dwarfdump probes 115 addr2line probes 112
+v3-O0.elf correct 12 omitted 0 wrong 0 dwarfdump probes 75 addr2line probes 70
+v3-O0.dSYM/Contents/Resources/DWARF/v3-O0 correct 15 omitted 0 wrong 0 dwarfdump probes 115 addr2line probes 112
+v4-O0.elf correct 12 omitted 0 wrong 0 dwarfdump probes 75 addr2line probes 70
+v4-O0.dSYM/Contents/Resources/DWARF/v4-O0 correct 15 omitted 0 wrong 0 dwarfdump probes 115 addr2line probes 112
+v4-O2.elf correct 6 omitted 0 wrong 0 dwarfdump probes 36 addr2line probes 31
+v4-O2.dSYM/Contents/Resources/DWARF/v4-O2 correct 8 omitted 0 wrong 0 dwarfdump probes 47 addr2line probes 40
+v5-O0.elf correct 16 omitted 0 wrong 0 dwarfdump probes 102 addr2line probes 95
+18 malformed or unsupported v5 image checks passed
+mixed.elf correct 16 omitted 0 wrong 0 dwarfdump probes 102 addr2line probes 95
+v5-O0.dSYM/Contents/Resources/DWARF/v5-O0 correct 19 omitted 0 wrong 0 dwarfdump probes 151 addr2line probes 148
+v5-O2.elf correct 10 omitted 0 wrong 0 dwarfdump probes 45 addr2line probes 35
+v5-O2.dSYM/Contents/Resources/DWARF/v5-O2 correct 11 omitted 0 wrong 0 dwarfdump probes 67 addr2line probes 60
+inline.elf correct 4 omitted 0 wrong 0 dwarfdump probes 26 addr2line probes 23
+strp.elf correct 4 omitted 0 wrong 0 dwarfdump probes 26 addr2line probes 23
+non-executable address excluded for v4 and v5
+5 command rejection checks passed
+▶ symmap_check
+ld64/nm 3/3, ASCII replay, aliases, metadata and invalid input passed
+Ghidra System.map 3/3
+▶ hexfile_check
+IntelHexLoader [(4112, '414243'), (131104, '4445')] [131104]
+MotorolaHexLoader [(16, '414243'), (131104, '4445'), (16777216, '46')] []
+hexfile interchange passed
+▶ batch_check
+Exsanguinate import: 0.03 s, 32243712 bytes max RSS
+Exsanguinate process: 0.00 s, 4014080 bytes max RSS
+Import 2/3, process 2/2. All saved JSON and HTML match individual commands byte-for-byte.
+Ghidra import: 16.81 s, 538771456 bytes max RSS
+Ghidra import: 2 matched alpha|x86:LE:64:default|4198400:5,4198405:1,|4198400, beta|AARCH64:LE:64:v8A|4198400:4,4198404:4,|4198400,
+Ghidra process: 6.17 s, 506953728 bytes max RSS
+Ghidra process: 2 matched alpha|x86:LE:64:default|4198400:5,4198405:1,|4198400, beta|AARCH64:LE:64:v8A|4198400:4,4198404:4,|4198400,
+Safety checks passed, including repeated names, non-files, limits, no overwrite and short writes.
+▶ cheader_check
+C headers passed lookup, nested definitions, 32/64-bit pointer layouts and error cases
+16 archives compiled and compared with Ghidra, {'opaque': 27645, 'definitions': 15767, 'ordinary fields': 83155, 'renamed fields': 157, 'bit records': 889, 'forward only': 1039, 'zero length': 49}
+▶ cparse_check
+lp64 passed Clang, workbench, type browser, XML and Ghidra with 8 types, 23 members and 4 enum values
+lp64 distinguished builtin and alias arrays, pointers and scalars in both orders
+lp64 verified 10 prototypes and 18 parameters with Clang, project merge, browser, XML and Ghidra (9 XML, 1 CParser)
+lp64 Clang verified 64 packing layouts and 242 fields, Ghidra XML retained all sizes and offsets (11 alignments match, 0 packed)
+ilp32 passed Clang, workbench, type browser, XML and Ghidra with 8 types, 23 members and 4 enum values
+ilp32 distinguished builtin and alias arrays, pointers and scalars in both orders
+ilp32 verified 10 prototypes and 18 parameters with Clang, project merge, browser, XML and Ghidra (9 XML, 1 CParser)
+ilp32 Clang verified 64 packing layouts and 242 fields, Ghidra XML retained all sizes and offsets (11 alignments match, 0 packed)
+AArch64 LP64 Clang and project merge passed, conflicts and ABI mismatches refused
+Clang verified 1,000 generated types with 3,000 fields, 418308 project bytes
+Invalid and unsupported declarations refused without partial output
+▶ typeview_check
+Type viewer passed packed archive, content safety, layout and navigation data checks
+▶ raw_check
+Raw instruction selection, pagination, search and warning checks passed
+AARCH64:LE:64:v8A 2 rows match listing
+x86:LE:64:default 2 rows match listing
+RISCV:LE:64:default 2 rows match listing
+MIPS:BE:32:default 3 rows match listing
+PowerPC:BE:32:default 2 rows match listing
+6502:LE:16:default 2 rows match listing
+z80:LE:16:default 2 rows match listing
+68000:BE:32:default 2 rows match listing
+ARM:LE:32:Cortex 2 rows match listing
+Context, bounds, delay slot and truncation checks passed
+181 catalog IDs produced pages, 132 decoded at least one zero-pattern instruction
+▶ project_graph_check
+Verified analyzed function _gcd
+SVG nodes, edges, loops, lookup, ordering, escaping and malformed input passed
+▶ project_view_check
+3 embedded graphs, 7 valid local links
+Display text, cross references, incomplete status and duplicate function checks passed
+▶ open_check
+$PROJECT/build/sample: AARCH64:LE:64:v8A, 42 instructions covering 3 function starts
+open rejected missing arguments and a directory input
+▶ desk_runtime.mjs
+viewport 1280 {"width":1280,"height":800,"overflow":[]}
+viewport 390 {"width":390,"height":1444,"overflow":[]}
+viewport 320 {"width":320,"height":1472,"overflow":[]}
+viewport 390 {"width":390,"height":1444,"overflow":[]}
+viewport 320 {"width":320,"height":1472,"overflow":[]}
+viewport 390 {"width":390,"height":1444,"overflow":[]}
+viewport 1280 {"width":1280,"height":800,"overflow":[]}
+viewport 320 {"width":320,"height":1472,"overflow":[]}
+Passed 64-bit xref navigation, history, code search, graph links and label export
+Passed offline edit history, search, download, CLI and file reopen, imported data and raw range
+viewport 320 {"width":320,"height":16285,"overflow":[]}
+viewport 1280 {"width":1280,"height":800,"overflow":[]}
+Batch manager passed 102 inputs, filtering, ordering, escaping and local workbench navigation
+Verified batch initialization, distinct XML reference attributes, bookmark metadata and graph keys
+viewport 320 {"width":320,"height":1493,"overflow":[]}
+viewport 1280 {"width":1280,"height":800,"overflow":[]}
+Verified grouped edits, preview invalidation, history, metadata, label swaps and file resets
+Passed GZF label and memory navigation, permissions and address-key retention
+open entry instructions 17 Raw p-code · 0x1000003dc · 4 bytes
+viewport 320 {"width":320,"height":1472,"overflow":[]}
+undo control present true
+Passed offline workbench interactions, history, escaping, canvas and SVG: 4 blocks, 5 edges
+▶ packed_archives_check
+16 archives, 96829440 unpacked bytes identical, 7 invalid inputs and overwrite refused
+▶ dtm_check
+Type browser passed listing, search, path and name lookup, three layouts and error handling
+16806 summaries across 16 archives, duplicate names resolved by path in 3 archives
+▶ behavior_check
+106924 cases across 37 opcodes, 256 divide/remainder by zero, 0 mismatches
+▶ catalog_check
+181 IDs, 12 deprecated, 185 exact comparisons, 0 failures
+▶ stock_datatests
+['Total passing tests = 595', '', 'Failures: ', '  Float print #6', '  Float print #13', '  Error executing $GHIDRA_ENGINE/datatests/skipnext2.xml: Error during architecture initialization: No sleigh specification for Toy:BE:32:builder.align2']
+Reference verdicts {'pass': 595, 'mismatch': 2} missing ['skipnext2.xml'] files differing 0
+▶ stripped_check
+x86_64 Exsanguinate true 4 missed 0 extra 0 missing [] unexpected []
+x86_64 Ghidra true 4 missed 0 extra 1 missing [] unexpected ['0x50']
+aarch64 Exsanguinate true 4 missed 0 extra 0 missing [] unexpected []
+aarch64 Ghidra true 4 missed 0 extra 0 missing [] unexpected []
+▶ archive_check
+Ghidra headless project read and JSON export: 2.61 s, 199,688,192 bytes max RSS
+Demo.gpr 0.01 s, 3,833,856 bytes max RSS
+Demo.rep 0.00 s, 3,833,856 bytes max RSS
+snapshot.gar 0.00 s, 4,620,288 bytes max RSS
+prepare.gar 0.00 s, 4,079,616 bytes max RSS
+stored.gar 0.00 s, 5,079,040 bytes max RSS
+empty.gar 0.00 s, 2,850,816 bytes max RSS
+relocated.gar 0.00 s, 4,079,616 bytes max RSS
+newer.gar 0.00 s, 4,046,848 bytes max RSS
+Matched 4 folders, 3 files, 81 metadata pairs across four Ghidra inputs, four derived cases passed, 22 invalid or unsupported inputs rejected.
+▶ desk_headless
+Tree 5.8046 seconds, 351,993,856 bytes max RSS
+viewport 1280 {"width":1280,"height":800,"overflow":[]}
+viewport 390 {"width":390,"height":1444,"overflow":[]}
+viewport 320 {"width":320,"height":1472,"overflow":[]}
+viewport 390 {"width":390,"height":1444,"overflow":[]}
+viewport 320 {"width":320,"height":1472,"overflow":[]}
+viewport 390 {"width":390,"height":1444,"overflow":[]}
+viewport 1280 {"width":1280,"height":800,"overflow":[]}
+viewport 320 {"width":320,"height":1472,"overflow":[]}
+Passed 64-bit xref navigation, history, code search, graph links and label export
+Passed offline edit history, search, download, CLI and file reopen, imported data and raw range
+viewport 320 {"width":320,"height":16285,"overflow":[]}
+viewport 1280 {"width":1280,"height":800,"overflow":[]}
+Batch manager passed 102 inputs, filtering, ordering, escaping and local workbench navigation
+Verified batch initialization, distinct XML reference attributes, bookmark metadata and graph keys
+viewport 320 {"width":320,"height":1493,"overflow":[]}
+viewport 1280 {"width":1280,"height":800,"overflow":[]}
+Verified grouped edits, preview invalidation, history, metadata, label swaps and file resets
+viewport 320 {"width":320,"height":1493,"overflow":[]}
+viewport 1280 {"width":1280,"height":800,"overflow":[]}
+Verified imported tree ranges, block mapping, nested types, properties and bookmarks
+Verified GZF metadata, uninitialized block, paged references and exact JSON preservation
+Verified three individual edits and one grouped XML edit produce identical project data
+Passed GZF label and memory navigation, permissions and address-key retention
+viewport 320 {"width":320,"height":1472,"overflow":[]}
+undo control present true
+Passed offline workbench interactions, history, escaping, canvas and SVG: 4 blocks, 5 edges
+TreeResult 6.4968 seconds, 347,701,248 bytes max RSS
+ERROR Unsupported operation for language x86:LE:64:default (FunctionPurgeAnalysisCmd)
+Ghidra verified the workbench label, comment, bookmark, initialized byte and disjoint body.
+▶ export_xml_ghidra
+Seed 5.9294 seconds, 347,291,648 bytes max RSS
+Ghidra 12.0.3
+Control 6.2726 seconds, 357,056,512 bytes max RSS
+ERROR Unsupported operation for language x86:LE:64:default (FunctionPurgeAnalysisCmd)
+Native import 0.0324 seconds, 3,538,944 bytes max RSS
+Native export 0.0211 seconds, 3,457,024 bytes max RSS
+Native reimport 0.0154 seconds, 3,522,560 bytes max RSS
+Returned 8.0260 seconds, 312,852,480 bytes max RSS
+ERROR Unsupported operation for language x86:LE:64:default (FunctionPurgeAnalysisCmd)
+All nonempty sections matched. Both fresh Ghidra imports verified.
+5 DATATYPES, 1 MEMORY_MAP, 5 DATA, 1 EQUATES, 7 COMMENTS, 14 PROPERTIES, 3 BOOKMARKS, 1 PROGRAM_TREES, 1 PROGRAM_ENTRY_POINTS, 2 SYMBOL_TABLE, 1 FUNCTIONS, 2 MARKUP
+▶ gzf_annotations
+GZF matched 18 metadata fields, 5 symbols, 4 bookmarks, 3 ranges, 1 entry and 1711 memory references plus one external link. One register reference counted separately. Edited XML retained endpoints, operands, flags, offset base, external link, labels, bookmarks and ranges.
+Ghidra reopened the same 47,187-byte archive. Headless project plus TSV took 5.9636 s, 299,384,832 bytes peak RSS. Native JSON took 0.0401 s, 6,832,128 bytes peak RSS. These whole-process costs include different startup and output work.
+▶ gzf_write_check
+Ghidra reopened equal.gzf. Verified 2 comments, 4 bookmarks, both memory blocks and 1,130,496 unpacked bytes.
+Refused 12 unsupported projects and both overwrites.
+Ghidra reopened resized.gzf. Verified 93 comments, 6 bookmarks, both memory blocks and 1,163,264 unpacked bytes.
+Ghidra reopened restored.gzf. Verified 93 comments, 6 bookmarks, both memory blocks and 1,163,264 unpacked bytes.
+Accepted 4,078-byte inline records and exactly 255 bytes of net page growth. Refused three one-byte overruns and both indirect edits.
+▶ export_headless_check
+Ghidra verified both XML loads, 32 initialized bytes, disjoint body and permissions. actual_name in Global
+▶ db_check
+Ghidra read 17 files, 326 main tables, 1009400 records
+34/34 reports matched for db, tables
+▶ types_check
+Ghidra read 16 archives, schemas {6: 16}, 16002 structs, 804 unions
+16/16 packed types arrays matched
+▶ gzf_check
+Ghidra program passed: 2 blocks, 2 labels, 2 comments, rebasing and unsupported space
+▶ packed_check
+Ghidra packed round trip passed for 606208 database bytes, 4 metadata fields, 512 program bytes and 516 comments across all five types
+▶ annotations_check
+comments 5 bookmarks 1 labels 1 edited false
+comments 5 bookmarks 1 labels 1 edited true
+comments 5 bookmarks 1 labels 1 edited true
+comments 5 bookmarks 1 labels 1 edited true
+Ghidra round trip and three edits passed for 5 comments, 1 bookmark and 1 global label
+▶ scalar_compare
+Exsanguinate 12 functions 4385 input pairs 52620 returns 0 wrong []
+Ghidra 12 functions 4385 input pairs 52620 returns 0 wrong []
+60 regression checks passed. Java comparisons included.
+Coverage measurements (misses are reported separately from regressions)
+▶ decompiler_native_check
+3 synthetic trials, 2 C text checks and 13 refusals passed
+5 parameter naming checks and 18 ignored declarations passed
+Call arity, symbol visibility, conflicts and unsupported declarations passed
+ccmp.xml: 3 passed, 1 mismatched, 0 unsupported
+concat.xml: 4 passed, 14 mismatched, 0 unsupported
+concatsplit.xml: refused (7 checks skipped) exsanguinate: function at 1048576 has an instruction with no translation
+condconst.xml: 10 passed, 2 mismatched, 0 unsupported
+condconstsub.xml: 1 passed, 3 mismatched, 0 unsupported
+condmulti.xml: 4 passed, 0 mismatched, 0 unsupported
+convert.xml: 17 passed, 0 mismatched, 0 unsupported
+deindirect.xml: 1 passed, 1 mismatched, 0 unsupported
+deindirect2.xml: 1 passed, 2 mismatched, 0 unsupported
+displayformat.xml: 3 passed, 1 mismatched, 0 unsupported
+divopt.xml: 68 passed, 0 mismatched, 0 unsupported
+dupptr.xml: 0 passed, 10 mismatched, 0 unsupported
+elseif.xml: 3 passed, 11 mismatched, 0 unsupported
+enum.xml: 0 passed, 5 mismatched, 0 unsupported
+floatcast.xml: 0 passed, 10 mismatched, 0 unsupported
+floatconv.xml: 0 passed, 3 mismatched, 0 unsupported
+floatprint.xml: 0 passed, 14 mismatched, 0 unsupported
+forloop1.xml: 0 passed, 1 mismatched, 0 unsupported
+forloop_loaditer.xml: 0 passed, 2 mismatched, 0 unsupported
+forloop_thruspecial.xml: 0 passed, 3 mismatched, 0 unsupported
+forloop_varused.xml: 0 passed, 3 mismatched, 0 unsupported
+forloop_withskip.xml: 0 passed, 3 mismatched, 0 unsupported
+heapstring.xml: 0 passed, 7 mismatched, 0 unsupported
+ifswitch.xml: 1 passed, 5 mismatched, 0 unsupported
+impliedfield.xml: 0 passed, 2 mismatched, 0 unsupported
+indproto.xml: 1 passed, 2 mismatched, 0 unsupported
+inline.xml: 0 passed, 12 mismatched, 0 unsupported
+longdouble.xml: refused (15 checks skipped) exsanguinate: function at 1048576 has an instruction with no translation
+loopcomment.xml: 0 passed, 5 mismatched, 0 unsupported
+modulo.xml: 40 passed, 0 mismatched, 0 unsupported
+multiret.xml: 0 passed, 3 mismatched, 0 unsupported
+namespace.xml: 0 passed, 4 mismatched, 0 unsupported
+nan.xml: 1 passed, 2 mismatched, 0 unsupported
+nestedoffset.xml: 2 passed, 1 mismatched, 0 unsupported
+noforloop_alias.xml: 0 passed, 4 mismatched, 0 unsupported
+noforloop_globcall.xml: 1 passed, 2 mismatched, 0 unsupported
+noforloop_iterused.xml: 0 passed, 4 mismatched, 0 unsupported
+offsetarray.xml: 1 passed, 1 mismatched, 0 unsupported
+orcompare.xml: 0 passed, 2 mismatched, 0 unsupported
+packstructaccess.xml: 0 passed, 4 mismatched, 0 unsupported
+partialmerge.xml: 1 passed, 10 mismatched, 0 unsupported
+partialsplit.xml: 0 passed, 20 mismatched, 0 unsupported
+partialunion.xml: 0 passed, 6 mismatched, 0 unsupported
+piecestruct.xml: 0 passed, 6 mismatched, 0 unsupported
+pointercmp.xml: 0 passed, 3 mismatched, 0 unsupported
+pointerrel.xml: 0 passed, 8 mismatched, 0 unsupported
+pointersub.xml: 0 passed, 4 mismatched, 0 unsupported
+ptrtoarray.xml: 0 passed, 10 mismatched, 0 unsupported
+retspecial.xml: refused (7 checks skipped) exsanguinate: function at 4545556 writes a large result through a hidden pointer
+revisit.xml: refused (9 checks skipped) unsupported fixture
+sbyte.xml: 0 passed, 4 mismatched, 0 unsupported
+stackreturn.xml: refused (5 checks skipped) exsanguinate: function at 1048608 has an instruction with no translation
+stackstring.xml: 0 passed, 14 mismatched, 0 unsupported
+switchhide.xml: 0 passed, 4 mismatched, 0 unsupported
+switchind.xml: refused (16 checks skipped) exsanguinate: function at 1048592 has an indirect jump that was not followed
+switchloop.xml: 1 passed, 9 mismatched, 0 unsupported
+switchmulti.xml: refused (9 checks skipped) exsanguinate: function at 1048576 has an indirect jump that was not followed
+threedim.xml: 1 passed, 2 mismatched, 0 unsupported
+twodim.xml: 1 passed, 2 mismatched, 0 unsupported
+union_datatype.xml: 0 passed, 33 mismatched, 0 unsupported
+varcross.xml: 2 passed, 8 mismatched, 0 unsupported
+wayoffarray.xml: 1 passed, 1 mismatched, 0 unsupported
+Native C text with parameter names and explicit void returns: {"eligible": 62, "emitted": 55, "refused": 7, "passed": 169, "mismatched": 293, "unsupported": 0, "skipped_checks": 68}
+▶ stripped_variants
+{"clang": "Apple clang version 21.0.0 (clang-2100.4.1.1)", "linker": "Homebrew LLD 23.1.8 (compatible with GNU linkers)", "binary_sha256": "3d87162b41a0037a320b453ad9c13e2f58281091fcf61cfe657d58408b143d35"}
+{"arch": "x86_64", "extra": {}, "ghidra": {"extra": [], "matched": 12, "matches": {"0x201170": ["bump"], "0x201180": ["clamp"], "0x2011b0": ["sum"], "0x201200": ["mean"], "0x201230": ["adjust"], "0x201270": ["wrapper"], "0x201290": ["classify"], "0x201310": ["scale"], "0x201320": ["apply"], "0x201340": ["record"], "0x201390": ["disconnected"], "0x2013a0": ["_start"]}, "missed": {}}, "matched": 12, "matched_evidence": {"entry": 1, "pattern": 2, "reachable-call": 9}, "matches": {"0x201170": [["bump"], "reachable-call"], "0x201180": [["clamp"], "reachable-call"], "0x2011b0": [["sum"], "reachable-call"], "0x201200": [["mean"], "reachable-call"], "0x201230": [["adjust"], "reachable-call"], "0x201270": [["wrapper"], "reachable-call"], "0x201290": [["classify"], "reachable-call"], "0x201310": [["scale"], "pattern"], "0x201320": [["apply"], "reachable-call"], "0x201340": [["record"], "reachable-call"], "0x201390": [["disconnected"], "pattern"], "0x2013a0": [["_start"], "entry"]}, "missed": {}, "opt": "O0", "text_sha256": "e405145662206793a8554271c5dd7eb9b1ad49acb9a6a214bb7e37a106bd5f5e", "truth": 12}
+{"arch": "x86_64", "extra": {}, "ghidra": {"extra": [], "matched": 11, "matches": {"0x201170": ["bump"], "0x201180": ["clamp"], "0x201190": ["sum"], "0x2011f0": ["mean"], "0x201210": ["adjust"], "0x201220": ["wrapper"], "0x201230": ["classify"], "0x201270": ["scale"], "0x201280": ["apply"], "0x201290": ["record"], "0x2012d0": ["_start"]}, "missed": {"0x2012c0": ["disconnected"]}}, "matched": 11, "matched_evidence": {"entry": 1, "initial-callback": 1, "reachable-call": 6, "tail-branch": 3}, "matches": {"0x201170": [["bump"], "tail-branch"], "0x201180": [["clamp"], "tail-branch"], "0x201190": [["sum"], "reachable-call"], "0x2011f0": [["mean"], "reachable-call"], "0x201210": [["adjust"], "tail-branch"], "0x201220": [["wrapper"], "reachable-call"], "0x201230": [["classify"], "reachable-call"], "0x201270": [["scale"], "initial-callback"], "0x201280": [["apply"], "reachable-call"], "0x201290": [["record"], "reachable-call"], "0x2012d0": [["_start"], "entry"]}, "missed": {"0x2012c0": ["disconnected"]}, "opt": "O2", "text_sha256": "f85dfbb1a868e62b794f0b344cd7ef7c66f8514cc37f2c992cebc0b6a27f6f98", "truth": 12}
+{"arch": "x86_64", "extra": {}, "ghidra": {"extra": [], "matched": 11, "matches": {"0x20116c": ["bump"], "0x201170": ["clamp"], "0x20117b": ["sum"], "0x20119e": ["mean"], "0x2011b1": ["adjust"], "0x2011c0": ["wrapper"], "0x2011c7": ["classify"], "0x2011fd": ["scale"], "0x201201": ["apply"], "0x201210": ["record"], "0x201246": ["_start"]}, "missed": {"0x20123a": ["disconnected"]}}, "matched": 11, "matched_evidence": {"entry": 1, "initial-callback": 1, "reachable-call": 6, "tail-branch": 3}, "matches": {"0x20116c": [["bump"], "tail-branch"], "0x201170": [["clamp"], "tail-branch"], "0x20117b": [["sum"], "reachable-call"], "0x20119e": [["mean"], "reachable-call"], "0x2011b1": [["adjust"], "tail-branch"], "0x2011c0": [["wrapper"], "reachable-call"], "0x2011c7": [["classify"], "reachable-call"], "0x2011fd": [["scale"], "initial-callback"], "0x201201": [["apply"], "reachable-call"], "0x201210": [["record"], "reachable-call"], "0x201246": [["_start"], "entry"]}, "missed": {"0x20123a": ["disconnected"]}, "opt": "Os", "text_sha256": "ce2cc720ef5600bf64cac98d073a8e4e9ab95e5a357ac548d00cb48a40f287aa", "truth": 12}
+{"arch": "aarch64", "extra": {}, "ghidra": {"extra": [], "matched": 12, "matches": {"0x210158": ["bump"], "0x210170": ["clamp"], "0x2101ac": ["sum"], "0x210218": ["mean"], "0x21024c": ["adjust"], "0x210298": ["wrapper"], "0x2102c0": ["classify"], "0x210390": ["scale"], "0x2103ac": ["apply"], "0x2103dc": ["record"], "0x210434": ["disconnected"], "0x210454": ["_start"]}, "missed": {}}, "matched": 12, "matched_evidence": {"entry": 1, "initial-callback": 1, "pattern": 1, "reachable-call": 9}, "matches": {"0x210158": [["bump"], "reachable-call"], "0x210170": [["clamp"], "reachable-call"], "0x2101ac": [["sum"], "reachable-call"], "0x210218": [["mean"], "reachable-call"], "0x21024c": [["adjust"], "reachable-call"], "0x210298": [["wrapper"], "reachable-call"], "0x2102c0": [["classify"], "reachable-call"], "0x210390": [["scale"], "initial-callback"], "0x2103ac": [["apply"], "reachable-call"], "0x2103dc": [["record"], "reachable-call"], "0x210434": [["disconnected"], "pattern"], "0x210454": [["_start"], "entry"]}, "missed": {}, "opt": "O0", "text_sha256": "c9c0d728d01a9d4b97959c679ac8fadf24e314cf1949566844bc9bd7bf11416a", "truth": 12}
+{"arch": "aarch64", "extra": {}, "ghidra": {"extra": [], "matched": 11, "matches": {"0x210158": ["bump"], "0x210160": ["clamp"], "0x210170": ["sum"], "0x210204": ["mean"], "0x210230": ["adjust"], "0x21023c": ["wrapper"], "0x210244": ["classify"], "0x21028c": ["scale"], "0x210294": ["apply"], "0x2102b4": ["record"], "0x21030c": ["_start"]}, "missed": {"0x2102fc": ["disconnected"]}}, "matched": 11, "matched_evidence": {"entry": 1, "initial-callback": 1, "reachable-call": 6, "tail-branch": 3}, "matches": {"0x210158": [["bump"], "tail-branch"], "0x210160": [["clamp"], "tail-branch"], "0x210170": [["sum"], "reachable-call"], "0x210204": [["mean"], "reachable-call"], "0x210230": [["adjust"], "tail-branch"], "0x21023c": [["wrapper"], "reachable-call"], "0x210244": [["classify"], "reachable-call"], "0x21028c": [["scale"], "initial-callback"], "0x210294": [["apply"], "reachable-call"], "0x2102b4": [["record"], "reachable-call"], "0x21030c": [["_start"], "entry"]}, "missed": {"0x2102fc": ["disconnected"]}, "opt": "O2", "text_sha256": "8c3dd506b213ca10c557a67442ec1a844402a6c068b8863c6487f850ee43c722", "truth": 12}
+{"arch": "aarch64", "extra": {}, "ghidra": {"extra": [], "matched": 11, "matches": {"0x210158": ["bump"], "0x210160": ["clamp"], "0x210170": ["sum"], "0x2101a0": ["mean"], "0x2101cc": ["adjust"], "0x2101d8": ["wrapper"], "0x2101e0": ["classify"], "0x210228": ["scale"], "0x210230": ["apply"], "0x210250": ["record"], "0x2102a8": ["_start"]}, "missed": {"0x210298": ["disconnected"]}}, "matched": 11, "matched_evidence": {"entry": 1, "initial-callback": 1, "reachable-call": 6, "tail-branch": 3}, "matches": {"0x210158": [["bump"], "tail-branch"], "0x210160": [["clamp"], "tail-branch"], "0x210170": [["sum"], "reachable-call"], "0x2101a0": [["mean"], "reachable-call"], "0x2101cc": [["adjust"], "tail-branch"], "0x2101d8": [["wrapper"], "reachable-call"], "0x2101e0": [["classify"], "reachable-call"], "0x210228": [["scale"], "initial-callback"], "0x210230": [["apply"], "reachable-call"], "0x210250": [["record"], "reachable-call"], "0x2102a8": [["_start"], "entry"]}, "missed": {"0x210298": ["disconnected"]}, "opt": "Os", "text_sha256": "822cbcf0e2e540c068b072b421b37ccf5e489d1a19a51d53fece0681a35e84c2", "truth": 12}
+{"total": {"truth": 72, "matched": 68, "missed": 4, "extra": 0}, "ghidra_total": {"truth": 72, "matched": 68, "missed": 4, "extra": 0}}

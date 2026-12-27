@@ -1,0 +1,60 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0. See LICENSE.
+// Adapted from Ghidra CParser's pack stack. Follow Clang's x86 rules for
+// unnamed pushes and pops, and reject incomplete or unmatched directives.
+namespace sang
+
+struct CpPacking {
+    key: str
+    limit: u64
+    start: u64
+}
+
+priv fn cp_pack_limit(mut p: CpParser) -> u64 fails { CParseError } {
+    let limit: u64 = match cp_word(p) {
+        "0" => 0, "1" => 1, "2" => 2, "4" => 4, "8" => 8, "16" => 16,
+        _ => fail CParseError.InvalidPack,
+    }
+    p.at += 1
+    limit
+}
+
+priv fn cp_pack(mut p: CpParser) fails { CParseError } {
+    let start = p.at
+    let line = p.tokens[start].line
+    cp_expect(mut p, "#")?
+    cp_expect(mut p, "pragma")?
+    cp_expect(mut p, "pack")?
+    cp_expect(mut p, "(")?
+    if cp_take(mut p, "push") {
+        let key = ""
+        let limit = p.pack
+        if cp_take(mut p, ",") {
+            let word = cp_word(p)
+            if word != "" && (word.byte(0) == '_' || std.text.is_ascii_alpha(word.byte(0))) {
+                key = cp_name(mut p)?
+                if cp_take(mut p, ",") { limit = cp_pack_limit(mut p)? }
+            } else {
+                limit = cp_pack_limit(mut p)?
+            }
+        }
+        p.packing.push(CpPacking { key: move key, limit: p.pack, start })
+        p.pack = limit
+    } else if cp_take(mut p, "pop") {
+        let key = if cp_take(mut p, ",") { cp_name(mut p)? } else { "" }
+        loop {
+            let frame = p.packing.pop() ?? fail CParseError.InvalidPack
+            if key == "" || frame.key == key {
+                p.pack = frame.limit
+                break
+            }
+        }
+    } else {
+        // Reset changes the active limit without discarding saved limits.
+        p.pack = if cp_word(p) == ")" { 0u64 } else { cp_pack_limit(mut p)? }
+    }
+    cp_expect(mut p, ")")?
+    if p.tokens[p.at - 1].line != line || (p.at < p.tokens.len() && p.tokens[p.at].line == line) {
+        fail CParseError.InvalidPack
+    }
+}

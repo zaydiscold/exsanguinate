@@ -1,0 +1,318 @@
+/// Program-tree edits on local Bloodwork v1 snapshots.
+namespace sang
+
+@derive(Show, Copy)
+enum TreeEditError {
+    InvalidProject, InvalidPath, MissingPath, InvalidName, NameConflict,
+    SharedGroup, RangeConflict, RootEdit, FragmentDestination, CrossTree, Cycle, TooLarge,
+}
+
+const TREE_EDIT_LIMIT: u64 = 16777216
+
+struct TreeEditPlan {
+    rename: str = ""
+    name: str = ""
+    remove: str = ""
+    destination: str = ""
+    insert: str = ""
+}
+
+priv fn tree_edit_name(name: str) -> bool {
+    if name.trim() == "" { return false }
+    let bytes = std.bytes.of_str(name)
+    for i in 0u64..bytes.len() {
+        let b = bytes[i]
+        if b < 0x20 && b != '\t' && b != '\n' && b != '\r' { return false }
+        if b == 0xef && i + 2 < bytes.len() && bytes[i + 1] == 0xbf &&
+            bytes[i + 2] >= 0xbe { return false }
+    }
+    true
+}
+
+priv fn tree_edit_path(path: str) -> Vec<str> fails { TreeEditError } {
+    if !path.starts_with("/") { fail TreeEditError.InvalidPath }
+    let parts: Vec<str> = []
+    let tail = path[1..path.len].clone()
+    for part in std.text.split(tail, "/") {
+        if part == "" || parts.len() == 31 { fail TreeEditError.InvalidPath }
+        let decoded = std.bytes.Bytes.new()
+        let bytes = std.bytes.of_str(part)
+        let i = 0u64
+        while i < bytes.len() {
+            let b = bytes[i]
+            i += 1
+            if b == '~' {
+                if i == bytes.len() { fail TreeEditError.InvalidPath }
+                match bytes[i] {
+                    '0' => decoded.push_byte('~'),
+                    '1' => decoded.push_byte('/'),
+                    _ => fail TreeEditError.InvalidPath,
+                }
+                i += 1
+            } else { decoded.push_byte(b) }
+        }
+        parts.push(decoded.to_str() ?? fail TreeEditError.InvalidPath)
+    }
+    if parts.len() == 0 { fail TreeEditError.InvalidPath }
+    move parts
+}
+
+priv fn tree_edit_child_path(parent: str, name: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str(parent)
+    out.push_byte('/')
+    for b in std.bytes.of_str(name) {
+        match b {
+            '~' => out.push_str("~0"),
+            '/' => out.push_str("~1"),
+            _ => out.push_byte(b),
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn tree_edit_named(rows: std.json.DocNode, name: str) -> Option<std.json.DocNode> from { rows } {
+    let items = rows.elems()
+    while items.next(rows) is .Some(row) {
+        if export_xml_text(row, "name") == name { return .Some(row) }
+    }
+    .None
+}
+
+priv fn tree_edit_height(row: std.json.DocNode) -> u64 {
+    let children = row.get("children") ?? return 0
+    let items = children.elems()
+    let height = 0u64
+    while items.next(children) is .Some(child) {
+        let span = tree_edit_height(child) + 1
+        if span > height { height = span }
+    }
+    height
+}
+
+struct TreeEditNode {
+    fragment: bool
+    height: u64 = 0
+    json: str = ""
+}
+
+priv fn tree_edit_find(rows: std.json.DocNode, parts: Vec<str>, depth: u64, capture: bool) -> Option<TreeEditNode> {
+    let row = tree_edit_named(rows, parts[depth]) ?? return .None
+    let fragment = std.text.lower(export_xml_text(row, "kind")) == "fragment"
+    if depth + 1 == parts.len() {
+        if !capture { return .Some(TreeEditNode { fragment }) }
+        let json = std.bytes.to_str(row.raw_bytes()) ?? return .None
+        return .Some(TreeEditNode { fragment, height: tree_edit_height(row), json: json.clone() })
+    }
+    if fragment { return .None }
+    let children = row.get("children") ?? return .None
+    tree_edit_find(children, parts, depth + 1, capture)
+}
+
+@derive(Copy)
+struct TreeEditRange {
+    start: u64
+    end: u64
+}
+
+priv fn tree_edit_ranges(fragment: std.json.DocNode, mut ranges: Vec<TreeEditRange>) fails { TreeEditError } {
+    let children = fragment.get("children") ?? return
+    let items = children.elems()
+    while items.next(children) is .Some(child) {
+        try {
+            let start = ix_address(export_xml_text(child, "start"))?
+            let end = ix_address(export_xml_text(child, "end"))?
+            ranges.push(TreeEditRange { start, end })
+        } catch { _ => fail TreeEditError.InvalidProject }
+    }
+}
+
+priv fn tree_edit_groups(row: std.json.DocNode, mut names: Map<str, bool>,
+    mut ranges: Vec<TreeEditRange>) fails { TreeEditError } {
+    let children = row.get("children") ?? return
+    let items = children.elems()
+    while items.next(children) is .Some(child) {
+        let name = export_xml_text(child, "name")
+        if names.contains(name) { fail TreeEditError.SharedGroup }
+        names.insert(name.clone(), true)
+        if std.text.lower(export_xml_text(child, "kind")) == "folder" {
+            tree_edit_groups(child, mut names, mut ranges)?
+        } else { tree_edit_ranges(child, mut ranges)? }
+    }
+}
+
+priv fn tree_edit_check_row(row: std.json.DocNode) fails { TreeEditError } {
+    let scratch = std.bytes.Bytes.new()
+    try { export_xml_row(mut scratch, row, "", "TREE", 2)? } catch {
+        _ => fail TreeEditError.InvalidProject,
+    }
+}
+
+priv fn tree_edit_plan(trees: std.json.DocNode, args: Vec<str>, program_name: str) -> TreeEditPlan fails { TreeEditError } {
+    let path = args[3]
+    let parts = tree_edit_path(path)?
+    let items = trees.elems()
+    let roots = 0u64
+    while items.next(trees) is .Some(row) {
+        if export_xml_text(row, "name") == parts[0] { roots += 1 }
+    }
+    if roots > 1 { fail TreeEditError.NameConflict }
+    let node = tree_edit_find(trees, parts, 0, args[1] == "move") ?? fail TreeEditError.MissingPath
+    let names: Map<str, bool> = Map.new()
+    let top = tree_edit_named(trees, parts[0]) ?? fail TreeEditError.MissingPath
+    if args[1] != "mkdir" && parts.len() == 1 { fail TreeEditError.RootEdit }
+    let ranges: Vec<TreeEditRange> = []
+    tree_edit_groups(top, mut names, mut ranges)?
+    ranges.sort_by(|a: TreeEditRange, b: TreeEditRange| -> Ordering { a.start.cmp(b.start) })
+    for i in 1u64..ranges.len() {
+        if ranges[i].start <= ranges[i - 1].end { fail TreeEditError.RangeConflict }
+    }
+    if args[1] == "move" {
+        let destination = args[4]
+        let dest_parts = tree_edit_path(destination)?
+        if parts[0] != dest_parts[0] { fail TreeEditError.CrossTree }
+        if destination == path || destination.starts_with("$path/") { fail TreeEditError.Cycle }
+        let parent = tree_edit_find(trees, dest_parts, 0, false) ?? fail TreeEditError.MissingPath
+        if parent.fragment { fail TreeEditError.FragmentDestination }
+        let split = std.text.rfind(path, "/") ?? fail TreeEditError.InvalidPath
+        if path[0..split] == destination { return TreeEditPlan {} }
+        if dest_parts.len() + 2 + node.height > 32 { fail TreeEditError.TooLarge }
+        return TreeEditPlan { remove: path.clone(), destination: destination.clone(), insert: move node.json }
+    }
+
+    let name = args[4]
+    if args[1] == "rename" && parts[parts.len() - 1] == name { return TreeEditPlan {} }
+    if !tree_edit_name(name) { fail TreeEditError.InvalidName }
+    if name == program_name || names.contains(name) { fail TreeEditError.NameConflict }
+    if args[1] == "rename" {
+        return TreeEditPlan { rename: path.clone(), name: name.clone() }
+    }
+
+    if node.fragment { fail TreeEditError.FragmentDestination }
+    if parts.len() + 2 > 32 { fail TreeEditError.TooLarge }
+    let folder = std.bytes.Bytes.new()
+    folder.push_str("{\"kind\":\"folder\",\"name\":")
+    bw.push_json(mut folder, name)
+    folder.push_byte('}')
+    TreeEditPlan { destination: path.clone(), insert: folder.to_str() ?? fail TreeEditError.InvalidName }
+}
+
+priv fn tree_edit_on_branch(path: str, target: str) -> bool {
+    path == target || target.starts_with("$path/")
+}
+
+priv fn tree_edit_render(mut out: std.bytes.Bytes, rows: Option<std.json.DocNode>,
+    parent: str, plan: TreeEditPlan) -> bool {
+    let first = true
+    if rows is .Some(list) {
+        let items = list.elems()
+        while items.next(list) is .Some(row) {
+            let name = export_xml_text(row, "name")
+            let path = tree_edit_child_path(parent, name)
+            if path == plan.remove { continue }
+            if !first { out.push_byte(',') }
+            first = false
+            if !tree_edit_on_branch(path, plan.rename) && !tree_edit_on_branch(path, plan.remove) &&
+                !tree_edit_on_branch(path, plan.destination) {
+                out.push_bytes(row.raw_bytes())
+                continue
+            }
+            out.push_byte('{')
+            if parent != "" {
+                out.push_str("\"kind\":")
+                bw.push_json(mut out, export_xml_text(row, "kind"))
+                out.push_byte(',')
+            }
+            out.push_str("\"name\":")
+            bw.push_json(mut out, if path == plan.rename { plan.name } else { name })
+            let children = row.get("children")
+            if path == plan.rename {
+                if children is .Some(child_list) {
+                    out.push_str(",\"children\":")
+                    out.push_bytes(child_list.raw_bytes())
+                }
+            } else {
+                let mark = out.len()
+                out.push_str(",\"children\":[")
+                if tree_edit_render(mut out, children, path, plan) { out.push_byte(']') }
+                else { out.truncate(mark) }
+            }
+            out.push_byte('}')
+        }
+    }
+    if parent == plan.destination && plan.insert != "" {
+        if !first { out.push_byte(',') }
+        out.push_str(plan.insert)
+        first = false
+    }
+    !first
+}
+
+priv fn tree_edit_document(src: [u8], args: Vec<str>) -> std.bytes.Bytes fails { TreeEditError } {
+    let doc = try { std.json.Doc.parse_bytes_with(src, std.json.ParseOptions { surrogates: .Reject })? }
+        catch { _ => fail TreeEditError.InvalidProject }
+    let root = doc.root()
+    let version = root.get("bloodwork_project") ?? fail TreeEditError.InvalidProject
+    let functions = root.get("functions") ?? fail TreeEditError.InvalidProject
+    if version.as_u64() != .Some(1) || !functions.is_array() { fail TreeEditError.InvalidProject }
+    let fields = root.fields()
+    let keys: Map<str, bool> = Map.new()
+    while fields.next(root) is .Some(field) {
+        let key = field.key_str()
+        if keys.contains(key) { fail TreeEditError.InvalidProject }
+        keys.insert(key.clone(), true)
+    }
+    let out = std.bytes.Bytes.new()
+    let .Some(trees) = root.get("program_trees") else {
+        if args[1] != "list" { fail TreeEditError.MissingPath }
+        out.push_str("[]\n")
+        return move out
+    }
+    if !trees.is_array() { fail TreeEditError.InvalidProject }
+    let items = trees.elems()
+    while items.next(trees) is .Some(row) { tree_edit_check_row(row)? }
+    if args[1] == "list" {
+        out.push_bytes(trees.raw_bytes())
+        out.push_byte('\n')
+        return move out
+    }
+    let plan = tree_edit_plan(trees, args, export_xml_text(root, "name"))?
+    if plan.remove == "" && plan.rename == "" && plan.insert == "" {
+        out.push_bytes(src)
+        return move out
+    }
+    out.push_byte('{')
+    let scan = root.fields()
+    let first = true
+    while scan.next(root) is .Some(field) {
+        if !first { out.push_byte(',') }
+        first = false
+        let key = field.key_str()
+        bw.push_json(mut out, key)
+        out.push_byte(':')
+        if key == "program_trees" {
+            out.push_byte('[')
+            let _ = tree_edit_render(mut out, .Some(trees), "", plan)
+            out.push_byte(']')
+        } else { out.push_bytes(field.value.raw_bytes()) }
+    }
+    out.push_str("}\n")
+    if out.len() > TREE_EDIT_LIMIT { fail TreeEditError.TooLarge }
+    move out
+}
+
+fn tree_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() < 3 || args[0] != "tree" { return usage() }
+    let valid = match args[1] {
+        "list" => args.len() == 3,
+        "rename" | "move" | "mkdir" => args.len() == 5,
+        _ => false,
+    }
+    if !valid { return usage() }
+    let src = std.sys.Fs.read_regular_bounded(args[2], TREE_EDIT_LIMIT)?
+    let out = try { tree_edit_document(src.view_of(), args)? } catch {
+        err => { std.sys.Stdio.eprintln("exsanguinate tree: ${err}"); return 1 },
+    }
+    std.sys.Stdio.write_out(out)?
+    0
+}

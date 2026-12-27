@@ -1,0 +1,128 @@
+namespace sang
+
+priv fn type_diff_member_json(mut out: std.bytes.Bytes, m: TypeDiffMember) {
+    let f = m.record
+    out.push_str("{\"name\":")
+    bw.push_json(mut out, f.name)
+    out.push_str(",\"ordinal\":${f.ordinal},\"offset\":${f.offset},\"length\":${f.length},\"type\":")
+    if m.label == "" { out.push_str("null") } else { bw.push_json(mut out, m.label) }
+    out.push_str(",\"type_identity\":")
+    if m.identity == "" { out.push_str("null") } else { out.push_str(m.identity) }
+    if f.type_id >> 56 == 9 {
+        let bit_offset = (f.type_id >> 8) & 255
+        let bit_size = f.type_id & 255
+        out.push_str(",\"bit_offset\":$bit_offset,\"bit_size\":$bit_size")
+    }
+    out.push_byte('}')
+}
+
+priv fn type_diff_field_key(m: TypeDiffMember) -> str {
+    if m.record.name == "" { return "ordinal:${m.record.ordinal}" }
+    "name:${m.record.name}"
+}
+
+priv fn type_diff_index(members: Vec<TypeDiffMember>) -> Map<str, u64> {
+    let indices: Map<str, u64> = Map.new()
+    for i in 0u64..members.len() {
+        let key = type_diff_field_key(members[i])
+        let index = if indices.contains(key) { std.u64.MAX } else { i }
+        indices.insert(move key, index)
+    }
+    move indices
+}
+
+priv fn type_diff_member_changes(a: TypeDiffMember, b: TypeDiffMember) -> Vec<str> {
+    let changes: Vec<str> = []
+    if a.record.ordinal != b.record.ordinal { changes.push("ordinal") }
+    if a.record.offset != b.record.offset { changes.push("offset") }
+    if a.record.length != b.record.length { changes.push("length") }
+    let a_bit = a.record.type_id >> 56 == 9
+    let b_bit = b.record.type_id >> 56 == 9
+    if a_bit != b_bit || (a_bit && (a.record.type_id & 65535) != (b.record.type_id & 65535)) {
+        changes.push("bits")
+    }
+    if a.identity != "" && b.identity != "" && a.identity != b.identity { changes.push("type") }
+    move changes
+}
+
+priv fn type_diff_pair_layout(mut out: std.bytes.Bytes, a: TypeDiffArchive, b: TypeDiffArchive,
+    left: DtmEntry, right: DtmEntry) fails { DocError } {
+    let delta = std.bytes.Bytes.new()
+    let before = type_diff_index(a.members)
+    let after = type_diff_index(b.members)
+    let paired: Vec<bool> = Vec.filled(b.members.len(), false)
+    let different = false
+    let unknown = left.alignment <= 0 || right.alignment <= 0 || a.identity == "" || b.identity == ""
+    delta.push_byte('[')
+    for i in 0u64..a.members.len() {
+        let old = a.members[i]
+        let key = type_diff_field_key(old)
+        let j = after.get(key) ?? std.u64.MAX
+        if j == std.u64.MAX || (before.get(key) ?? std.u64.MAX) == std.u64.MAX {
+            if delta.len() > 1 { delta.push_byte(',') }
+            delta.push_str("{\"left\":$i,\"right\":null,\"status\":\"removed\"}")
+            different = true
+            continue
+        }
+        paired[j] = true
+        let new = b.members[j]
+        let changes = type_diff_member_changes(old, new)
+        let unresolved = old.identity == "" || new.identity == ""
+        if changes.len() == 0 && !unresolved { continue }
+        if changes.len() > 0 { different = true }
+        if unresolved { unknown = true }
+        if delta.len() > 1 { delta.push_byte(',') }
+        let status = if changes.len() > 0 { "changed" } else { "indeterminate" }
+        delta.push_str("{\"left\":$i,\"right\":$j,\"status\":\"$status\",\"type_unresolved\":$unresolved,\"changes\":[")
+        for k in 0u64..changes.len() {
+            if k > 0 { delta.push_byte(',') }
+            bw.push_json(mut delta, changes[k])
+        }
+        delta.push_str("]}")
+    }
+    for j in 0u64..paired.len() {
+        if paired[j] { continue }
+        if delta.len() > 1 { delta.push_byte(',') }
+        delta.push_str("{\"left\":null,\"right\":$j,\"status\":\"added\"}")
+        different = true
+    }
+    delta.push_byte(']')
+    let size_changed = left.size != right.size
+    let align_changed = left.alignment > 0 && right.alignment > 0 && left.alignment != right.alignment
+    let count_changed = left.count != right.count
+    let status = if different || size_changed || align_changed || count_changed { "different" }
+        else if unknown { "indeterminate" } else { "same-layout" }
+    out.push_str(",\"status\":\"$status\",\"size_changed\":$size_changed,\"alignment_changed\":")
+    if left.alignment <= 0 || right.alignment <= 0 { out.push_str("null") }
+    else { out.push_str("$align_changed") }
+    out.push_str(",\"component_count_changed\":$count_changed,\"members\":")
+    if out.len() + delta.len() > TYPE_DIFF_LIMIT { fail DocError.InvalidRecord }
+    out.push_bytes(delta.view_of())
+    out.push_byte('}')
+}
+
+priv fn type_diff_pair(mut out: std.bytes.Bytes, a: TypeDiffArchive, b: TypeDiffArchive, i: u64, j: u64) fails { DocError } {
+    out.push_str("{\"left_archive\":$i,\"right_archive\":$j")
+    let x = a.matches[0]
+    let y = b.matches[0]
+    if x.category != y.category || x.name != y.name {
+        out.push_str(",\"status\":\"different-path\"}")
+        return
+    }
+    if x.kind != y.kind {
+        out.push_str(",\"status\":\"different-kind\"}")
+        return
+    }
+    if a.target is .Some(left) && b.target is .Some(right) {
+        if left.category != right.category || left.name != right.name || left.kind != right.kind ||
+            (a.identity != "" && b.identity != "" && a.identity != b.identity) {
+            out.push_str(",\"status\":\"different-target\"}")
+            return
+        }
+        type_diff_pair_layout(mut out, a, b, left, right)?
+        return
+    }
+    if a.identity != "" && b.identity != "" && a.identity != b.identity {
+        out.push_str(",\"status\":\"different-target\"}")
+    } else { out.push_str(",\"status\":\"unsupported-layout\"}") }
+}

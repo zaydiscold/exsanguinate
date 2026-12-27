@@ -30,7 +30,8 @@ fn dt_call_protos(image: DtImage, script: DtScript, index: u64, pointer_width: u
         }
     }
 
-    let declarations: Vec<str> = []
+    let declarations: Vec<(str, Vec<str>)> = []
+    let aggregates: Vec<str> = []
     let counts: Map<str, u64> = Map.new()
     let seen: u64 = 0
     let found = for line in script.commands {
@@ -48,6 +49,11 @@ fn dt_call_protos(image: DtImage, script: DtScript, index: u64, pointer_width: u
             symbols.push(bw.Sym { addr, name: words[3].clone() })
             continue
         }
+        if words.len() >= 5 && words[0] == "parse" && words[1] == "line"
+            && (words[2] == "struct" || words[2] == "union") && dt_parameter_name(words[3])
+            && words[4] == "{" && line.trim().ends_with("};") {
+            aggregates.push(words[3].clone())
+        }
         if words.len() < 3 || words[0] != "parse" || words[1] != "line" || words[2] != "extern" {
             continue
         }
@@ -61,14 +67,16 @@ fn dt_call_protos(image: DtImage, script: DtScript, index: u64, pointer_width: u
         let _ = dt_call_symbol(symbols, name) ?? continue
         let count = counts.get(name) ?? 0
         counts.insert(name.clone(), count + 1)
-        declarations.push(line.clone())
+        declarations.push((line.clone(), aggregates.clone()))
     } else { false }
     // Reaching the end of the script without the requested print gives no overrides.
     if !found { return [] }
 
     let result: Vec<DtCallProto> = []
-    for line in declarations {
-        if dt_parse_proto(line, pointer_width) is .Some(proto) {
+    for (line, types) in declarations {
+        let parsed = dt_parse_proto(line, pointer_width)
+        if parsed is .None { parsed = dt_transport_proto(line, types, pointer_width) }
+        if parsed is .Some(proto) {
             if (counts.get(proto.name) ?? 0) != 1 { continue }
             let addr = dt_call_symbol(symbols, proto.name) ?? continue
             result.push(DtCallProto { addr, proto: move proto, complete: true })

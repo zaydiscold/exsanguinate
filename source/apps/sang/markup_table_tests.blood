@@ -1,0 +1,33 @@
+namespace sang
+
+test "markup CSV keeps quoted line endings and a final empty field" {
+    let csv = "a,b,,\"c\"\"d\",e,\"漢,\r\n👋\",\r\n1,2,3,4,5,6,7"
+    let at = 0u64
+    let first = markup_csv_record(std.bytes.of_str(csv), mut at)?
+    assert first.len() == 7 && first[2] == "" && first[3] == "c\"d"
+    assert first[5] == "漢,\r\n👋" && first[6] == ""
+    let second = markup_csv_record(std.bytes.of_str(csv), mut at)?
+    assert second[0] == "1" && second[6] == "7" && at == csv.len
+}
+
+test "markup CSV rejects unclosed quotes, extra columns and lone carriage returns" {
+    for pair in [("a,b,c,d,e,f,\"g", MarkupError.BadQuote),
+        ("a,b,c,d,e,f,g,", MarkupError.BadSeparator),
+        ("a,b,c,d,e,f,g\r", MarkupError.BadSeparator),
+        ("a,b,c,d,e,f,\"g\" ", MarkupError.BadSeparator)] {
+        let at = 0u64
+        let error: Option<MarkupError> = try {
+            let _ = markup_csv_record(std.bytes.of_str(pair.0), mut at)?
+            .None
+        } catch { err => .Some(err) }
+        assert error == .Some(pair.1)
+    }
+}
+
+test "markup revisions distinguish identical rows and source byte changes" {
+    let digest = ix_digest(std.bytes.of_str("{}"))
+    let first = markup_revision(digest, "comment-1")
+    assert first != markup_revision(digest, "comment-2")
+    assert first != markup_revision(digest, "bookmark-1")
+    assert first != markup_revision(ix_digest(std.bytes.of_str("{}\n")), "comment-1")
+}

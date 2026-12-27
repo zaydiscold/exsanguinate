@@ -1,0 +1,125 @@
+/// Local snapshot history for validated Exsanguinate workbench projects.
+namespace sang
+
+priv fn history_dir(path: str) -> str {
+    let end = path.len
+    let flavor = std.path.host_flavor()
+    if std.path.file_name_view_in(flavor, path) is .None { return path.clone() }
+    while end > 1 && std.path.is_sep_in(flavor, path.byte(end - 1)) { end -= 1 }
+    path[0..end].clone()
+}
+
+priv fn history_save(project: str, dir: str, comment: str) -> u8
+    needs { std.sys.Fs, std.sys.Stdio } fails { HistoryError, std.sys.IoError } {
+    let input = std.sys.Fs.read_regular_bounded_nofollow(project, OPEN_MAX_JSON)?
+    try { desk_validate(input.view_of())? } catch { _ => fail HistoryError.InvalidProject }
+    try { std.sys.Fs.create_dir_mode(dir, 448u32)? } catch {
+        e => { if !(e.kind is .Exists) { fail e } },
+    }
+    let _ = history_count(dir, true)?
+    let lock = std.sys.Fs.lock_path("$dir/versions")?
+    defer { lock.release() }
+    let last = history_count(dir, true)?
+    if last == HISTORY_VERSION_MAX { fail HistoryError.TooManyVersions }
+    for version in 1u64..last + 1 {
+        let _ = history_record(dir, version)?
+    }
+    let marker = "$dir/.head"
+    if !(std.sys.Fs.exists(marker)?) {
+        let initial = history_head_bytes(0)
+        history_write_new(marker, initial.view_of(), 384u32)?
+    }
+    let version = last + 1
+    let record = history_record_bytes(version, comment, input.view_of())
+    history_write_new("$dir/${history_name(version)}", record.view_of(), 256u32)?
+    let head = history_head_bytes(version)
+    try { std.sys.Fs.write_atomic(marker, head.view_of())? } catch {
+        e => {
+            std.sys.Stdio.eprintln("exsanguinate history: version $version saved, could not update the index: ${e.kind.message()}")
+            return 1
+        },
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"version\":$version}\n")
+    std.sys.Stdio.write_out(out)?
+    0
+}
+
+priv fn history_list(dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { HistoryError, std.sys.IoError } {
+    let last = history_count(dir, false)?
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"exsanguinate_history\":1,\"versions\":[")
+    for version in 1u64..last + 1 {
+        let entry = history_record(dir, version)?
+        if version > 1 { out.push_byte(',') }
+        out.push_str("{\"version\":$version,\"comment\":")
+        bw.push_json(mut out, entry.comment)
+        out.push_str(",\"bytes\":${entry.end - entry.start}}")
+    }
+    out.push_str("]}\n")
+    std.sys.Stdio.write_out(out)?
+    0
+}
+
+priv fn history_export(dir: str, version: u64, destination: str) -> u8
+    needs { std.sys.Fs, std.sys.Stdio } fails { HistoryError, std.sys.IoError } {
+    let last = history_count(dir, false)?
+    if version > last { fail HistoryError.MissingVersion }
+    let parent = std.path.parent_in(std.path.host_flavor(), destination) ?? fail HistoryError.OutputInsideHistory
+    let actual = std.sys.Fs.resolve(if parent == "" { "." } else { parent })?
+    let output = std.sys.Fs.lstat(actual)?
+    let history = std.sys.Fs.lstat(dir)?
+    if output.file_id() == history.file_id() { fail HistoryError.OutputInsideHistory }
+    let entry = history_record(dir, version)?
+    history_write_new(destination, entry.raw.view_of()[entry.start..entry.end], 420u32)?
+    0
+}
+
+priv fn history_usage() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage: exsanguinate history save PROJECT.json HISTORY_DIR COMMENT")
+    std.sys.Stdio.eprintln("       exsanguinate history list HISTORY_DIR")
+    std.sys.Stdio.eprintln("       exsanguinate history export HISTORY_DIR VERSION NEW.json")
+    2
+}
+
+fn history_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() < 3 || args[2] == "" { return history_usage() }
+    try {
+        match args[1] {
+            "save" => {
+                if args.len() != 5 || args[3] == "" { return history_usage() }
+                if args[4].len > HISTORY_COMMENT_MAX {
+                    std.sys.Stdio.eprintln("exsanguinate history: comments are limited to $HISTORY_COMMENT_MAX UTF-8 bytes")
+                    return 2
+                }
+                history_save(args[2], history_dir(args[3]), args[4])?
+            },
+            "list" => {
+                if args.len() != 3 { return history_usage() }
+                history_list(history_dir(args[2]))?
+            },
+            "export" => {
+                if args.len() != 5 || args[4] == "" { return history_usage() }
+                let version = std.num.parse_u64_radix(args[3], 10) ?? return history_usage()
+                if version == 0 { return history_usage() }
+                history_export(history_dir(args[2]), version, args[4])?
+            },
+            _ => history_usage(),
+        }
+    } catch {
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+        e => {
+            let message = match e {
+                HistoryError.InvalidDirectory => "expected a dedicated history directory",
+                HistoryError.InvalidIndex => "history index is missing or corrupt",
+                HistoryError.MissingVersion => "history version is missing or the record sequence is invalid",
+                HistoryError.CorruptVersion => "history record is corrupt",
+                HistoryError.InvalidProject => "expected valid workbench JSON",
+                HistoryError.TooManyVersions => "history already has the maximum number of versions",
+                HistoryError.OutputInsideHistory => "choose an output file outside the history directory",
+            }
+            std.sys.Stdio.eprintln("exsanguinate history: $message")
+            1
+        },
+    }
+}

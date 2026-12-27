@@ -1,0 +1,208 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0. See LICENSE-GHIDRA.txt.
+// Named reference records and bit-field IDs follow Ghidra 12.0.3's data adapters.
+namespace sang
+
+priv const TYPE_DIFF_LIMIT: u64 = 16777216
+
+priv struct TypeDiffNode {
+    entry: DtmEntry
+    base: u64 = 0
+    signature: str = ""
+}
+
+priv struct TypeDiffMember {
+    record: DtmMember
+    label: str
+    identity: str
+}
+
+priv struct TypeDiffArchive {
+    path: str
+    matches: Vec<DtmEntry> = []
+    target: Option<DtmEntry> = .None
+    identity: str = ""
+    members: Vec<TypeDiffMember> = []
+}
+
+priv fn type_diff_match(mut result: TypeDiffArchive, e: DtmEntry, query: str) fails { DocError } {
+    let spelling = if query.starts_with("/") { e.path } else { e.name }
+    if spelling != query { return }
+    if result.matches.len() >= 256 || e.path.len > 4096 { fail DocError.InvalidRecord }
+    result.matches.push(e.clone())
+}
+
+// The existing DTM reference reader validates these table schemas. Keep their
+// categories in addition to their display labels, which can collide.
+priv fn type_diff_named(kind: str, id: u64, b: [u8], paths: Map<u64, str>) -> TypeDiffNode fails { DocError } {
+    let name_at: u64 = if kind == "typedef" { 10 } else { 0 }
+    let (name, end) = dtm_member_string(b, name_at)?
+    let (extra, category_at) = if kind == "typedef" { ("", end) } else { dtm_member_string(b, end)? }
+    if b.len - category_at < 8 { fail DocError.InvalidRecord }
+    let category = paths.get(std.bytes.load_u64_be(b, category_at)) ?? fail DocError.InvalidRecord
+    let path = if category == "/" { "/$name" } else { "$category/$name" }
+    let size: i32 = -1
+    if kind == "enum" {
+        if b.len - category_at < 9 { fail DocError.InvalidRecord }
+        size = b[category_at + 8].to_i32()
+    }
+    TypeDiffNode {
+        entry: DtmEntry { id, kind: kind.clone(), name: move name, category: category.clone(), path: move path,
+            comment: "", size, count: -1, alignment: -1 },
+        base: if kind == "typedef" { std.bytes.load_u64_be(b, 0) } else { 0 },
+        signature: if kind == "builtin" { extra.clone() } else { "" }
+    }
+}
+
+priv fn type_diff_token(mut out: std.bytes.Bytes, value: str) {
+    if out.len() > 1 { out.push_byte(',') }
+    bw.push_json(mut out, value)
+}
+
+// The sequence is encoded as JSON to keep types with punctuation in their names
+// distinct from wrapper tokens and from category boundaries.
+priv fn type_diff_identity(nodes: Map<u64, TypeDiffNode>, refs: Map<u64, DtmRef>,
+    widths: Map<u64, i32>, id: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('[')
+    let key = id
+    for _ in 0u64..32 {
+        if out.len() > 8192 { return "" }
+        if key == 0 || key == std.u64.MAX {
+            type_diff_token(mut out, if key == 0 { "undefined" } else { "default" })
+            if out.len() >= 8192 { return "" }
+            out.push_byte(']')
+            return out.to_str() ?? ""
+        }
+        let tag = key >> 56
+        if tag == 3 || tag == 4 {
+            let r = refs.get(key) ?? return ""
+            type_diff_token(mut out, if tag == 3 { "array" } else { "pointer" })
+            if tag == 3 { type_diff_token(mut out, r.label) }
+            let width = widths.get(key) ?? return ""
+            type_diff_token(mut out, if width < 0 { "dynamic" } else { "$width" })
+            key = r.base
+            continue
+        }
+        if tag == 9 {
+            let base = (key >> 21) & 3
+            let index = (key >> 24) & 0xffffffff
+            // The member carries the position and declared width separately.
+            if base == 0 { return "" }
+            type_diff_token(mut out, "bitfield")
+            let table: u64 = if base == 1 { 5 } else if base == 2 { 8 } else { 0 }
+            if index == 0xffffffff { return "" }
+            key = (table << 56) | index
+            continue
+        }
+        let n = nodes.get(key) ?? return ""
+        if n.entry.name == "" || n.entry.name.len > 4096 || n.entry.category.len > 4096 ||
+            n.signature.len > 4096 { return "" }
+        type_diff_token(mut out, n.entry.kind)
+        type_diff_token(mut out, n.entry.category)
+        type_diff_token(mut out, n.entry.name)
+        if n.entry.kind == "typedef" {
+            key = n.base
+            continue
+        }
+        if n.entry.kind == "builtin" {
+            if n.signature == "" { return "" }
+            type_diff_token(mut out, n.signature)
+        }
+        if out.len() >= 8192 { return "" }
+        out.push_byte(']')
+        return out.to_str() ?? ""
+    }
+    ""
+}
+
+priv fn type_diff_composite(nodes: Map<u64, TypeDiffNode>, id: u64) -> Option<DtmEntry> {
+    let key = id
+    for _ in 0u64..32 {
+        let n = nodes.get(key) ?? return .None
+        if n.entry.kind == "struct" || n.entry.kind == "union" { return .Some(n.entry) }
+        if n.entry.kind != "typedef" { return .None }
+        key = n.base
+    }
+    .None
+}
+
+priv fn type_diff_read(src: [u8], path: str, query: str) -> TypeDiffArchive fails { DocError } {
+    let h = db_header(src)?
+    let tables = db_tables(src, h)?
+    let paths = dtm_categories(src, h, tables)?
+    let result = TypeDiffArchive { path: path.clone() }
+    let nodes: Map<u64, TypeDiffNode> = Map.new()
+    let refs: Map<u64, DtmRef> = Map.new()
+    let widths: Map<u64, i32> = Map.new()
+    let has_components = false
+    for t in tables {
+        if t.name == "Component Data Types" { has_components = true }
+        if t.name != "Composite Data Types" { continue }
+        let width = db_composite_schema(t)?
+        let rows = db_rows(src, h, t.root)?
+        if rows.len() != t.count.to_u64() { fail DocError.InvalidRecord }
+        for row in rows {
+            let record = db_record(src, h, row)?
+            let e = dtm_entry(record.view_of(), row.key, width, paths)?
+            e.comment = ""
+            if nodes.contains(e.id) { fail DocError.InvalidRecord }
+            type_diff_match(mut result, e, query)?
+            refs.insert(e.id, DtmRef { label: e.name.clone(), base: 0 })
+            nodes.insert(e.id, TypeDiffNode { entry: move e })
+        }
+    }
+    dtm_references(src, h, tables, mut refs)?
+    for t in tables {
+        let kind = typeview_reference_kind(t.name)
+        if kind == "" { continue }
+        if kind == "pointer" || kind == "array" {
+            // Pointer length is a signed byte. A nonpositive value defers to the ABI.
+            // Array element length applies to dynamically sized element types.
+            let pointer = kind == "pointer"
+            let row_width = if pointer { 17u64 } else { 24u64 }
+            for row in db_fixed_rows(src, h, t.root, row_width)? {
+                let b = src[row.start..row.end]
+                let n = if pointer { b[16].to_i8().to_i32() } else { std.bytes.load_u32_be(b, 12).to_i32() }
+                widths.insert(row.key, if pointer && n <= 0 { -1 } else { n })
+            }
+            continue
+        }
+        for row in db_rows(src, h, t.root)? {
+            let record = db_record(src, h, row)?
+            let n = type_diff_named(kind, row.key, record.view_of(), paths)?
+            if n.entry.name != "" { type_diff_match(mut result, n.entry, query)? }
+            nodes.insert(row.key, move n)
+        }
+    }
+    result.matches.sort_by(|a: DtmEntry, b: DtmEntry| -> Ordering {
+        a.path.cmp(b.path).then(a.kind.cmp(b.kind)).then(a.id.cmp(b.id))
+    })
+    if result.matches.len() != 1 { return move result }
+    let id = result.matches[0].id
+    result.identity = type_diff_identity(nodes, refs, widths, id)
+    let target = type_diff_composite(nodes, id) ?? return move result
+    if target.size < 0 || target.count < 0 || target.path.len > 4096 { fail DocError.InvalidRecord }
+    if target.count > 0 && !has_components { fail DocError.InvalidRecord }
+    if has_components {
+        let wanted: Map<u64, bool> = Map.new()
+        wanted.insert(target.id, true)
+        let fields = dtm_members(src, h, tables, wanted)?
+        if fields.len() > 4096 { fail DocError.InvalidRecord }
+        let last: i32 = -1
+        for f in fields {
+            if f.offset < 0 || f.length < 0 || f.offset > target.size ||
+                f.length > target.size - f.offset || f.ordinal <= last ||
+                (target.kind == "union" && f.offset != 0) || f.name.len > 4096 { fail DocError.InvalidRecord }
+            last = f.ordinal
+            let label = dtm_label(refs, f.type_id)
+            if label.len > 8192 { fail DocError.InvalidRecord }
+            let record = DtmMember { parent: f.parent, type_id: f.type_id, name: f.name.clone(),
+                ordinal: f.ordinal, offset: f.offset, length: f.length, comment: "" }
+            result.members.push(TypeDiffMember { label: move label, record: move record,
+                identity: type_diff_identity(nodes, refs, widths, f.type_id) })
+        }
+    }
+    result.target = .Some(move target)
+    move result
+}

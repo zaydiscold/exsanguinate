@@ -1,5 +1,44 @@
 # Decompiler rules and heritage
 
+## Exsanguinate second pass
+
+Compared on macOS arm64, 2026-12-27, against the same Ghidra 12.0.3 XML corpus with the paired Blood compiler at 2be9cb629007127ce459b0fe6cb4359863f5cc9d. The baseline is integration commit 0003f5e, including its AArch64 copy fix.
+
+| Native C | Emitted | Refused | Passed | Mismatch | Skipped |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Integrated baseline | 51 | 11 | 148 | 264 | 118 |
+| Second pass | 55 | 7 | 169 | 293 | 68 |
+
+The test set has 62 programs and 530 checks. Matching by XML file and check index found 21 gains and zero losses. Four newly emitted programs expose 50 previously skipped comparisons. One of those checks passes, for absence of an error in deindirect. The other gains are 17 conversions and three global formats. Division and modulo remain 108/108.
+
+* The signature analysis respects external void results in argument recovery and at merges of call clobbers. It keeps selected XML bodies separate from library-name guesses. Narrow stores discard unrelated upper register lanes. The native trials accept declared aggregate and pointer-to-array arguments as opaque ABI slots. This enables deindirect, enum, union_datatype and ptrtoarray. Pointee layout, enum member names, and unprototyped calls remain incomplete. In particular the pointer enum functions still expose extra incoming registers to an unknown external call.
+* Straight-line constant call arguments use the method-zero dynamic hash of a CALL or a preceding COPY. The renderer checks the address, value, slot and width, external declaration, and raw arguments. Invalid mappings leave the affected calls unchanged. Direct scalar stores support formats from simple integer typedefs. The native lifter lacks the matching Ghidra sequence number for a force varnode override. The last displayformat store uses octal 0252 in place of binary 0b10101010. Both store 170.
+* The remaining refusals cover three missing instruction translations, two unresolved jump tables, one hidden result pointer and one unsupported fixture. No speed or memory comparison was made in this shared run.
+
+### Verification
+
+The build reported 313/313 tests and zero lint findings. The 32-library recompile suite covered 1,072/1,072 agreeing configurations, 321,067 agreeing invocations and zero untested configurations. After the first working build, the final binary reproduced all 96 inputs byte for byte across functions, sigs and decomp. The division suite again yielded 22/22 direct quotients and 188,496 correct returns on each architecture. Local signed checks agreed on 998,104 returns. The two comparison trees agreed with compiled Ghidra and original bytes in 7,290 comparisons.
+
+Local x86-64 drivers placed the XML code chunks at their relative offsets and rebound external calls to event recorders in both implementations. Across 10,000 inputs per function, deindirect and ptrToArray agreed on call order, arguments and the pointer return, and fillin and access agreed on buffers and return values. Five enum functions agreed in 50,000 event checks, passing zero for unused extra registers. The 17 conversion calls agreed with original bytes and compiled Ghidra C on callee and argument bits. Four corrupted conversion directives affected only the selected call. All four displayformat stores matched compiled Ghidra C. These checks cover the selected functions, not all emitted code. Drivers and generated test cases stay local in the ignored build directory.
+
+```sh
+D=/Applications/ghidra_12.0.3/Ghidra/Features/Decompiler/src/decompile/datatests
+python3 -I harness/build.py --compiler blood-dev-head --test --lint
+python3 -B harness/decompiler_native_check.py build/exsanguinate --fixtures "$D"
+python3 -B harness/divopt_check.py build/exsanguinate
+build/exsanguinate datatest trial "$D/convert.xml"
+# Local second-pass artifacts in this worktree
+sh build/rt/run.sh build/stage2
+python3 -B build/pass2_identical.py
+python3 -B build/pass2delta.py
+python3 -B build/pass2_calls.py
+python3 -B build/pass2enum.py
+python3 -B build/pass2logic.py
+python3 -B build/signed_check.py build/exsanguinate
+```
+
+## First pass
+
 Measured on macOS arm64 on 2026-12-27 with Ghidra 12.0.3. The initial release used the earlier native decompiler. The initial binary used Blood 0.0.24 and the final binary used Blood 0.0.25. Both used the same checked-out harness and standard library tree. Rebuilding the base on the final compiler gave byte-identical results for the native fixture report and all 96 inputs to the round-trip harness (functions, signatures and decompiled code for 32 libraries). This is a partial port. The native decompiler still uses its existing AArch64 and x86-64 lifters. The separate `pcode-ssa` command runs SLEIGH directly through the same SSA and simplification machinery. It prints the graph, including observable stores, branch edges, and register values at return or slice exit. It assumes no ABI.
 
 ## Coverage

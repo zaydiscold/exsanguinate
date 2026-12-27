@@ -92,6 +92,7 @@ priv fn cp_project(p: CpParser, filename: str, abi: str) -> std.bytes.Bytes fail
         if t.kind == "pointer" || t.kind == "array" || t.kind == "builtin" || t.kind == "function" { continue }
         if out.byte(out.len() - 1) != '[' { out.push_byte(',') }
         out.push_str("{\"size\":${t.size},\"alignment\":${t.alignment}")
+        if t.pack != 0 { out.push_str(",\"pack\":${t.pack}") }
         ix_field(mut out, "name", t.name)
         out.push_byte('}')
     }
@@ -116,7 +117,8 @@ priv fn cp_catalog(p: CpParser, filename: str, abi: str) -> std.bytes.Bytes fail
         let size = if t.size == 0 { -1i64 } else { t.size.to_i64() }
         let alignment = if t.size == 0 { -1i64 } else { t.alignment.to_i64() }
         let folder = if t.kind == "function" { "/functions" } else { "/" }
-        typeview_entry(mut out, i + 1, t.name, folder, t.kind, size, alignment, t.declaration, base)
+        let note = if t.pack == 0 { t.declaration.clone() } else { "#pragma pack(${t.pack})" }
+        typeview_entry(mut out, i + 1, t.name, folder, t.kind, size, alignment, note, base)
         if out.len() > 16777216 { fail CParseError.TooLarge }
     }
     out.push_str("],\"members\":[")

@@ -1,0 +1,324 @@
+// DWARF v5 §6.2. This decoder uses Blood's binfmt byte readers and line row type (MIT).
+namespace sang
+
+@derive(Copy)
+priv struct SourceStrings {
+    line: [u8]
+    debug: [u8]
+}
+
+@derive(Copy)
+priv struct SourceField {
+    content: u64
+    form: u64
+}
+
+priv const SOURCE_PATH: u64 = 1
+priv const SOURCE_DIRECTORY_INDEX: u64 = 2
+priv const SOURCE_TIMESTAMP: u64 = 3
+priv const SOURCE_SIZE: u64 = 4
+priv const SOURCE_MD5: u64 = 5
+
+priv const FORM_DATA2: u64 = 0x05
+priv const FORM_DATA4: u64 = 0x06
+priv const FORM_DATA8: u64 = 0x07
+priv const FORM_STRING: u64 = 0x08
+priv const FORM_DATA1: u64 = 0x0b
+priv const FORM_STRP: u64 = 0x0e
+priv const FORM_UDATA: u64 = 0x0f
+priv const FORM_DATA16: u64 = 0x1e
+priv const FORM_LINE_STRP: u64 = 0x1f
+
+priv fn source_v5_cstr(mut r: std.bytes.Reader) -> Option<str> {
+    let bytes = r.view_of()
+    let at = r.pos()
+    let stop = at + std.num.min<u64>(r.remaining(), binfmt.LINE_NAME_MAX + 1)
+    let end = std.bytes.find_byte(bytes, at, stop, 0)
+    if end == stop { return .None }
+    let path = try { std.text.from_utf8_slice(bytes[at..end])? } catch {
+        std.Malformed { .. } => { return .None }
+    }
+    r.seek(end + 1)?
+    .Some(path)
+}
+
+priv fn source_string(mut r: std.bytes.Reader, form: u64, strings: SourceStrings) -> Option<str> {
+    if form == FORM_STRING { return source_v5_cstr(mut r) }
+    let section: [u8] = match form {
+        FORM_STRP => strings.debug,
+        FORM_LINE_STRP => strings.line,
+        _ => { return .None }
+    }
+    let at = r.u32_le()?.to_u64()
+    if at >= section.len { return .None }
+    let s = std.bytes.Reader.new(section[at..section.len])
+    source_v5_cstr(mut s)
+}
+
+priv fn source_unsigned(mut r: std.bytes.Reader, form: u64) -> Option<u64> {
+    match form {
+        FORM_DATA1 => .Some(r.u8()?.to_u64()),
+        FORM_DATA2 => .Some(r.u16_le()?.to_u64()),
+        FORM_DATA4 => .Some(r.u32_le()?.to_u64()),
+        FORM_DATA8 => r.u64_le(),
+        FORM_UDATA => binfmt.read_uleb128(mut r),
+        _ => .None
+    }
+}
+
+priv fn source_fields(mut r: std.bytes.Reader, file_table: bool) -> Option<Vec<SourceField>> {
+    let fields: Vec<SourceField> = []
+    let seen: u64 = 0
+    let count = r.u8()?.to_u64()
+    for _ in 0u64..count {
+        let content = binfmt.read_uleb128(mut r)?
+        let form = binfmt.read_uleb128(mut r)?
+        if content < SOURCE_PATH || content > SOURCE_MD5 || (!file_table && content != SOURCE_PATH) { return .None }
+        let bit = 1u64 << content
+        if (seen & bit) != 0 { return .None }
+        seen |= bit
+        fields.push(SourceField { content: content, form: form })
+    }
+    if count != 0 && (seen & (1u64 << SOURCE_PATH)) == 0 { return .None }
+    .Some(fields)
+}
+
+priv fn source_join(directory: str, name: str) -> str {
+    if directory == "" || name.starts_with("/") { return name.clone() }
+    if directory.ends_with("/") { return "$directory$name" }
+    "$directory/$name"
+}
+
+priv fn source_v5_files(mut r: std.bytes.Reader, strings: SourceStrings) -> Option<Vec<str>> {
+    let dir_fields = source_fields(mut r, false)?
+    let dir_count = binfmt.read_uleb128(mut r)?
+    if dir_count > r.remaining() || (dir_count != 0 && dir_fields.len() != 1) { return .None }
+    let dirs: Vec<str> = []
+    for i in 0u64..dir_count {
+        let name = source_string(mut r, dir_fields[0].form, strings)?
+        let path = if i == 0 { name.clone() } else { source_join(dirs[0], name) }
+        dirs.push(path)
+    }
+    let fields = source_fields(mut r, true)?
+    let count = binfmt.read_uleb128(mut r)?
+    if count > r.remaining() || (count != 0 && fields.len() == 0) { return .None }
+    let files: Vec<str> = []
+    for _ in 0u64..count {
+        let name: str = ""
+        let directory: u64 = 0
+        for field in fields {
+            match field.content {
+                SOURCE_PATH => { name = source_string(mut r, field.form, strings)? },
+                SOURCE_DIRECTORY_INDEX => { directory = source_unsigned(mut r, field.form)? },
+                SOURCE_TIMESTAMP | SOURCE_SIZE => { let _ = source_unsigned(mut r, field.form)? },
+                SOURCE_MD5 => {
+                    if field.form != FORM_DATA16 { return .None }
+                    r.skip(16)?
+                },
+                _ => { return .None }
+            }
+        }
+        if name == "" { return .None }
+        let path = if name.starts_with("/") { name.clone() } else {
+            if directory >= dirs.len() { return .None }
+            source_join(dirs[directory], name)
+        }
+        files.push(path)
+    }
+    .Some(files)
+}
+
+priv fn source_advance(address: u64, steps: u64, scale: u64, limit: u64) -> Option<u64> {
+    if steps > (limit - address) / scale { return .None }
+    .Some(address + steps * scale)
+}
+
+priv fn source_line_delta(line: i64, delta: i64) -> Option<i64> {
+    let next = line.wrapping_add(delta)
+    if (delta < 0 && next > line) || (delta > 0 && next < line) { return .None }
+    .Some(next)
+}
+
+priv struct SourceV5Program {
+    files: Vec<str>
+    rows: Vec<binfmt.LineRow>
+    sorted: bool
+}
+
+priv fn source_v5_program(unit: [u8], strings: SourceStrings) -> Option<SourceV5Program> {
+    if unit.len < 8 { return .None }
+    let addr_size = unit[2]
+    let segment_size = unit[3]
+    if segment_size != 0 || (addr_size != 4 && addr_size != 8) { return .None }
+    let addr_limit: u64 = if addr_size == 4 { 0xFFFF_FFFF } else { 0xFFFF_FFFF_FFFF_FFFF }
+    let header_len = binfmt.u32_le(unit, 4)?.to_u64()
+    let h = std.bytes.Reader.new(binfmt.span(unit, 8, header_len)?)
+    let min_inst = h.u8()?.to_u64()
+    if min_inst == 0 || h.u8()? != 1 { return .None }
+    let default_stmt = h.u8()? != 0
+    let raw_base = h.u8()?.to_i64()
+    let line_base = if raw_base < 128 { raw_base } else { raw_base - 256 }
+    let line_range = h.u8()?.to_u64()
+    let opcode_base = h.u8()?
+    if line_range == 0 || opcode_base < 13 { return .None }
+    let standard_lengths = b"\x00\x01\x01\x01\x01\x00\x00\x00\x01\x00\x00\x01"
+    let lengths: Vec<u8> = []
+    for i in 0u64..(opcode_base - 1).to_u64() {
+        let length = h.u8()?
+        if i < standard_lengths.len && length != standard_lengths[i] { return .None }
+        lengths.push(length)
+    }
+    let files = source_v5_files(mut h, strings)?
+    if !h.is_empty() { return .None }
+
+    let p = std.bytes.Reader.new(unit[8 + header_len..unit.len])
+    let rows: Vec<binfmt.LineRow> = []
+    let address: u64 = 0
+    // v5 numbers table entries from 0 but still initializes the file register to 1.
+    let file: u64 = 1
+    let line: i64 = 1
+    let column: u64 = 0
+    let is_stmt = default_stmt
+    let has_address = false
+    let live_rows = false
+    let sorted = true
+    let dead = false
+    while !p.is_empty() {
+        let op = p.u8()?
+        let emit = false
+        let end = false
+        if op >= opcode_base {
+            let adjusted = (op - opcode_base).to_u64()
+            if !dead { address = source_advance(address, adjusted / line_range, min_inst, addr_limit)? }
+            line = source_line_delta(line, line_base + (adjusted % line_range).to_i64())?
+            emit = true
+        } else {
+            match op {
+                binfmt.DW_LNS_EXTENDED => {
+                    let len = binfmt.read_uleb128(mut p)?
+                    let ext = std.bytes.Reader.new(p.take(len)?)
+                    match ext.u8()? {
+                        binfmt.DW_LNE_END_SEQUENCE => {
+                            if !ext.is_empty() { return .None }
+                            end = true
+                            emit = true
+                        },
+                        binfmt.DW_LNE_SET_ADDRESS => {
+                            if live_rows || ext.remaining() != addr_size.to_u64() { return .None }
+                            address = if addr_size == 8 { ext.u64_le()? } else { ext.u32_le()?.to_u64() }
+                            has_address = true
+                            dead = address == 0 || address == addr_limit
+                        },
+                        // DW_LNE_define_file is obsolete in v5. A discriminator has no effect on the location.
+                        3 => { return .None },
+                        4 => {
+                            let _ = binfmt.read_uleb128(mut ext)?
+                            if !ext.is_empty() { return .None }
+                        },
+                        _ => {}
+                    }
+                },
+                binfmt.DW_LNS_COPY => { emit = true },
+                binfmt.DW_LNS_ADVANCE_PC => {
+                    let steps = binfmt.read_uleb128(mut p)?
+                    if !dead { address = source_advance(address, steps, min_inst, addr_limit)? }
+                },
+                binfmt.DW_LNS_ADVANCE_LINE => { line = source_line_delta(line, binfmt.read_sleb128(mut p)?)? },
+                binfmt.DW_LNS_SET_FILE => { file = binfmt.read_uleb128(mut p)? },
+                binfmt.DW_LNS_SET_COLUMN => { column = binfmt.read_uleb128(mut p)? },
+                binfmt.DW_LNS_NEGATE_STMT => { is_stmt = !is_stmt },
+                binfmt.DW_LNS_CONST_ADD_PC => {
+                    if !dead { address = source_advance(address, (255u8 - opcode_base).to_u64() / line_range, min_inst, addr_limit)? }
+                },
+                binfmt.DW_LNS_FIXED_ADVANCE_PC => {
+                    let delta = p.u16_le()?.to_u64()
+                    if !dead { address = source_advance(address, delta, 1, addr_limit)? }
+                },
+                _ => {
+                    for _ in 0u8..lengths[(op - 1).to_u64()] { let _ = binfmt.read_uleb128(mut p)? }
+                }
+            }
+        }
+        if emit {
+            if !has_address { return .None }
+            if !dead {
+                if !end && file >= files.len() { return .None }
+                if rows.len() > 0 && rows[rows.len() - 1].address > address { sorted = false }
+                rows.push(binfmt.LineRow { address: address, file: file, line: if line < 0 { 0 } else { line.to_u64() }, column: column, is_stmt: is_stmt, end_sequence: end })
+                live_rows = true
+            }
+        }
+        if end {
+            address = 0
+            file = 1
+            line = 1
+            column = 0
+            is_stmt = default_stmt
+            has_address = false
+            live_rows = false
+            dead = false
+        }
+    }
+    if has_address { return .None }
+    .Some(SourceV5Program { files: files, rows: rows, sorted: sorted })
+}
+
+priv fn source_v5_lookup(program: SourceV5Program, pc: u64) -> Option<binfmt.LineHit> {
+    let hi = program.rows.len()
+    if program.sorted {
+        let lo: u64 = 0
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if program.rows[mid].address <= pc { lo = mid + 1 } else { hi = mid }
+        }
+    }
+    // Each live row is bounded by its successor, including an end-of-sequence row.
+    while hi > 0 {
+        hi -= 1
+        let row = program.rows[hi]
+        if !row.end_sequence && row.address <= pc && hi + 1 < program.rows.len() && pc < program.rows[hi + 1].address {
+            return .Some(binfmt.LineHit { path: program.files[row.file].clone(), line: row.line, column: row.column })
+        }
+        if program.sorted { break }
+    }
+    .None
+}
+
+priv enum SourceProgram {
+    Legacy(Vec<binfmt.LineProgram>)
+    V5(SourceV5Program)
+}
+
+priv fn source_line_programs(section: [u8], strings: SourceStrings) -> Option<Vec<SourceProgram>> {
+    let reader = std.bytes.Reader.new(section)
+    let programs: Vec<SourceProgram> = []
+    let legacy: Vec<binfmt.LineProgram> = []
+    while !reader.is_empty() {
+        let length = reader.u32_le()?.to_u64()
+        if length >= 0xFFFF_FFF0 { return .None }
+        let unit = reader.take(length)?
+        let version = binfmt.u16_le(unit, 0)?
+        if version == 5 {
+            if legacy.len() > 0 {
+                programs.push(.Legacy(move legacy))
+                legacy = []
+            }
+            programs.push(.V5(source_v5_program(unit, strings)?))
+        } else {
+            legacy.push(binfmt.parse_line_program(unit)?)
+        }
+    }
+    if legacy.len() > 0 { programs.push(.Legacy(move legacy)) }
+    .Some(programs)
+}
+
+priv fn source_line_lookup(programs: Vec<SourceProgram>, pc: u64) -> Option<binfmt.LineHit> {
+    for program in programs {
+        let hit = match program {
+            .Legacy(legacy) => binfmt.line_for_address(legacy, pc),
+            .V5(modern) => source_v5_lookup(modern, pc)
+        }
+        if hit is .Some(found) { return .Some(move found) }
+    }
+    .None
+}

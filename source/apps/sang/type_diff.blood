@@ -1,0 +1,157 @@
+namespace sang
+
+priv const TYPE_DIFF_INSTALL: str = "/Applications/ghidra_12.0.3/Ghidra/Features/Base/data"
+
+priv fn type_diff_path(path: str) -> str needs { std.sys.Fs } fails { DocError, std.sys.IoError } {
+    if path.contains("/") || std.sys.Fs.exists(path)? { return path.clone() }
+    if !std.sys.Fs.exists(TYPE_DIFF_INSTALL)? { return path.clone() }
+    let found = ""
+    let emu = "$TYPE_DIFF_INSTALL/pcodetest/$path"
+    if std.sys.Fs.exists(emu)? { found = emu.clone() }
+    for dir in std.sys.Fs.list("$TYPE_DIFF_INSTALL/typeinfo")? {
+        if dir.kind != std.sys.FileKind.Dir { continue }
+        let candidate = "$TYPE_DIFF_INSTALL/typeinfo/${dir.name}/$path"
+        if !std.sys.Fs.exists(candidate)? { continue }
+        if found != "" { fail DocError.AmbiguousEdit }
+        found = move candidate
+    }
+    if found == "" { return path.clone() }
+    move found
+}
+
+priv fn type_diff_entry_json(mut out: std.bytes.Bytes, e: DtmEntry) {
+    out.push_str("{\"path\":")
+    bw.push_json(mut out, e.path)
+    out.push_str(",\"name\":")
+    bw.push_json(mut out, e.name)
+    out.push_str(",\"category\":")
+    bw.push_json(mut out, e.category)
+    out.push_str(",\"kind\":")
+    bw.push_json(mut out, e.kind)
+    out.push_str(",\"size\":")
+    typeview_number(mut out, e.size.to_i64())
+    out.push_str(",\"alignment\":")
+    if e.alignment <= 0 { out.push_str("null") }
+    else { out.push_i64(e.alignment.to_i64()) }
+    out.push_str(",\"components\":")
+    typeview_number(mut out, e.count.to_i64())
+    out.push_byte('}')
+}
+
+priv fn type_diff_archive_json(mut out: std.bytes.Bytes, a: TypeDiffArchive) fails { DocError } {
+    out.push_str("{\"archive\":")
+    bw.push_json(mut out, a.path)
+    let status = if a.matches.len() == 0 { "missing" }
+        else if a.matches.len() == 1 { "exact" } else { "ambiguous" }
+    out.push_str(",\"status\":\"$status\",\"matches\":[")
+    for i in 0u64..a.matches.len() {
+        if i > 0 { out.push_byte(',') }
+        type_diff_entry_json(mut out, a.matches[i])
+    }
+    out.push_str("],\"type_identity\":")
+    if a.identity == "" { out.push_str("null") } else { out.push_str(a.identity) }
+    out.push_str(",\"layout\":")
+    if a.target is .Some(target) {
+        out.push_str("{\"definition\":")
+        type_diff_entry_json(mut out, target)
+        out.push_str(",\"members\":[")
+        for i in 0u64..a.members.len() {
+            if i > 0 { out.push_byte(',') }
+            type_diff_member_json(mut out, a.members[i])
+            if out.len() > TYPE_DIFF_LIMIT { fail DocError.InvalidRecord }
+        }
+        out.push_str("]}")
+    } else { out.push_str("null") }
+    out.push_byte('}')
+    if out.len() > TYPE_DIFF_LIMIT { fail DocError.InvalidRecord }
+}
+
+fn type_diff_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() < 4 || args.len() > 18 || args[1] == "" || args[1].len > 4096 {
+        std.sys.Stdio.eprintln("usage: exsanguinate type-diff NAME|/CATEGORY/NAME ARCHIVE.gdt ARCHIVE.gdt [ARCHIVE.gdt ...]")
+        return 2
+    }
+    let query = args[1]
+    let archives: Vec<TypeDiffArchive> = []
+    let seen: Vec<std.sys.FileId> = []
+    let json = std.bytes.Bytes.new()
+    json.push_str("{\"query\":")
+    bw.push_json(mut json, query)
+    json.push_str(",\"archives\":[")
+    for i in 2u64..args.len() {
+        let path = args[i]
+        if path.len > 4096 || !path.ends_with(".gdt") {
+            std.sys.Stdio.eprintln("exsanguinate type-diff: expected an archive path ending in .gdt: $path")
+            return 2
+        }
+        let resolved = try { type_diff_path(path)? } catch {
+            DocError.AmbiguousEdit => {
+                std.sys.Stdio.eprintln("exsanguinate type-diff: multiple installed archives named $path; pass a path")
+                return 2
+            },
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("exsanguinate type-diff: $path: ${kind.message()}")
+                return 2
+            },
+            err => { std.sys.Stdio.eprintln("exsanguinate type-diff: $path: ${err}"); return 2 },
+        }
+        let raw = try {
+            let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(resolved))?
+            for a in archives {
+                if a.path == resolved {
+                    std.sys.Stdio.eprintln("exsanguinate type-diff: repeated archive argument: $resolved")
+                    return 2
+                }
+            }
+            if st.file_id() is .Some(id) {
+                if seen.contains(id) {
+                    std.sys.Stdio.eprintln("exsanguinate type-diff: repeated archive file: $resolved")
+                    return 2
+                }
+                seen.push(id)
+            }
+            std.sys.Fs.read_regular_bounded(resolved, 134217728)?
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("exsanguinate type-diff: $resolved: ${kind.message()}")
+                return 2
+            },
+        }
+        let archive = try {
+            let header = packed_header(raw.view_of())?
+            if header.content_type != "Archive" { fail DocError.InvalidSpec }
+            let plain = packed_payload(raw.view_of(), header)?
+            type_diff_read(plain.view_of(), resolved, query)?
+        } catch {
+            err => {
+                std.sys.Stdio.eprintln("exsanguinate type-diff: invalid, unsupported or oversized archive $resolved: ${err}")
+                return 2
+            },
+        }
+        if i > 2 { json.push_byte(',') }
+        try { type_diff_archive_json(mut json, archive)? } catch {
+            _ => { std.sys.Stdio.eprintln("exsanguinate type-diff: report exceeds 16 MiB"); return 2 },
+        }
+        archives.push(move archive)
+    }
+
+    try {
+        json.push_str("],\"comparisons\":[")
+        let first = true
+        for i in 0u64..archives.len() {
+            if archives[i].matches.len() != 1 { continue }
+            for j in i + 1..archives.len() {
+                if archives[j].matches.len() != 1 { continue }
+                if !first { json.push_byte(',') }
+                first = false
+                type_diff_pair(mut json, archives[i], archives[j], i, j)?
+            }
+        }
+        json.push_str("]}\n")
+        if json.len() > TYPE_DIFF_LIMIT { fail DocError.InvalidRecord }
+    } catch {
+        _ => { std.sys.Stdio.eprintln("exsanguinate type-diff: report exceeds 16 MiB"); return 2 },
+    }
+    std.sys.Stdio.write_out(json)?
+    0
+}

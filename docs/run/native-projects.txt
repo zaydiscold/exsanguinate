@@ -1,0 +1,11 @@
+blood 0.0.25 (#ce715ede, store vintage #e480e909)
+ok: 0 lint findings
+query-v2 test scope=reaching
+binfmt.pe rva sweep matches brute force across deterministic layouts (depth 0, Direct) native
+  pass cases=16
+ok listed=0 picked=316 executed=316 passed=316 failed=0 skipped=0 refused=0
+ok: built sang.main -> $PROJECT/build/current/tmp0ekzwfu1/instrumented
+warning: pgo: 0 stale fn(s) [llvm discard bound: up to 0 count], 2064 live fn(s) unprofiled across 150/159 unit(s) (coverage: provenance unknown)
+  re-collect with --pgo=generate, merge with the compiler's matching llvm-profdata (e.g. `xcrun llvm-profdata` for Apple clang on macOS), and pass --pgo=use
+ok: built sang.main -> $PROJECT/build/current/tmp0ekzwfu1/exsanguinate
+$PROJECT/build/current/exsanguinate

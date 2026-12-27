@@ -45,6 +45,12 @@ priv fn cp_parse(mut p: CpParser) fails { CParseError } {
     while p.at < p.tokens.len() {
         if cp_take(mut p, ";") { continue }
         let start = p.at
+        if cp_word(p) == "#" {
+            try { cp_pack(mut p)? } catch {
+                err => { p.at = start; fail err },
+            }
+            continue
+        }
         let storage = cp_take(mut p, "extern") || cp_take(mut p, "static")
         let alias = !storage && cp_take(mut p, "typedef")
         let base = cp_spec(mut p, true, alias)?
@@ -71,6 +77,10 @@ priv fn cp_parse(mut p: CpParser) fails { CParseError } {
             fail CParseError.UnsupportedDeclaration
         }
         cp_expect(mut p, ";")?
+    }
+    if p.packing.len() != 0 {
+        p.at = p.packing[p.packing.len() - 1].start
+        fail CParseError.InvalidPack
     }
     for i in 0u64..p.items.len() {
         cp_refresh(mut p, i)

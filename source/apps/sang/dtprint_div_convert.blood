@@ -1,0 +1,292 @@
+/// Ghidra's map convert directive attaches to one use of a constant.
+/// The same integer at other PCs must retain its normal display format.
+namespace sang
+
+@derive(Copy, Eq)
+priv enum LiteralStyle { Decimal, Hex, Octal, Binary, Character }
+
+@derive(Copy, Eq)
+priv struct MappedConstant {
+    pc: u64
+    value: u64
+    hash: u64
+    style: LiteralStyle
+}
+
+/// DynamicHash::pieceTogetherHash and ToOpEdge::hash, method zero for
+/// a constant with one attached edge in a 64-bit address space.
+priv fn feed_crc(state: u32, byte: u64) -> u32 {
+    let r = state ^ (byte & 255).to_u32()
+    for i in 0u64..8 {
+        r = if (r & 1) != 0 { (r >> 1) ^ 0xedb88320 } else { r >> 1 }
+    }
+    r
+}
+
+priv fn constant_edge_hash(pc: u64, value: u64, width: u64, code: u64, slot: u64) -> u64 {
+    let crc = feed_crc(0x3ba0fe06, width)
+    for j in 0u64..width { crc = feed_crc(crc, value >> (8*j)) }
+    crc = feed_crc(feed_crc(crc, slot), code)
+    for j in 0u64..8 { crc = feed_crc(crc, pc >> (8*j)) }
+    (code << 37) | (slot << 32) | crc.to_u64()
+}
+
+priv fn dt_literal_style(word: str) -> Option<LiteralStyle> {
+    .Some(match word {
+        "dec" => LiteralStyle.Decimal, "hex" => LiteralStyle.Hex, "oct" => LiteralStyle.Octal,
+        "bin" => LiteralStyle.Binary, "char" => LiteralStyle.Character, _ => return .None,
+    })
+}
+
+priv fn dt_mapped_constants(script: DtScript, index: u64) -> Vec<MappedConstant> {
+    let out: Vec<MappedConstant> = []
+    let seen: u64 = 0
+    for line in script.commands {
+        let w = std.text.split_whitespace(line)
+        if w.len() == 0 { continue }
+        if w[0] == "quit" { break }
+        if w.len() == 2 && w[0] == "print" && w[1] == "C" {
+            if seen == index { return move out }
+            seen += 1
+        }
+        if w.len() >= 2 && (w[0] == "lo" || w[0] == "load") && (w[1] == "fu" || w[1] == "function") {
+            out.truncate(0)
+        }
+        if w.len() != 6 || w[0] != "map" || w[1] != "convert" { continue }
+        let style = dt_literal_style(w[2]) ?? continue
+        let value = dt_native_address(w[3]) ?? continue
+        let pc = dt_native_address(w[4]) ?? continue
+        let hash = dt_native_address(w[5]) ?? continue
+        out.push(MappedConstant { pc, value, hash, style })
+    }
+    []
+}
+
+priv fn literal_spelling(value: u64, width: u64, signed: bool, style: LiteralStyle) -> Option<str> {
+    if width != 1 && width != 2 && width != 4 && width != 8 { return .None }
+    let mask = bw.mask_of(width.to_u8())
+    let v = value & mask
+    let out = std.bytes.Bytes.new()
+    if signed && v > mask >> 1 {
+        out.push_byte('-')
+        v = (mask ^ v) + 1
+    }
+    match style {
+        LiteralStyle.Decimal => {
+            if signed && v == 0x8000000000000000 { return .Some("(-9223372036854775807LL - 1)") }
+            out.push_u64(v)
+            if v > 0x7fff_ffff_ffff_ffff { out.push_str("ULL") }
+        },
+        LiteralStyle.Hex => { out.push_str("0x"); bw.push_hex_min(mut out, v) },
+        LiteralStyle.Octal | LiteralStyle.Binary => {
+            let radix: u64 = if style == LiteralStyle.Binary { 2 } else { 8 }
+            if radix == 2 { out.push_str("0b") } else if v != 0 { out.push_byte('0') }
+            let place: u64 = 1
+            while place <= v / radix { place *= radix }
+            while place > 0 {
+                out.push_byte(48 + ((v / place) % radix).to_u8())
+                place /= radix
+            }
+        },
+        LiteralStyle.Character => {
+            if v < 32 || v > 126 || width == 8 { return .None }
+            if width == 4 { out.push_byte('L') } else if width == 2 { out.push_byte('u') }
+            out.push_byte(39)
+            if v == 39 || v == 92 { out.push_byte(92) }
+            out.push_byte(v.to_u8()); out.push_byte(39)
+        },
+    }
+    .Some(out.to_str() ?? return .None)
+}
+
+/// Locate a direct register definition in the one block. A prior call
+/// invalidates provenance, even when the printed value happens to agree.
+priv fn dt_argument_writer(flow: bw.Flow, at: u64, slot: u32) -> Option<u64> {
+    let pc: Option<u64> = .None
+    for i in 0u64..flow.ops.len() {
+        let op = flow.ops[i]
+        if op.k == .Call {
+            if flow.at[i] == at { return pc }
+            pc = .None
+        }
+        if op.out == slot { pc = if op.k == .Copy { .Some(flow.at[i]) } else { .None } }
+    }
+    .None
+}
+
+priv fn dt_use_style(maps: Vec<MappedConstant>, pc: u64, writer: Option<u64>, bits: u64, width: u64, slot: u64) -> Option<LiteralStyle> {
+    let found: Option<LiteralStyle> = .None
+    for m in maps {
+        let value = bits & bw.mask_of(width.to_u8())
+        if m.pc == pc && m.value == value && m.hash == constant_edge_hash(pc, value, width, 7, slot+1) {
+            if found is .Some(_) { return .None }
+            found = .Some(m.style)
+        } else if writer == .Some(m.pc) && m.value == bits && m.hash == constant_edge_hash(m.pc, bits, 8, 1, 0) {
+            if found is .Some(_) { return .None }
+            found = .Some(m.style)
+        }
+    }
+    found
+}
+
+priv fn dt_call_literal(token: str) -> Option<u64> {
+    let t = token.trim()
+    let end = t.len
+    if t.ends_with("ull") { end -= 3 } else if t.ends_with("u") { end -= 1 }
+    if end == 0 { return .None }
+    if t.starts_with("0x") { return .Some(dt_native_address(t[0..end]) ?? return .None) }
+    if end > 1 && t.byte(0) == '0' { return .None }
+    for i in 0u64..end { if !std.text.is_ascii_digit(t.byte(i)) { return .None } }
+    .Some(std.num.parse_u64_radix(t[0..end], 10) ?? return .None)
+}
+
+/// Validate the text against the SSA call before changing any of its operands.
+/// An unrecognized argument, including a cast or an effect, keeps the raw call.
+priv fn dt_raw_constants(line: str, target: u64, argc: u64) -> Option<Vec<str>> {
+    let t = line.trim()
+    if !t.starts_with("((void (*)(") || !t.ends_with(");") { return .None }
+    let sep = t.find("))") ?? return .None
+    let rest = t[sep+2..t.len]
+    let split = rest.find(")(") ?? return .None
+    if split+4 >= rest.len || dt_call_literal(rest[0..split]) != .Some(target) { return .None }
+    let raw = std.text.split(rest[split+2..rest.len-2].clone(), ",")
+    if raw.len() != argc { return .None }
+    .Some(move raw)
+}
+
+/// Force a datatype radix only on a direct numeric assignment to a
+/// validated scalar object. The literal already carries the stored bits.
+priv fn dt_formatted_globals(p: bw.Program, script: DtScript, index: u64, calls: Vec<DtCallProto>, rendered: str) -> Option<str> {
+    let formats: Map<str, LiteralStyle> = Map.new()
+    let types: Map<str, str> = Map.new()
+    let seen: u64 = 0
+    for line in script.commands {
+        let w = std.text.split_whitespace(line)
+        if w.len() == 2 && w[0] == "print" && w[1] == "C" {
+            if seen == index { break }
+            seen += 1
+        }
+        if w.len() == 4 && w[0] == "force" && w[1] == "datatype" {
+            formats.insert(w[2].clone(), dt_literal_style(w[3]) ?? return .None)
+        }
+        if w.len() == 5 && w[0] == "map" && w[1] == "addr" { types.insert(w[4].clone(), w[3].clone()) }
+    }
+    if formats.len() == 0 { return .None }
+    let ranges = dt_address_ranges(script, index, p.im.syms, calls)
+    let out = std.bytes.Bytes.new()
+    let changed = false
+    for line in std.text.split(rendered, "\n") {
+        if line.len == 0 { continue }
+        let w = std.text.split_whitespace(line)
+        let replacement: Option<str> = .None
+        if w.len() == 3 && w[1] == "=" && w[2].ends_with(";") && line.starts_with("    ") {
+            for r in ranges {
+                if r.name != w[0] || r.strides.len() != 0 { continue }
+                let ty = types.get_cloned(r.name) ?? continue
+                let style = formats.get(ty) ?? continue
+                let value = dt_call_literal(w[2][0..w[2].len-1]) ?? continue
+                if value > bw.mask_of(r.extent.to_u8()) { continue }
+                replacement = literal_spelling(value, r.extent, r.element == bw.sint(r.extent.to_u8()), style)
+            }
+        }
+        if replacement is .Some(num) {
+            let start = line.find(w[0]) ?? return .None
+            out.push_str(line[0..start+w[0].len])
+            out.push_str(" = $num;")
+            changed = true
+        } else { out.push_str(line) }
+        out.push_byte(10)
+    }
+    if !changed { return .None }
+    .Some(out.to_str() ?? return .None)
+}
+
+/// Preserve unmatched operands and require the same order and number of
+/// side effects as the ordinary renderer.
+fn dt_convert_literals(p: bw.Program, bytes: [u8], i: u64, script: DtScript, index: u64, calls: Vec<DtCallProto>, rendered: str) -> Option<str> {
+    let maps = dt_mapped_constants(script, index)
+    if maps.len() == 0 { return dt_formatted_globals(p, script, index, calls, rendered) }
+    let name = p.name_of(p.funcs[i].addr)
+    if !rendered.starts_with("void $name(void) {\n") { return .None }
+    let work = bw.analyse(p, bytes, p.funcs[i])
+    let s = work.ssa
+    if s.blocks.len() != 1 || !s.is_op(s.blocks[0].last, .Return) { return .None }
+    let lines = std.text.split(rendered.trim(), "\n")
+    let next: u64 = 1
+    let changed = false
+    let out = std.bytes.Bytes.new()
+    out.push_str("void $name(void) {\n")
+    for id in s.blocks[0].body {
+        let op = s.nodes[id.to_u64()]
+        if op.tag != .Call { continue }
+        if next >= lines.len() || !lines[next].trim().starts_with("((void (*)(") { return .None }
+        let target = s.value(op.a) ?? return .None
+        let which = for j in 0u64..calls.len() { if calls[j].addr == target { break j } } else { return .None }
+        let call = calls[which]
+        let callee = call.proto.name
+        if !call.complete || call.proto.ret != 0 || callee == name || !dt_parameter_name(callee) { return .None }
+        let argc = call.proto.widths.len()
+        if argc == 0 || argc > bw.arg_count(s.arch) || op.args.len() < argc { return .None }
+        let decl = dtproto_declaration(script, index, callee) ?? return .None
+        let left = decl.find("(") ?? return .None
+        let right = decl.find(")") ?? return .None
+        if right <= left { return .None }
+        let params = std.text.split(decl[left+1..right].clone(), ",")
+        if params.len() != argc { return .None }
+        let raw = dt_raw_constants(lines[next], target, argc) ?? return .None
+        let args = std.bytes.Bytes.new()
+        let mapped = false
+        for j in 0u64..argc {
+            let words = std.text.split_whitespace(params[j])
+            if words.len() == 0 || params[j].contains("*") || words[0] == "char" { return .None }
+            let w = dt_proto_integer_width(words[0])
+            if w == 0 || w != call.proto.widths[j] { return .None }
+            let bits = s.value(op.args[j]) ?? return .None
+            if dt_call_literal(raw[j]) != .Some(bits) { return .None }
+            if j > 0 { args.push_byte(',') }
+            let writer = dt_argument_writer(work.flow, op.at, bw.arg_slot(s.arch, j))
+            let signed = words[0].starts_with("int") || words[0] == "short"
+            if dt_use_style(maps, op.at, writer, bits, w, j) is .Some(style) {
+                if literal_spelling(bits, w, signed, style) is .Some(number) {
+                    args.push_str(number)
+                    mapped = true
+                    continue
+                }
+            }
+            args.push_str(raw[j].trim())
+        }
+        if mapped {
+            changed = true
+            out.push_str("    $callee(")
+            out.push_bytes(args.view_of())
+            out.push_str(");\n")
+        } else {
+            out.push_str(lines[next])
+            out.push_byte(10)
+        }
+        next += 1
+    }
+    if !changed || lines.len() != next+2 || lines[next].trim() != "return;" || lines[next+1].trim() != "}" { return .None }
+    out.push_str("    return;\n}\n")
+    .Some(out.to_str() ?? return .None)
+}
+
+test "constant mappings require an exact edge, operand width, value and visible print" {
+    assert dt_raw_constants("((void (*)(uint64_t))0x40u)(0x91);", 64, 1) is .Some(_)
+    assert dt_raw_constants("((void (*)(uint64_t))0x40u)(0x91);", 65, 1) is .None
+    assert dt_call_literal("0x91u") == .Some(145)
+    assert dt_call_literal("0777") is .None
+    assert dt_call_literal("5 + 2") is .None
+    let h = constant_edge_hash(0x1006c2, 256, 4, 7, 1)
+    assert h == 0xe1721eecc7
+    let script = DtScript { commands: ["print C", "map convert dec 100 r0x1006c2 e1721eecc7", "print C"], checks: [] }
+    assert dt_mapped_constants(script, 0).len() == 0
+    let rules = dt_mapped_constants(script, 1)
+    assert dt_use_style(rules, 0x1006c2, .None, 256, 4, 0) == .Some(LiteralStyle.Decimal)
+    assert dt_use_style(rules, 0x1006c2, .None, 256, 4, 1) is .None
+    assert dt_use_style(rules, 0x1006c3, .None, 256, 4, 0) is .None
+    assert dt_use_style(rules, 0x1006c2, .None, 256, 8, 0) is .None
+    assert literal_spelling(0xfffffffe, 4, true, .Hex) == .Some("-0x2")
+    assert literal_spelling(0xfffffffe, 4, false, .Octal) == .Some("037777777776")
+    assert literal_spelling(12, 1, false, .Binary) == .Some("0b1100")
+}

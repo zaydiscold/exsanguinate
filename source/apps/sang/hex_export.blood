@@ -1,0 +1,237 @@
+// Intel HEX reference: Ghidra 12.0.3 IntelHexExporter, IntelHexRecordWriter,
+// and IntelHexRecord (Apache-2.0). Motorola compatibility: MotorolaHexLoader.
+namespace sang
+
+@derive(Show, Copy)
+enum HexExportError { InvalidProject, InvalidSidecar, InvalidMapping, InvalidStart, TooLarge }
+
+const HEX_EXPORT_ADDRESS_END: u64 = 0x100000000
+const HEX_EXPORT_MAX_TEXT: u64 = 16777216
+const HEX_EXPORT_ROW_BYTES: u64 = 16
+const HEX_EXPORT_MAX_RECORDS: u64 = 1048576
+
+struct HexExportImage {
+    spans: Vec<IxSpan> = []
+    entry: Option<u64> = .None
+}
+
+priv fn hex_export_object(row: std.json.DocNode) fails { HexExportError } {
+    try { graphio_unique(row)? } catch { _ => fail HexExportError.InvalidProject }
+}
+
+priv fn hex_export_address(node: std.json.DocNode) -> u64 fails { HexExportError } {
+    let n = if node.as_str() is .Some(s) {
+        try { ix_address(s)? } catch { _ => fail HexExportError.InvalidMapping }
+    } else { node.as_u64() ?? fail HexExportError.InvalidMapping }
+    if n >= HEX_EXPORT_ADDRESS_END { fail HexExportError.InvalidMapping }
+    n
+}
+
+priv fn hex_export_start_address(node: std.json.DocNode) -> u64 fails { HexExportError } {
+    try { hex_export_address(node)? } catch { _ => fail HexExportError.InvalidStart }
+}
+
+priv fn hex_export_entry(root: std.json.DocNode) -> Option<u64> fails { HexExportError } {
+    let entry = root.get("entry")
+    let primary: Option<u64> = if entry is .Some(n) && !n.is_null() {
+        .Some(hex_export_start_address(n)?)
+    } else { .None }
+    let rows = root.get("entry_points") ?? return primary
+    if !rows.is_array() || rows.len() > 1 { fail HexExportError.InvalidStart }
+    let it = rows.elems()
+    let row = it.next(rows) ?? return primary
+    let point: Option<u64> = .Some(hex_export_start_address(row)?)
+    if entry is .Some(_) && primary != point { fail HexExportError.InvalidStart }
+    point
+}
+
+priv fn hex_export_number(row: std.json.DocNode, key: str) -> u64 fails { HexExportError } {
+    let n = row.get(key) ?? fail HexExportError.InvalidMapping
+    n.as_u64() ?? fail HexExportError.InvalidMapping
+}
+
+priv fn hex_export_contents(mut image: HexExportImage, parts: std.json.DocNode,
+    base: u64, size: u64, available: u64) fails { HexExportError } {
+    if !parts.is_array() { fail HexExportError.InvalidMapping }
+    let it = parts.elems()
+    while it.next(parts) is .Some(part) {
+        hex_export_object(part)?
+        let relative = hex_export_number(part, "relative")?
+        let index = hex_export_number(part, "file_offset")?
+        let length = hex_export_number(part, "length")?
+        if relative >= size || length == 0 || length > size - relative ||
+            index >= available || length > available - index { fail HexExportError.InvalidMapping }
+        if image.spans.len() >= HEX_EXPORT_MAX_RECORDS { fail HexExportError.TooLarge }
+        let start = base + relative
+        image.spans.push(IxSpan { start, end: start + length, index })
+    }
+}
+
+priv fn hex_export_order(mut spans: Vec<IxSpan>) -> u64 fails { HexExportError } {
+    spans.sort_by(|a: IxSpan, b: IxSpan| -> Ordering { a.start.cmp(b.start) })
+    let end = 0u64
+    let runs = 0u64
+    for span in spans {
+        if span.start < end { fail HexExportError.InvalidMapping }
+        if span.start != end || runs == 0 { runs += 1 }
+        end = span.end
+    }
+    runs
+}
+
+priv fn hex_export_image(src: [u8], side: [u8]) -> HexExportImage fails { HexExportError } {
+    let doc = std.json.Doc.parse_bytes(src) ?? fail HexExportError.InvalidProject
+    let root = doc.root()
+    hex_export_object(root)?
+    let version = root.get("bloodwork_project") ?? fail HexExportError.InvalidProject
+    let functions = root.get("functions") ?? fail HexExportError.InvalidProject
+    let regions = root.get("regions") ?? fail HexExportError.InvalidProject
+    if version.as_u64() != .Some(1) || !functions.is_array() || !regions.is_array() {
+        fail HexExportError.InvalidProject
+    }
+    let digest = root.get("sidecar_sha256") ?? fail HexExportError.InvalidSidecar
+    if digest.as_str() != .Some(ix_digest(side)) { fail HexExportError.InvalidSidecar }
+    let image = HexExportImage { entry: hex_export_entry(root)? }
+    let ranges: Vec<IxSpan> = []
+    let it = regions.elems()
+    while it.next(regions) is .Some(row) {
+        hex_export_object(row)?
+        if row.get("mapping").is_some() || row.get("mapped_from").is_some() {
+            fail HexExportError.InvalidMapping
+        }
+        let address = row.get("address") ?? fail HexExportError.InvalidMapping
+        let base = hex_export_address(address)?
+        let size = hex_export_number(row, "size")?
+        if size == 0 || size > HEX_EXPORT_ADDRESS_END - base { fail HexExportError.InvalidMapping }
+        ranges.push(IxSpan { start: base, end: base + size, index: 0 })
+        if row.get("contents") is .Some(parts) {
+            hex_export_contents(mut image, parts, base, size, side.len)?
+        }
+    }
+    let _ = hex_export_order(mut ranges)?
+    let runs = hex_export_order(mut image.spans)?
+    if runs == 0 { fail HexExportError.InvalidMapping }
+    if runs > 65536 { fail HexExportError.TooLarge }
+    move image
+}
+
+priv fn hex_export_data(mut out: std.bytes.Bytes, data: [u8]) -> u64 {
+    let sum = 0u64
+    for b in data {
+        sum += b.to_u64()
+        out.push_hex(b.to_u64(), 2, std.enc.Case.Upper)
+    }
+    sum
+}
+
+priv fn hex_export_sum(addr: u64, width: u64) -> u64 {
+    let sum = 0u64
+    for i in 0u64..width { sum += (addr >> (i * 8)) & 255 }
+    sum
+}
+
+priv fn hex_export_intel_record(mut out: std.bytes.Bytes, kind: u64, addr: u64, data: [u8]) {
+    out.push_byte(':')
+    out.push_hex(data.len, 2, std.enc.Case.Upper)
+    out.push_hex(addr, 4, std.enc.Case.Upper)
+    out.push_hex(kind, 2, std.enc.Case.Upper)
+    let sum = data.len + hex_export_sum(addr, 2) + kind + hex_export_data(mut out, data)
+    out.push_hex((256 - sum % 256) % 256, 2, std.enc.Case.Upper)
+    out.push_byte('\n')
+}
+
+priv fn hex_export_srec_record(mut out: std.bytes.Bytes, kind: u64, width: u64, addr: u64, data: [u8]) {
+    let count = width + data.len + 1
+    out.push_byte('S')
+    out.push_hex(kind, 1, std.enc.Case.Upper)
+    out.push_hex(count, 2, std.enc.Case.Upper)
+    out.push_hex(addr, width * 2, std.enc.Case.Upper)
+    let sum = count + hex_export_sum(addr, width) + hex_export_data(mut out, data)
+    out.push_hex(255 - sum % 256, 2, std.enc.Case.Upper)
+    out.push_byte('\n')
+}
+
+priv fn hex_export_intel(mut out: std.bytes.Bytes, image: HexExportImage, side: [u8]) fails { HexExportError } {
+    let upper = 0u64
+    let count = 0u64
+    for span in image.spans {
+        let addr = span.start
+        while addr < span.end {
+            let bank = addr >> 16
+            if bank != upper {
+                upper = bank
+                let bytes = [(bank >> 8).to_u8(), (bank & 255).to_u8()]
+                hex_export_intel_record(mut out, 4, 0, bytes[0..2])
+            }
+            let offset = addr & 65535
+            let n = std.num.min(std.num.min(span.end - addr, HEX_EXPORT_ROW_BYTES), 65536 - offset)
+            let from = span.index + addr - span.start
+            hex_export_intel_record(mut out, 0, offset, side[from..from + n])
+            count += 1
+            if count > HEX_EXPORT_MAX_RECORDS || out.len() > HEX_EXPORT_MAX_TEXT { fail HexExportError.TooLarge }
+            addr += n
+        }
+    }
+    if image.entry is .Some(entry) {
+        let bytes = [(entry >> 24).to_u8(), ((entry >> 16) & 255).to_u8(),
+            ((entry >> 8) & 255).to_u8(), (entry & 255).to_u8()]
+        hex_export_intel_record(mut out, 5, 0, bytes[0..4])
+    }
+    hex_export_intel_record(mut out, 1, 0, std.bytes.of_str(""))
+}
+
+priv fn hex_export_srec(mut out: std.bytes.Bytes, image: HexExportImage, side: [u8]) fails { HexExportError } {
+    let last = image.spans[image.spans.len() - 1].end - 1
+    let high = std.num.max(last, image.entry ?? 0)
+    let width = if high < 0x10000 { 2u64 } else if high < 0x1000000 { 3u64 } else { 4u64 }
+    let empty = std.bytes.of_str("")
+    hex_export_srec_record(mut out, 0, 2, 0, empty)
+    let count = 0u64
+    for span in image.spans {
+        let addr = span.start
+        while addr < span.end {
+            let n = std.num.min(span.end - addr, HEX_EXPORT_ROW_BYTES)
+            let from = span.index + addr - span.start
+            hex_export_srec_record(mut out, width - 1, width, addr, side[from..from + n])
+            count += 1
+            if count > HEX_EXPORT_MAX_RECORDS || out.len() > HEX_EXPORT_MAX_TEXT { fail HexExportError.TooLarge }
+            addr += n
+        }
+    }
+    if count <= 65535 { hex_export_srec_record(mut out, 5, 2, count, empty) }
+    else { hex_export_srec_record(mut out, 6, 3, count, empty) }
+    if image.entry is .Some(entry) { hex_export_srec_record(mut out, 11 - width, width, entry, empty) }
+}
+
+priv fn hex_export_document(src: [u8], side: [u8], intel: bool) -> std.bytes.Bytes fails { HexExportError } {
+    let image = hex_export_image(src, side)?
+    let out = std.bytes.Bytes.new()
+    if intel { hex_export_intel(mut out, image, side)? }
+    else { hex_export_srec(mut out, image, side)? }
+    if out.len() > HEX_EXPORT_MAX_TEXT { fail HexExportError.TooLarge }
+    move out
+}
+
+fn hex_export_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() != 4 || (args[3] != "intel" && args[3] != "srec") {
+        std.sys.Stdio.eprintln("usage: exsanguinate export-hex PROJECT.json INPUT.bytes intel|srec")
+        return 2
+    }
+    let src = std.sys.Fs.read_regular_bounded(args[1], 67108864)?
+    let side = std.sys.Fs.read_regular_bounded(args[2], 67108864)?
+    let out = try { hex_export_document(src.view_of(), side.view_of(), args[3] == "intel")? } catch {
+        error => {
+            let message = match error {
+                HexExportError.InvalidProject => "invalid Bloodwork v1 project",
+                HexExportError.InvalidSidecar => "missing or mismatched sidecar digest",
+                HexExportError.InvalidMapping => "invalid or unsupported flat byte mapping",
+                HexExportError.InvalidStart => "ambiguous or unsupported start address",
+                HexExportError.TooLarge => "image exceeds the interchange limits",
+            }
+            std.sys.Stdio.eprintln("exsanguinate export-hex: ${message}")
+            return 1
+        },
+    }
+    std.sys.Stdio.write_out(out)?
+    0
+}

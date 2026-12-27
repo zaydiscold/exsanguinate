@@ -19,6 +19,8 @@ public class CParseLayouts extends GhidraScript {
                 }
             }
             if (type instanceof Composite record) {
+                println("CP_ALIGNMENT " + name + " " + record.getAlignment() + " " +
+                    record.isPackingEnabled());
                 for (var field : record.getDefinedComponents()) {
                     if (field.getFieldName() == null) continue;
                     println("CP_FIELD " + name + " " + field.getFieldName() + " " +

@@ -125,7 +125,21 @@ fn usage() -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("       exsanguinate typeview ARCHIVE.gdt")
     std.sys.Stdio.eprintln("       exsanguinate import-gzf PROGRAM.gzf")
     std.sys.Stdio.eprintln("       exsanguinate export-gzf ORIGINAL.gzf EDITED.json NEW.gzf")
-    std.sys.Stdio.eprintln("       exsanguinate compare BEFORE.json AFTER.json")
+    std.sys.Stdio.eprintln("       exsanguinate compare BEFORE.json AFTER.json [--html]")
+    std.sys.Stdio.eprintln("       exsanguinate history save PROJECT.json HISTORY_DIR COMMENT")
+    std.sys.Stdio.eprintln("       exsanguinate history list HISTORY_DIR")
+    std.sys.Stdio.eprintln("       exsanguinate history export HISTORY_DIR VERSION NEW.json")
+    std.sys.Stdio.eprintln("       exsanguinate type-diff NAME|/CATEGORY/NAME ARCHIVE.gdt ARCHIVE.gdt [ARCHIVE.gdt ...]")
+    std.sys.Stdio.eprintln("       exsanguinate properties list PROJECT.json")
+    std.sys.Stdio.eprintln("       exsanguinate properties get PROJECT.json global|ADDRESS NAME")
+    std.sys.Stdio.eprintln("       exsanguinate properties set PROJECT.json NEW.json global|ADDRESS NAME VALUE [global|ADDRESS NAME VALUE ...]")
+    std.sys.Stdio.eprintln("       exsanguinate export-hex PROJECT.json INPUT.bytes intel|srec")
+    std.sys.Stdio.eprintln("       exsanguinate tree list PROJECT.json")
+    std.sys.Stdio.eprintln("       exsanguinate tree rename PROJECT.json /TREE/PATH NEW_NAME")
+    std.sys.Stdio.eprintln("       exsanguinate tree move PROJECT.json /TREE/PATH /TREE/DEST_FOLDER")
+    std.sys.Stdio.eprintln("       exsanguinate tree mkdir PROJECT.json /TREE/DEST_FOLDER NAME")
+    std.sys.Stdio.eprintln("       exsanguinate markup-table export PROJECT.json")
+    std.sys.Stdio.eprintln("       exsanguinate markup-table apply PROJECT.json annotations.csv")
     std.sys.Stdio.eprintln("       exsanguinate archive PROJECT.gar|PROJECT.gpr|PROJECT.rep")
     std.sys.Stdio.eprintln("       exsanguinate export-c ARCHIVE.gdt [NAME|/CATEGORY/NAME]")
     std.sys.Stdio.eprintln("       exsanguinate parse-c HEADER.h [--abi lp64|ilp32] [--html|--project PROJECT.json]")
@@ -166,6 +180,12 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         "import-gzf" => return try { import_gzf_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },
         "export-gzf" => return try { gzf_write_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },
         "compare" => return try { version_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },
+        "history" => return try { history_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },
+        "type-diff" => return try { type_diff_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },
+        "properties" => return try { properties_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },
+        "export-hex" => return try { hex_export_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },
+        "tree" => return try { tree_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },
+        "markup-table" => return try { markup_table_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },
         "archive" => return archive_command(args),
         "batch" => return batch_command(args),
         "export-c" => return try { cheader_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },

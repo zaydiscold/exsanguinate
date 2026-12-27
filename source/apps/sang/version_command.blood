@@ -236,15 +236,20 @@ priv fn version_compare(before: VersionProject, after: VersionProject) -> std.by
 }
 
 fn version_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
-    if args.len() != 3 { return usage() }
+    let html = args.len() == 4 && args[3] == "--html"
+    if !html && args.len() != 3 { return usage() }
     let before = std.sys.Fs.read_regular_bounded(args[1], 16777216)?
     let after = std.sys.Fs.read_regular_bounded(args[2], 16777216)?
-    let a = try { version_project(before.view_of())? } catch {
+    let base = std.bytes.Bytes.new()
+    let target = std.bytes.Bytes.new()
+    let a = try { version_read_project(before.view_of(), if html { args[1] } else { "" }, mut base)? } catch {
         err => { std.sys.Stdio.eprintln("exsanguinate compare: before: $err"); return 1 },
     }
-    let b = try { version_project(after.view_of())? } catch {
+    let b = try { version_read_project(after.view_of(), if html { args[2] } else { "" }, mut target)? } catch {
         err => { std.sys.Stdio.eprintln("exsanguinate compare: after: $err"); return 1 },
     }
-    std.sys.Stdio.write_out(version_compare(a, b))?
+    let report = version_compare(a, b)
+    if html { compare_view(report.view_of(), base.view_of(), target.view_of())? }
+    else { std.sys.Stdio.write_out(report.view_of())? }
     0
 }

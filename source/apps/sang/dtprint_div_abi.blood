@@ -1,0 +1,49 @@
+/// Use only the transport width of a declared pointer. Pointee layout
+/// stays opaque and never supplies a size for a store or a subscript.
+namespace sang
+
+priv fn dt_pointer_slot(arg: str, aggregates: Vec<str>) -> bool {
+    let raw = std.text.replace(arg, "*", " * ")
+    for sep in ["(",")","[","]"] { raw = std.text.replace(raw, sep, " $sep ") }
+    let w = std.text.split_whitespace(raw)
+    if w.len() < 2 { return false }
+    let declared = for name in aggregates { if w[0] == name { break true } } else { false }
+    if declared && w[1] == "*" {
+        return w.len() == 2 || w.len() == 3 && dt_parameter_name(w[2])
+    }
+    if !declared && dt_proto_integer_width(w[0]) == 0 && w[0] != "float4" && w[0] != "float8" { return false }
+    if w.len() != 8 || w[1] != "(" || w[2] != "*" || !dt_parameter_name(w[3]) ||
+        w[4] != ")" || w[5] != "[" || w[7] != "]" { return false }
+    for c in std.bytes.of_str(w[6]) { if !std.text.is_ascii_digit(c) { return false } }
+    let count = std.num.parse_u64_radix(w[6], 10) ?? return false
+    count > 0 && count <= 0x7fff_ffff
+}
+
+fn dt_transport_proto(line: str, aggregates: Vec<str>, width: u64) -> Option<DtProto> {
+    let body = line.trim()
+    let left = body.find("(") ?? return .None
+    if !body.ends_with(");") || left + 3 >= body.len { return .None }
+    let args = std.text.split(body[left+1..body.len-2].clone(), ",")
+    let out = std.bytes.Bytes.new()
+    out.push_str(body[0..left+1])
+    let changed = false
+    for i in 0u64..args.len() {
+        if i != 0 { out.push_byte(',') }
+        if dt_pointer_slot(args[i], aggregates) {
+            out.push_str("void *")
+            changed = true
+        } else { out.push_str(args[i]) }
+    }
+    if !changed { return .None }
+    out.push_str(");")
+    dt_parse_proto(out.to_str() ?? return .None, width)
+}
+
+test "aggregate pointers and array pointers each occupy a single integer register" {
+    let proto = dt_transport_proto("parse line extern void draw(point *p,int4 (*a)[16],int4 n);", ["point"], 8)
+    let .Some(p) = proto else { assert false; return }
+    assert p.widths == [8,8,4] && p.names == ["","","n"]
+    for arg in ["point p", "unknown *p", "int4 (*p)[0]", "float4 (*p)[-1]", "void (*fn)(int4)", "int4 a[16]"] {
+        assert dt_transport_proto("parse line extern void draw($arg);", ["point"], 8) is .None
+    }
+}

@@ -1,0 +1,83 @@
+/// One fixed seven-column dialect. Record separators are LF or CRLF. Leave
+/// every byte between quotes intact except for doubled quotes.
+namespace sang
+
+priv const MARKUP_HEADER: str = "id,kind,address,type,category,text,revision"
+priv const MARKUP_CSV_LIMIT: u64 = 134217728
+
+priv fn markup_csv_quote(mut out: std.bytes.Bytes, value: str) {
+    out.push_byte('"')
+    for b in std.bytes.of_str(value) {
+        if b == '"' { out.push_byte('"') }
+        out.push_byte(b)
+    }
+    out.push_byte('"')
+}
+
+priv fn markup_csv_field(csv: [u8], mut at: u64) -> str fails { MarkupError } {
+    let begin = at
+    if at == csv.len || csv[at] != '"' {
+        while at < csv.len && csv[at] != ',' && csv[at] != '\r' && csv[at] != '\n' {
+            if csv[at] == '"' { fail MarkupError.BadQuote }
+            at += 1
+        }
+        if at - begin > OPEN_MAX_JSON { fail MarkupError.TooLarge }
+        return std.bytes.to_str(csv[begin..at]) ?? fail MarkupError.BadUtf8
+    }
+    at += 1
+    let value = std.bytes.Bytes.new()
+    loop {
+        if at == csv.len { fail MarkupError.BadQuote }
+        let b = csv[at]
+        at += 1
+        if b == '"' {
+            if at == csv.len || csv[at] != '"' { break }
+            at += 1
+        }
+        if value.len() == OPEN_MAX_JSON { fail MarkupError.TooLarge }
+        value.push_byte(b)
+    }
+    value.to_str() ?? fail MarkupError.BadUtf8
+}
+
+priv fn markup_csv_record(csv: [u8], mut at: u64) -> Vec<str> fails { MarkupError } {
+    let fields: Vec<str> = []
+    for i in 0u64..7u64 {
+        if i > 0 {
+            if at == csv.len || csv[at] != ',' { fail MarkupError.BadColumns }
+            at += 1
+        }
+        fields.push(markup_csv_field(csv, mut at)?)
+    }
+    if at < csv.len {
+        if csv[at] == '\r' { at += 1 }
+        if at == csv.len || csv[at] != '\n' { fail MarkupError.BadSeparator }
+        at += 1
+    }
+    move fields
+}
+
+/// Store only offsets. A sorted table can be replayed in project order
+/// without retaining a second copy of every decoded annotation.
+priv fn markup_csv_index(csv: [u8], digest: str, mut record: u64) -> Map<str, u64> fails { MarkupError } {
+    let index: Map<str, u64> = Map.new()
+    let at = 0u64
+    if csv.len >= 3 && csv[0] == 0xef && csv[1] == 0xbb && csv[2] == 0xbf { at = 3 }
+    record = 1
+    let header = markup_csv_record(csv, mut at)?
+    let expected = std.text.split(MARKUP_HEADER, ",")
+    for i in 0u64..expected.len() {
+        if header[i] != expected[i] { fail MarkupError.BadHeader }
+    }
+    while at < csv.len {
+        record += 1
+        let offset = at
+        let fields = markup_csv_record(csv, mut at)?
+        let id = fields[0]
+        if id.len == 0 || id.len > 32 { fail MarkupError.BadId }
+        if index.contains(id) { fail MarkupError.DuplicateId }
+        if fields[6] != markup_revision(digest, id) { fail MarkupError.StaleProjectOrId }
+        index.insert(id.clone(), offset)
+    }
+    move index
+}

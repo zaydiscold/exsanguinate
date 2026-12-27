@@ -1,0 +1,94 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0 (the "License").
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+// http://www.apache.org/licenses/LICENSE-2.0
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// Variable records and inline storage limit from Ghidra 12.0.3 db/VarRecNode.java.
+namespace sang
+
+/// The 13-byte leaf header is followed by 13-byte key/offset/indirection
+/// entries. Records run in reverse key order from the end of the buffer.
+priv fn gzf_repack_leaf(data: [u8], h: DbHeader, base: u64, edits: Vec<GzfEdit>, first: u64, limit: u64)
+    -> std.bytes.Bytes fails { DocError, GzfWriteLimit } {
+    let page = data[base..base + h.buffer_size]
+    if page.len < 13 + 4 * 13 || page[0] != 1 { fail DocError.InvalidSpec }
+    let count = std.bytes.load_u32_be(page, 1).to_u64()
+    if count == 0 || count > (page.len - 13) / 13 { fail DocError.InvalidRecord }
+    let directory = 13 + 13 * count
+    let old_start = std.bytes.load_u32_be(page, directory - 5).to_u64()
+    if old_start < directory || old_start > page.len { fail DocError.InvalidRecord }
+
+    // Ghidra reserves room for four records per leaf before using chained buffers.
+    let max_inline = (page.len - 13) / 4 - 13
+    let removed = 0u64
+    let inserted = 0u64
+    let previous = base + old_start
+    for i in first..limit {
+        let e = edits[i]
+        if e.start < previous || e.end > base + page.len { fail DocError.AmbiguousEdit }
+        if e.text.len > max_inline {
+            fail GzfWriteLimit { reason: "replacement exceeds the inline record limit of $max_inline bytes" }
+        }
+        removed += e.end - e.start
+        inserted += 4 + e.text.len
+        previous = e.end
+    }
+    if old_start + removed < directory + inserted {
+        let growth = inserted - removed
+        let free = old_start - directory
+        fail GzfWriteLimit { reason: "edits require $growth bytes of page space and only $free bytes are available" }
+    }
+    let start = old_start + removed - inserted
+
+    // Build from the original page so a growing field can use space released
+    // by a later edit. Keep untouched slack and clear any newly vacated bytes.
+    let out = std.bytes.Bytes.with_capacity(page.len)
+    let keep = if start < old_start { start } else { old_start }
+    out.push_bytes(page[0..keep])
+    out.resize(start, 0)
+    let cursor = first
+    let pos = old_start
+    for i in 0u64..count {
+        let slot = directory - 5 - 13 * i
+        let end = if i + 1 == count { page.len } else { std.bytes.load_u32_be(page, slot - 13).to_u64() }
+        if end < pos || end > page.len { fail DocError.InvalidRecord }
+        let record = out.len()
+        out.put_u32_be(slot, record.to_u32())
+        let before = cursor
+        while cursor < limit && edits[cursor].start < base + end {
+            let e = edits[cursor]
+            if page[slot + 4] != 0 || e.start < base + pos || e.end > base + end { fail DocError.InvalidRecord }
+            out.push_bytes(page[pos..e.start - base])
+            out.push_u32_be(e.text.len.to_u32())
+            out.push_str(e.text)
+            pos = e.end - base
+            cursor += 1
+        }
+        out.push_bytes(page[pos..end])
+        if cursor != before && out.len() - record > max_inline {
+            let length = out.len() - record
+            fail GzfWriteLimit { reason: "edited row is $length bytes and exceeds the inline record limit of $max_inline bytes" }
+        }
+        pos = end
+    }
+    if cursor != limit || out.len() != page.len { fail DocError.InvalidRecord }
+    move out
+}
+
+fn gzf_repack_leaves(mut data: Vec<u8>, h: DbHeader, edits: Vec<GzfEdit>) fails { DocError, GzfWriteLimit } {
+    let first = 0u64
+    while first < edits.len() {
+        let base = (edits[first].start / h.block_size) * h.block_size + 5
+        let limit = first + 1
+        while limit < edits.len() && edits[limit].start < base + h.buffer_size { limit += 1 }
+        let page = gzf_repack_leaf(data.view_of(), h, base, edits, first, limit)?
+        data.copy_from_slice(base, page.view_of(), 0, page.len())
+        first = limit
+    }
+}

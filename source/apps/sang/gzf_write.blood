@@ -12,8 +12,11 @@
 // Edit only existing non-indexed text fields in Ghidra 12.0.3 annotation leaves.
 namespace sang
 
+struct GzfWriteLimit { reason: str }
+
 struct GzfEdit {
     start: u64
+    end: u64
     text: str
 }
 
@@ -51,14 +54,16 @@ priv fn gzf_write_equal(canonical: std.json.DocNode, edited: std.json.DocNode, d
     true
 }
 
-priv fn gzf_plan_edit(row: DbRow, pos: u64, old: str, text: str, mut edits: Vec<GzfEdit>) fails { DocError } {
+priv fn gzf_plan_edit(row: DbRow, pos: u64, old: str, text: str, mut edits: Vec<GzfEdit>) fails { DocError, GzfWriteLimit } {
     if old == text { return }
-    if row.indirect || old.len != text.len || text.contains("\0") { fail DocError.InvalidSpec }
-    edits.push(GzfEdit { start: row.start + pos + 4, text: text.clone() })
+    if row.indirect { fail GzfWriteLimit { reason: "cannot edit a record stored in indirect buffers" } }
+    if text.contains("\0") { fail DocError.InvalidSpec }
+    let start = row.start + pos
+    edits.push(GzfEdit { start, end: start + 4 + old.len, text: text.clone() })
 }
 
 priv fn gzf_plan_comments(data: [u8], h: DbHeader, tables: Vec<DbTable>, requested: std.json.DocNode,
-    mut edits: Vec<GzfEdit>) fails { DocError } {
+    mut edits: Vec<GzfEdit>) fails { DocError, GzfWriteLimit } {
     let comments = requested.get("comments") ?? fail DocError.InvalidRecord
     if !comments.is_array() { fail DocError.InvalidRecord }
     let cursor = comments.elems()
@@ -87,7 +92,7 @@ priv fn gzf_plan_comments(data: [u8], h: DbHeader, tables: Vec<DbTable>, request
 }
 
 priv fn gzf_plan_bookmarks(data: [u8], h: DbHeader, tables: Vec<DbTable>, requested: std.json.DocNode,
-    mut edits: Vec<GzfEdit>) fails { DocError } {
+    mut edits: Vec<GzfEdit>) fails { DocError, GzfWriteLimit } {
     let marks = requested.get("bookmarks") ?? fail DocError.InvalidRecord
     if !marks.is_array() { fail DocError.InvalidRecord }
     let cursor = marks.elems()
@@ -111,7 +116,7 @@ priv fn gzf_plan_bookmarks(data: [u8], h: DbHeader, tables: Vec<DbTable>, reques
     if cursor.next(marks) is .Some(_) { fail DocError.InvalidRecord }
 }
 
-priv fn gzf_write_result(src: [u8], requested: std.json.DocNode) -> std.bytes.Bytes fails { DocError } {
+priv fn gzf_write_result(src: [u8], requested: std.json.DocNode) -> std.bytes.Bytes fails { DocError, GzfWriteLimit } {
     let header = packed_header(src)?
     if header.content_type != "Program" || header.file_type != 0 { fail DocError.InvalidSpec }
     let data = packed_payload(src, header)?
@@ -122,12 +127,7 @@ priv fn gzf_write_result(src: [u8], requested: std.json.DocNode) -> std.bytes.By
     gzf_plan_bookmarks(data.view_of(), h, tables, requested, mut edits)?
     if edits.len() == 0 { fail DocError.MissingEdit }
     edits.sort_by(|a: GzfEdit, b: GzfEdit| -> Ordering { a.start.cmp(b.start) })
-    let end = 0u64
-    for e in edits {
-        if e.start < end { fail DocError.AmbiguousEdit }
-        for i in 0u64..e.text.len { data[e.start + i] = e.text.byte(i) }
-        end = e.start + e.text.len
-    }
+    gzf_repack_leaves(mut data, h, edits)?
     let packed = packed_encode(header, data.view_of())?
     let reopened = gzf_program(packed.view_of(), true)?
     let check = std.json.Doc.parse_bytes(reopened.view_of()) ?? fail DocError.InvalidRecord
@@ -143,8 +143,12 @@ fn gzf_write_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } f
         let project = std.json.Doc.parse_bytes(json.view_of()) ?? fail DocError.InvalidRecord
         gzf_write_result(src.view_of(), project.root())?
     } catch {
+        GzfWriteLimit { reason } => {
+            std.sys.Stdio.eprintln("exsanguinate export-gzf: $reason")
+            return 1
+        },
         err => {
-            std.sys.Stdio.eprintln("exsanguinate export-gzf: expected the original project with only equal-byte-length changes to existing inline comments or bookmark descriptions (${err})")
+            std.sys.Stdio.eprintln("exsanguinate export-gzf: expected the original project with only inline comment or bookmark description edits (${err})")
             return 1
         },
     }

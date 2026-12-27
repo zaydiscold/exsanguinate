@@ -29,4 +29,4 @@ One run on a 47,181-byte archive measured 2.8288 seconds and 303,071,232 bytes p
 
 - The reader handles flat RAM in supported x86, ARM and AArch64 variants. Segmented and overlay addresses, wrapping ranges and unsupported schemas can cause refusal.
 - Saved JSON preserves richer reference metadata than PROGRAM XML can express. Metadata-only XML contains no initialized bytes. The check verifies XML through the native importer. The separate Ghidra reopening checks the original GZF.
-- The [separate writer](gzf-write.md) saves same-length inline edits in a new GZF. The reader does not recover instruction bodies or preserve every database table. Workbench JSON is limited to 16 MiB.
+- The [separate writer](gzf-write.md) resizes supported inline edits within their existing pages in a new GZF. The reader does not recover instruction bodies or preserve every database table. Workbench JSON is limited to 16 MiB.

@@ -48,7 +48,15 @@ def suite(gd, headless, extra):
     yield ('import_xml_check',)
     yield ('export_xml_check',)
     yield 'version_check', SAMPLE
+    yield 'compare_view.mjs', SAMPLE
     yield ('transfer_check',)
+    yield ('history_check',)
+    yield ('project_workflow',)
+    yield ('tree_edit_check', '--workbench',
+           *(['--headless', GHIDRA.parent / 'support/analyzeHeadless'] if headless else []))
+    for name in ('markup_table_check', 'property_edit_check', 'hex_export_check'):
+        yield (name, *(['--ghidra'] if headless else []))
+    yield ('type_diff_check', *([] if headless else ['--installed-only']))
     yield ('build_check',)
     yield ('graphio_check', *(['--ghidra', GHIDRA] if headless else []))
     yield ('sourcemap_check',)

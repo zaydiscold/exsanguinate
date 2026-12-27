@@ -61,6 +61,12 @@ The following files use Ghidra's Apache-2.0 sources as references or adapt their
 - The GZF reader also uses SymbolTableXmlMgr, SymbolType, MemorySymbol, ExternalLocationDB and MarkupXmlMgr for scoped symbols and external links.
 - The offline project tree follows the behavior of ProgramNode and CategoryNode.
 - `sourcemap.blood` uses source map filtering and address correlation from Base's DWARFImporter.
-- `cparse*.blood` adapts composite and enum specifiers, declarators, typedefs and parameter lists from Base's CParser, and function type records from DataTypesXmlMgr.
+- `cparse*.blood` adapts composite and enum specifiers, declarators, packing directives, typedefs and parameter lists from Base's CParser, and function type records from DataTypesXmlMgr.
 - `graphio*.blood` follows AttributedGraph, AttributedVertex, AttributedEdge, AbstractAttributedGraphExporter, GraphMlGraphExporter and DotGraphExporter for graph interchange.
-- `gzf_write.blood` uses CommentsDBAdapterV1, BookmarkDBAdapterV3 and VarRecNode for equal-length annotation updates and ItemSerializer for repacking.
+- `gzf_write.blood` and `gzf_write_leaf.blood` follow CommentsDBAdapterV1, BookmarkDBAdapterV3 and VarRecNode for resizing inline annotations in existing database pages and ItemSerializer for repacking.
+- `property_edit.blood` uses PropertiesXmlMgr, XmlUtilities and XmlAttributes for the interpretation of typed XML properties.
+- `markup_table*.blood` follows the behavior of BookmarkTableModel and CommentTableModel.
+- `hex_export.blood` uses IntelHexExporter, IntelHexRecordWriter, IntelHexRecord and MotorolaHexLoader for record and address conventions.
+- `type_diff*.blood` follows Ghidra's datatype database adapters and BitFieldDBDataType for named references and bitfield identities.
+- The local history commands follow the check-in and copy-out workflows of CheckInTask, VersionHistoryPanel, VersionHistoryTableModel and DomainFile. Exsanguinate uses its own snapshot format.
+- `dtprint_div_convert.blood` adapts single-edge constant lookup and rendering from `ifacedecomp.cc`, `dynamic.cc`, `crc32.hh` and `printc.cc`.

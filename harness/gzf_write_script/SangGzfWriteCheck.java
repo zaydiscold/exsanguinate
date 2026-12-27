@@ -23,9 +23,14 @@ public class SangGzfWriteCheck extends GhidraScript {
         }
         try (var out = new PrintWriter(getScriptArgs()[0], StandardCharsets.UTF_8)) {
             out.println("memory\t" + Base64.getEncoder().encodeToString(initialized));
-            for (var type : new CommentType[] { CommentType.EOL, CommentType.PRE }) {
-                out.printf("comment\t%s\t%s%n", type.name(),
-                    text(p.getListing().getComment(type, base.add(24))));
+            var listing = p.getListing();
+            for (var type : CommentType.values()) {
+                var addresses = listing.getCommentAddressIterator(type, memory, true);
+                while (addresses.hasNext()) {
+                    var at = addresses.next();
+                    out.printf("comment\t0x%s\t%s\t%s%n", Long.toHexString(at.getOffset()),
+                        type.name(), text(listing.getComment(type, at)));
+                }
             }
             var marks = p.getBookmarkManager().getBookmarksIterator();
             while (marks.hasNext()) {

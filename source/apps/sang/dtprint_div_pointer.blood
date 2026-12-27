@@ -33,6 +33,7 @@ priv fn object_range(words: Vec<str>) -> Option<bw.ObjectRange> {
 
 fn dt_address_ranges(script: DtScript, index: u64, symbols: Vec<bw.Sym>, calls: Vec<DtCallProto>) -> Vec<bw.ObjectRange> {
     let ranges: Vec<bw.ObjectRange> = []
+    let aliases: Map<str, str> = Map.new()
     let seen: u64 = 0
     for line in script.commands {
         let words = std.text.split_whitespace(line)
@@ -43,7 +44,19 @@ fn dt_address_ranges(script: DtScript, index: u64, symbols: Vec<bw.Sym>, calls: 
             seen += 1
         }
         if line.contains("volatile") { return [] }
+        if words.len() == 5 && words[0] == "parse" && words[1] == "line" && words[2] == "typedef" && words[4].ends_with(";") {
+            let alias = words[4][0..words[4].len-1].clone()
+            if words[3] == "char" && alias != "uint8_t" && alias != "uint1" && alias != "byte" { return [] }
+            let base = if words[3] == "char" { "byte" } else { words[3].clone() }
+            let width = dt_proto_integer_width(base)
+            let builtin = dt_proto_integer_width(alias)
+            if width == 0 || !dt_parameter_name(alias) && builtin == 0 { return [] }
+            if builtin != 0 && (builtin != width || (alias.starts_with("u") || alias == "byte") != (base.starts_with("u") || base == "byte")) { return [] }
+            if (try aliases.get(alias)) is .Ok(_) { return [] }
+            aliases.insert(alias, base)
+        }
         if words.len() < 3 || words[0] != "map" || words[1] != "addr" || words[2].starts_with("s0x") { continue }
+        if words.len() == 5 && aliases.get_cloned(words[3]) is .Some(base) { words[3] = move base }
         let .Some(r) = object_range(words) else { return [] }
         for sym in symbols { if sym.name == r.name || sym.addr >= r.addr && sym.addr - r.addr < r.extent { return [] } }
         for call in calls {
@@ -134,4 +147,13 @@ test "pointer indexing preserves numeric and mixed-width uses" {
     for line in ["out = dst;", "*(uint8_t *)dst = 5;", "other(dst);"] {
         assert dt_pointer_header("${p}${line}\n}\n", ranges) is .None
     }
+}
+
+test "typedef mappings retain their width and reject contradictory names" {
+    let commands: Vec<str> = ["parse line typedef int4 indexword;", "map addr r0x1200 indexword counter", "print C",
+        "parse line typedef int2 indexword;", "print C"]
+    let script = DtScript { commands: move commands, checks: [] }
+    let ranges = dt_address_ranges(script, 0, [], [])
+    assert ranges.len() == 1 && ranges[0].extent == 4 && ranges[0].element == bw.sint(4)
+    assert dt_address_ranges(script, 1, [], []).len() == 0
 }
