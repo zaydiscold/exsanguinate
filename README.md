@@ -1,16 +1,30 @@
 # Exsanguinate
 
-**Exsanguinate, a Ghidra rewrite in Blood**
+**A Ghidra rewrite in [Blood](https://github.com/anomalyco/blood).** Inspect a program, follow its control flow and carry your annotations across builds. The native command writes an offline workbench you can open in a browser.
 
-Exsanguinate reads Ghidra processor definitions, analyzes programs, opens saved projects and generates an offline workbench. The command-line tool and analysis engine are written in [Blood](https://github.com/anomalyco/blood). The workbench embeds JavaScript and CSS in a self-contained HTML file.
+[Build](#build) · [Try the demo](#try-it) · [Progress](docs/progress.md) · [Benchmarks](docs/compatibility.md) · [Roadmap](PLAN.md) · [Blood issues](FINDINGS.md) · [Contribute](CONTRIBUTING.md)
 
-This is a partial port of Ghidra 12.0.3. [What works](#workflows) · [Measured results](docs/compatibility.md) · [Remaining work](PLAN.md) · [Blood findings](FINDINGS.md) · [Apache-2.0](LICENSE) · [Notices](NOTICE.md)
+![The offline Exsanguinate workbench showing the four basic blocks of the demo GCD function, a call and the function list](docs/assets/workbench.png)
 
-## Latest measurements
+## Where the port stands
 
-On all 16 installed type archives, Exsanguinate produced 32 matching database reports in 242 ms and extracted 16,806 matching type records in 126 ms. Ghidra’s Java adapters took 498 ms and 533 ms respectively. These are single-pass medians on an Apple silicon Mac, including startup and file I/O. [Repeated passes, memory use and limitations](docs/compatibility.md#database-reports-and-type-extraction) are reported separately.
+Exsanguinate is a partial port. Its command line and analysis engine are written in Blood. The self-contained HTML workbench embeds JavaScript and CSS. Processor definitions and type archives come from Ghidra.
 
-The native C renderer emits 55 of 62 eligible Ghidra programs and matches 169 of 530 text checks. On the local [execution fixtures](docs/run/roundtrip-reviewed.json), recompiled C agreed across 1,072 function configurations. Read the [test scope and skipped calls](docs/compatibility.md#what-passed-and-where-the-port-still-differs) before extrapolating.
+| What we checked | Observed result |
+|---|---|
+| [Assembly and raw p-code](docs/run/listings-12.json) | **12 / 12 targets** produced byte-identical listings on three repeated C kernels. |
+| [Stripped C programs](docs/compatibility.md#what-passed-and-where-the-port-still-differs) | Both tools recovered **68 / 72** known function starts. Neither added a false start. |
+| [Recompiled C](docs/run/roundtrip-reviewed.json) | **1,072 / 1,072** function configurations agreed on 321,068 comparable calls. Another 532 calls were skipped. |
+| [Decompiler output](docs/progress.md#decompiler) | **55 / 62** eligible programs emitted C. **169 / 530** text expectations matched. |
+| [Build checks](docs/progress.md#build) | **317** Blood tests and **68** integration checks passed. The executable is **4.12 MiB** on Apple silicon. |
+
+See the [full module map](docs/progress.md#module-map) for measured behavior and gaps. Text similarity and execution agreement use different inputs and answer different questions.
+
+## Performance
+
+[![Median times in milliseconds. Exsanguinate and Ghidra on two archive tasks and two processor loops.](docs/assets/performance.svg)](docs/progress.md#time-on-matched-inputs)
+
+Each pair has its own scale. The archive tasks include process startup and file I/O. The decode loops exclude loading and decompilation. [See the samples, repeated passes and memory measurements](docs/compatibility.md).
 
 ## Build
 
@@ -45,6 +59,13 @@ python3 -B harness/scorecard.py
 ```
 
 Start at `build/scorecard.html`. Open the project manager to browse both programs, the history to download an exact revision or the comparison to review changes. Use a new collection directory on repeat runs. Select a function, follow a reference, switch between C, assembly and graph views, or search by address. Preview a batch of name, label, comment and bookmark changes, undo it as a group or save the edited project. Renaming a function preserves its original name. Generated C stays unchanged. Programs, filenames and strings may be present in saved JSON and HTML.
+
+<details>
+<summary>Compare the demo before and after a rename, comment and bookmark</summary>
+
+![The comparison view showing the accepted match, unchanged bytes and selected annotation edits](docs/assets/compare.png)
+
+</details>
 
 ## Workflows
 
@@ -95,3 +116,5 @@ The current workbench accepts programs and raw inputs up to 2 MiB and attempts u
 ## Validation
 
 Use [the reproduction guide](docs/compatibility.md) for Java headless comparisons, the stock Ghidra C++ reference build, offline Chromium checks and profile-guided builds. The benchmark compares the entire assembly and raw p-code output before timing either engine. It excludes full program analysis and decompilation. The generated scorecard and workbench are local build outputs.
+
+See the [Apache 2.0 license](LICENSE) and [upstream notices](NOTICE.md).

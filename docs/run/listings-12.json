@@ -1,0 +1,87 @@
+{
+  "pairs": 0,
+  "executables": {
+    "Blood": {
+      "bytes": 4315513,
+      "sha256": "32c6cc6d383dcacfe9029368fd47cc04ec88193fa001e60f18014323310e768a"
+    },
+    "C++": {
+      "bytes": 621944,
+      "sha256": "edb2b1b4e3941ba33808794519544049430cd94ca99ab182c747c033c389be4f"
+    }
+  },
+  "results": [
+    {
+      "language": "x86:LE:64:default",
+      "input_sha256": "feb415c72375f85051b62f633bda823d157b06ae375cbfa19738e61ab917c0a9",
+      "listing_sha256": "55da3d40f53409c56daaac711e995e8f208752e3aaa108d0c6b57a6b3c844222",
+      "lines": 536002
+    },
+    {
+      "language": "AARCH64:LE:64:v8A",
+      "input_sha256": "839c1eb871cbbc861f5c9572f5d355c1e4a87f99d7c4bc844d9f8cffa260fde0",
+      "listing_sha256": "c0f7e82c3044561a520f6b0c5d7666047b6afa93af58ca687fc2119782fade87",
+      "lines": 369420
+    },
+    {
+      "language": "ARM:LE:32:v7",
+      "input_sha256": "414fbed6907473b7ffcca522a5550a43931fbfd6a2d515014e901fb11de16ba3",
+      "listing_sha256": "c9b9df91f7f0cef19b1603e80a561b342cf9108ee4e385bf918e0e1a70495fdb",
+      "lines": 528143
+    },
+    {
+      "language": "RISCV:LE:32:default",
+      "input_sha256": "7d17b9b7a33637f410fd0b30bedce9af183ea905ec19f5b4bace8040595757ee",
+      "listing_sha256": "927cdf4923c65aec70f1ca48b568b24bff56ee39dfca089dd34747afcb6cae2b",
+      "lines": 260360
+    },
+    {
+      "language": "RISCV:LE:64:default",
+      "input_sha256": "2e7c1331dccf09436e3e08cc9ba4ab8657cb45e9e29e3ee2816c93957429d0a3",
+      "listing_sha256": "17eaaaca948761d66339dd20bc806664673e49e5cb5e4ca0224be4a28daca23c",
+      "lines": 260360
+    },
+    {
+      "language": "MIPS:BE:32:default",
+      "input_sha256": "3823756072a04637ecebf9d86b07cb2873f1be85658c837599d9a9178c7e9212",
+      "listing_sha256": "3ce179296eb902e6f5b23f6acef35a9bac57364a5d35547a15ace2f640c63b2e",
+      "lines": 187776
+    },
+    {
+      "language": "MIPS:LE:32:default",
+      "input_sha256": "5de792e5c057cac2c1fc56c0f4d16a2b55657609375086e5303272dfcfd9b71c",
+      "listing_sha256": "3ce179296eb902e6f5b23f6acef35a9bac57364a5d35547a15ace2f640c63b2e",
+      "lines": 187776
+    },
+    {
+      "language": "MIPS:BE:64:default",
+      "input_sha256": "433f47559e992c45698828f3260525d3065e7cbcd5013cf5b00138f462e80a6e",
+      "listing_sha256": "3fd814a73518be924f11f2fe8dd24df8baefa71d5c82ee51cbce972f0cbf9f5a",
+      "lines": 182500
+    },
+    {
+      "language": "MIPS:LE:64:default",
+      "input_sha256": "0a62c6531e668bcaceb58e632b7ca9d4ea1db8846f42336e970e897828ef0b36",
+      "listing_sha256": "3fd814a73518be924f11f2fe8dd24df8baefa71d5c82ee51cbce972f0cbf9f5a",
+      "lines": 182500
+    },
+    {
+      "language": "PowerPC:BE:32:default",
+      "input_sha256": "2b2fefb7b148f27d3f43b7a134ea8e001ada6a1e627142ce964cc9f6ac2ffbcd",
+      "listing_sha256": "f414dcca1a641c1bb1e038de776de9150c037c7ff604cdf34ceafea2629e029d",
+      "lines": 279695
+    },
+    {
+      "language": "PowerPC:BE:64:default",
+      "input_sha256": "bba998d81c64d808e301c552fa6ed9eefbae3dc66b3f262e3f995523aa58cba7",
+      "listing_sha256": "c43631a629c32c4e1b9133349f7e60aa2b283c70d633e45527ff263e3c697392",
+      "lines": 267140
+    },
+    {
+      "language": "sparc:BE:32:default",
+      "input_sha256": "0698d5e8b96ef722fe51d357c03ba28028751072f404843a2a21dde82d8e9bf8",
+      "listing_sha256": "5829d710663dcaff34b998e4a9ab751c1e6640cd997fe7345e44c732a44ae7c5",
+      "lines": 247552
+    }
+  ]
+}

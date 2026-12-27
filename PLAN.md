@@ -1,10 +1,10 @@
 # Exsanguinate roadmap
 
-Exsanguinate aims to port Ghidra to Blood, identify limits in the language and measure the cost of producing equivalent results. The [installed module inventory](docs/ghidra-inventory.json) covers Ghidra 12.0.3. The [scorecard](docs/results.json) reports separate checks for each workflow. No single percentage describes the entire port.
+Exsanguinate aims to port Ghidra to Blood, identify limits in the language and measure the cost of producing equivalent results. The [installed module inventory](docs/ghidra-inventory.json) covers Ghidra 12.0.3. The [progress report](docs/progress.md) reports separate checks for each workflow. No single percentage describes the entire port.
 
 ## Scope of the current measurements
 
-The scorecard links specific checks to 14 of 98 installed modules. Each link identifies a related workflow. The modules differ in size, and even a passing workflow can cover a small part of its module. For example, the timeline renders a saved event list while native trace storage and a live debugger remain open.
+The scorecard links specific checks to 19 of 98 installed modules. Each link identifies a related workflow. The modules differ in size, and even a passing workflow can cover a small part of its module. For example, the timeline renders a saved event list while native trace storage and a live debugger remain open.
 
 The most useful target for the next decompiler pass is the [530-check text corpus](docs/lanes/decomp-rules.md). Preserve all 169 current matches. Reduce the 293 mismatches, 68 skipped checks and seven refused programs. Recheck the 1,072 execution configurations and the stripped fixtures after each change.
 

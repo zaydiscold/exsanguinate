@@ -66,6 +66,22 @@
       ]
     },
     {
+      "area": "Processors",
+      "label": "Cross-compiled listing comparisons",
+      "passed": 12,
+      "total": 12,
+      "note": "3,489,224 identical assembly and raw p-code lines across twelve target configurations. The same three C kernels are repeated in each input.",
+      "modules": [
+        "Processors/x86",
+        "Processors/AARCH64",
+        "Processors/ARM",
+        "Processors/RISCV",
+        "Processors/MIPS",
+        "Processors/PowerPC",
+        "Processors/Sparc"
+      ]
+    },
+    {
       "area": "P-code",
       "label": "Scalar operations against Ghidra C++",
       "passed": 106924,

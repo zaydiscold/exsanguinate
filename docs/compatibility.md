@@ -28,6 +28,16 @@ These are warm filesystem cache measurements from process launch to exit. They i
 | x86-64 | 69,052 | 466,950 | 29.31 ms | 47.45 ms | 38.2% | 21.81 MiB | 29.75 MiB |
 | ARM64 | 59,925 | 309,495 | 39.25 ms | 52.45 ms | 25.2% | 21.83 MiB | 28.42 MiB |
 
+### Twelve processor configurations
+
+The [full listing comparison](run/listings-12.json) checked 3,489,224 lines of assembly and raw p-code byte for byte. It used x86-64, AArch64, ARMv7, RV32, RV64, big- and little-endian MIPS32 and MIPS64, PowerPC32, PowerPC64 and SPARC32. The report records the input and listing SHA-256 digests for each target and both executable identities.
+
+Each input repeats the text section of [three numeric kernels](../harness/bench_fixture.c) to roughly 240 KB. The first two use Apple Clang and Mach-O. The other ten use freestanding LLVM ELF objects. The repeated lines exercise the same code at different addresses. They do not count as distinct test cases. Reproduce with the stock engine described below.
+
+```sh
+python3 -I harness/sleigh_bench.py "$S" "$W/gd2/stock-pgo" "$G/Processors" --extended --compare-only --json build/listings-12.json
+```
+
 ### Saved project workflows across two Exsanguinate builds
 
 [Eight alternating pairs per command](run/release-workflows.json) used synthetic projects with 4,096 functions each. The pair moves all functions, changes 1,024 bodies and includes 3,072 saved names, 2,048 comments and 512 bookmarks. The earlier build is the 3,684,473-byte executable from the earlier matched decode benchmark. The candidate adds persistent review decisions, local scripts and offline history. The five workflows use their shared, default command syntax. Output matched byte for byte, including the six batch artifacts. Small changes can be timing noise.

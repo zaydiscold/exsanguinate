@@ -135,6 +135,12 @@ def main():
         if not path.is_dir():
             parser.error(f'missing directory {path}')
     os.environ.pop('PYTHONOPTIMIZE', None)
+    if args.headless:
+        # Keep child scripts using PATH on the same release as the data and C++ reference.
+        support = GHIDRA.parent / 'support'
+        if not (support / 'analyzeHeadless').is_file():
+            parser.error(f'missing baseline headless launcher in {support}')
+        os.environ['PATH'] = os.pathsep.join((str(support), os.environ.get('PATH', '')))
     print('Preparing build/sample, build/demo.json and build/workbench.html', flush=True)
     demo(binary)
     checks = list(suite(gd, args.headless, extra))

@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="370" viewBox="0 0 940 370" role="img" aria-labelledby="title desc">
+<title id="title">Median elapsed time on matching workloads</title>
+<desc id="desc">Each pair has its own scale. See the progress report for the underlying numbers.</desc>
+<rect width="940" height="370" rx="14" fill="#132c3d"/>
+<g font-family="Helvetica, Arial, sans-serif" fill="#f2f8fb">
+<path fill="#f27b72" d="M28 23h5v26h-5z"/>
+<text x="46" y="44" font-size="23" font-weight="bold">Matched workloads</text>
+<g font-size="15" fill="#c4d6e1">
+<text x="915" y="42" text-anchor="end">Apple silicon  ·  Ghidra 12.0.3  ·  Median time in ms</text>
+<text x="28" y="78">Workload</text><text x="341" y="78" text-anchor="end" fill="#8ce2cb">Blood</text>
+<text x="772" y="78" text-anchor="end">Ghidra</text><text x="914" y="78" text-anchor="end">Time saved</text></g>
+<g transform="translate(0 119)" font-size="18">
+<path d="M28 -25H914" stroke="#305062"/>
+<text x="28" y="11">32 database reports</text>
+<text x="341" y="11" text-anchor="end" fill="#8ce2cb">241.69</text>
+<rect x="366" y="-10" width="122.33" height="10" rx="3" fill="#8ce2cb"/>
+<rect x="366" y="7" width="252.00" height="10" rx="3" fill="#9eb5ca"/>
+<text x="772" y="11" text-anchor="end" fill="#c4d6e1">497.89  ·  Java</text>
+<text x="914" y="11" text-anchor="end" font-weight="bold" fill="#8ce2cb">51.5%</text></g>
+<g transform="translate(0 183)" font-size="18">
+<path d="M28 -25H914" stroke="#305062"/>
+<text x="28" y="11">16,806 type records</text>
+<text x="341" y="11" text-anchor="end" fill="#8ce2cb">126.17</text>
+<rect x="366" y="-10" width="59.67" height="10" rx="3" fill="#8ce2cb"/>
+<rect x="366" y="7" width="252.00" height="10" rx="3" fill="#9eb5ca"/>
+<text x="772" y="11" text-anchor="end" fill="#c4d6e1">532.79  ·  Java</text>
+<text x="914" y="11" text-anchor="end" font-weight="bold" fill="#8ce2cb">76.3%</text></g>
+<g transform="translate(0 247)" font-size="18">
+<path d="M28 -25H914" stroke="#305062"/>
+<text x="28" y="11">x86-64 decode</text>
+<text x="341" y="11" text-anchor="end" fill="#8ce2cb">29.31</text>
+<rect x="366" y="-10" width="155.66" height="10" rx="3" fill="#8ce2cb"/>
+<rect x="366" y="7" width="252.00" height="10" rx="3" fill="#9eb5ca"/>
+<text x="772" y="11" text-anchor="end" fill="#c4d6e1">47.45  ·  C++</text>
+<text x="914" y="11" text-anchor="end" font-weight="bold" fill="#8ce2cb">38.2%</text></g>
+<g transform="translate(0 311)" font-size="18">
+<path d="M28 -25H914" stroke="#305062"/>
+<text x="28" y="11">ARM64 decode</text>
+<text x="341" y="11" text-anchor="end" fill="#8ce2cb">39.25</text>
+<rect x="366" y="-10" width="188.56" height="10" rx="3" fill="#8ce2cb"/>
+<rect x="366" y="7" width="252.00" height="10" rx="3" fill="#9eb5ca"/>
+<text x="772" y="11" text-anchor="end" fill="#c4d6e1">52.45  ·  C++</text>
+<text x="914" y="11" text-anchor="end" font-weight="bold" fill="#8ce2cb">25.2%</text></g>
+</g>
+</svg>

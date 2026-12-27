@@ -1,0 +1,26 @@
+name: Repository checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  repository:
+    name: Docs and recorded evidence
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Audit documentation
+        run: python3 -I harness/docs_check.py --root .
+      - name: Validate recorded measurements
+        run: python3 -I harness/evidence_check.py
+      - name: Check progress report and chart
+        run: python3 -I harness/progress.py --check
+      - name: Generate the offline scorecard
+        run: python3 -I harness/scorecard.py
