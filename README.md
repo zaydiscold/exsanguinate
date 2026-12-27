@@ -1,5 +1,9 @@
 # Sanguinate
 
+**Sanguinate, a Ghidra rewrite in Blood.**
+
+> Work in progress, published as is. Licensed under [Apache-2.0](LICENSE). See [NOTICE.md](NOTICE.md) for Ghidra and Blood attribution. The `build/` outputs linked below are generated locally and aren't checked in.
+
 Sanguinate is a partial port of Ghidra to Blood. Its native executable reads Ghidra processor specifications, analyzes programs and generates offline HTML. Blood implements the engine and CLI. The offline pages use embedded JavaScript and CSS. The installed Ghidra data, Java headless tools and C++ reference builds are separate dependencies for the relevant commands and tests.
 
 ## Try the local build

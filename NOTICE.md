@@ -1,3 +1,11 @@
+# Notices
+
+Sanguinate is licensed under the [Apache License, Version 2.0](LICENSE).
+
+## Blood source attribution
+
+`source/pkg/binfmt` is adapted from `pkg/binfmt` in [Blood](https://github.com/anomalyco/blood), Copyright (c) 2026 Anomaly, licensed under the [MIT License](LICENSE-BLOOD.txt).
+
 # Ghidra source attribution
 
 Portions of Sanguinate are adapted from [Ghidra 12.0.3](https://github.com/NationalSecurityAgency/ghidra/tree/Ghidra_12.0.3_build), licensed under the [Apache License, Version 2.0](LICENSE-GHIDRA.txt).
