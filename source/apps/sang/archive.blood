@@ -1,0 +1,157 @@
+// Read-only Ghidra private project browser.
+namespace sang
+
+@derive(Show, Copy, Eq)
+enum ArchiveError {
+    InvalidZip, UnsupportedZip, MissingMarker, MissingMember, SizeLimit, UnsafePath,
+    ProjectLocked, VersionedProject, UnsupportedIndex, InvalidIndex, InvalidJournal,
+    InvalidProperties, UnsupportedFileType, DatabaseVersion, InvalidDatabase, MetadataSchema
+}
+
+priv fn archive_dir(path: str) needs { std.sys.Fs } fails { ArchiveError, std.sys.IoError } {
+    if std.sys.Fs.stat(path)?.kind != std.sys.FileKind.Dir { fail ArchiveError.UnsafePath }
+}
+
+priv fn archive_open(input: str) -> ArchiveSource needs { std.sys.Fs } fails { ArchiveError, std.sys.IoError } {
+    if input.ends_with(".gar") {
+        let raw = std.sys.Fs.read_regular_bounded_nofollow(input, 134217728)?
+        let a = archive_zip(move raw)?
+        let _ = archive_inflate(a, "JAR_FORMAT", 0)?
+        let _ = archive_inflate(a, "${a.project}.gpr", 0)?
+        return move a
+    }
+    let path = if input.ends_with(".rep/") { input[0..input.len - 1] } else { input }
+    if !path.ends_with(".gpr") && !path.ends_with(".rep") { fail ArchiveError.MissingMarker }
+    let base = path[0..path.len - 4]
+    let project = std.path.file_name(base) ?? fail ArchiveError.MissingMarker
+    if base.ends_with("/") || base == "" { fail ArchiveError.MissingMarker }
+    if std.sys.Fs.exists("${base}.lock")? { fail ArchiveError.ProjectLocked }
+    let _ = std.sys.Fs.read_regular_bounded_nofollow("${base}.gpr", 0)?
+    let root = "${base}.rep"
+    archive_dir(root)?
+    archive_dir("$root/idata")?
+    archive_dir("$root/versioned")?
+    ArchiveSource { project: move project, root: move root, raw: std.bytes.Bytes.new(), members: Map.new(), versions: Map.new() }
+}
+
+priv fn archive_read(a: ArchiveSource, path: str, limit: u64) -> Vec<u8> needs { std.sys.Fs } fails { ArchiveError, std.sys.IoError } {
+    if a.root == "" { return archive_inflate(a, path, limit)? }
+    let data = std.sys.Fs.read_regular_bounded_nofollow("${a.root}/$path", limit)?
+    data.into_vec()
+}
+
+priv fn archive_tree(a: ArchiveSource, dir: str) -> ArchiveTree needs { std.sys.Fs } fails { ArchiveError, std.sys.IoError } {
+    let index = archive_read(a, "$dir/~index.dat", 2097152)?
+    let tree = archive_index(index.view_of())?
+    let path = "$dir/~journal.dat"
+    let present = if a.root == "" { a.members.contains(path) } else { std.sys.Fs.exists("${a.root}/$path")? }
+    if present {
+        let journal = archive_read(a, path, 1048576)?
+        archive_replay(mut tree, journal.view_of())?
+    }
+    move tree
+}
+
+priv fn archive_current(a: ArchiveSource, dir: str) -> u32 needs { std.sys.Fs } fails { ArchiveError, std.sys.IoError } {
+    if a.root == "" { return a.versions.get(dir) ?? fail ArchiveError.DatabaseVersion }
+    let path = "${a.root}/$dir"
+    archive_dir(path)?
+    let current: u32 = 0
+    for entry in std.sys.Fs.list(path)? {
+        let version = archive_version(entry.name)?
+        if version > current { current = version }
+    }
+    if current == 0 { fail ArchiveError.DatabaseVersion }
+    current
+}
+
+priv fn archive_report(a: ArchiveSource) -> std.bytes.Bytes needs { std.sys.Fs } fails { ArchiveError, std.sys.IoError } {
+    let versioned = archive_tree(a, "versioned")?
+    if versioned.files.len() != 0 || versioned.folders.len() != 1 { fail ArchiveError.VersionedProject }
+    let tree = archive_tree(a, "idata")?
+    let folders = tree.folders.keys()
+    let files = tree.files.keys()
+    folders.sort()
+    files.sort()
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"project\":")
+    bw.push_json(mut out, a.project)
+    out.push_str(",\"folders\":[")
+    for i in 0u64..folders.len() {
+        if i > 0 { out.push_byte(',') }
+        bw.push_json(mut out, folders[i])
+        if out.len() > 16777216 { fail ArchiveError.SizeLimit }
+    }
+    out.push_str("],\"files\":[")
+    let remaining: u64 = 536870912
+    let first = true
+    let seen: Map<str, bool> = Map.new()
+    for i in 0u64..files.len() {
+        let path = files[i]
+        let name = std.path.file_name(path) ?? fail ArchiveError.InvalidIndex
+        if name.starts_with(".ghidra.") { continue }
+        let item = tree.files.remove(path) ?? fail ArchiveError.InvalidIndex
+        // IndexedLocalFileSystem shards storage IDs by the two digits before the final nibble.
+        let bucket = "idata/${item.storage[5..7]}"
+        if a.root != "" { archive_dir("${a.root}/$bucket")? }
+        let props = archive_read(a, "$bucket/${item.storage}.prp", 65536)?
+        let p = archive_properties(props.view_of(), path, item.id)?
+        if seen.contains(p.file_id) { fail ArchiveError.InvalidIndex }
+        seen.insert(p.file_id.clone(), true)
+        let dir = "$bucket/~${item.storage}.db"
+        let version = archive_current(a, dir)?
+        let limit = if remaining < 134217728 { remaining } else { 134217728u64 }
+        let data = archive_read(a, "$dir/db.${version}.gbf", limit)?
+        remaining -= data.len()
+        if !first { out.push_byte(',') }
+        first = false
+        out.push_str("{\"path\":")
+        bw.push_json(mut out, path)
+        out.push_str(",\"name\":")
+        bw.push_json(mut out, name)
+        out.push_str(",\"file_id\":")
+        bw.push_json(mut out, p.file_id)
+        out.push_str(",\"content_type\":")
+        bw.push_json(mut out, p.content)
+        out.push_str(",\"read_only\":${p.read_only},\"version\":$version,\"length\":${data.len()},\"metadata\":")
+        archive_metadata(mut out, data.view_of())?
+        out.push_byte('}')
+        if out.len() > 16777216 { fail ArchiveError.SizeLimit }
+    }
+    out.push_str("]}\n")
+    move out
+}
+
+priv fn archive_reason(e: ArchiveError) -> str {
+    match e {
+        .InvalidZip => "invalid ZIP directory, member or checksum",
+        .UnsupportedZip => "expected single-disk ZIP32 with stored or deflated members",
+        .MissingMarker => "expected a Ghidra .gar archive or .gpr and .rep pair",
+        .MissingMember => "required project member is missing",
+        .SizeLimit => "project exceeds the supported size limits",
+        .UnsafePath => "expected a project directory without symbolic links",
+        .ProjectLocked => "close the project in Ghidra before inspecting it",
+        .VersionedProject => "only private projects without versioned files are supported",
+        .UnsupportedIndex => "expected a version 1 Ghidra project index",
+        .InvalidIndex => "invalid project index or duplicate file ID",
+        .InvalidJournal => "cannot replay the project journal",
+        .InvalidProperties => "invalid file properties or mismatch with the index",
+        .UnsupportedFileType => "only database-backed files are supported",
+        .DatabaseVersion => "no valid current database version",
+        .InvalidDatabase => "invalid or unsupported database layout",
+        .MetadataSchema => "invalid or unsupported Metadata table",
+    }
+}
+
+fn archive_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() != 2 { return usage() }
+    try {
+        let a = archive_open(args[1])?
+        let report = archive_report(a)?
+        std.sys.Stdio.write_out(report)?
+        0
+    } catch {
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("exsanguinate archive: ${kind.message()}"); 2 },
+        err => { std.sys.Stdio.eprintln("exsanguinate archive: ${archive_reason(err)} (${err})"); 1 },
+    }
+}

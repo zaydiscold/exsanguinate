@@ -1,0 +1,95 @@
+/// A conservative NZMask. Truncating the walk can only add possible bits.
+/// Stop at phis, where the definition may feed itself through a back edge.
+namespace bw
+
+fn Ssa.nz_mask(s: Ssa, id: u32, depth: u8) -> u64 {
+    let n = s.nodes[s.real(id).to_u64()]
+    if n.tag == Tag.Const { return n.x }
+    if n.tag == Tag.Phi { return n.possible }
+    if n.tag != Tag.Op { return std.u64.MAX }
+    let m = mask_of(n.w)
+    match n.k {
+        Il.Eq | Il.Ne | Il.LtU | Il.LeU | Il.LtS | Il.LeS | Il.Carry | Il.OverSub | Il.OverAdd |
+        Il.FEq | Il.FLt | Il.FLe | Il.FUnordered => return 1,
+        Il.Sext | Il.FToS | Il.FToU | Il.FToX | Il.Unknown => return std.u64.MAX,
+        Il.Popcount | Il.Clz => return n.w.to_u64() * 16 - 1,
+        _ => {},
+    }
+    if depth == 0 { return m }
+    match n.k {
+        Il.Copy => s.nz_mask(n.a, depth - 1) & m,
+        Il.And => s.nz_mask(n.a, depth - 1) & s.nz_mask(n.b, depth - 1) & m,
+        Il.Or | Il.Xor => (s.nz_mask(n.a, depth - 1) | s.nz_mask(n.b, depth - 1)) & m,
+        Il.Select => (s.nz_mask(n.b, depth - 1) | s.nz_mask(n.c, depth - 1)) & m,
+        Il.Shl | Il.Shr | Il.Sar => {
+            let .Some(y) = s.value(n.b) else { return m }
+            eval(n.k, n.w, s.nz_mask(n.a, depth - 1), y, 0) ?? m
+        },
+        Il.Mul => {
+            let .Some(y) = s.value(n.b) else { return m }
+            if y.popcount() == 1 { (s.nz_mask(n.a, depth - 1) << (63 - y.leading_zeros())) & m } else { m }
+        },
+        _ => m,
+    }
+}
+
+/// RuleAndMask, RuleOrCollapse, RuleBitUndistribute and RuleAndPiece.
+fn Ssa.rule_bits(mut s: Ssa, op: RuleOp) -> u32 {
+    let a = op.a; let b = op.b
+    let m = mask_of(op.w)
+    let ma = s.nz_mask(a, 4) & m
+    let mb = s.nz_mask(b, 4) & m
+    if op.k == Il.And {
+        if (ma & mb) == 0 { return s.constant(0) }
+        if s.value(b) is .Some(_) && (ma & mb) == ma { return s.low(op, a) }
+        if s.is_op(a, Il.Or) || s.is_op(a, Il.Xor) {
+            let n = s.rule_op(a.to_u64())
+            if n.w >= op.w {
+                if (s.nz_mask(n.a, 3) & mb) == 0 { return s.op(Il.And, op.w, n.b, b, NIL, op.block, op.at) }
+                if (s.nz_mask(n.b, 3) & mb) == 0 { return s.op(Il.And, op.w, n.a, b, NIL, op.block, op.at) }
+            }
+        }
+    } else {
+        if ma == 0 { return s.low(op, b) }
+        if mb == 0 { return s.low(op, a) }
+        if op.k == Il.Or && s.value(b) is .Some(_) && (ma | mb) == mb { return b }
+        if op.k == Il.Xor && (ma & mb) == 0 { return s.op(Il.Or, op.w, a, b, NIL, op.block, op.at) }
+    }
+    let left = s.rule_op(a.to_u64())
+    if left.k != Il.Shl && left.k != Il.Shr && left.k != Il.Sar { return NIL }
+    if left.w != op.w || !s.has_width(b, left.k, left.w) { return NIL }
+    let right = s.rule_op(b.to_u64())
+    if left.b != right.b { return NIL }
+    let input = s.op(op.k, op.w, left.a, right.a, NIL, op.block, op.at)
+    s.op(left.k, op.w, input, left.b, NIL, op.block, op.at)
+}
+
+/// RuleLzcountShiftBool, RuleRightShiftAnd, RuleShiftBitops and
+/// RuleDoubleShift with a multiply by a power of two.
+fn Ssa.rule_shift_mask(mut s: Ssa, op: RuleOp) -> u32 {
+    let .Some(y) = s.value(op.b) else { return NIL }
+    let bits = op.w.to_u64() * 8
+    if y == 0 || y >= bits { return NIL }
+    let n = s.rule_op(op.a.to_u64())
+    if n.k == Il.Clz && op.k != Il.Shl && (1u64 << y) == n.w.to_u64() * 8 {
+        let zero = s.constant(0)
+        return s.op(Il.Eq, n.w, n.a, zero, NIL, op.block, op.at)
+    }
+    if n.w != op.w { return NIL }
+    let m = mask_of(op.w)
+    let consume = if op.k == Il.Shl { m >> y } else { (m << y) & m }
+    if (s.nz_mask(op.a, 4) & consume) == 0 { return s.constant(0) }
+    if n.k == Il.And && s.value(n.b) is .Some(mask) && (mask & consume) == consume {
+        return s.binary_rule(op, op.k, n.a, y)
+    }
+    if n.k == Il.Or || n.k == Il.Xor || op.k == Il.Shl && n.k == Il.Add {
+        if (s.nz_mask(n.a, 4) & consume) == 0 { return s.binary_rule(op, op.k, n.b, y) }
+        if (s.nz_mask(n.b, 4) & consume) == 0 { return s.binary_rule(op, op.k, n.a, y) }
+    }
+    if n.k == Il.Mul && s.value(n.b) is .Some(factor) && factor.popcount() == 1 {
+        let shift = 63 - factor.leading_zeros()
+        if op.k == Il.Shl { return s.binary_rule(op, Il.Mul, n.a, (factor << y) & m) }
+        if op.k == Il.Shr && y == shift { return s.binary_rule(op, Il.And, n.a, m >> y) }
+    }
+    NIL
+}

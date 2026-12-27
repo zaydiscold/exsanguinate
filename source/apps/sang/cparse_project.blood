@@ -1,0 +1,106 @@
+namespace sang
+
+priv fn cp_check_abi(root: std.json.DocNode, abi: str) fails { CParseError } {
+    let language = export_xml_text(root, "language")
+    let processor = export_xml_text(root, "processor")
+    let format = export_xml_text(root, "format")
+    let endian = export_xml_text(root, "endian")
+    let existing = export_xml_text(root, "abi")
+    if (existing != "" && existing != abi) || (endian != "" && endian != "little") ||
+        format.starts_with("PE") || language.contains("windows") { fail CParseError.IncompatibleAbi }
+    if abi == "lp64" && (processor == "aarch64" || processor == "AARCH64") {
+        if format != "Mach-O 64" && !format.starts_with("ELF") { fail CParseError.IncompatibleAbi }
+        if language == "" || language == "AARCH64:LE:64:v8A" ||
+            language == "AARCH64:LE:64:v8A:default" || language == "AARCH64:LE:64:AppleSilicon" ||
+            language == "AARCH64:LE:64:AppleSilicon:default" { return }
+    }
+    if processor == "x86" || (abi == "lp64" && processor == "x86-64") {
+        let width = if abi == "lp64" { 64u64 } else { 32u64 }
+        let expected = "x86:LE:${width}:default"
+        if language == "${expected}:gcc" { return }
+        if format.starts_with("ELF") || (abi == "lp64" && format == "Mach-O 64") {
+            if language == expected || (processor == "x86-64" && language == "") { return }
+        }
+    }
+    fail CParseError.IncompatibleAbi
+}
+
+// An older project may already shadow a builtin at the root. A qualified
+// reference to /uint must never silently bind to that project's typedef.
+priv fn cp_check_binding(row: std.json.DocNode, occupied: Map<str, bool>) fails { CParseError } {
+    if export_xml_text(row, "datatype_namespace") != "/" { return }
+    let name = export_xml_text(row, "datatype")
+    let end = 0u64
+    while end < name.len && (std.text.is_ascii_alnum(name.byte(end)) || name.byte(end) == '_') {
+        end += 1
+    }
+    if end > 0 && occupied.contains(name[0..end]) { fail CParseError.DuplicateName }
+}
+
+priv fn cp_join(mut out: std.bytes.Bytes, root: std.json.DocNode, additions: std.json.DocNode,
+    key: str) fails { CParseError } {
+    let known: Map<str, bool> = Map.new()
+    let occupied: Map<str, bool> = Map.new()
+    bw.push_json(mut out, key)
+    out.push_str(":[")
+    if root.get(key) is .Some(old) {
+        if !old.is_array() { fail CParseError.InvalidProject }
+        let it = old.elems()
+        while it.next(old) is .Some(row) {
+            let name = export_xml_text(row, "name")
+            if name == "" { fail CParseError.InvalidProject }
+            known.insert(name.clone(), true)
+            if key == "data_types" {
+                let category = export_xml_text(row, "namespace")
+                if category == "/" || category == "" { occupied.insert(name.clone(), true) }
+            }
+            if out.byte(out.len() - 1) != '[' { out.push_byte(',') }
+            out.push_str(row.encode())
+        }
+    }
+    let new = additions.get(key) ?? fail CParseError.InvalidProject
+    let rows = new.elems()
+    while rows.next(new) is .Some(row) {
+        let name = export_xml_text(row, "name")
+        if known.contains(name) { fail CParseError.DuplicateName }
+        if key == "data_types" {
+            cp_check_binding(row, occupied)?
+            if row.get("children") is .Some(fields) {
+                let members = fields.elems()
+                while members.next(fields) is .Some(member) { cp_check_binding(member, occupied)? }
+            }
+        }
+        known.insert(name.clone(), true)
+        if out.byte(out.len() - 1) != '[' { out.push_byte(',') }
+        out.push_str(row.encode())
+    }
+    out.push_byte(']')
+}
+
+priv fn cp_merge(src: [u8], types: [u8], abi: str) -> std.bytes.Bytes fails { CParseError } {
+    try { desk_validate(src)? } catch { _ => fail CParseError.InvalidProject }
+    let base = std.json.Doc.parse_bytes(src) ?? fail CParseError.InvalidProject
+    let additions = std.json.Doc.parse_bytes(types) ?? fail CParseError.InvalidProject
+    let root = base.root()
+    cp_check_abi(root, abi)?
+    let out = std.bytes.Bytes.new()
+    out.push_byte('{')
+    cp_join(mut out, root, additions.root(), "data_types")?
+    out.push_byte(',')
+    cp_join(mut out, root, additions.root(), "c_layouts")?
+    let fields = root.fields()
+    let seen: Map<str, bool> = Map.new()
+    while fields.next(root) is .Some(field) {
+        let key = field.key_str()
+        if seen.contains(key) { fail CParseError.InvalidProject }
+        seen.insert(key.clone(), true)
+        if key == "data_types" || key == "c_layouts" { continue }
+        out.push_byte(',')
+        bw.push_json(mut out, key)
+        out.push_byte(':')
+        out.push_str(field.value.encode())
+    }
+    out.push_str("}\n")
+    if out.len() > 16777216 { fail CParseError.TooLarge }
+    move out
+}

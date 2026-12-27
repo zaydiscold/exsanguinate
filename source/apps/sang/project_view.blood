@@ -5,7 +5,7 @@ namespace sang
 priv fn view_head(mut out: std.bytes.Bytes) {
     out.push_str("<!doctype html><html lang='en'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>")
     out.push_str("<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'\">")
-    out.push_str("<title>Sanguinate · Program view</title><style>")
+    out.push_str("<title>Exsanguinate · Program view</title><style>")
     out.push_str("*{box-sizing:border-box}body{margin:0;color:#172e3f;background:#f3f6fa;font:15px/1.5 system-ui,sans-serif}a{color:#1e608c;text-decoration:none}a:hover{text-decoration:underline}a:focus-visible,summary:focus-visible{outline:3px solid #d77227}strong,h2,h3{letter-spacing:-.02em}h2,h3,p{margin:0 0 .6em}strong{font-size:23px}")
     out.push_str("nav{position:fixed;inset:0 auto 0 0;width:270px;background:#122738;color:#f1f7fc;padding:22px 16px;overflow:auto}nav a{display:block;color:#dae6ef;padding:9px 6px;border-bottom:1px solid #284357;overflow-wrap:anywhere}nav a:hover{background:#244155}nav code{display:block;font-size:12px;color:#91d5c3}nav p{color:#b9ccdb;font-size:13px;margin-top:6px}main{margin-left:270px;padding:24px;max-width:1500px}")
     out.push_str("article,section{scroll-margin-top:14px;margin:0 0 22px;padding:20px;border:1px solid #d4dfe8;border-radius:10px;background:white;overflow-wrap:anywhere}article:target,section:target{outline:3px solid #10745d}article>header{display:flex;align-items:baseline;gap:16px;flex-wrap:wrap}code,pre,.ref{font:13px/1.65 ui-monospace,monospace}header code{color:#10745d}pre{margin:0;overflow:auto;background:#f6f8fb;padding:14px;border-radius:6px;tab-size:4}summary{cursor:pointer;color:#21567a;margin:12px 0 6px;font-weight:600}.warn{background:#fff1dd;color:#8c410d;padding:8px}.ref{display:block}.columns{display:grid;grid-template-columns:minmax(0,3fr) minmax(220px,2fr);gap:16px}.diagram{max-height:620px;overflow:auto}.diagram img{width:100%;min-width:330px;display:block}small{color:#4a6376}")
@@ -79,7 +79,7 @@ fn view_project(src: [u8]) -> std.bytes.Bytes fails { GraphError } {
     let index: Map<u64, u64> = Map.new()
     let out = std.bytes.Bytes.new()
     view_head(mut out)
-    out.push_str("<nav id='top' aria-label='Functions'><strong>Sanguinate</strong><p>")
+    out.push_str("<nav id='top' aria-label='Functions'><strong>Exsanguinate</strong><p>")
     xml.escape_text(mut out, graph_text(root, "format")?)
     out.push_str(" · ")
     xml.escape_text(mut out, graph_text(root, "processor")?)

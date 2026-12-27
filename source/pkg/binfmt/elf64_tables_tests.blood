@@ -16,22 +16,22 @@ priv fn tables_file(shdrs: Vec<Shdr>) -> Elf64File {
 /// Sections: 1 strings "\0foo\0bar\0", 2 symbols (empty, `foo` defined, `bar` undefined, one absolute),
 /// 3 one RELA row for `bar`, 4 one REL row without a symbol.
 priv fn tables_image() -> (Vec<u8>, Vec<Shdr>) {
-    let b: ByteSink = ByteSink.with_capacity(0x100)
-    b.zeros(0x100)
+    let b: Vec<u8> = Vec.with_capacity(0x100)
+    push_zeros(mut b, 0x100)
     patch_text(mut b, 0x00, "\0foo\0bar\0")
-    let _ = b.patch_u32_le(0x28, 1)
-    let _ = b.patch_u8(0x2C, 0x12)
-    let _ = b.patch_u8(0x2D, 2)
-    let _ = b.patch_u16_le(0x2E, 3)
-    let _ = b.patch_u64_le(0x30, 0x400100)
-    let _ = b.patch_u64_le(0x38, 5)
-    let _ = b.patch_u32_le(0x40, 5)
-    let _ = b.patch_u16_le(0x5E, 0xFFF1)
-    let _ = b.patch_u64_le(0x70, 0x400200)
-    let _ = b.patch_u64_le(0x78, (2u64 << 32) | 7)
-    let _ = b.patch_u64_le(0x80, 0xFFFF_FFFF_FFFF_FFFC)
-    let _ = b.patch_u64_le(0x88, 0x400208)
-    let _ = b.patch_u64_le(0x90, 37)
+    let _ = patch_u32_le(mut b, 0x28, 1)
+    let _ = patch_u8(mut b, 0x2C, 0x12)
+    let _ = patch_u8(mut b, 0x2D, 2)
+    let _ = patch_u16_le(mut b, 0x2E, 3)
+    let _ = patch_u64_le(mut b, 0x30, 0x400100)
+    let _ = patch_u64_le(mut b, 0x38, 5)
+    let _ = patch_u32_le(mut b, 0x40, 5)
+    let _ = patch_u16_le(mut b, 0x5E, 0xFFF1)
+    let _ = patch_u64_le(mut b, 0x70, 0x400200)
+    let _ = patch_u64_le(mut b, 0x78, (2u64 << 32) | 7)
+    let _ = patch_u64_le(mut b, 0x80, 0xFFFF_FFFF_FFFF_FFFC)
+    let _ = patch_u64_le(mut b, 0x88, 0x400208)
+    let _ = patch_u64_le(mut b, 0x90, 37)
     let shdrs: Vec<Shdr> = [
         tables_shdr(0, 0, 0, 0, 0, 0),
         tables_shdr(3, 0x00, 9, 0, 0, 0),
@@ -39,7 +39,7 @@ priv fn tables_image() -> (Vec<u8>, Vec<Shdr>) {
         tables_shdr(SHT_RELA, 0x70, 24, 2, 0, 24),
         tables_shdr(SHT_REL, 0x88, 16, 0, 2, 16),
     ]
-    (b.into_vec(), shdrs)
+    (move b, shdrs)
 }
 
 test "ELF64 reads every field of symbol and relocation rows" {

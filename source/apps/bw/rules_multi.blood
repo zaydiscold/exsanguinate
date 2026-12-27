@@ -1,0 +1,152 @@
+/// RuleMultiCollapse. A cycle of MULTIEQUALs with a single external
+/// definition always carries that definition. Do not choose a value for
+/// a closed component or equate computations on different control paths.
+namespace bw
+
+priv fn Ssa.collapse_merges(s: Ssa, phi: u32) -> u32 {
+    let merges: Vec<u32> = [phi]
+    let first = NIL
+    let i: u64 = 0
+    while i < merges.len() {
+        let id = merges[i]; i += 1
+        for arg in s.nodes[id.to_u64()].args {
+            let x = s.real(arg)
+            if s.nodes[x.to_u64()].tag != Tag.Phi {
+                if first != NIL && first != x { return NIL }
+                first = x
+                continue
+            }
+            let seen = for prev in merges { if x == prev { break true } } else { false }
+            if !seen {
+                if merges.len() == 64 { return NIL }
+                merges.push(x)
+            }
+        }
+    }
+    first
+}
+
+priv fn Ssa.branch_origin(s: Ssa, pred: u64) -> u64 {
+    let b = s.blocks[pred]
+    if b.next.len() == 2 { return pred }
+    if b.next.len() != 1 || b.preds.len() != 1 { return NO_BLOCK }
+    b.preds[0]
+}
+
+priv fn Ssa.available_at(s: Ssa, id: u32, root: u64) -> bool {
+    let def = s.nodes[id.to_u64()].block.to_u64()
+    let x = root
+    while x > def { x = s.blocks[x].idom }
+    x == def
+}
+
+/// RuleConditionalMove on a two-way diamond. Both incoming values must
+/// already exist at the test. This never speculates an arm's load or call.
+priv fn Ssa.conditional_move(mut s: Ssa, phi: u32) -> u32 {
+    let i = phi.to_u64()
+    if s.nodes[i].args.len() != 2 { return NIL }
+    let block = s.nodes[i].block.to_u64()
+    let p = s.blocks[block].preds[0]; let q = s.blocks[block].preds[1]
+    let root = s.branch_origin(p)
+    if p == q || root == NO_BLOCK || root >= block || root != s.branch_origin(q) { return NIL }
+    if s.blocks[root].next.len() != 2 || s.blocks[block].idom != root { return NIL }
+    let last = s.blocks[root].last
+    if !s.is_op(last, .CJump) { return NIL }
+    let t = s.blocks[root].next[0]; let f = s.blocks[root].next[1]
+    let left = if p == root { block } else { p }
+    let right = if q == root { block } else { q }
+    if !(left == t && right == f || left == f && right == t) { return NIL }
+    let cond = s.real(s.nodes[last.to_u64()].b)
+    let yes = s.real(s.nodes[i].args[if left == t { 0 } else { 1 }])
+    let no = s.real(s.nodes[i].args[if left == t { 1 } else { 0 }])
+    if cond == NIL || !s.is_flag(cond) { return NIL }
+    if !s.is_flag(yes) || !s.is_flag(no) {
+        return s.unsigned_float_join(cond, yes, no, block, s.nodes[last.to_u64()].at)
+    }
+    if !s.available_at(yes, root) || !s.available_at(no, root) { return NIL }
+    let at = s.nodes[last.to_u64()].at
+    s.op(Il.Select, 1, cond, yes, no, block, at)
+}
+
+fn Ssa.rule_multi(mut s: Ssa, id: u32) -> u32 {
+    let simple = s.trivial(id)
+    if simple != id { return simple }
+    let same = s.collapse_merges(id)
+    if same != NIL { return same }
+    s.conditional_move(id)
+}
+
+/// RulePushMulti::findSubstitute. Match by incoming edge, including the
+/// order, before allocating a new temporary merge. A temporary merge does
+/// not own the register or stack range of the value it replaces.
+priv fn Ssa.merge_pair(mut s: Ssa, phi: u32, a: u32, b: u32) -> u32 {
+    if a == b { return a }
+    let block = s.nodes[phi.to_u64()].block.to_u64()
+    for id in s.blocks[block].phis {
+        let n = s.nodes[id.to_u64()]
+        if n.to != NIL || n.args.len() != 2 { continue }
+        if s.real(n.args[0]) == a && s.real(n.args[1]) == b { return id }
+    }
+    let n = s.nodes[phi.to_u64()].clone()
+    n.x = std.u64.MAX; n.possible = std.u64.MAX; n.args = [a,b]
+    let id = s.add(move n)
+    s.blocks[block].phis.push(id)
+    id
+}
+
+priv fn Ssa.forward_join(s: Ssa, phi: u32) -> bool {
+    let n = s.nodes[phi.to_u64()]
+    if n.tag != Tag.Phi || n.args.len() != 2 { return false }
+    let b = n.block.to_u64()
+    s.blocks[b].preds[0] < b && s.blocks[b].preds[1] < b
+}
+
+/// RulePushMulti. Factor identical non-trapping operations on the two
+/// incoming edges. At most one operand may vary. Inputs to the merged
+/// computation stay on their original edges, so no load is speculated.
+fn Ssa.push_multi(mut s: Ssa, pool: RulePool, phi: u32) -> u32 {
+    if !s.forward_join(phi) { return NIL }
+    let n = s.nodes[phi.to_u64()]
+    let block = n.block.to_u64()
+    let left = s.real(n.args[0]); let right = s.real(n.args[1])
+    if pool.users[left.to_u64()].len() != 1 || pool.users[right.to_u64()].len() != 1 { return NIL }
+    if s.nodes[left.to_u64()].tag != Tag.Op || s.nodes[right.to_u64()].tag != Tag.Op { return NIL }
+    let x = s.rule_op(left.to_u64()); let y = s.rule_op(right.to_u64())
+    if x.k != y.k || x.w != y.w || x.c != NIL || y.c != NIL { return NIL }
+    if x.block >= block || y.block >= block || x.block == y.block { return NIL }
+    match x.k {
+        Il.Add | Il.Sub | Il.Mul | Il.Shl | Il.Shr | Il.Sar | Il.And | Il.Or | Il.Xor |
+        Il.Eq | Il.Ne | Il.LtS | Il.LtU | Il.LeS | Il.LeU | Il.Clz | Il.Popcount | Il.SwapBytes | Il.ReverseBits => {},
+        _ => return NIL,
+    }
+    if s.stack_offset(left) is .Some(_) || s.stack_offset(right) is .Some(_) { return NIL }
+    let a = x.a; let b = x.b
+    if x.a != y.a && x.b != y.b { return NIL }
+    if x.a == y.a && !s.available_at(x.a, block) { return NIL }
+    if x.b == y.b && x.b != NIL && !s.available_at(x.b, block) { return NIL }
+    if x.a != y.a { a = s.merge_pair(phi, x.a, y.a) }
+    if x.b != y.b { b = s.merge_pair(phi, x.b, y.b) }
+    s.op(x.k, x.w, a, b, NIL, block, x.at)
+}
+
+priv fn Ssa.low_arm(s: Ssa, id: u32, w: u8) -> u32 {
+    let x = s.narrow(id, w)
+    if !s.is_op(x, .Or) && !s.is_op(x, .Xor) { return x }
+    let op = s.rule_op(x.to_u64())
+    if op.w < w { return x }
+    if (s.nz_mask(op.a, 3) & mask_of(w)) == 0 { return op.b }
+    if (s.nz_mask(op.b, 3) & mask_of(w)) == 0 { return op.a }
+    x
+}
+
+/// RulePullsubMulti. A projection can discard unrelated high pieces before
+/// the join, even when other users still consume the original wide value.
+fn Ssa.pull_sub_multi(mut s: Ssa, op: RuleOp) -> u32 {
+    if op.w >= 8 || !s.forward_join(op.a) { return NIL }
+    let n = s.nodes[op.a.to_u64()]
+    let left = s.real(n.args[0]); let right = s.real(n.args[1])
+    let a = s.low_arm(left, op.w); let b = s.low_arm(right, op.w)
+    if a == left && b == right { return NIL }
+    let value = s.merge_pair(op.a, a, b)
+    s.low(op, value)
+}

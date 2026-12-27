@@ -1,0 +1,32 @@
+namespace bw
+
+test "reciprocal bounds distinguish signed correction and logical preshift" {
+    assert rule_divisor(0x5555555555555556, 8, 0, 0, true) == 3
+    assert rule_divisor(0x5555555555555556, 8, 0, 0, false) == 0
+    assert rule_divisor(0x5555555555555556, 8, 0, 1, false) == 6
+    assert rule_divisor(0x5555555555555557, 8, 0, 1, false) == 0
+    assert rule_divisor(0x80000000, 4, 0, 0, true) == 0
+    assert rule_divisor(0x88888889, 4, 5, 0, true) == 60
+    assert rule_divisor(0x88888889, 4, 5, 0, false) == 60
+    assert rule_divisor(0x88888888, 4, 5, 0, true) == 0
+    assert rule_divisor(0x20c49ba5e353f7cf, 8, 4, 3, false) == 1000
+    assert rule_divisor(0x20c49ba5e353f7cf, 8, 4, 0, false) == 0
+}
+
+test "all accepted byte reciprocals agree for every signed and unsigned numerator" {
+    for m in 2u64..256 {
+        for shift in 0u64..8 {
+            for signed in [false, true] {
+                let d = rule_divisor(m, 1, shift, 0, signed)
+                if d == 0 { continue }
+                for x in 0u64..256 {
+                    if signed {
+                        let a = sext_to64(x, 1)
+                        let q = ((a * m.to_i64()) >> (8 + shift.to_i64())) - (a >> 7)
+                        assert q == a / d.to_i64()
+                    } else { assert (x * m) >> (8 + shift) == x / d }
+                }
+            }
+        }
+    }
+}

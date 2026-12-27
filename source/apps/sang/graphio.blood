@@ -1,0 +1,167 @@
+// Adapted from Ghidra 12.0.3 AttributedGraph, AttributedVertex and
+// AttributedEdge (Apache-2.0). Keep parallel edges and self loops.
+namespace sang
+
+fn graphio_address(text: str) -> u64 fails { GraphError } {
+    if text.len < 3 || !std.text.is_ascii_hexdigit(text.byte(2)) { fail GraphError.InvalidProject }
+    graph_address(text)?
+}
+
+fn graphio_unique(row: std.json.DocNode) fails { GraphError } {
+    if !row.is_object() { fail GraphError.InvalidProject }
+    let keys: Map<str, bool> = Map.new()
+    let fields = row.fields()
+    while fields.next(row) is .Some(field) {
+        let key = field.key_str()
+        if keys.contains(key) { fail GraphError.InvalidProject }
+        keys.insert(move key, true)
+    }
+}
+
+fn graphio_field(mut w: GraphioWriter, row: std.json.DocNode, key: str) fails { GraphError } {
+    let value = row.get(key) ?? return
+    if key == "import" || key == "named_by_file" || key == "complete" ||
+        key == "exsanguinate_label" || key == "returns_to_caller" {
+        let flag = value.as_bool() ?? fail GraphError.InvalidProject
+        w.attr(key, if flag { "true" } else { "false" })?
+    } else if key == "primary" || key == "user_defined" {
+        if value.as_bool() is .Some(flag) { w.attr(key, if flag { "true" } else { "false" })? }
+        else { w.attr(key, value.as_str() ?? fail GraphError.InvalidProject)? }
+    } else if key == "operand" || key == "type_id" || key == "shift" {
+        let n = value.as_i64() ?? fail GraphError.InvalidProject
+        w.attr(key, "$n")?
+    } else { w.attr(key, value.as_str() ?? fail GraphError.InvalidProject)? }
+}
+
+fn graphio_id(mut counts: Map<str, u64>, base: str) -> str {
+    let n = counts.get_cloned(base) ?? 0
+    counts.insert(base.clone(), n + 1)
+    "${base}_$n"
+}
+
+/// The SVG layout has a display limit. This export only needs sorted ranges
+/// and an index of exact block starts, so larger saved graphs are usable.
+priv fn graphio_flow(mut w: GraphioWriter, f: std.json.DocNode) fails { GraphError } {
+    if f.get("import") is .Some(flag) {
+        let imported = flag.as_bool() ?? fail GraphError.InvalidProject
+        if imported { fail GraphError.NoBlocks }
+    }
+    let rows = f.get("blocks") ?? fail GraphError.NoBlocks
+    if !rows.is_array() { fail GraphError.InvalidProject }
+    if rows.len() == 0 { fail GraphError.NoBlocks }
+    if rows.len() > 131072 { fail GraphError.TooLarge }
+    let address = graph_text(f, "address")?
+    let entry = graphio_address(address)?
+    w.attr("FunctionAddress", address)?
+    w.attr("FunctionName", graph_text(f, "name")?)?
+    for key in ["original_name", "original_readable", "readable", "start_evidence", "complete", "why_not"] {
+        graphio_field(mut w, f, key)?
+    }
+    let spans: Vec<GraphBlock> = []
+    let starts: Map<u64, bool> = Map.new()
+    let it = rows.elems()
+    while it.next(rows) is .Some(row) {
+        graphio_unique(row)?
+        let first = graph_text(row, "start")?
+        let last = graph_text(row, "end")?
+        let start = graphio_address(first)?
+        let end = graphio_address(last)?
+        if start >= end || starts.contains(start) { fail GraphError.InvalidBlock }
+        starts.insert(start, true)
+        spans.push(GraphBlock { start, end })
+        w.node(GraphioVertex { id: "b_${ix_hex(start)}", typ: "Block", name: first.clone(), address: first })?
+        w.attr("end", last)?
+        w.attr("entry", if start == entry { "true" } else { "false" })?
+        w.close()
+    }
+    if !starts.contains(entry) { fail GraphError.InvalidBlock }
+    spans.sort_by(|a: GraphBlock, b: GraphBlock| -> Ordering { a.start.cmp(b.start) })
+    for i in 1u64..spans.len() {
+        if spans[i].start < spans[i - 1].end { fail GraphError.InvalidBlock }
+    }
+    let items = rows.elems()
+    while items.next(rows) is .Some(row) {
+        let at = graph_text(row, "start")?
+        let src = "b_${ix_hex(graphio_address(at)?)}"
+        let next = row.get("next") ?? fail GraphError.InvalidBlock
+        if !next.is_array() { fail GraphError.InvalidBlock }
+        let counts: Map<str, u64> = Map.new()
+        let index = 0u64
+        let targets = next.elems()
+        while targets.next(next) is .Some(t) {
+            let to = t.as_str() ?? fail GraphError.InvalidBlock
+            let target = graphio_address(to)?
+            if !starts.contains(target) { fail GraphError.UnknownTarget }
+            let dst = "b_${ix_hex(target)}"
+            let id = graphio_id(mut counts, "e_${src}_$dst")
+            w.edge(GraphioEdge { id, src: src.clone(), dst, kind: "next" })?
+            w.attr("to", to)?
+            w.attr("successor_index", "$index")?
+            w.close()
+            index += 1
+        }
+    }
+}
+
+priv fn graphio_query_address(query: str) -> Option<u64> {
+    let value = number(query) ?? return .None
+    .Some(value)
+}
+
+priv fn graphio_select(mut w: GraphioWriter, fs: std.json.DocNode, query: str) fails { GraphError } {
+    let wanted = graphio_query_address(query)
+    let matched = false
+    let selected = fs
+    let addresses: Map<u64, bool> = Map.new()
+    let it = fs.elems()
+    while it.next(fs) is .Some(f) {
+        graphio_unique(f)?
+        let name = graph_text(f, "name")?
+        let addr = graphio_address(graph_text(f, "address")?)?
+        if addresses.contains(addr) { fail GraphError.AmbiguousFunction }
+        addresses.insert(addr, true)
+        if query == name || wanted == .Some(addr) {
+            if matched { fail GraphError.AmbiguousFunction }
+            selected = f
+            matched = true
+        }
+    }
+    if !matched { fail GraphError.MissingFunction }
+    graphio_flow(mut w, selected)?
+}
+
+priv fn graphio_export(src: [u8], dot: bool, query: str) -> std.bytes.Bytes fails { GraphError } {
+    let doc = std.json.Doc.parse_bytes_with(src, std.json.ParseOptions { surrogates: .Reject }) ?? fail GraphError.InvalidProject
+    let root = doc.root()
+    graphio_unique(root)?
+    let version = root.get("bloodwork_project") ?? fail GraphError.InvalidProject
+    let fs = root.get("functions") ?? fail GraphError.InvalidProject
+    if version.as_u64() != .Some(1) || !fs.is_array() { fail GraphError.InvalidProject }
+    let w = GraphioWriter { dot }
+    w.attr("ProjectSHA256", ix_digest(src))?
+    w.attr("GraphType", if query == "" { "References" } else { "BlockFlow" })?
+    for key in ["source", "format", "processor", "language", "image_base", "sidecar_sha256"] {
+        graphio_field(mut w, root, key)?
+    }
+    if query == "" { graphio_program(mut w, root, fs)? }
+    else { graphio_select(mut w, fs, query)? }
+    let out = w.finish()
+    if out.len() > 67108864 { fail GraphError.TooLarge }
+    move out
+}
+
+fn graphio_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() != 3 && args.len() != 4 { return usage() }
+    if args[2] != "graphml" && args[2] != "dot" { return usage() }
+    if args.len() == 4 && args[3] == "" { return usage() }
+    let query = if args.len() == 4 { args[3] } else { "" }
+    try {
+        let data = std.sys.Fs.read_regular_bounded(args[1], 16777216)?
+        let output = graphio_export(data.view_of(), args[2] == "dot", query)?
+        std.sys.Stdio.write_out(output)?
+        0
+    } catch {
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("exsanguinate export-graph: ${kind.message()}"); 2 },
+        err => { std.sys.Stdio.eprintln("exsanguinate export-graph: ${err}"); 1 },
+    }
+}

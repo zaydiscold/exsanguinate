@@ -1,0 +1,23 @@
+namespace sang
+
+test "header names are valid tokens and do not collide with generated storage" {
+    let seen: Map<str, bool> = Map.new()
+    assert cheader_identifier("next", "sang_field_0", mut seen) == "next"
+    assert cheader_identifier("next", "sang_field_1", mut seen) == "sang_field_1"
+    for name in ["struct", "__LINE__", "sang_pad_0", "a.b", "#if", "", "3x", "x*/", "x\ny"] {
+        assert cheader_identifier(name, "sang_field_2", mut seen) == "sang_field_2"
+    }
+}
+
+test "header expansion stops on typedef cycles and non-integral array extents" {
+    let db = CHeaderDb {}
+    let alias = 0x0500000000000001u64
+    let array = 0x0300000000000001u64
+    db.aliases.insert(alias, alias)
+    db.refs.insert(array, DtmRef { label: "[3]", base: 1 })
+    for key in [alias, array] {
+        let field = DtmMember { parent: 0, type_id: key, name: "part", ordinal: 0,
+            offset: 0, length: 4, comment: "" }
+        assert cheader_type(db, field) is .None
+    }
+}

@@ -89,21 +89,21 @@ fn open_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails 
     let input = std.sys.Fs.read_regular_bounded(args[1], 2097152)?
     let bytes = input.view_of()
     let .Some(im) = bw.load(bytes, bw.Arch.Other) else {
-        std.sys.Stdio.eprintln("sanguinate open: unsupported executable")
+        std.sys.Stdio.eprintln("exsanguinate open: unsupported executable")
         return 1
     }
     let id = match im.arch {
         bw.Arch.A64 => "AARCH64:LE:64:v8A",
         bw.Arch.X64 => "x86:LE:64:default",
-        bw.Arch.Other => { std.sys.Stdio.eprintln("sanguinate open: expected AArch64 or x86-64"); return 1 },
+        bw.Arch.Other => { std.sys.Stdio.eprintln("exsanguinate open: expected AArch64 or x86-64"); return 1 },
     }
     let json = try { open_project(im, bytes, id, args[2])? } catch {
-        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("sanguinate open: ${kind.message()}"); return 2 },
-        err => { std.sys.Stdio.eprintln("sanguinate open: $id: ${err}"); return 1 },
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("exsanguinate open: ${kind.message()}"); return 2 },
+        err => { std.sys.Stdio.eprintln("exsanguinate open: $id: ${err}"); return 1 },
     }
     if args[0] == "snapshot" { std.sys.Stdio.write_out(json.view_of())?; return 0 }
     let html = try { desk_page(json.view_of())? } catch {
-        err => { std.sys.Stdio.eprintln("sanguinate open: ${err}"); return 1 },
+        err => { std.sys.Stdio.eprintln("exsanguinate open: ${err}"); return 1 },
     }
     std.sys.Stdio.write_out(html)?
     0

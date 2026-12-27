@@ -1,0 +1,68 @@
+/// Funcdata::fillinReadOnly. Native trials supply literal bytes and explicit
+/// read-only ranges. File mappings of linked programs can still be subject
+/// to relocation, so this pass is opt-in at the trial boundary.
+namespace bw
+
+priv fn Image.read_literal(im: Image, bytes: [u8], addr: u64, w: u64) -> Option<u64> {
+    if w == 0 || w > 8 || addr > std.u64.MAX - w { return .None }
+    let result: Option<u64> = .None
+    for i in 0u64..im.regions.len() {
+        let r = im.regions[i]
+        if addr + w <= r.addr || addr >= r.addr && addr - r.addr >= r.len { continue }
+        if result is .Some(_) || r.write || r.exec || addr < r.addr { return .None }
+        let data = im.code(bytes, i)
+        let off = addr - r.addr
+        if off >= data.len || data.len - off < w { return .None }
+        let value: u64 = 0
+        for j in 0u64..w { value = value | (data[off + j].to_u64() << (8 * j)) }
+        result = .Some(value)
+    }
+    result
+}
+
+/// Apply replacements to the corresponding raw operations. The native
+/// printer builds its own SSA with final call signatures and stack ranges.
+pub fn Work.fill_readonly(mut work: Work, im: Image, bytes: [u8]) {
+    if im.kind != "datatest" || im.arch == Arch.Other || work.open != 0 || work.tables.len() > 0 { return }
+    let writes: Vec<(u64,u64)> = []
+    for (id, _) in work.ssa.memory {
+        let op = work.ssa.nodes[id.to_u64()]
+        if op.k != Il.Store { continue }
+        if work.ssa.value(op.a) is .Some(addr) {
+            if addr > std.u64.MAX - op.w.to_u64() { return }
+            writes.push((addr, addr + op.w.to_u64()))
+        }
+    }
+    for (id, index) in work.ssa.memory {
+        let op = work.ssa.nodes[id.to_u64()]
+        if op.k != Il.Load || work.flow.ops[index].k != Il.Load || work.flow.ops[index].w != op.w { continue }
+        let .Some(addr) = work.ssa.value(op.a) else { continue }
+        let w = op.w.to_u64()
+        let .Some(value) = im.read_literal(bytes, addr, w) else { continue }
+        let changed = for (start, end) in writes {
+            if start < addr + w && addr < end { break true }
+        } else { false }
+        if changed { continue }
+        work.flow.ops[index].k = Il.Copy
+        work.flow.ops[index].a = .Const(value)
+        work.flow.ops[index].b = .None
+    }
+}
+
+test "read-only constant ranges reject ambiguous, truncated and writable data" {
+    let r = Region { name: "ram", addr: 128, off: 1, len: 4, exec: false, write: false }
+    let im = Image { kind: "datatest", arch: .X64, entry: .None, base: 0, regions: [r.clone()], syms: [], starts: [], listed: true }
+    let bytes = std.bytes.Bytes.new()
+    for c in [0u8,1u8,2u8,3u8,4u8] { bytes.push_byte(c) }
+    let data = bytes.view_of()
+    assert im.read_literal(data, 128, 4) == .Some(0x04030201)
+    assert im.read_literal(data, 129, 2) == .Some(0x0302)
+    assert im.read_literal(data, 127, 2) is .None
+    assert im.read_literal(data, 131, 2) is .None
+    assert im.read_literal(data[0..4], 128, 4) is .None
+    im.regions[0].write = true
+    assert im.read_literal(data, 128, 4) is .None
+    im.regions[0].write = false
+    im.regions.push(r.clone())
+    assert im.read_literal(data, 128, 4) is .None
+}

@@ -168,8 +168,10 @@ priv fn version_annotation(node: std.json.DocNode, address: u64, depth: u64) -> 
             part.push_byte(':')
             if depth == 0 && key == "address" {
                 let at = version_address(field.value.as_str() ?? fail VersionError.InvalidProject)?
-                if at < address { fail VersionError.InvalidProject }
-                part.push_u64(at - address)
+                if at < address {
+                    part.push_byte('-')
+                    part.push_u64(address - at)
+                } else { part.push_u64(at - address) }
             } else {
                 part.push_str(version_annotation(field.value, address, depth + 1)?)
             }
@@ -207,21 +209,27 @@ struct VersionNotes {
 struct VersionRange {
     start: u64
     end: u64
+    entry: u64
     index: u64
     owner: u64 = 0
     longest: u64 = 0
     second: u64 = 0
 }
 
-/// Among starts at or before the annotation, exactly one end must exceed it.
-/// The two greatest ends in each prefix also handle nested and crossing ranges.
-priv fn version_owner(ranges: Vec<VersionRange>, at: u64) -> Option<u64> {
+priv fn version_prefix(ranges: Vec<VersionRange>, at: u64) -> u64 {
     let lo: u64 = 0
     let hi = ranges.len()
     while lo < hi {
         let mid = lo + (hi - lo) / 2
         if ranges[mid].start <= at { lo = mid + 1 } else { hi = mid }
     }
+    lo
+}
+
+/// Among starts at or before the annotation, exactly one end must exceed it.
+/// The two greatest ends in each prefix also handle nested and crossing ranges.
+priv fn version_owner(ranges: Vec<VersionRange>, at: u64) -> Option<u64> {
+    let lo = version_prefix(ranges, at)
     if lo == 0 { return .None }
     let r = ranges[lo - 1]
     if at >= r.longest || at < r.second { return .None }
@@ -230,15 +238,49 @@ priv fn version_owner(ranges: Vec<VersionRange>, at: u64) -> Option<u64> {
 
 priv fn version_notes(root: std.json.DocNode, list: std.json.DocNode) -> Vec<VersionNotes> fails { VersionError } {
     let notes: Vec<VersionNotes> = []
+    let ranges = version_ranges(list, mut notes)?
+    for key in ["comments", "bookmarks"] {
+        let group = root.get(key) ?? continue
+        if !group.is_array() { fail VersionError.InvalidProject }
+        let rows = group.elems()
+        while rows.next(group) is .Some(item) {
+            let at = version_address(version_text(item, "address", "")?)?
+            let index = version_owner(ranges, at) ?? continue
+            let normalized = version_annotation(item, ranges[index].entry, 0)?
+            notes[ranges[index].index].rows.push("$key:$normalized")
+        }
+    }
+    move notes
+}
+
+priv fn version_ranges(list: std.json.DocNode, mut notes: Vec<VersionNotes>) -> Vec<VersionRange> fails { VersionError } {
     let ranges: Vec<VersionRange> = []
     let items = list.elems()
     while items.next(list) is .Some(row) {
         let start = version_address(version_text(row, "address", "")?)?
-        let limit = version_text(row, "end", "")?
-        let end = if limit == "" { start } else { version_address(limit)? }
-        let ranged = end > start && !version_flag(row, "import", false)?
-        if ranged { ranges.push(VersionRange { start, end, index: notes.len() }) }
-        notes.push(VersionNotes { ranged, rows: [] })
+        let index = notes.len()
+        let prior = ranges.len()
+        if !version_flag(row, "import", false)? {
+            if row.get("ranges") is .Some(parts) {
+                if !parts.is_array() { fail VersionError.InvalidProject }
+                let spans = parts.elems()
+                let covered = false
+                while spans.next(parts) is .Some(part) {
+                    let low = version_address(version_text(part, "start", "")?)?
+                    let high = version_address(version_text(part, "end", "")?)?
+                    if high <= low { fail VersionError.InvalidProject }
+                    if low <= start && start < high { covered = true }
+                    ranges.push(VersionRange { start: low, end: high, entry: start, index })
+                }
+                if ranges.len() != prior && !covered { fail VersionError.InvalidProject }
+            }
+            if ranges.len() == prior {
+                let limit = version_text(row, "end", "")?
+                let end = if limit == "" { start } else { version_address(limit)? }
+                if end > start { ranges.push(VersionRange { start, end, entry: start, index }) }
+            }
+        }
+        notes.push(VersionNotes { ranged: ranges.len() > prior, rows: [] })
     }
     ranges.sort_by(|a: VersionRange, b: VersionRange| -> Ordering { a.start.cmp(b.start) })
     let longest: u64 = 0
@@ -252,18 +294,7 @@ priv fn version_notes(root: std.json.DocNode, list: std.json.DocNode) -> Vec<Ver
         ranges[i].second = second
         ranges[i].owner = owner
     }
-    for key in ["comments", "bookmarks"] {
-        let group = root.get(key) ?? continue
-        if !group.is_array() { fail VersionError.InvalidProject }
-        let rows = group.elems()
-        while rows.next(group) is .Some(item) {
-            let at = version_address(version_text(item, "address", "")?)?
-            let index = version_owner(ranges, at) ?? continue
-            let normalized = version_annotation(item, ranges[index].start, 0)?
-            notes[ranges[index].index].rows.push("$key:$normalized")
-        }
-    }
-    move notes
+    move ranges
 }
 
 priv fn version_annotations(row: std.json.DocNode, address: u64, notes: VersionNotes) -> Option<Vec<str>> fails { VersionError } {
@@ -298,7 +329,7 @@ fn version_project(src: [u8]) -> VersionProject fails { VersionError } {
         let named = version_flag(row, "named_by_file", true)?
         let complete = version_flag(row, "complete", false)?
         let bytes = if imported { "" } else { version_bytes(version_text(row, "bytes", "")?)? }
-        let code = if !imported && complete { version_code(version_text(row, "c", "")?, name, format) } else { "" }
+        let code = if !imported && complete { version_code(version_text(row, "c", "")?, version_text(row, "original_name", name)?, format) } else { "" }
         let symbol = if named && !version_generated(name) { name.clone() } else { "" }
         addresses.insert(address, functions.len())
         let annotations = version_annotations(row, address, notes[functions.len()])?

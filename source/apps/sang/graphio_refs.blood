@@ -1,0 +1,142 @@
+/// Resolve names only at explicit entries. The saved reference site is not
+/// necessarily the entry of the function that owns it.
+namespace sang
+
+struct GraphioIndex {
+    functions: Map<u64, bool> = Map.new()
+    labels: Map<u64, u64> = Map.new()
+    used: Map<u64, bool> = Map.new()
+    local: Map<str, u64> = Map.new()
+    occurrences: Map<str, u64> = Map.new()
+    mirrored: u64 = 0
+    omitted: u64 = 0
+}
+
+priv fn GraphioIndex.endpoint(index: GraphioIndex, address: u64) -> str {
+    if index.functions.contains(address) { return "f_${ix_hex(address)}" }
+    if index.labels.get_cloned(address) == .Some(1) { return "l_${ix_hex(address)}" }
+    ""
+}
+
+priv fn graphio_labels(mut w: GraphioWriter, mut index: GraphioIndex, rows: std.json.DocNode, emit: bool) fails { GraphError } {
+    if !rows.is_array() { fail GraphError.InvalidProject }
+    let it = rows.elems()
+    while it.next(rows) is .Some(row) {
+        if !emit { graphio_unique(row)? }
+        let address = graph_text(row, "address")?
+        let addr = graphio_address(address)?
+        let name = graph_text(row, "name")?
+        if name == "" || index.functions.contains(addr) { continue }
+        if !emit {
+            let count = index.labels.get_cloned(addr) ?? 0
+            index.labels.insert(addr, count + 1)
+        } else if index.used.contains(addr) && index.labels.get_cloned(addr) == .Some(1) {
+            w.node(GraphioVertex { id: index.endpoint(addr), typ: "Label", name, address })?
+            for key in ["namespace", "type", "source", "primary", "exsanguinate_label"] {
+                graphio_field(mut w, row, key)?
+            }
+            w.close()
+        }
+    }
+}
+
+/// XML and packed projects mirror references in two arrays. Match all
+/// fields, including operand and origin, independent of member order. Keep
+/// the original JSON separately so large IDs and optional fields survive.
+priv fn graphio_fingerprint(row: std.json.DocNode, at: u64, to: u64) -> str fails { GraphError } {
+    let parts: Vec<str> = []
+    let fields = row.fields()
+    while fields.next(row) is .Some(field) {
+        let key = field.key_str()
+        let part = std.bytes.Bytes.new()
+        bw.push_json(mut part, key)
+        part.push_byte(':')
+        if key == "at" { bw.push_json(mut part, ix_hex(at)) }
+        else if key == "to" { bw.push_json(mut part, ix_hex(to)) }
+        else if field.value.as_str() is .Some(s) { bw.push_json(mut part, s) }
+        else { part.push_bytes(field.value.raw_bytes()) }
+        parts.push(part.to_str() ?? fail GraphError.InvalidProject)
+    }
+    parts.sort_by(|a: str, b: str| -> Ordering { a.cmp(b) })
+    let key = std.bytes.Bytes.new()
+    for s in parts { key.push_str(s); key.push_byte(0) }
+    ix_digest(key.view_of())
+}
+
+priv fn graphio_refs(mut w: GraphioWriter, mut index: GraphioIndex, parent: std.json.DocNode, owner: Option<u64>) fails { GraphError } {
+    let rows = parent.get("references") ?? return
+    if !rows.is_array() { fail GraphError.InvalidProject }
+    let it = rows.elems()
+    while it.next(rows) is .Some(row) {
+        graphio_unique(row)?
+        let at = graph_text(row, "at")?
+        let to = graph_text(row, "to")?
+        let kind = graph_text(row, "kind")?
+        if kind == "" || kind.len > 256 { fail GraphError.InvalidProject }
+        let site = graphio_address(at)?
+        let target = graphio_address(to)?
+        let digest = graphio_fingerprint(row, site, target)?
+        let copies = index.local.get_cloned(digest) ?? 0
+        if owner is .Some(_) { index.local.insert(digest.clone(), copies + 1) }
+        else if copies > 0 {
+            index.local.insert(digest.clone(), copies - 1)
+            index.mirrored += 1
+            continue
+        }
+        let address = owner ?? site
+        let src = index.endpoint(address)
+        let dst = index.endpoint(target)
+        if src == "" || dst == "" { index.omitted += 1; continue }
+        index.used.insert(address, true)
+        index.used.insert(target, true)
+        let id = graphio_id(mut index.occurrences, "r_${src}_$digest")
+        w.edge(GraphioEdge { id, src, dst, kind })?
+        w.attr("at", at)?
+        w.attr("to", to)?
+        w.attr("scope", if owner is .Some(_) { "function" } else { "project" })?
+        for key in ["operand", "operand_index", "primary", "type_id", "source", "user_defined",
+                    "symbol_id", "base_address", "offset", "shift"] {
+            graphio_field(mut w, row, key)?
+        }
+        w.attr("Reference", std.bytes.to_str(row.raw_bytes()) ?? fail GraphError.InvalidProject)?
+        w.close()
+    }
+}
+
+fn graphio_program(mut w: GraphioWriter, root: std.json.DocNode, fs: std.json.DocNode) fails { GraphError } {
+    let index = GraphioIndex {}
+    if root.get("omitted_non_memory_references") is .Some(field) {
+        let count = field.as_u64() ?? fail GraphError.InvalidProject
+        w.attr("omitted_non_memory_references", "$count")?
+    }
+    let it = fs.elems()
+    while it.next(fs) is .Some(f) {
+        graphio_unique(f)?
+        let address = graph_text(f, "address")?
+        let addr = graphio_address(address)?
+        if index.functions.contains(addr) { fail GraphError.AmbiguousFunction }
+        index.functions.insert(addr, true)
+        let name = graph_text(f, "name")?
+        w.node(GraphioVertex { id: index.endpoint(addr), typ: "Function", name, address })?
+        if f.get("end") is .Some(field) {
+            let end = field.as_str() ?? fail GraphError.InvalidProject
+            let _ = graphio_address(end)?
+            w.attr("end", end)?
+        }
+        for key in ["import", "named_by_file", "start_evidence", "original_name", "original_readable",
+                    "readable", "namespace", "source", "primary", "complete", "why_not", "returns_to_caller"] {
+            graphio_field(mut w, f, key)?
+        }
+        w.close()
+    }
+    if root.get("labels") is .Some(labels) { graphio_labels(mut w, mut index, labels, false)? }
+    let items = fs.elems()
+    while items.next(fs) is .Some(f) {
+        let addr = graphio_address(graph_text(f, "address")?)?
+        graphio_refs(mut w, mut index, f, .Some(addr))?
+    }
+    graphio_refs(mut w, mut index, root, .None)?
+    if root.get("labels") is .Some(labels) { graphio_labels(mut w, mut index, labels, true)? }
+    w.attr("MirroredReferences", "${index.mirrored}")?
+    w.attr("OmittedReferences", "${index.omitted}")?
+}

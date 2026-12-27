@@ -1,4 +1,4 @@
-"""Check export-xml and XML → JSON → XML → JSON with a built sanguinate."""
+"""Check export-xml and XML → JSON → XML → JSON with a built exsanguinate."""
 
 import argparse
 import json
@@ -175,6 +175,165 @@ def check_qualified(sang, directory):
     assert root.find(".//COMMENT").text == "a\ufffdb\ufffd"
 
 
+RECORDS = """<PROGRAM NAME="declarations" EXE_PATH="inert.bin">
+  <DESCRIPTION>comments &amp; data</DESCRIPTION>
+  <INFO_SOURCE TOOL="example" FILE="metadata.txt"/>
+  <PROCESSOR NAME="x86" FAMILY="example" ADDRESS_MODEL="flat"/>
+  <COMPILER NAME="example"/>
+  <DATATYPES>
+    <STRUCTURE NAME="Box" NAMESPACE="/one" SIZE="0x8">
+      <MEMBER NAME="child" OFFSET="0x0" DATATYPE="Box *" DATATYPE_NAMESPACE="/one" SIZE="0x8">
+        <REGULAR_CMT><![CDATA[var <T>]]></REGULAR_CMT><REPEATABLE_CMT>nested</REPEATABLE_CMT>
+      </MEMBER>
+    </STRUCTURE>
+    <ENUM NAME="Flags" NAMESPACE="/two" SIZE="0x8">
+      <ENUM_ENTRY NAME="WIDE" VALUE="0x1000000000000001" COMMENT=""/>
+    </ENUM>
+  </DATATYPES>
+  <MEMORY_MAP>
+    <MEMORY_SECTION NAME="data" START_ADDR="1000" LENGTH="0x80" COMMENT="a &amp; b" VOLATILE="y" ARTIFICIAL="n"/>
+    <MEMORY_SECTION NAME="mirror" START_ADDR="2000" LENGTH="0x8">
+      <BYTE_MAPPED SOURCE_ADDRESS="1000"/>
+    </MEMORY_SECTION>
+    <MEMORY_SECTION NAME="bits" START_ADDR="3000" LENGTH="0x8">
+      <BIT_MAPPED SOURCE_ADDRESS="1004"/>
+    </MEMORY_SECTION>
+  </MEMORY_MAP>
+  <REGISTER_VALUES><REGISTER_VALUE_RANGE REGISTER="example" VALUE="0x1000000000000001"
+    START_ADDRESS="1000" LENGTH="0x80"/></REGISTER_VALUES>
+  <CODE><CODE_BLOCK START="1000" END="1001"/></CODE>
+  <DATA>
+    <DEFINED_DATA ADDRESS="1020" DATATYPE="Box" DATATYPE_NAMESPACE="/one" SIZE="0x8">
+      <DISPLAY_SETTING ENDIAN="big" ZERO_PAD="y"/><TYPEINFO_CMT>Box value</TYPEINFO_CMT>
+    </DEFINED_DATA>
+    <DEFINED_DATA ADDRESS="1028" DATATYPE="string" SIZE="4"/>
+    <DEFINED_DATA ADDRESS="1030" DATATYPE="string" DATATYPE_NAMESPACE="/user" VALUE="ignored"/>
+    <DEFINED_DATA ADDRESS="1040" DATATYPE="string" VALUE=""/>
+  </DATA>
+  <EQUATES><EQUATE_GROUP NAME="values">
+    <EQUATE NAME="ONE" VALUE="0x1"><REGULAR_CMT>description</REGULAR_CMT></EQUATE>
+  </EQUATE_GROUP></EQUATES>
+  <PROPERTIES>
+    <PROPERTY NAME="existing" ADDRESS="1002" TYPE="bookmarks" VALUE="v1"/>
+    <PROPERTY NAME="present" ADDRESS="1002" TYPE="void"/>
+    <PROPERTY NAME="empty" ADDRESS="1002" TYPE="string" VALUE=""/>
+    <PROPERTY NAME="Options.large" TYPE="long" VALUE="-0x20000000000001"/>
+    <PROPERTY NAME="Options.other" TYPE="opaque" VALUE="&lt;k &amp;amp; v&gt;"/>
+  </PROPERTIES>
+  <BOOKMARKS><BOOKMARK ADDRESS="1002"/><BOOKMARK ADDRESS="1002" TYPE="Warning" CATEGORY="x"/></BOOKMARKS>
+  <PROGRAM_TREES><TREE NAME="Tree"><FOLDER NAME="folder"><FRAGMENT NAME="data">
+    <ADDRESS_RANGE START="1000" END="107f"/>
+  </FRAGMENT></FOLDER></TREE></PROGRAM_TREES>
+  <RELOCATION_TABLE><RELOCATION ADDRESS="1010" TYPE="0x2" STATUS="UNKNOWN" VALUE="0x2"
+    BYTES="00 03" SYMBOL_NAME="label"/></RELOCATION_TABLE>
+  <SYMBOL_TABLE><SYMBOL ADDRESS="1010" NAME="label" MANGLED="old_name"/></SYMBOL_TABLE>
+  <FUNCTIONS><FUNCTION ENTRY_POINT="1000" LIBRARY_FUNCTION="y">
+    <RETURN_TYPE DATATYPE="word" SIZE="0x2"/><ADDRESS_RANGE START="1000" END="1001"/>
+    <REGULAR_CMT/><REPEATABLE_CMT>line one&#10;line two</REPEATABLE_CMT>
+    <STACK_FRAME PARAM_OFFSET="0x4">
+      <STACK_VAR STACK_PTR_OFFSET="-0x4" NAME="local" DATATYPE="dword">
+        <REGULAR_CMT>local note</REGULAR_CMT>
+      </STACK_VAR>
+    </STACK_FRAME>
+    <REGISTER_VAR NAME="arg" REGISTER="r0" DATATYPE="byte"><REGULAR_CMT>arg note</REGULAR_CMT></REGISTER_VAR>
+  </FUNCTION></FUNCTIONS>
+  <MARKUP>
+    <MEMORY_REFERENCE ADDRESS="1000" OPERAND_INDEX="0x0" TO_ADDRESS="1010" PRIMARY="y" USER_DEFINED="n"/>
+    <MEMORY_REFERENCE ADDRESS="1000" OPERAND_INDEX="0x1" TO_ADDRESS="1010" BASE_ADDRESS="100f" PRIMARY="n"/>
+    <STACK_REFERENCE ADDRESS="1000" STACK_PTR_OFFSET="-0x4"/>
+    <EQUATE_REFERENCE ADDRESS="1001" NAME="ONE" VALUE="0x1"/>
+    <EXT_LIBRARY_REFERENCE ADDRESS="1001" LIB_PROG_NAME="sample" LIB_LABEL="label"/>
+    <MANUAL_OPERAND ADDRESS="1000" OPERAND_INDEX="0x1">a &lt; b</MANUAL_OPERAND>
+    <MANUAL_INSTRUCTION ADDRESS="1001">display</MANUAL_INSTRUCTION>
+  </MARKUP>
+  <EXT_LIBRARY_TABLE><EXT_LIBRARY NAME="sample" PATH="unused"/></EXT_LIBRARY_TABLE>
+</PROGRAM>"""
+
+
+def check_records(sang, directory):
+    xml = directory / 'records.xml'
+    xml.write_text(RECORDS)
+    project = json.loads(run(sang, 'import-xml', xml))
+    assert project['data_types'][0]['children'][0]['children'][0]['text'] == 'var <T>'
+    assert project['data_types'][1]['children'][0]['value'] == '0x1000000000000001'
+    assert len(project['defined_data']) == 4
+    assert project['defined_data'][0]['children'][1] == dict(kind='typeinfo_cmt', text='Box value')
+    assert project['strings'] == [dict(address='0x1040', text='', utf16=False)]
+    assert project['unresolved_strings'] == 1
+    assert project['properties'] == [
+        dict(name='present', address='0x1002', type='void'),
+        dict(name='empty', address='0x1002', type='string', value=''),
+        dict(name='Options.large', type='long', value='-0x20000000000001'),
+        dict(name='Options.other', type='opaque', value='<k &amp; v>')]
+    assert project['bookmarks'] == [
+        dict(address='0x1002', type='Note', category='', description=''),
+        dict(address='0x1002', type='Warning', category='x', description=''),
+        dict(address='0x1002', type='Note', category='existing', description='v1')]
+    f, = project['functions']
+    assert f['library_function'] == 'y' and not f['import'] and not f['blocks']
+    assert f['name'] == '' and 'prototype' not in f
+    assert f['stack_frame']['children'][0]['stack_ptr_offset'] == '-0x4'
+    assert f['register_vars'][0]['children'][0]['text'] == 'arg note'
+    assert f['references'] == project['references'] and len(f['references']) == 2
+    assert project['code_blocks'] == [dict(start='0x1000', end='0x1001')]
+    assert project['labels'][0]['mangled'] == 'old_name' and 'primary' not in project['labels'][0]
+    assert project['register_values'][0]['start_address'] == '0x1000'
+    assert project['relocations'][0]['status'] == 'UNKNOWN'
+    assert project['program_trees'][0]['children'][0]['kind'] == 'folder'
+    assert project['equate_groups'][0]['children'][0]['value'] == '0x1'
+    assert project['external_libraries'][0]['path'] == 'unused'
+    assert project['regions'][1]['mapped_from'] == '0x1000'
+    assert len(project['markup']) == 5 and project['markup'][3]['text'] == 'a < b'
+    project['data_types'][0]['children'][0]['name'] = 'renamed'
+    project['properties'][1]['value'] = 'changed & "quoted"'
+    data, root = export(sang, directory, project)
+    assert root.find('.//MEMBER').get('NAME') == 'renamed'
+    assert root.find('.//PROPERTY[@NAME="empty"]').get('VALUE') == 'changed & "quoted"'
+    assert root.find('PROCESSOR').get('LANGUAGE_PROVIDER') is None
+    assert len(root.findall('.//MEMORY_REFERENCE')) == 2
+    assert root.find('.//FUNCTION').get('NAME') is None
+    assert root.find('.//TYPEINFO_CMT').text == 'Box value'
+    xml.write_bytes(data)
+    assert json.loads(run(sang, 'import-xml', xml)) == project
+
+    # Packed programs expose operand and source separately, with signed offsets.
+    refs = [dict(at='0x1000', to='0x1010', operand=i, source='ANALYSIS', primary=False, offset='-2')
+            for i in (-1, 0, 1)]
+    _, root = export(sang, directory, dict(bloodwork_project=1, functions=[], references=refs))
+    rows = root.findall('.//MEMORY_REFERENCE')
+    assert [r.get('OPERAND_INDEX') for r in rows] == [None, '0x0', '0x1']
+    assert all(r.get('PRIMARY') == 'n' and r.get('USER_DEFINED') == 'n' and
+               r.get('BASE_ADDRESS') == '1012' for r in rows)
+
+    for before, after in [('END="1001"', 'END="0fff"'), ('START_ADDRESS="1000"', 'START_ADDRESS="io:1000"'),
+                          ('DATATYPE="Box"', 'BAD="Box"'), ('<PROPERTIES>', '<PROPERTIES/><PROPERTIES>'),
+                          ('ADDRESS="1028"', 'ADDRESS="ffffffffffffffff"'),
+                          ('<PROPERTY NAME="empty"', '<PROPERTY BAD="empty"'),
+                          ('<BYTE_MAPPED', '<BIT_MAPPED SOURCE_ADDRESS="1010"/><BYTE_MAPPED'),
+                          ('<FOLDER NAME="folder">', '<FOLDER NAME="x">' * 40),
+                          ('<STACK_FRAME ', '<STACK_FRAME/><STACK_FRAME ')]:
+        assert before in RECORDS
+        bad = RECORDS.replace(before, after)
+        if after.startswith('<FOLDER'):
+            bad = bad.replace('</FOLDER>', '</FOLDER>' * 40)
+        xml.write_text(bad)
+        result = subprocess.run([sang, 'import-xml', xml], capture_output=True, timeout=20)
+        assert result.returncode == 1 and not result.stdout, (before, result)
+    for fields in [
+            dict(properties=[dict(name='numeric', value=1)]),
+            dict(defined_data=[dict(address='0x123', size='0x1')]),
+            dict(data_types=[dict(kind='enum><bad', name='x')]),
+            dict(data_types=[dict(kind='enum', name='x', children=[dict(kind='member')])]),
+            dict(markup=[dict(kind='memory_contents', file_name='unused')]),
+            dict(comments=[dict(address='0x8', type='function', text='orphan')]),
+            dict(code_blocks=[dict(start='0x12', end='0x10')]),
+            dict(references=[dict(at='0x0', to='0x1', operand=-2)])]:
+        path = directory / 'invalid.json'
+        path.write_text(json.dumps(dict(bloodwork_project=1, functions=[], **fields)))
+        result = subprocess.run([sang, 'export-xml', path], capture_output=True, timeout=20)
+        assert result.returncode == 1 and not result.stdout, (fields, result)
+
+
 def check_invalid(sang, directory):
     path = directory / "invalid.json"
     path.write_text('{"bloodwork_project":1,"functions":[{"name":"no address"}]}')
@@ -184,7 +343,7 @@ def check_invalid(sang, directory):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("sanguinate", nargs="?", type=Path)
+    parser.add_argument("exsanguinate", nargs="?", type=Path)
     parser.add_argument("--ghidra-fixture", type=Path,
                         help="write original.xml and ExportXmlCheck.java into a new directory")
     args = parser.parse_args()
@@ -193,17 +352,18 @@ def main():
         (args.ghidra_fixture / "source.bytes").write_bytes(bytes(range(36)))
         (args.ghidra_fixture / "original.xml").write_text(initialized_fixture(), encoding="utf-8")
         (args.ghidra_fixture / "ExportXmlCheck.java").write_text(GHIDRA_SCRIPT, encoding="utf-8")
-    if args.sanguinate is None:
+    if args.exsanguinate is None:
         if args.ghidra_fixture is None:
-            parser.error("supply a built sanguinate or --ghidra-fixture")
+            parser.error("supply a built exsanguinate or --ghidra-fixture")
         return
-    sang = args.sanguinate.resolve(strict=True)
+    sang = args.exsanguinate.resolve(strict=True)
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         check_round_trip(sang, directory)
         check_analyze_schema(sang, directory)
         check_qualified(sang, directory)
         check_invalid(sang, directory)
+        check_records(sang, directory)
     print("Ghidra Program XML export and round trip passed")
 
 

@@ -1,0 +1,77 @@
+/// Funcdata::opInsertBefore for an arena of value numbers. New operations
+/// append during rewriting. Restore their execution positions before the
+/// printer decides which loads can move across other instructions.
+namespace bw
+
+priv fn renumber(place: Vec<u32>, id: u32) -> u32 {
+    if id == NIL { NIL } else { place[id.to_u64()] }
+}
+
+priv fn renumber_all(place: Vec<u32>, mut ids: Vec<u32>) {
+    for i in 0u64..ids.len() { ids[i] = renumber(place, ids[i]) }
+}
+
+priv fn remap_constants(place: Vec<u32>, mut table: Map<u64, u32>) {
+    let result: Map<u64, u32> = Map.new()
+    for (key, id) in table.entries() { result.insert(key, place[id.to_u64()]) }
+    table = move result
+}
+
+fn Ssa.schedule(mut s: Ssa, count: u64, origin: Vec<u32>) {
+    let size = s.nodes.len()
+    let first: Vec<u32> = std.Vec.filled(size, NIL)
+    let next: Vec<u32> = std.Vec.filled(size, NIL)
+    let end = size
+    while end > count {
+        end -= 1
+        let parent = origin[end].to_u64()
+        next[end] = first[parent]
+        first[parent] = end.to_u32()
+    }
+    // Postorder in the insertion forest also orders a replacement of a
+    // replacement before every user of the original.
+    let place: Vec<u32> = std.Vec.filled(size, NIL)
+    let cursor: u32 = 0
+    for root in 0u64..count {
+        let x = root
+        while true {
+            if first[x] != NIL {
+                let child = first[x].to_u64()
+                first[x] = next[child]
+                x = child
+                continue
+            }
+            place[x] = cursor; cursor += 1
+            if x == root { break }
+            x = origin[x].to_u64()
+        }
+    }
+    for i in 0u64..size {
+        s.nodes[i].a = renumber(place, s.nodes[i].a)
+        s.nodes[i].b = renumber(place, s.nodes[i].b)
+        s.nodes[i].c = renumber(place, s.nodes[i].c)
+        s.nodes[i].to = renumber(place, s.nodes[i].to)
+        renumber_all(place, mut s.nodes[i].args)
+        if s.nodes[i].tag == Tag.Call { s.nodes[i].x = renumber(place, s.nodes[i].x.to_u32()).to_u64() }
+    }
+    for i in 0u64..s.blocks.len() {
+        renumber_all(place, mut s.blocks[i].body)
+        renumber_all(place, mut s.blocks[i].phis)
+        renumber_all(place, mut s.blocks[i].defs)
+        s.blocks[i].last = renumber(place, s.blocks[i].last)
+    }
+    for i in 0u64..s.memory.len() { s.memory[i] = (renumber(place, s.memory[i].0), s.memory[i].1) }
+    renumber_all(place, mut s.params)
+    remap_constants(place, mut s.consts)
+    remap_constants(place, mut s.addrs)
+    let passes: Map<u32, Vec<Pass>> = Map.new()
+    for (id, args) in s.passes.entries() { passes.insert(place[id.to_u64()], args.clone()) }
+    s.passes = move passes
+    for i in 0u64..size {
+        while place[i].to_u64() != i {
+            let j = place[i].to_u64()
+            s.nodes.swap(i, j)
+            place.swap(i, j)
+        }
+    }
+}

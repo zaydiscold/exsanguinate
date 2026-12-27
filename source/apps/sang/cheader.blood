@@ -1,0 +1,136 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0. See LICENSE.
+// Adapted from Ghidra 12.0.3 DataTypeWriter, using stored layouts directly.
+namespace sang
+
+struct CHeaderDb {
+    entries: Vec<DtmEntry> = []
+    index: Map<u64, u64> = Map.new()
+    tags: Vec<str> = []
+    fields: Vec<DtmMember> = []
+    first: Vec<u64> = []
+    refs: Map<u64, DtmRef> = Map.new()
+    aliases: Map<u64, u64> = Map.new()
+}
+
+priv fn cheader_identifier(name: str, fallback: str, mut seen: Map<str, bool>) -> str {
+    if name.len == 0 || name.len > 120 || name.starts_with("sang_") || name.starts_with("SANG_TYPE_") ||
+        (name.starts_with("__") && name.ends_with("__")) ||
+        (!std.text.is_ascii_alpha(name.byte(0)) && name.byte(0) != '_') || seen.contains(name) {
+        return fallback.clone()
+    }
+    for i in 0u64..name.len {
+        if !std.text.is_ascii_alnum(name.byte(i)) && name.byte(i) != '_' { return fallback.clone() }
+    }
+    let reserved = " auto break case char const continue default do double else enum extern float for goto if inline int long register restrict return short signed sizeof static struct switch typedef union unsigned void volatile while _Alignas _Alignof _Atomic _Bool _Complex _Generic _Imaginary _Noreturn _Static_assert _Thread_local _Pragma __asm __alignof __attribute __builtin_offsetof __const __inline __restrict __signed __typeof __volatile "
+    if reserved.contains(" $name ") { return fallback.clone() }
+    seen.insert(name.clone(), true)
+    name.clone()
+}
+
+priv fn cheader_read(src: [u8]) -> CHeaderDb fails { DocError } {
+    let h = db_header(src)?
+    let tables = db_tables(src, h)?
+    let paths = dtm_categories(src, h, tables)?
+    let wanted: Map<u64, bool> = Map.new()
+    let seen: Map<str, bool> = Map.new()
+    let db = CHeaderDb {}
+    let found = false
+    for t in tables {
+        if t.name != "Composite Data Types" { continue }
+        if found { fail DocError.InvalidRecord }
+        found = true
+        let fixed = db_composite_schema(t)?
+        let rows = db_rows(src, h, t.root)?
+        if rows.len() != t.count.to_u64() { fail DocError.InvalidRecord }
+        for row in rows {
+            let record = db_record(src, h, row)?
+            let entry = dtm_entry(record.view_of(), row.key, fixed, paths)?
+            if entry.size < 0 || wanted.contains(row.key) { fail DocError.InvalidRecord }
+            let tag = cheader_identifier(entry.name, "sang_type_${row.key}", mut seen)
+            db.tags.push("${entry.kind} $tag")
+            db.index.insert(row.key, db.entries.len())
+            db.entries.push(move entry)
+            wanted.insert(row.key, true)
+        }
+    }
+    if !found { fail DocError.InvalidSpec }
+    if db.entries.len() == 0 { return move db }
+    dtm_references(src, h, tables, mut db.refs)?
+    for t in tables {
+        if t.name != "Typedefs" { continue }
+        for row in db_rows(src, h, t.root)? {
+            let record = db_record(src, h, row)?
+            if record.len() < 14 { fail DocError.InvalidRecord }
+            db.aliases.insert(row.key, std.bytes.load_u64_be(record.view_of(), 0))
+        }
+    }
+    db.fields = dtm_members(src, h, tables, wanted)?
+    let pos: u64 = 0
+    for entry in db.entries {
+        db.first.push(pos)
+        while pos < db.fields.len() && db.fields[pos].parent == entry.id {
+            let f = db.fields[pos]
+            if f.offset < 0 || f.length < 0 || f.offset > entry.size ||
+                f.length > entry.size - f.offset || (entry.kind == "union" && f.offset != 0) {
+                fail DocError.InvalidRecord
+            }
+            pos += 1
+        }
+    }
+    if pos != db.fields.len() { fail DocError.InvalidRecord }
+    db.first.push(pos)
+    move db
+}
+
+priv fn cheader_export(src: [u8], query: str) -> std.bytes.Bytes fails { DocError } {
+    let db = cheader_read(src)?
+    let out = std.bytes.Bytes.new()
+    let state: Vec<u8> = Vec.filled(db.entries.len(), 0)
+    let order: Vec<u64> = []
+    for i in 0u64..db.entries.len() {
+        let entry = db.entries[i]
+        if query == "" || query == entry.path || query == entry.name {
+            cheader_order(db, i, 0, mut state, mut order)?
+        }
+    }
+    if order.len() == 0 { return move out }
+    let archive = std.hash.crc32(src)
+    out.push_str("/* Exsanguinate C11 stored layouts. Opaque fields preserve bytes only. */\n#pragma pack(push, 1)\n")
+    for i in 0u64..state.len() {
+        if state[i] != 0 { out.push_str("${db.tags[i]};\n") }
+    }
+    out.push_byte(10)
+    for slot in order {
+        let guard = "SANG_TYPE_${archive}_${db.entries[slot].id}"
+        out.push_str("#ifndef $guard\n#define $guard\n")
+        cheader_body(mut out, db, slot)?
+        out.push_str("#endif\n\n")
+        if out.len() > 67108864 { fail DocError.InvalidRecord }
+    }
+    out.push_str("#pragma pack(pop)\n")
+    move out
+}
+
+fn cheader_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() < 2 || args.len() > 3 || (args.len() == 3 && args[2] == "") {
+        std.sys.Stdio.eprintln("usage: exsanguinate export-c ARCHIVE.gdt [NAME|/CATEGORY/NAME]")
+        return 2
+    }
+    let query = if args.len() == 3 { args[2].clone() } else { "" }
+    let src = std.sys.Fs.read_regular_bounded(args[1], 134217728)?
+    let out = try {
+        let h = packed_header(src.view_of())?
+        if h.content_type != "Archive" { fail DocError.InvalidSpec }
+        let plain = packed_payload(src.view_of(), h)?
+        cheader_export(plain.view_of(), query)?
+    } catch {
+        err => { std.sys.Stdio.eprintln("exsanguinate export-c: invalid or unsupported archive: ${err}"); return 2 },
+    }
+    if out.len() == 0 {
+        std.sys.Stdio.eprintln("exsanguinate export-c: no matching composite")
+        return 1
+    }
+    std.sys.Stdio.write_out(out)?
+    0
+}

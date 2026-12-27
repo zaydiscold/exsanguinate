@@ -1,0 +1,128 @@
+// ArchiveTask writes a JAR with a project marker, JAR_FORMAT and the contents
+// of the project directory. Only requested members are inflated, never extracted.
+namespace sang
+
+@derive(Copy)
+struct ArchiveMember {
+    start: u64
+    compressed: u64
+    size: u64
+    crc: u32
+    method: u16
+}
+
+struct ArchiveSource {
+    project: str = ""
+    root: str = ""
+    raw: std.bytes.Bytes
+    members: Map<str, ArchiveMember>
+    versions: Map<str, u32>
+}
+
+fn archive_version(name: str) -> u32 fails { ArchiveError } {
+    if !name.starts_with("db.") || !name.ends_with(".gbf") { return 0 }
+    if name.len <= 7 || name.len > 17 || name.byte(3) == '0' { fail ArchiveError.DatabaseVersion }
+    let version = std.num.parse_u32(name[3..name.len - 4]) ?? fail ArchiveError.DatabaseVersion
+    if version == 0 || version > 0x7fffffff || name != "db.${version}.gbf" { fail ArchiveError.DatabaseVersion }
+    version
+}
+
+priv fn archive_directory(z: [u8]) -> u64 fails { ArchiveError } {
+    if z.len < 22 { fail ArchiveError.InvalidZip }
+    let at = z.len - 22
+    loop {
+        if std.bytes.load_u32_le(z, at) == 0x06054b50 &&
+            at + 22 + std.bytes.load_u16_le(z, at + 20).to_u64() == z.len { return at }
+        if at == 0 || z.len - at >= 65557 { fail ArchiveError.InvalidZip }
+        at -= 1
+    }
+}
+
+priv fn archive_member(z: [u8], at: u64, name: str, local: u64, limit: u64) -> (ArchiveMember, u64) fails { ArchiveError } {
+    let flags = std.bytes.load_u16_le(z, at + 8)
+    let method = std.bytes.load_u16_le(z, at + 10)
+    if (flags & 0xf7f1) != 0 || (method != 0 && method != 8) ||
+        std.bytes.load_u16_le(z, at + 34) != 0 { fail ArchiveError.UnsupportedZip }
+    let crc = std.bytes.load_u32_le(z, at + 16)
+    let compressed = std.bytes.load_u32_le(z, at + 20).to_u64()
+    let size = std.bytes.load_u32_le(z, at + 24).to_u64()
+    if compressed == 0xffffffff || size == 0xffffffff { fail ArchiveError.UnsupportedZip }
+    if local + 30 > limit || std.bytes.load_u32_le(z, local) != 0x04034b50 ||
+        std.bytes.load_u16_le(z, local + 6) != flags || std.bytes.load_u16_le(z, local + 8) != method ||
+        std.bytes.load_u16_le(z, local + 26).to_u64() != name.len { fail ArchiveError.InvalidZip }
+    let start = local + 30 + name.len + std.bytes.load_u16_le(z, local + 28).to_u64()
+    let end = start + compressed
+    if end > limit || (method == 0 && size != compressed) { fail ArchiveError.InvalidZip }
+    let actual = std.bytes.to_str(z[local + 30..local + 30 + name.len]) ?? fail ArchiveError.InvalidZip
+    if actual != name { fail ArchiveError.InvalidZip }
+    let fields = local + 14
+    if (flags & 8) != 0 {
+        if end + 16 > limit || std.bytes.load_u32_le(z, end) != 0x08074b50 { fail ArchiveError.InvalidZip }
+        fields = end + 4
+        end += 16
+    }
+    if std.bytes.load_u32_le(z, fields) != crc || std.bytes.load_u32_le(z, fields + 4).to_u64() != compressed ||
+        std.bytes.load_u32_le(z, fields + 8).to_u64() != size { fail ArchiveError.InvalidZip }
+    (ArchiveMember { start, compressed, size, crc, method }, end)
+}
+
+fn archive_zip(move raw: std.bytes.Bytes) -> ArchiveSource fails { ArchiveError } {
+    let z = raw.view_of()
+    let eocd = archive_directory(z)?
+    let count = std.bytes.load_u16_le(z, eocd + 10)
+    if std.bytes.load_u32_le(z, eocd + 4) != 0 || count == 0xffff ||
+        std.bytes.load_u16_le(z, eocd + 8) != count { fail ArchiveError.UnsupportedZip }
+    let limit = std.bytes.load_u32_le(z, eocd + 16).to_u64()
+    if limit + std.bytes.load_u32_le(z, eocd + 12).to_u64() != eocd { fail ArchiveError.InvalidZip }
+    let members: Map<str, ArchiveMember> = Map.new()
+    let versions: Map<str, u32> = Map.new()
+    let project = ""
+    let at = limit
+    let next: u64 = 0
+    for _ in 0u64..count.to_u64() {
+        if at + 46 > eocd || std.bytes.load_u32_le(z, at) != 0x02014b50 { fail ArchiveError.InvalidZip }
+        let n = std.bytes.load_u16_le(z, at + 28).to_u64()
+        let end = at + 46 + n + std.bytes.load_u16_le(z, at + 30).to_u64() + std.bytes.load_u16_le(z, at + 32).to_u64()
+        if n == 0 || n > 4096 || end > eocd { fail ArchiveError.InvalidZip }
+        let raw_name = std.bytes.to_str(z[at + 46..at + 46 + n]) ?? fail ArchiveError.InvalidZip
+        // Ghidra's JarWriter uses the host file separator, including on Windows.
+        let name = std.text.replace(raw_name, "\\", "/")
+        if name.starts_with("/") || name.contains("//") || name.contains(":") || name.contains("\0") ||
+            name.starts_with("../") || name.contains("/../") || name.contains("/./") ||
+            name.starts_with("./") || name.ends_with("/..") || name.ends_with("/.") ||
+            name == "." || name == ".." || members.contains(name) { fail ArchiveError.InvalidZip }
+        if std.bytes.load_u32_le(z, at + 42).to_u64() != next { fail ArchiveError.InvalidZip }
+        let (entry, after) = archive_member(z, at, raw_name, next, limit)?
+        next = after
+        if !name.contains("/") && name.ends_with(".gpr") {
+            if project != "" || name.len <= 4 { fail ArchiveError.MissingMarker }
+            project = name[0..name.len - 4].clone()
+        }
+        if name.starts_with("idata/") && name.ends_with(".gbf") {
+            let parent = std.path.parent(name) ?? fail ArchiveError.InvalidZip
+            let version = archive_version(std.path.file_name(name) ?? fail ArchiveError.InvalidZip)?
+            if version > (versions.get(parent) ?? 0) { versions.insert(move parent, version) }
+        }
+        members.insert(move name, entry)
+        at = end
+    }
+    if at != eocd || next != limit { fail ArchiveError.InvalidZip }
+    if project == "" || !members.contains("JAR_FORMAT") { fail ArchiveError.MissingMarker }
+    ArchiveSource { project: move project, raw: move raw, members: move members, versions: move versions }
+}
+
+fn archive_inflate(a: ArchiveSource, path: str, limit: u64) -> Vec<u8> fails { ArchiveError } {
+    let e = a.members.get(path) ?? fail ArchiveError.MissingMember
+    if e.size > limit { fail ArchiveError.SizeLimit }
+    let encoded = a.raw.view_of()[e.start..e.start + e.compressed]
+    let data = if e.method == 0 { std.slice.to_vec(encoded) } else {
+        let plain = try {
+            std.compress.deflate.inflate_consumed(encoded, std.compress.deflate.Options { max_out: e.size },
+                std.compress.deflate.WINDOW)?
+        } catch { _ => fail ArchiveError.InvalidZip }
+        if plain.consumed != e.compressed { fail ArchiveError.InvalidZip }
+        move plain.bytes
+    }
+    if data.len() != e.size || std.hash.crc32(data.view_of()) != e.crc { fail ArchiveError.InvalidZip }
+    move data
+}

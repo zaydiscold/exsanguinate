@@ -1,0 +1,163 @@
+/// Flat byte-addressed Intel HEX and Motorola S-record interchange.
+namespace sang
+
+struct HexImage {
+    mark: u8 = 0
+    base: u64 = 0
+    entry: Option<u64> = .None
+    linear: bool = false
+    done: bool = false
+    count: u64 = 0
+    spans: Vec<IxSpan> = []
+    data: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+priv fn hexfile_uint(src: [u8]) -> u64 {
+    let n = 0u64
+    for b in src { n = n * 256 + b.to_u64() }
+    n
+}
+
+priv fn hexfile_data(mut h: HexImage, addr: u64, data: [u8]) fails { DocError } {
+    h.count += 1
+    if data.len == 0 { return }
+    let end = addr + data.len
+    if end > 4294967296 || h.spans.len() >= 1048576 { fail DocError.InvalidRecord }
+    h.spans.push(IxSpan { start: addr, end: end, index: h.data.len() })
+    h.data.push_bytes(data)
+}
+
+priv fn hexfile_intel(mut h: HexImage, row: [u8]) fails { DocError } {
+    if row.len < 5 || row.len != row[0].to_u64() + 5 { fail DocError.InvalidRecord }
+    let offset = hexfile_uint(row[1..3])
+    let kind = row[3]
+    let data = row[4..row.len - 1]
+    if kind == 0 {
+        let addr = h.base + offset
+        hexfile_data(mut h, addr, data)?
+        return
+    }
+    if offset != 0 { fail DocError.InvalidRecord }
+    if kind == 1 && data.len == 0 { h.done = true }
+    else if kind == 2 && data.len == 2 { h.base = hexfile_uint(data) * 16 }
+    else if kind == 4 && data.len == 2 { h.base = hexfile_uint(data) * 65536 }
+    else if kind == 3 && data.len == 4 {
+        if !h.linear { h.entry = .Some(hexfile_uint(data[0..2]) * 16 + hexfile_uint(data[2..4])) }
+    } else if kind == 5 && data.len == 4 {
+        h.entry = .Some(hexfile_uint(data))
+        h.linear = true
+    } else { fail DocError.InvalidRecord }
+}
+
+priv fn hexfile_motorola(mut h: HexImage, kind: u8, row: [u8]) fails { DocError } {
+    let width = match kind {
+        '0' | '1' | '5' | '9' => 2u64,
+        '2' | '6' | '8' => 3u64,
+        '3' | '7' => 4u64,
+        _ => fail DocError.InvalidRecord,
+    }
+    if row.len < width + 2 || row.len != row[0].to_u64() + 1 { fail DocError.InvalidRecord }
+    let addr = hexfile_uint(row[1..width + 1])
+    let data = row[width + 1..row.len - 1]
+    if kind == '0' { return }
+    if kind <= '3' { hexfile_data(mut h, addr, data)?; return }
+    if data.len != 0 { fail DocError.InvalidRecord }
+    if kind <= '6' {
+        if addr != h.count { fail DocError.InvalidRecord }
+    } else {
+        h.entry = .Some(addr)
+        h.done = true
+    }
+}
+
+priv fn hexfile_line(mut h: HexImage, line: [u8]) fails { DocError } {
+    if line.len == 0 { return }
+    if h.mark == 0 { h.mark = line[0] }
+    if h.done || line[0] != h.mark || (h.mark != ':' && h.mark != 'S') { fail DocError.InvalidRecord }
+    let intel = h.mark == ':'
+    let i = if intel { 1u64 } else { 2u64 }
+    if line.len <= i || (line.len - i) % 2 != 0 { fail DocError.InvalidRecord }
+    let row = std.bytes.Bytes.new()
+    let sum = 0u64
+    while i < line.len {
+        let hi = std.enc.hex_nibble(line[i]) ?? fail DocError.InvalidRecord
+        let lo = std.enc.hex_nibble(line[i + 1]) ?? fail DocError.InvalidRecord
+        let b = hi * 16 + lo
+        row.push_byte(b)
+        sum += b.to_u64()
+        i += 2
+    }
+    if intel {
+        if sum % 256 != 0 { fail DocError.InvalidRecord }
+        hexfile_intel(mut h, row.view_of())?
+    } else {
+        if sum % 256 != 255 { fail DocError.InvalidRecord }
+        hexfile_motorola(mut h, line[1], row.view_of())?
+    }
+}
+
+// Pack in address order. Gaps never allocate padding or become mapped.
+priv fn hexfile_pack(mut h: HexImage, mut p: IxProject) -> std.bytes.Bytes fails { DocError } {
+    if h.spans.len() == 0 { fail DocError.InvalidRecord }
+    h.spans.sort_by(|a: IxSpan, b: IxSpan| -> Ordering { a.start.cmp(b.start) })
+    let packed = std.bytes.Bytes.new()
+    let src = h.data.view_of()
+    for s in h.spans {
+        let n = p.chunks.len()
+        if n > 0 && p.chunks[n - 1].end > s.start { fail DocError.InvalidRecord }
+        if n > 0 && p.chunks[n - 1].end == s.start { p.chunks[n - 1].end = s.end }
+        else {
+            if n >= 65536 { fail DocError.InvalidSpec }
+            p.chunks.push(IxSpan { start: s.start, end: s.end, index: packed.len() })
+        }
+        packed.push_bytes(src[s.index..s.index + (s.end - s.start)])
+    }
+    for s in p.chunks {
+        let addr = ix_hex(s.start)
+        p.regions.push(IxRegion { name: "ram_$addr", comment: "", is_volatile: "", artificial: "", start: s.start, size: s.end - s.start, permissions: "rwx" })
+    }
+    p.image = ix_hex(p.chunks[0].start)
+    if h.entry is .Some(addr) { p.entries.push(addr) }
+    move packed
+}
+
+priv fn hexfile_run(args: Vec<str>) -> i32 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, DocError } {
+    let input = std.sys.Fs.read_regular_bounded(args[1], 16777216)?
+    let h = HexImage {}
+    let line = std.bytes.Bytes.new()
+    for b in input.view_of() {
+        if b == 10 || b == 13 {
+            hexfile_line(mut h, line.view_of())?
+            line.clear()
+        } else if b != 32 && b != 9 && b != 11 && b != 12 {
+            if line.len() >= 521 { fail DocError.InvalidRecord }
+            line.push_byte(b)
+        }
+    }
+    hexfile_line(mut h, line.view_of())?
+    let p = IxProject {}
+    p.format = if h.mark == ':' { "Intel Hex" } else { "Motorola Hex" }
+    let path = args[1]
+    let slash = std.text.rfind(path, "/") ?? path.len
+    let pos = if slash == path.len { 0u64 } else { slash + 1 }
+    p.name = path[pos..path.len].clone()
+    let packed = hexfile_pack(mut h, mut p)?
+    let records: Vec<ProjectRecord> = []
+    let json = ix_project(p, records, packed.view_of())?
+    let text = json.to_str() ?? fail DocError.InvalidRecord
+    let out = std.text.replace(text, "\"source\":\"ghidra_xml\"", "\"source\":\"hexfile\"")
+    save_new(args[2], packed.view_of())?
+    std.sys.Stdio.write_out(std.bytes.of_str(out))?
+    0
+}
+
+fn hexfile_command(args: Vec<str>) -> i32 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() != 3 || !args[2].ends_with(".bytes") {
+        std.sys.Stdio.eprintln("usage: exsanguinate import-hex INPUT NEW.bytes > PROJECT.json")
+        return 2
+    }
+    try { hexfile_run(args)? } catch {
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("import-hex: ${kind.message()}"); 2 },
+        err => { std.sys.Stdio.eprintln("import-hex: invalid record, checksum, count or address mapping: ${err}"); 1 },
+    }
+}

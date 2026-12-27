@@ -1,0 +1,153 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0 (the "License").
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+// http://www.apache.org/licenses/LICENSE-2.0
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// Edit only existing non-indexed text fields in Ghidra 12.0.3 annotation leaves.
+namespace sang
+
+struct GzfEdit {
+    start: u64
+    text: str
+}
+
+// Object order and string escapes may change when a workbench saves JSON.
+// The canonical side has unique field names. Checking every key and both
+// lengths rejects duplicate, missing and additional fields on the edited side.
+priv fn gzf_write_equal(canonical: std.json.DocNode, edited: std.json.DocNode, depth: u64) -> bool {
+    if depth > 32 { return false }
+    if canonical.is_object() {
+        if !edited.is_object() || canonical.len() != edited.len() { return false }
+        let fields = canonical.fields()
+        while fields.next(canonical) is .Some(field) {
+            let value = edited.get(field.key_str()) ?? return false
+            if !gzf_write_equal(field.value, value, depth + 1) { return false }
+        }
+        return true
+    }
+    if canonical.is_array() {
+        if !edited.is_array() || canonical.len() != edited.len() { return false }
+        let left = canonical.elems()
+        let right = edited.elems()
+        while left.next(canonical) is .Some(item) {
+            let other = right.next(edited) ?? return false
+            if !gzf_write_equal(item, other, depth + 1) { return false }
+        }
+        return true
+    }
+    if canonical.is_str() { return canonical.as_str() == edited.as_str() }
+    let a = canonical.raw_bytes()
+    let b = edited.raw_bytes()
+    if a.len != b.len { return false }
+    for i in 0u64..a.len {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+priv fn gzf_plan_edit(row: DbRow, pos: u64, old: str, text: str, mut edits: Vec<GzfEdit>) fails { DocError } {
+    if old == text { return }
+    if row.indirect || old.len != text.len || text.contains("\0") { fail DocError.InvalidSpec }
+    edits.push(GzfEdit { start: row.start + pos + 4, text: text.clone() })
+}
+
+priv fn gzf_plan_comments(data: [u8], h: DbHeader, tables: Vec<DbTable>, requested: std.json.DocNode,
+    mut edits: Vec<GzfEdit>) fails { DocError } {
+    let comments = requested.get("comments") ?? fail DocError.InvalidRecord
+    if !comments.is_array() { fail DocError.InvalidRecord }
+    let cursor = comments.elems()
+    for t in tables {
+        if t.name != "Comments" { continue }
+        if t.version != 1 || t.key_type != 3 || t.types.len() != 5 { fail DocError.InvalidSpec }
+        for code in t.types { if code != 4 { fail DocError.InvalidSpec } }
+        let rows = db_rows(data, h, t.root)?
+        if rows.len() != t.count.to_u64() { fail DocError.InvalidRecord }
+        for row in rows {
+            let bytes = db_record(data, h, row)?
+            let b = bytes.view_of()
+            let pos = 0u64
+            for _ in 0u64..5u64 {
+                if b.len - pos < 4 { fail DocError.InvalidRecord }
+                if std.bytes.load_u32_be(b, pos) == 0xffffffff { pos += 4; continue }
+                let old = gzf_db_string(b, pos)?
+                let item = cursor.next(comments) ?? fail DocError.InvalidRecord
+                gzf_plan_edit(row, pos, old, gzf_field(item, "text")?, mut edits)?
+                pos += old.len + 4
+            }
+            if pos != b.len { fail DocError.InvalidRecord }
+        }
+    }
+    if cursor.next(comments) is .Some(_) { fail DocError.InvalidRecord }
+}
+
+priv fn gzf_plan_bookmarks(data: [u8], h: DbHeader, tables: Vec<DbTable>, requested: std.json.DocNode,
+    mut edits: Vec<GzfEdit>) fails { DocError } {
+    let marks = requested.get("bookmarks") ?? fail DocError.InvalidRecord
+    if !marks.is_array() { fail DocError.InvalidRecord }
+    let cursor = marks.elems()
+    for t in tables {
+        if !t.name.starts_with("Bookmarks") || (t.name == "Bookmarks" && t.count == 0) { continue }
+        if t.version != 3 || t.key_type != 3 || t.types.len() != 3 ||
+            t.types[0] != 3 || t.types[1] != 4 || t.types[2] != 4 { fail DocError.InvalidSpec }
+        let rows = db_rows(data, h, t.root)?
+        if rows.len() != t.count.to_u64() { fail DocError.InvalidRecord }
+        for row in rows {
+            let bytes = db_record(data, h, row)?
+            let b = bytes.view_of()
+            let category = gzf_db_string(b, 8)?
+            let pos = 12 + category.len
+            let old = gzf_db_string(b, pos)?
+            if pos + old.len + 4 != b.len { fail DocError.InvalidRecord }
+            let item = cursor.next(marks) ?? fail DocError.InvalidRecord
+            gzf_plan_edit(row, pos, old, gzf_field(item, "description")?, mut edits)?
+        }
+    }
+    if cursor.next(marks) is .Some(_) { fail DocError.InvalidRecord }
+}
+
+priv fn gzf_write_result(src: [u8], requested: std.json.DocNode) -> std.bytes.Bytes fails { DocError } {
+    let header = packed_header(src)?
+    if header.content_type != "Program" || header.file_type != 0 { fail DocError.InvalidSpec }
+    let data = packed_payload(src, header)?
+    let h = db_header(data.view_of())?
+    let tables = db_tables(data.view_of(), h)?
+    let edits: Vec<GzfEdit> = []
+    gzf_plan_comments(data.view_of(), h, tables, requested, mut edits)?
+    gzf_plan_bookmarks(data.view_of(), h, tables, requested, mut edits)?
+    if edits.len() == 0 { fail DocError.MissingEdit }
+    edits.sort_by(|a: GzfEdit, b: GzfEdit| -> Ordering { a.start.cmp(b.start) })
+    let end = 0u64
+    for e in edits {
+        if e.start < end { fail DocError.AmbiguousEdit }
+        for i in 0u64..e.text.len { data[e.start + i] = e.text.byte(i) }
+        end = e.start + e.text.len
+    }
+    let packed = packed_encode(header, data.view_of())?
+    let reopened = gzf_program(packed.view_of(), true)?
+    let check = std.json.Doc.parse_bytes(reopened.view_of()) ?? fail DocError.InvalidRecord
+    if !gzf_write_equal(check.root(), requested, 0) { fail DocError.InvalidRecord }
+    move packed
+}
+
+fn gzf_write_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() != 4 { return usage() }
+    let src = std.sys.Fs.read_regular_bounded(args[1], 134217728)?
+    let json = std.sys.Fs.read_regular_bounded(args[2], 16777216)?
+    let packed = try {
+        let project = std.json.Doc.parse_bytes(json.view_of()) ?? fail DocError.InvalidRecord
+        gzf_write_result(src.view_of(), project.root())?
+    } catch {
+        err => {
+            std.sys.Stdio.eprintln("exsanguinate export-gzf: expected the original project with only equal-byte-length changes to existing inline comments or bookmark descriptions (${err})")
+            return 1
+        },
+    }
+    save_new(args[3], packed.view_of())?
+    0
+}

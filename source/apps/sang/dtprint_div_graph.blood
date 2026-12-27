@@ -1,0 +1,152 @@
+/// Typed pointer updates for straight-line native trials. Look at the actual
+/// SSA load and store, including their order, before choosing array syntax.
+namespace sang
+
+@derive(Copy)
+struct DivPointer {
+    width: u64
+    signed: bool
+}
+
+fn div_pointers(decl: str, proto: DtProto) -> Option<Vec<DivPointer>> {
+    let left = decl.find("(") ?? return .None
+    let right = decl.find(")") ?? return .None
+    let args = std.text.split(decl[left + 1..right].clone(), ",")
+    if args.len() != proto.names.len() || proto.ret != 0 { return .None }
+    let result: Vec<DivPointer> = []
+    for i in 0u64..args.len() {
+        let words = std.text.split_whitespace(std.text.replace(args[i], "*", " * "))
+        if words.len() != 3 || words[1] != "*" || words[2] != proto.names[i] { return .None }
+        let width = dt_proto_integer_width(words[0])
+        if width != 4 && width != 8 { return .None }
+        result.push(DivPointer { width, signed: words[0].starts_with("int") })
+    }
+    .Some(move result)
+}
+
+/// RulePtrArith for a known scalar pointee and constant byte offset.
+priv fn div_element(s: bw.Ssa, access: bw.Node, pointers: Vec<DivPointer>) -> Option<(u64, u64)> {
+    let id = s.real(access.a)
+    let offset: u64 = 0
+    if s.is_op(id, .Add) {
+        let n = s.nodes[id.to_u64()]
+        if n.w != 8 { return .None }
+        offset = s.value(n.b) ?? return .None
+        id = s.real(n.a)
+    }
+    let base = s.nodes[id.to_u64()]
+    if base.tag != .Param || offset > 0x7fff_ffff { return .None }
+    for i in 0u64..pointers.len() {
+        if bw.arg_slot(s.arch, i).to_u64() != base.x { continue }
+        let w = pointers[i].width
+        if access.w.to_u64() != w || offset % w != 0 { return .None }
+        return .Some((i, offset / w))
+    }
+    .None
+}
+
+fn div_graph(s: bw.Ssa, proto: DtProto, pointers: Vec<DivPointer>) -> Option<str> {
+    if s.blocks.len() != 1 || s.blocks[0].last == bw.NIL { return .None }
+    let ret = s.nodes[s.blocks[0].last.to_u64()]
+    if ret.k != .Return { return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("void "); out.push_str(proto.name); out.push_byte('(')
+    for i in 0u64..pointers.len() {
+        if i != 0 { out.push_str(", ") }
+        if !pointers[i].signed { out.push_byte('u') }
+        let bits = pointers[i].width * 8
+        out.push_str("int${bits}_t *"); out.push_str(proto.names[i])
+    }
+    out.push_str(") {\n")
+    let pending: Vec<(u32, u64, u64)> = []
+    let stores: u64 = 0
+    for id in s.blocks[0].body {
+        let access = s.nodes[id.to_u64()]
+        if access.tag != .Op || access.k != .Load && access.k != .Store { return .None }
+        if s.arch == .X64 && access.k == .Load && id == s.real(ret.a) && s.stack_offset(access.a) == .Some(0) { continue }
+        let (param, index) = div_element(s, access, pointers)?
+        if access.k == .Load { pending.push((id, param, index)); continue }
+        let op = s.nodes[s.real(access.b).to_u64()]
+        if op.tag != .Op || op.w != access.w { return .None }
+        let ty = pointers[param]
+        let symbol = match op.k {
+            bw.Il.DivU | bw.Il.DivS => "/",
+            bw.Il.RemU | bw.Il.RemS => "%",
+            bw.Il.And => "&",
+            _ => return .None,
+        }
+        if ty.signed != (op.k == .DivS || op.k == .RemS) { return .None }
+        let value = s.value(op.b) ?? return .None
+        if value == 0 || value > 0x7fff_ffff { return .None }
+        let load = s.real(op.a)
+        let found = false
+        for j in 0u64..pending.len() {
+            let (read, base, slot) = pending[j]
+            if read == bw.NIL { continue }
+            // Another pointer might alias this store. Only sink a load
+            // past stores to disjoint elements of the very same array.
+            if base != param { return .None }
+            if slot != index { continue }
+            if read != load { return .None }
+            pending[j] = (bw.NIL, 0, 0)
+            found = true
+        }
+        if !found { return .None }
+        let name = proto.names[param]
+        let elem = if index == 0 { "*$name" } else { "$name[$index]" }
+        out.push_str("    $elem = $elem $symbol $value;\n")
+        stores += 1
+    }
+    if stores == 0 { return .None }
+    for (id, _, _) in pending { if id != bw.NIL { return .None } }
+    out.push_str("    return;\n}\n")
+    .Some(out.to_str() ?? return .None)
+}
+
+fn dt_readonly_enabled(script: DtScript, index: u64) -> bool {
+    let enabled = true
+    let seen: u64 = 0
+    for line in script.commands {
+        let words = std.text.split_whitespace(line)
+        if words.len() == 0 { continue }
+        if words[0] == "quit" { break }
+        if words.len() == 2 && words[0] == "print" && words[1] == "C" {
+            if seen == index { return enabled }
+            seen += 1
+        }
+        if line.contains("volatile") { return false }
+        if words.len() >= 2 && words[0] == "option" && words[1] == "readonly" {
+            enabled = words.len() == 3 && words[2] == "on"
+        }
+    }
+    false
+}
+
+fn dt_decompile_div(p: bw.Program, bytes: [u8], sigs: Vec<bw.Sig>, i: u64, script: DtScript, index: u64, calls: Vec<DtCallProto>) -> (str, str) {
+    let work = bw.analyse(p, bytes, p.funcs[i])
+    work.ssa.globals = dt_address_ranges(script, index, p.im.syms, calls)
+    let addr = p.funcs[i].addr
+    let name = p.name_of(addr)
+    dt_argument_ranges(mut work.ssa.globals, p.im.arch, name, addr, sigs[i], calls, script, index)
+    if dt_readonly_enabled(script, index) { work.fill_readonly(p.im, bytes) }
+    let (text, bad) = bw.decompile_from(p, bytes, sigs, i, work)
+    if bad != "" || sigs[i].ret != .Nothing { return (move text, move bad) }
+    let named = dt_named_trial(calls, p, addr, sigs[i], text)
+    if dt_pointer_header(named, work.ssa.globals) is .Some(body) { text = move body }
+    if work.ssa.blocks.len() != 1 { return (move text, "") }
+    let decl = dtproto_declaration(script, index, name) ?? return (move text, move bad)
+    let proto = dt_parse_proto(decl, 8) ?? return (move text, move bad)
+    let pointers = div_pointers(decl, proto) ?? return (move text, move bad)
+    if pointers.len() != sigs[i].ints || pointers.len() > bw.arg_count(p.im.arch) { return (move text, move bad) }
+    let header = std.bytes.Bytes.new()
+    header.push_str("void $name(")
+    for j in 0u64..pointers.len() {
+        if j != 0 { header.push_str(", ") }
+        header.push_str("uint64_t "); header.push_str(proto.names[j])
+    }
+    header.push_str(") {")
+    if named.starts_with(header.to_str() ?? return (move text, move bad)) {
+        if div_graph(work.ssa, proto, pointers) is .Some(body) { return (move body, "") }
+    }
+    (move text, move bad)
+}

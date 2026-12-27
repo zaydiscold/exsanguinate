@@ -1,4 +1,4 @@
-"""Run with no arguments for source JS, or pass the sanguinate binary to check emitted HTML too."""
+"""Run with no arguments for source JS, or pass the exsanguinate binary to check emitted HTML too."""
 import base64
 import hashlib
 import json
@@ -29,8 +29,25 @@ def fragment(file, name):
     return ''.join(json.loads(x) for x in re.findall(r'out\.push_str\((.*)\)', body))
 
 
-script = fragment('shell', 'core') + fragment('editor', 'editor') + fragment('search', 'search') + '\n' + fragment('program', 'program') + '\nstartDesk();'
+script = ''.join(fragment(file, name) for file, name in (
+    ('shell', 'core'), ('editor', 'editor'), ('search', 'search'), ('tree', 'tree')
+)) + '\n' + fragment('program', 'program') + '\nstartDesk();'
 shell = fragment('shell', 'shell')
+malformed = [
+    dict(comments=[dict(address='0x10', type='EOL')]),
+    dict(comments=[dict(address='0x+1', type='EOL', text='bad address')]),
+    dict(comments=[dict(address='0x10', type='EOL', text=12)]),
+    dict(comments=[dict(address='0x10', type=None, text='test')]),
+    dict(bookmarks=[dict(address='0x10', type='Note', category=False)]),
+    dict(bookmarks=[dict(address='0x10', type='Note', description={})]),
+    dict(labels=[dict(address='0x10', namespace='Outer::')]),
+    dict(labels=[dict(address='0x10', name='label', exsanguinate_label=1)]),
+    dict(labels=[dict(address=address, name='label', exsanguinate_label=True)
+                 for address in ('0x10', '0x0010')]),
+    dict(regions=[dict(address='bad')]),
+    dict(functions=[dict(fixture['functions'][0], original_name=123)]),
+    dict(functions=[dict(fixture['functions'][0], ranges='0x10')]),
+] + [{key: {}} for key in ('comments', 'labels', 'bookmarks', 'regions')]
 if len(sys.argv) > 1:
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / 'project.json'
@@ -38,6 +55,7 @@ if len(sys.argv) > 1:
         cmd = [sys.argv[1], 'workbench', str(path)]
         html = subprocess.check_output(cmd).decode()
         assert literal not in html and payload in html and html.count('<script>') == 1
+        assert '<title>Exsanguinate · Workbench</title>' in html
         assert "default-src 'none'" in html and "script-src 'sha256-" in html
         emitted = html.split('<script>')[1].split('</script>')[0]
         assert emitted == script and shell in html
@@ -46,6 +64,9 @@ if len(sys.argv) > 1:
                                 [dict(address="foo"), dict(length=0), dict(text=None),
                                  dict(pcode="COPY"), dict(pcode=[0])]]
         bad_data = [json.dumps(dict(fixture, instructions=rows)).encode() for rows in bad_rows]
+        bad_data += [json.dumps(dict(fixture, references=rows)).encode() for rows in
+                     [None, {}, [dict(at="0x10", to="oops", kind="memory")]]]
+        bad_data += [json.dumps(dict(fixture, **change)).encode() for change in malformed]
         for invalid in [*bad_data, b'{}', b'{', data.replace(b'0x20', b'0x10'), b' ' * 16777217]:
             path.write_bytes(invalid)
             result = subprocess.run(cmd, capture_output=True)
@@ -90,6 +111,8 @@ assert.ok(el('listing').textContent.includes(funcs[0].name));
 assert.equal(el('ops').textContent,'COPY\\n'+funcs[0].name);
 el('listing').children[1].click();
 assert.ok(el('ops').textContent.includes('No raw p-code'));
+el('back').click(); assert.equal(target,'0x10');
+el('forward').click(); assert.equal(target,'0x14');
 el('refs').querySelector('button').click();
 assert.equal(el('listing').children.length,0);
 assert.equal(current,1);
@@ -119,7 +142,69 @@ assert.equal(editHistory.length,0);
 assert.equal(displayName(funcs[0]),'new name');
 assert.deepEqual(exportProject(),saved);
 assert.throws(()=>inspectProject({...saved,comments:[{address:'oops'}]}));
+assert.throws(()=>inspectProject({...saved,references:[{at:'0x10',to:'oops',kind:'memory'}]}));
+const legacyMark={address:'0x0011',type:'Note',category:'Sanguinate',description:''};
+const otherMark={...legacyMark,description:'manual note'};
+openProject({...saved,bookmarks:[legacyMark,otherMark]});
+visitAddress(0,'0x11');
+assert.equal(el('bookmark')['aria-pressed'],'true');
+assert.deepEqual(exportProject().bookmarks,[legacyMark,otherMark]);
+el('bookmark').click();
+assert.deepEqual(exportProject().bookmarks,[otherMark]);
+el('bookmark').click();
+assert.deepEqual(exportProject().bookmarks,[legacyMark,otherMark]);
+const marks=[{...legacyMark,ext:{key:1}},{...saved.bookmarks[0],ext:{key:2}},otherMark];
+openProject({...saved,bookmarks:marks});
+visitAddress(0,'0x11');
+assert.deepEqual(exportProject().bookmarks,marks);
+changeAt('0x11',{comment:'changed comment'});
+assert.deepEqual(exportProject().bookmarks,marks);
+el('bookmark').click();
+assert.deepEqual(exportProject().bookmarks,[otherMark]);
+stepEdit(false);
+assert.deepEqual(exportProject().bookmarks,marks);
+stepEdit(false);
+assert.equal(dirty(),false);
+const split={...saved.functions[0],ranges:[{start:'0x13',end:'0x15'},{start:'0xf',end:'0x11'}]};
+const gap={address:'0x12',text:'unowned row',length:1,pcode:[]};
+openProject({...saved,functions:[split],instructions:[gap,...saved.instructions]});
+pane(false,true);
+assert.equal(el('listing').children.length,2);
+assert.equal(ownerAt('0x12'),-1);
+assert.equal(ownerAt('0x14'),0);
+assert.equal(ownerAt('0xf'),0);
+visitAddress(-1,'0x12');
+assert.ok(el('text').textContent.includes(gap.text));
+for(let n=100;n<400;n++)visitAddress(-1,canonical(n));
+assert.equal(trail.length,256);
+travel(-1);
+assert.equal(target,canonical(398));
+visitAddress(-1,'0x700');
+assert.ok(el('forward').disabled);
+openProject({...saved,functions:[split,{...split,address:'0x13'}]});
+assert.equal(ownerAt('0x13'),1);
+assert.equal(ownerAt('0x14'),-1);
+const ref={at:'0x0014',to:'0x900',kind:'memory',source:'IMPORTED'};
+openProject({...saved,references:[{...ref,operand:0},{...ref,operand:1}]});
+visitAddress(-1,'0x900');
+assert.equal(el('refs').children.filter(item=>item.tag==='button').length,2);
+assert.match(el('refs').textContent,/operand 0/);
+assert.match(el('refs').textContent,/operand 1/);
+for(const change of MALFORMED)assert.throws(()=>inspectProject({...saved,...change}));
+const names=[{address:'0x11',name:'item',namespace:'Outer::Inner::'},
+  {address:'0x12',name:'item',namespace:'Other'}];
+openProject({...saved,labels:names});
+assert.equal(resolveSymbol('Outer::Inner::item'),'0x11');
+assert.equal(resolveSymbol('Other::item'),'0x12');
+assert.equal(resolveSymbol('item'),undefined);
+assert.deepEqual(exportProject().labels,names);
+const blocks=[{start:'0x0010',end:'0x11',next:['0x1A']},{start:'0x001a',end:'0x1b',next:['0x10']}];
+openProject({...saved,functions:[{...saved.functions[0],blocks}]});
+assert.match(el('graph').textContent,/2 edges shown/);
+assert.match(el('graph').textContent,/0x0010 · Entry/);
+assert.deepEqual(exportProject().functions[0].blocks,blocks);
 """
+checks = checks.replace('MALFORMED', json.dumps(malformed))
 subprocess.run(['node'], input=prelude + script + checks, text=True, check=True)
 for optional in [dict(instructions=[]), {}]:
     legacy = {k: v for k, v in fixture.items() if k != 'instructions'}

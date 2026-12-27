@@ -1,0 +1,78 @@
+/// RuleRangeMeld using unit-stride CircleRange intervals. Pull comparisons
+/// back through modular additions, then inspect the possible transition
+/// points. This also handles ranges crossing zero or the signed boundary.
+namespace bw
+
+@derive(Copy)
+priv struct Bound {
+    id: u32
+    k: Il
+    w: u8
+    value: u64
+    offset: u64
+    reverse: bool
+}
+
+priv fn Ssa.range_bound(s: Ssa, id: u32) -> Option<Bound> {
+    let n = s.rule_op(id.to_u64())
+    match n.k {
+        Il.LtS | Il.LeS | Il.LtU | Il.LeU | Il.Eq | Il.Ne => {},
+        _ => return .None,
+    }
+    let reverse = s.value(n.a) is .Some(_)
+    let c = if reverse { n.a } else { n.b }
+    let x = if reverse { n.b } else { n.a }
+    let value = s.value(c) ?? return .None
+    if s.is_address(c) || s.value(x) is .Some(_) { return .None }
+    let offset: u64 = 0
+    if s.has_width(x, .Add, n.w) {
+        let add = s.rule_op(x.to_u64())
+        if s.value(add.b) is .Some(k) && !s.is_address(add.b) {
+            x = add.a; offset = k
+        }
+    }
+    .Some(Bound { id: x, k: n.k, w: n.w, value, offset, reverse })
+}
+
+priv fn Bound.includes(b: Bound, x: u64) -> bool {
+    let y = x.wrapping_add(b.offset)
+    if b.reverse { eval(b.k, b.w, b.value, y, 0) == .Some(1) }
+    else { eval(b.k, b.w, y, b.value, 0) == .Some(1) }
+}
+
+priv fn in_range(k: Il, a: Bound, b: Bound, x: u64) -> bool {
+    if k == Il.And { a.includes(x) && b.includes(x) }
+    else { a.includes(x) || b.includes(x) }
+}
+
+@overflow(wrap)
+fn Ssa.rule_range(mut s: Ssa, op: RuleOp) -> u32 {
+    let .Some(a) = s.range_bound(op.a) else { return NIL }
+    let .Some(b) = s.range_bound(op.b) else { return NIL }
+    if a.w != b.w || a.id != b.id { return NIL }
+    let mask = mask_of(a.w)
+    let sign = (mask >> 1) + 1
+    let left: u64 = 0; let right: u64 = 0
+    let found = false
+    for term in [a, b] {
+        for edge in [0u64, sign, term.value, term.value + 1] {
+            let x = (edge - term.offset) & mask
+            let after = in_range(op.k, a, b, x)
+            if in_range(op.k, a, b, (x - 1) & mask) == after { continue }
+            if after {
+                if found && left != x { return NIL }
+                left = x; found = true
+            } else { right = x }
+        }
+    }
+    if !found { return s.constant(if in_range(op.k, a, b, 0) { 1 } else { 0 }) }
+    let cmp = RuleOp { k: .Eq, w: a.w, a: a.id, b: NIL, c: NIL, block: op.block, at: op.at }
+    if ((left + 1) & mask) == right { return s.binary_rule(cmp, .Eq, a.id, left) }
+    if ((right + 1) & mask) == left { return s.binary_rule(cmp, .Ne, a.id, right) }
+    if left == 0 || left == sign { return s.binary_rule(cmp, if left == 0 { Il.LtU } else { Il.LtS }, a.id, right) }
+    if right == 0 || right == sign {
+        let limit = s.constant((left - 1) & mask)
+        return s.op(if right == 0 { Il.LtU } else { Il.LtS }, a.w, limit, a.id, NIL, op.block, op.at)
+    }
+    NIL
+}

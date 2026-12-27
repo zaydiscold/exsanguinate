@@ -20,7 +20,7 @@ priv fn typeview_style(mut out: std.bytes.Bytes) {
 }
 
 priv fn typeview_shell(mut out: std.bytes.Bytes) {
-    out.push_str("<header><strong>Sanguinate</strong><span>Data types</span><span id=\"meta\"></span><span class=\"local\">Offline · Read only</span></header>\n")
+    out.push_str("<header><strong>Exsanguinate</strong><span>Data types</span><span id=\"meta\"></span><span class=\"local\">Offline · Read only</span></header>\n")
     out.push_str("<div id=\"workspace\">\n")
     out.push_str("<nav aria-label=\"Type browser\"><h2>Archive types</h2>\n")
     out.push_str("<div id=\"filters\"><input id=\"query\" type=\"search\" aria-label=\"Search type paths\" placeholder=\"Search by name or path\" autocomplete=\"off\">\n")

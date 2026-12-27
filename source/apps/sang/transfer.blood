@@ -1,0 +1,203 @@
+/// Ghidra VT FunctionNameMarkupType (replace default only) and CommentMarkupType.
+/// Workbench display names are reversible. Existing notes always win.
+namespace sang
+
+struct TransferSide {
+    project: VersionProject
+    ranges: Vec<VersionRange>
+    restricted: Vec<bool>
+    edited: Vec<bool>
+    names: Map<str, u64>
+}
+
+priv fn transfer_side(src: [u8], root: std.json.DocNode) -> TransferSide fails { VersionError } {
+    let project = version_project(src)?
+    let list = root.get("functions") ?? fail VersionError.InvalidProject
+    let notes: Vec<VersionNotes> = []
+    let ranges = version_ranges(list, mut notes)?
+    let restricted: Vec<bool> = []
+    let edited: Vec<bool> = []
+    let names: Map<str, u64> = Map.new()
+    let items = list.elems()
+    while items.next(list) is .Some(row) {
+        let name = version_text(row, "name", "")?
+        let count = names.get(name) ?? 0
+        names.insert(name.clone(), count + 1)
+        let split = false
+        if row.get("ranges") is .Some(rs) {
+            if !rs.is_array() { fail VersionError.InvalidProject }
+            split = rs.len() > 0
+        }
+        restricted.push(split)
+        let original = version_text(row, "original_name", "")?
+        edited.push(original != "" && original != name)
+    }
+    TransferSide { project: move project, ranges: move ranges, restricted: move restricted,
+        edited: move edited, names: move names }
+}
+
+priv fn transfer_function(mut out: std.bytes.Bytes, row: std.json.DocNode, a: TransferSide,
+    b: TransferSide, matches: VersionMatches, j: u64) fails { VersionError } {
+    let g = b.project.functions[j]
+    let i = version_old_target(matches, j) ?? { out.push_str(row.encode()); return }
+    let f = a.project.functions[i]
+    if g.imported || version_flag(row, "named_by_file", false)? || !version_generated(g.name) ||
+        row.get("original_name") is .Some(_) ||
+        row.get("original_readable") is .Some(_) || row.get("readable") is .Some(_) ||
+        (f.symbol == "" && !a.edited[i]) || f.name.trim() == "" || f.name.len > 65536 || version_generated(f.name) ||
+        (a.names.get(f.name) ?? 0) != 1 || b.names.contains(f.name) {
+        out.push_str(row.encode())
+        return
+    }
+    out.push_str("{\"name\":")
+    bw.push_json(mut out, f.name)
+    out.push_str(",\"original_name\":")
+    bw.push_json(mut out, g.name)
+    let fields = row.fields()
+    while fields.next(row) is .Some(field) {
+        let key = field.key_str()
+        if key == "name" { continue }
+        out.push_byte(',')
+        bw.push_json(mut out, key)
+        out.push_byte(':')
+        out.push_str(field.value.encode())
+    }
+    out.push_byte('}')
+}
+
+priv fn transfer_entry(side: TransferSide, index: u64, at: u64) -> bool {
+    if version_owner(side.ranges, at) is .Some(r) { return side.ranges[r].index == index }
+    // Distinguish an uncovered entry from multiple overlapping owners.
+    let lo = version_prefix(side.ranges, at)
+    lo == 0 || side.ranges[lo - 1].longest <= at
+}
+
+priv fn transfer_at(a: TransferSide, b: TransferSide, matches: VersionMatches, at: u64) -> Option<u64> {
+    // An entry is known even if the snapshot has no end address.
+    if a.project.addresses.get_cloned(at) is .Some(entry) {
+        let peer = version_peer(matches, entry) ?? return .None
+        if a.project.functions[entry].imported { return .None }
+        let dest = b.project.functions[peer].address
+        if !transfer_entry(a, entry, at) || !transfer_entry(b, peer, dest) { return .None }
+        return .Some(dest)
+    }
+    let r = version_owner(a.ranges, at) ?? return .None
+    let i = a.ranges[r].index
+    let j = version_peer(matches, i) ?? return .None
+    let f = a.project.functions[i]
+    let g = b.project.functions[j]
+    if a.restricted[i] || b.restricted[j] || at < f.address { return .None }
+    let offset = at - f.address
+    if f.bytes != g.bytes || offset >= f.bytes.len / 2 ||
+        offset > 18446744073709551615u64 - g.address { return .None }
+    let dest = g.address + offset
+    if b.project.addresses.contains(dest) { return .None }
+    let s = version_owner(b.ranges, dest) ?? return .None
+    if b.ranges[s].index != j { return .None }
+    .Some(dest)
+}
+
+priv fn transfer_group(mut out: std.bytes.Bytes, base: std.json.DocNode, target: std.json.DocNode,
+    key: str, a: TransferSide, b: TransferSide, matches: VersionMatches) fails { VersionError } {
+    let data = std.bytes.Bytes.new()
+    let occupied: Map<u64, bool> = Map.new()
+    let counts: Map<u64, u64> = Map.new()
+    let present = false
+    if target.get(key) is .Some(list) {
+        present = true
+        let items = list.elems()
+        while items.next(list) is .Some(row) {
+            let at = version_address(version_text(row, "address", "")?)?
+            occupied.insert(at, true)
+            if data.len() > 0 { data.push_byte(',') }
+            data.push_str(row.encode())
+        }
+    }
+    if base.get(key) is .Some(list) {
+        let scan = list.elems()
+        while scan.next(list) is .Some(row) {
+            let at = version_address(version_text(row, "address", "")?)?
+            let count = counts.get(at) ?? 0
+            counts.insert(at, count + 1)
+        }
+        let items = list.elems()
+        while items.next(list) is .Some(row) {
+            let at = version_address(version_text(row, "address", "")?)?
+            let dest = transfer_at(a, b, matches, at) ?? continue
+            if occupied.contains(dest) || (counts.get(at) ?? 0) != 1 { continue }
+            let typ = version_text(row, "type", "")?
+            if key == "comments" {
+                let body = version_text(row, "text", "")?
+                if (typ != "end-of-line" && typ != "EOL") || body.trim() == "" || body.len > 4096 { continue }
+            } else {
+                let category = version_text(row, "category", "")?
+                if typ != "Note" || (category != "Exsanguinate" && category != "Sanguinate") ||
+                    version_text(row, "description", "")? != "" { continue }
+            }
+            if data.len() > 0 { data.push_byte(',') }
+            data.push_str("{\"address\":\"0x")
+            sleigh.push_hex(mut data, dest)
+            if key == "comments" {
+                data.push_str("\",\"type\":\"end-of-line\",\"text\":")
+                bw.push_json(mut data, version_text(row, "text", "")?)
+                data.push_byte('}')
+            } else {
+                data.push_str("\",\"type\":\"Note\",\"category\":\"Exsanguinate\",\"description\":\"\"}")
+            }
+        }
+    }
+    if present || data.len() > 0 {
+        out.push_str(",\"$key\":[")
+        out.push_str(data.to_str() ?? fail VersionError.InvalidProject)
+        out.push_byte(']')
+    }
+}
+
+priv fn transfer_snapshot(before: [u8], after: [u8]) -> std.bytes.Bytes fails { VersionError } {
+    let left = std.json.Doc.parse_bytes(before) ?? fail VersionError.InvalidProject
+    let right = std.json.Doc.parse_bytes(after) ?? fail VersionError.InvalidProject
+    let base = left.root()
+    let target = right.root()
+    let a = transfer_side(before, base)?
+    let b = transfer_side(after, target)?
+    if a.project.processor == "" || a.project.processor != b.project.processor { fail VersionError.InvalidProject }
+    let matches = version_match(a.project, b.project, true)
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"functions\":[")
+    let list = target.get("functions") ?? fail VersionError.InvalidProject
+    let items = list.elems()
+    let j: u64 = 0
+    while items.next(list) is .Some(row) {
+        if j > 0 { out.push_byte(',') }
+        transfer_function(mut out, row, a, b, matches, j)?
+        j += 1
+    }
+    out.push_byte(']')
+    let fields = target.fields()
+    while fields.next(target) is .Some(field) {
+        let key = field.key_str()
+        if key == "functions" || key == "comments" || key == "bookmarks" { continue }
+        out.push_byte(',')
+        bw.push_json(mut out, key)
+        out.push_byte(':')
+        out.push_str(field.value.encode())
+    }
+    for key in ["comments", "bookmarks"] {
+        transfer_group(mut out, base, target, key, a, b, matches)?
+    }
+    out.push_str("}\n")
+    if out.len() > 16777216 { fail VersionError.InvalidProject }
+    try { desk_validate(out.view_of())? } catch { _ => fail VersionError.InvalidProject }
+    move out
+}
+
+fn transfer_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() != 3 { return usage() }
+    let before = std.sys.Fs.read_regular_bounded(args[1], 16777216)?
+    let after = std.sys.Fs.read_regular_bounded(args[2], 16777216)?
+    let result = try { transfer_snapshot(before.view_of(), after.view_of())? } catch {
+        err => { std.sys.Stdio.eprintln("exsanguinate transfer: $err"); return 1 },
+    }
+    std.sys.Stdio.write_out(result)?
+    0
+}

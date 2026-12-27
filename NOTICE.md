@@ -1,14 +1,14 @@
 # Notices
 
-Sanguinate is licensed under the [Apache License, Version 2.0](LICENSE).
+Exsanguinate is licensed under the [Apache License, Version 2.0](LICENSE).
 
 ## Blood source attribution
 
-`source/pkg/binfmt` is adapted from `pkg/binfmt` in [Blood](https://github.com/anomalyco/blood), Copyright (c) 2026 Anomaly, licensed under the [MIT License](LICENSE-BLOOD.txt).
+`source/pkg/binfmt` is adapted from `pkg/binfmt` in [Blood](https://github.com/anomalyco/blood), Copyright (c) 2026 Anomaly, licensed under the [MIT License](LICENSE-BLOOD.txt). The proposed [compiler patch](docs/blood-split/fix.patch) contains context from the same project and is provided under that license.
 
 # Ghidra source attribution
 
-Portions of Sanguinate are adapted from [Ghidra 12.0.3](https://github.com/NationalSecurityAgency/ghidra/tree/Ghidra_12.0.3_build), licensed under the [Apache License, Version 2.0](LICENSE-GHIDRA.txt).
+Portions of Exsanguinate are adapted from [Ghidra 12.0.3](https://github.com/NationalSecurityAgency/ghidra/tree/Ghidra_12.0.3_build), licensed under the [Apache License, Version 2.0](LICENSE-GHIDRA.txt).
 
 - `source/pkg/sleigh` translates the C++ processor engine in `Ghidra/Features/Decompiler/src/decompile/cpp` to Blood. It uses indexed tables, checked reads, and a separate context map.
 - `harness/build_judge.sh` builds a local comparison executable. The changes it applies to local copies of the C++ sources are in `harness/judge_patch.py`. The installed Ghidra distribution stays unchanged.
@@ -23,10 +23,44 @@ Portions of Sanguinate are adapted from [Ghidra 12.0.3](https://github.com/Natio
 
 The processor specifications and Ghidra installation remain external inputs.
 
-## Additional Sanguinate ports
+## Additional Exsanguinate ports
 
 - The type archive reader and browser use Ghidra's CategoryPath, CategoryDBAdapterV0, DataTypeManagerDB, ComponentDBAdapterV0, PointerDBAdapterV2 and ArrayDBAdapterV1 for record layouts, path rules and type keys.
 - The program archive reader adapts ProgramDB, AddressMapDB and VarKeyRecordNode to a read-only, flat RAM model. The workbench retains address keys when editing imported comments.
 - The XML import and export paths use the PROGRAM format and the Java services for memory maps, symbols, functions, defined data, comments, references and bookmarks. Only explicitly supplied sidecars are opened.
 - The function recognizer implements a subset of FunctionStartAnalyzer and the x86-64gcc and AARCH64_LE pattern files, with additional return, stack and overlap checks.
 - Native C rendering uses formatting behavior from printlanguage.cc and printc.cc. Version comparison uses the one-to-one evidence rules of SymbolNameProgramCorrelator and ExactMatchBytesProgramCorrelatorFactory with local JSON records.
+- The native SSA rule pool adapts Ghidra's `action.cc` opcode dispatch and `coreaction.cc` action order to a descendant worklist.
+- `source/apps/bw/rules_*.blood` translates integer transformations from `ruleaction.cc` and the rule interface in `ruleaction.hh` to indexed IL operands.
+- `heritage_masks.blood` adapts nonzero-mask propagation from `funcdata_varnode.cc` and local transfers from `op.cc`.
+- `heritage_schedule.blood` and `rules_pool.blood` adapt operation insertion and replacement from `funcdata_op.cc` and `funcdata_varnode.cc` using a value arena and forwarding edges.
+- `source/apps/bw/heritage_frontier.blood` and `ssa.blood` adapt MULTIEQUAL placement and renaming from `heritage.cc` to normalized register and stack slots.
+- `source/apps/bw/rules_pieces.blood` adapts split comparisons, shifts, arithmetic and logical forms from `double.cc` and piece rules from `ruleaction.cc`.
+- `source/apps/sang/dtprint_div_graph.blood` specializes `ruleaction.cc` RulePtrArith to constant offsets from declared scalar pointer arguments.
+- `rules_subflow.blood` adapts `subflow.cc` SubvariableFlow tracing and `transform.cc` deferred replacement to independent SSA slices.
+- `heritage_branch.blood` adapts edge removal, phi input repair and unreachable block removal from `funcdata_block.cc`.
+- `rules_constseq.blood` adapts interference checks, base recovery, byte assembly and literal copies from `constseq.cc`.
+- `ssa.blood` adapts the stack spacebase input lookup from `funcdata.cc` to interned register slots.
+- `rules_range.blood` adapts unit-stride range combination and translation from `rangeutil.cc` and RuleRangeMeld in `ruleaction.cc`.
+- `dtprint_div_flow.blood` adapts resolution of intra-instruction branches from `flow.cc`.
+- `heritage_pcode.blood` and `dtprint_div_pcode.blood` adapt read/write range normalization from `heritage.cc` and scalar operation semantics from `opcodes.hh` and `opbehavior.cc`.
+
+## Project and data interchange in Ghidra 12.0.3
+
+The following files use Ghidra's Apache-2.0 sources as references or adapt their behavior.
+
+- `archive*.blood` uses ArchiveTask, RestoreTask, JarWriter, IndexedLocalFileSystem, IndexedV1LocalFileSystem, LocalFileSystem, IndexedPropertyFile, ItemPropertyFile, PropertyFile, LocalFolderItem, Database and MetadataManager for project indexes and archive contents.
+- `batch.blood` follows local import and processing in AnalyzeHeadless and HeadlessAnalyzer, writing an Exsanguinate JSON index and offline workbenches.
+- `cheader*.blood` adapts composite C declarations and field ordering from SoftwareModeling's DataTypeWriter.
+- `desk*.blood` follows the navigation behavior of Base's NavigationHistoryPlugin.
+- `transfer.blood` uses VersionTracking's FunctionNameMarkupType and CommentMarkupType for function annotations.
+- `symmap.blood` adapts ImportSymbolsScript.py from Jython and LinuxSystemMapImportScript.java from Base.
+- `hexfile.blood` adapts IntelHexLoader, IntelHexRecordReader, IntelHexRecord, IntelHexMemImage and MotorolaHexLoader from Base.
+- `gzf*.blood` and `import_gzf.blood` use BookmarkTypeDBAdapter, BookmarkDBAdapterV3, NamespaceManager, AddressRangeMapDB, FromAdapter, ToAdapter, RefListV0, RefListFlagsV0, BigRefListV0, RefType, SourceType, SymbolDatabaseAdapter, SymbolDatabaseAdapterV4 and MetadataManager.
+- `import_xml*.blood` and `export_xml*.blood` adapt the PROGRAM DTD, ProgramXmlMgr, PropertiesXmlMgr, DataTypesXmlMgr, DefinedDataXmlMgr, DisplaySettingsHandler, FunctionsXmlMgr, MarkupXmlMgr, BookmarksXmlMgr, CommentsXmlMgr, MemoryMapXmlMgr, EquatesXmlMgr, ProgramTreeXmlMgr, RegisterValuesXmlMgr, CodeXmlMgr, RelocationTableXmlMgr and ExternalLibXmlMgr.
+- The GZF reader also uses SymbolTableXmlMgr, SymbolType, MemorySymbol, ExternalLocationDB and MarkupXmlMgr for scoped symbols and external links.
+- The offline project tree follows the behavior of ProgramNode and CategoryNode.
+- `sourcemap.blood` uses source map filtering and address correlation from Base's DWARFImporter.
+- `cparse*.blood` adapts composite and enum specifiers, declarators and typedefs from Base's CParser.
+- `graphio*.blood` follows AttributedGraph, AttributedVertex, AttributedEdge, AbstractAttributedGraphExporter, GraphMlGraphExporter and DotGraphExporter for graph interchange.
+- `gzf_write.blood` uses CommentsDBAdapterV1, BookmarkDBAdapterV3 and VarRecNode for equal-length annotation updates and ItemSerializer for repacking.

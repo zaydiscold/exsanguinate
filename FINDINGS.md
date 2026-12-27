@@ -1,11 +1,24 @@
-# Where Blood made the port hard
+# Blood findings
 
-One line each: what Ghidra does, what Blood lacked or did, and the state. The eight reports made before the port are listed in `STATUS.md`.
-- To reduce: in a generic fn with `T: std.Copy`, `v[i] = v[i - 1]` in a loop leaves a "live view" that refuses a later `v[at] = x` (pkg/sleigh/context.blood insert_at, 2026-12-25). Check with a concrete type too.
-- Blood gap: a closure cannot be kept in a local (`let ok = |c| ...`), only passed straight to a call; a small helper has to become a top-level fn.
+The port exercises Blood's compiler, standard library and binary format readers. Upstream [accepts issue reports and declines outside pull requests](https://github.com/anomalyco/blood#issues-and-license). A local candidate patch is distinct from an upstream fix.
 
-## Sanguinate integration, 2026-12-26
+## Compiler checks on 2026-12-27
 
-- [Minimal lint contradiction](docs/blood-split/README.md). The suggested removal of a clone turns a successful lint into a view_escapes refusal. Moving the clone to the slice works. The eleven-line reduction and all three outputs were sent to the local lead for reproduction.
-- [Generic vector shift](docs/blood-copy/README.md). Both orders reproduce live_view on the generic direct assignment. Both controls pass. This matches a variant of existing issue 1273. The small program supplies no evidence for a separate memory defect.
-- Profile builds using a separate arithmetic program reported one stale standard-library reserve instance with zero discarded counts. Many functions remain unprofiled. This run supplies no evidence of incorrect generated code.
+- [Fresh profile warning](docs/lanes/profile-blood.md). A nine-line directory listing reproduces a stale profile warning in an unchanged build. Two copies of the same function receive different instrumentation hashes. The controlled runs returned correct results.
+- [Substring clone advice](docs/blood-split/README.md). Following the lint advice causes an ownership refusal. A [candidate change](docs/blood-split/fix.patch) passed 489 compiler lint tests, retained the ownership rule and removed the misleading advice on the sample. [Issue 2719](https://github.com/anomalyco/blood/issues/2719) documents a related case involving an enum.
+- [Generic vector shift](docs/blood-copy/README.md). The generic loop rejects a later assignment with a live view. The concrete and temporary-variable controls pass. [Issue 1273](https://github.com/anomalyco/blood/issues/1273) covers a related generic shift. These cases do not establish a memory defect.
+
+## Earlier reports
+
+The [prototype notes](STATUS.md) describe eight submitted issues. Their tracker states below were checked on 2026-12-27. A closed issue can have several resolutions.
+
+| Workflow | Report | State |
+|---|---|---|
+| Loop return checking | [5743](https://github.com/anomalyco/blood/issues/5743) | Closed |
+| Diagnostics on a later read | [5832](https://github.com/anomalyco/blood/issues/5832) | Open |
+| Loop profiling advice | [5971](https://github.com/anomalyco/blood/issues/5971) | Closed |
+| Allocation cost on macOS | [5952](https://github.com/anomalyco/blood/issues/5952) | Open |
+| ELF symbols and relocations | [5990](https://github.com/anomalyco/blood/issues/5990) | Open |
+| PE exports | [5991](https://github.com/anomalyco/blood/issues/5991) | Open |
+| Mach-O library size limits | [6010](https://github.com/anomalyco/blood/issues/6010) | Closed |
+| PE delay imports | [6062](https://github.com/anomalyco/blood/issues/6062) | Closed |

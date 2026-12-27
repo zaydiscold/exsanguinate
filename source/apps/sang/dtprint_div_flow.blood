@@ -1,0 +1,109 @@
+/// FlowInfo::findRelTarget. A relative target names a p-code op inside
+/// this instruction, or the first op of the fall-through instruction.
+namespace sang
+
+fn relative_op(index: u64, count: u64, v: sleigh.Var) -> Option<u64> {
+    if !bw.pcode_width(v.size) { return .None }
+    let delta = bw.sext_to64(v.offset, v.size.to_u8())
+    let dest = index.wrapping_add(delta.to_u64())
+    if dest > count { return .None }
+    .Some(dest)
+}
+
+fn RawStep.span(step: RawStep) -> u64 {
+    if step.ops.len() == 0 { 1 } else { step.ops.len() }
+}
+
+fn RawStep.target(step: RawStep, lang: sleigh.Language, pcs: Map<u64, u64>, base: u64, j: u64) -> Option<u64> {
+    let op = step.ops[j]
+    if op.n_ins == 0 { return .None }
+    let v = step.vars[op.ins.to_u64()]
+    if v.space == 0 {
+        let index = relative_op(j, step.ops.len(), v)?
+        return .Some(base + index)
+    }
+    if v.space != lang.code_space { return .None }
+    if v.offset == step.end { return .Some(base + step.span()) }
+    let addr = pcs.get(v.offset) ?? return .None
+    .Some(addr)
+}
+
+/// Scalar unique ranges crossing a local branch need MULTIEQUALs just
+/// like registers. These slots can be reused by the next instruction
+/// only after proving all paths to every read have initialized them.
+fn PcodeLayout.local_index(layout: PcodeLayout, v: sleigh.Var) -> Option<u64> {
+    for i in 0u64..layout.locals.len() {
+        let t = layout.locals[i]
+        if v.offset == t.offset && v.size == t.size { return .Some(i) }
+    }
+    .None
+}
+
+priv fn PcodeLayout.local_bit(mut layout: PcodeLayout, v: sleigh.Var) -> Option<u64> {
+    if layout.local_index(v) is .Some(i) { return .Some(1u64 << i) }
+    if v.size > 8 || layout.locals.len() >= 64 { return .None }
+    for t in layout.locals {
+        if t.offset < v.offset + v.size.to_u64() && v.offset < t.offset + t.size.to_u64() { return .None }
+    }
+    let bit = 1u64 << layout.locals.len()
+    layout.locals.push(v)
+    .Some(bit)
+}
+
+fn PcodeLayout.locals_for_step(mut layout: PcodeLayout, step: RawStep, lang: sleigh.Language) -> bool {
+    layout.locals = []
+    let count = step.ops.len()
+    let split = for i in 0u64..count {
+        let op = step.ops[i]
+        if op.code != 4 && op.code != 5 && op.code != 10 { continue }
+        if i + 1 < count || step.vars[op.ins.to_u64()].space == 0 { break true }
+    } else { false }
+    if !split { return true }
+    let reads: Vec<u64> = std.Vec.filled(count, 0u64)
+    let writes: Vec<u64> = std.Vec.filled(count, 0u64)
+    for i in 0u64..count {
+        let op = step.ops[i]
+        for j in 0u32..op.n_ins {
+            let v = step.vars[(op.ins + j).to_u64()]
+            if v.space != lang.unique_space { continue }
+            let bit = layout.local_bit(v) ?? return false
+            reads[i] = reads[i] | bit
+        }
+        if op.out == sleigh.NIL { continue }
+        let dest = step.vars[op.out.to_u64()]
+        if dest.space == lang.unique_space { writes[i] = layout.local_bit(dest) ?? return false }
+    }
+    let available: Vec<u64> = std.Vec.filled(count, std.u64.MAX)
+    let seen: Vec<bool> = std.Vec.filled(count, false)
+    let work: Vec<u64> = [0]
+    available[0] = 0; seen[0] = true
+    while work.len() > 0 {
+        let i = work.pop() ?? return false
+        if (reads[i] & available[i]) != reads[i] { return false }
+        let after = available[i] | writes[i]
+        let op = step.ops[i]
+        if op.code == 10 { continue }
+        let target = count
+        if op.code == 4 || op.code == 5 {
+            let v = step.vars[op.ins.to_u64()]
+            if v.space == 0 { target = relative_op(i, count, v) ?? return false }
+        }
+        for j in [target, if op.code == 4 { count } else { i + 1 }] {
+            if j == count { continue }
+            let merged = available[j] & after
+            if seen[j] && merged == available[j] { continue }
+            seen[j] = true; available[j] = merged
+            work.push(j)
+        }
+    }
+    true
+}
+
+test "local branch targets are signed offsets in operations, including end labels" {
+    let back = sleigh.Var { space: 0, size: 4, offset: 0xfffffffc }
+    assert relative_op(8, 10, back) == .Some(4)
+    assert relative_op(2, 10, back) is .None
+    let end = sleigh.Var { space: 0, size: 4, offset: 6 }
+    assert relative_op(4, 10, end) == .Some(10)
+    assert relative_op(5, 10, end) is .None
+}

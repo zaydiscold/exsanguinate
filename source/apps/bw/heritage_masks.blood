@@ -1,0 +1,83 @@
+/// Funcdata::calcNZMask and PcodeOp::getNZMaskLocal. Solve the possible
+/// nonzero bits before using them in the rule pool. A loop may bring back
+/// bits that were not present at entry, so revisit every changed use.
+namespace bw
+
+priv fn Ssa.input_mask(s: Ssa, masks: Vec<u64>, id: u32) -> u64 {
+    if id == NIL { std.u64.MAX } else { masks[s.real(id).to_u64()] }
+}
+
+@overflow(wrap)
+priv fn arithmetic_mask(k: Il, a: u64, b: u64, m: u64) -> u64 {
+    let x = a & m; let y = b & m
+    let low = (x | y).trailing_zeros()
+    let upper = m
+    if k == Il.Mul {
+        if x == 0 || y == 0 { return 0 }
+        low = x.trailing_zeros() + y.trailing_zeros()
+        if x <= m / y { upper = x * y }
+    } else if k == Il.Add {
+        if x <= m - y { upper = x + y }
+    }
+    if low >= 64 || upper == 0 { return 0 }
+    (std.u64.MAX >> upper.leading_zeros()) & (std.u64.MAX << low)
+}
+
+priv fn Ssa.local_mask(s: Ssa, masks: Vec<u64>, i: u64) -> u64 {
+    let n = s.nodes[i]
+    if n.tag == Tag.Const { return n.x }
+    if n.tag == Tag.Phi {
+        if n.args.len() == 0 { return std.u64.MAX }
+        let bits: u64 = 0
+        for x in n.args { bits = bits | s.input_mask(masks, x) }
+        return bits
+    }
+    if n.tag != Tag.Op { return std.u64.MAX }
+    let m = mask_of(n.w)
+    let a = s.input_mask(masks, n.a)
+    let b = s.input_mask(masks, n.b)
+    match n.k {
+        Il.Eq | Il.Ne | Il.LtU | Il.LeU | Il.LtS | Il.LeS | Il.Carry | Il.OverSub | Il.OverAdd |
+        Il.FEq | Il.FLt | Il.FLe | Il.FUnordered => 1,
+        Il.FToS | Il.FToU | Il.FToX | Il.Unknown => std.u64.MAX,
+        Il.Popcount | Il.Clz => n.w.to_u64() * 16 - 1,
+        Il.Copy => a & m,
+        Il.Sext => sext_to64(a, n.w).to_u64(),
+        Il.And => a & b & m,
+        Il.Or | Il.Xor => (a | b) & m,
+        Il.Select => (b | s.input_mask(masks, n.c)) & m,
+        Il.SwapBytes | Il.ReverseBits => eval(n.k, n.w, a, 0, 0) ?? m,
+        Il.Shl | Il.Shr | Il.Sar => {
+            let .Some(shift) = s.value(n.b) else { return m }
+            eval(n.k, n.w, a, shift, 0) ?? m
+        },
+        Il.Add | Il.Sub | Il.Mul => arithmetic_mask(n.k, a, b, m),
+        _ => m,
+    }
+}
+
+/// Start back edges at bottom. All transfers are monotone and every path
+/// from the entry contributes an input or a definition. Parameter and
+/// undefined values keep all 64 bits. Do not infer stack alignment.
+fn Ssa.merge_masks(s: Ssa, pool: RulePool) -> Vec<u64> {
+    let count = s.nodes.len()
+    let masks: Vec<u64> = std.Vec.filled(count, 0u64)
+    let pending: Vec<bool> = std.Vec.filled(count, true)
+    let work: Vec<u64> = []
+    for i in 0u64..count { work.push(count - i - 1) }
+    while work.len() != 0 {
+        let i = work.pop() ?? break
+        pending[i] = false
+        if s.nodes[i].to != NIL { continue }
+        let bits = s.local_mask(masks, i)
+        if masks[i] == bits { continue }
+        masks[i] = bits
+        for id in pool.users[i] {
+            let index = id.to_u64()
+            if pending[index] { continue }
+            pending[index] = true
+            work.push(index)
+        }
+    }
+    move masks
+}

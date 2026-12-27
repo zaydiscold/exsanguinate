@@ -20,3 +20,45 @@ test "pre-shift high product needs the exact full-domain excess bound" {
     let bad = std.text.replace(text, "7206ull", "7207ull")
     assert dtprint_div(bad, script, 0, "scale") == bad
 }
+
+priv fn div_pair_flow(second_base: u32, second_offset: u64) -> bw.Ssa {
+    let l = bw.Lifted.new()
+    let addr = l.get(.Add, 8, .Slot(second_base), .Const(second_offset))
+    let x = l.get(.Load, 8, .Slot(0), .None)
+    let y = l.get(.Load, 8, addr, .None)
+    let q = l.get(.DivS, 8, x, .Const(3))
+    let r = l.get(.RemS, 8, y, .Const(5))
+    l.act(.Store, 8, .Slot(0), q)
+    l.act(.Store, 8, addr, r)
+    l.act(.Return, 8, .None, .None)
+    let block = bw.Block { start: 0, end: 32, from: 0, to: l.ops.len(), next: [] }
+    let flow = bw.Flow { entry: 0, ops: l.ops.clone(), temps: l.temps, blocks: [move block],
+        at: std.Vec.filled(l.ops.len(), 0u64), missed: 0, count: 8 }
+    let s = bw.build_ssa(.A64, flow)
+    s.settle()
+    s
+}
+
+test "array rewrites require exact pointee width and preserve may-alias load order" {
+    let decl = "parse line extern void step(int8 *p, int8 *q);"
+    let .Some(proto) = dt_parse_proto(decl, 8) else { assert false; return }
+    let .Some(pointers) = div_pointers(decl, proto) else { assert false; return }
+    let ok = div_pair_flow(0, 8)
+    assert div_graph(ok, proto, pointers) == .Some("void step(int64_t *p, int64_t *q) {\n    *p = *p / 3;\n    p[1] = p[1] % 5;\n    return;\n}\n")
+    assert div_graph(div_pair_flow(1, 8), proto, pointers) is .None
+    assert div_graph(div_pair_flow(0, 0), proto, pointers) is .None
+    assert div_graph(div_pair_flow(0, 1), proto, pointers) is .None
+    pointers[0].width = 4
+    assert div_graph(ok, proto, pointers) is .None
+    pointers[0].width = 8
+    pointers[0].signed = false
+    assert div_graph(ok, proto, pointers) is .None
+}
+
+test "read-only folding observes the options at this print and respects volatile ranges" {
+    let script = DtScript { commands: ["print C", "option readonly off", "print C", "option readonly on", "print C", "volatile [ram,0x100,64]", "print C"], checks: [] }
+    assert dt_readonly_enabled(script, 0)
+    assert !dt_readonly_enabled(script, 1)
+    assert dt_readonly_enabled(script, 2)
+    assert !dt_readonly_enabled(script, 3)
+}

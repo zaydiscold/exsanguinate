@@ -73,24 +73,24 @@ priv fn raw_project(args: Vec<str>, s: Spec, base: u64) -> std.bytes.Bytes
 
 fn raw_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     if args.len() < 5 { return usage() }
-    let base = try { number(args[4])? } catch { _ => { std.sys.Stdio.eprintln("sanguinate raw: invalid byte address"); return 2 } }
+    let base = try { number(args[4])? } catch { _ => { std.sys.Stdio.eprintln("exsanguinate raw: invalid byte address"); return 2 } }
     let specs = try { catalog(args[1])? } catch {
-        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("sanguinate raw: ${kind.message()}"); return 2 },
-        err => { std.sys.Stdio.eprintln("sanguinate raw: language catalog: ${err}"); return 1 },
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("exsanguinate raw: ${kind.message()}"); return 2 },
+        err => { std.sys.Stdio.eprintln("exsanguinate raw: language catalog: ${err}"); return 1 },
     }
     for s in specs {
         if s.id != args[2] { continue }
         let json = try { raw_project(args, s, base)? } catch {
-            std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("sanguinate raw: ${kind.message()}"); return 2 },
-            DocError.InvalidRecord => { std.sys.Stdio.eprintln("sanguinate raw: expected nonempty bytes at an aligned base within the processor address space"); return 2 },
-            err => { std.sys.Stdio.eprintln("sanguinate raw: ${s.id}: check processor specification and context defaults (${err})"); return 1 },
+            std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("exsanguinate raw: ${kind.message()}"); return 2 },
+            DocError.InvalidRecord => { std.sys.Stdio.eprintln("exsanguinate raw: expected nonempty bytes at an aligned base within the processor address space"); return 2 },
+            err => { std.sys.Stdio.eprintln("exsanguinate raw: ${s.id}: check processor specification and context defaults (${err})"); return 1 },
         }
         let html = try { raw_page(json.view_of())? } catch {
-            err => { std.sys.Stdio.eprintln("sanguinate raw: ${err}"); return 1 },
+            err => { std.sys.Stdio.eprintln("exsanguinate raw: ${err}"); return 1 },
         }
         std.sys.Stdio.write_out(html)?
         return 0
     }
-    std.sys.Stdio.eprintln("sanguinate raw: unknown Ghidra language ${args[2]}")
+    std.sys.Stdio.eprintln("exsanguinate raw: unknown Ghidra language ${args[2]}")
     2
 }

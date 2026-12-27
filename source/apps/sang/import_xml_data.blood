@@ -1,10 +1,24 @@
 namespace sang
 
+struct IxRegion {
+    start: u64
+    size: u64
+    permissions: str
+    name: str
+    comment: str
+    is_volatile: str
+    artificial: str
+    mapping: str = ""
+    mapped_from: str = ""
+    has_contents: bool = false
+}
+
 struct IxString {
+    endian: str
     address: u64
     size: u64
     wide: bool
-    value: str
+    value: Option<str>
 }
 
 fn ix_region(mut p: IxProject, src: [u8], t: xml.Token) fails { DocError } {
@@ -13,12 +27,16 @@ fn ix_region(mut p: IxProject, src: [u8], t: xml.Token) fails { DocError } {
     if size == 0 || size > std.u64.MAX - start { fail DocError.InvalidRecord }
     let perms = "r"
     if t.attr_qualified(src, "PERMISSIONS") is .Some(a) { perms = a.value(src) }
-    p.regions.push(ProjectSection { start: start, size: size, name: attr(t, src, "NAME"),
-        permissions: move perms, address: attr(t, src, "START_ADDR"), space: "" })
+    p.regions.push(IxRegion { start: start, size: size, name: attr(t, src, "NAME"),
+        permissions: move perms, comment: attr(t, src, "COMMENT"), is_volatile: attr(t, src, "VOLATILE"),
+        artificial: attr(t, src, "ARTIFICIAL") })
 }
 
 fn ix_contents(mut p: IxProject, src: [u8], t: xml.Token, side: str, size: u64) fails { DocError } {
-    let block_info = p.regions[p.regions.len() - 1]
+    let idx = p.regions.len() - 1
+    if p.regions[idx].mapping != "" { fail DocError.InvalidRecord }
+    p.regions[idx].has_contents = true
+    let block_info = p.regions[idx]
     let start = block_info.start
     if t.attr_qualified(src, "START_ADDR") is .Some(a) { start = ix_address(a.value(src))? }
     let len = block_info.size
@@ -33,18 +51,21 @@ fn ix_contents(mut p: IxProject, src: [u8], t: xml.Token, side: str, size: u64) 
     p.chunks.push(IxSpan { start: start, end: start + len, index: offset })
 }
 
-fn ix_data(mut p: IxProject, src: [u8], t: xml.Token) fails { DocError } {
+fn ix_data(mut strings: Vec<IxString>, src: [u8], t: xml.Token, endian: str) fails { DocError } {
+    let path = attr(t, src, "DATATYPE_NAMESPACE")
+    if path != "" && path != "/" { return }
     let typ = attr(t, src, "DATATYPE")
     let wide = typ == "unicode" || typ == "TerminatedUnicode" || typ == "utf16"
     if !wide && typ != "string" && typ != "TerminatedCString" && typ != "utf8" { return }
     let addr = ix_address(attr(t, src, "ADDRESS"))?
     let size = 0u64
     if t.attr_qualified(src, "SIZE") is .Some(a) { size = number(a.value(src))? }
-    p.strings.push(IxString { address: addr, size: size, wide: wide, value: attr(t, src, "VALUE") })
+    let value: Option<str> = if t.attr_qualified(src, "VALUE") is .Some(a) { .Some(a.value(src)) } else { .None }
+    strings.push(IxString { endian: endian.clone(), address: addr, size: size, wide: wide, value: move value })
 }
 
 priv fn ix_string(s: IxString, p: IxProject, data: [u8]) -> Option<str> {
-    if s.value != "" { return .Some(s.value.clone()) }
+    if s.value is .Some(value) { return .Some(value.clone()) }
     let chunk = ix_span(p.chunks, s.address) ?? return .None
     if s.size == 0 || s.size > chunk.end - s.address { return .None }
     let pos = chunk.index + (s.address - chunk.start)
@@ -55,13 +76,14 @@ priv fn ix_string(s: IxString, p: IxProject, data: [u8]) -> Option<str> {
         let text = std.bytes.to_str(raw[0..end]) ?? return .None
         return .Some(move text)
     }
-    if raw.len % 2 != 0 || (p.endian != "little" && p.endian != "big") { return .None }
+    let endian = if s.endian == "" { p.endian } else { s.endian }
+    if raw.len % 2 != 0 || (endian != "little" && endian != "big") { return .None }
     let units: Vec<u16> = []
     let i = 0u64
     while i < raw.len {
         let a = raw[i].to_u16()
         let b = raw[i + 1].to_u16()
-        let unit = if p.endian == "little" { a | (b << 8) } else { b | (a << 8) }
+        let unit = if endian == "little" { a | (b << 8) } else { b | (a << 8) }
         if unit == 0 { break }
         units.push(unit)
         i += 2

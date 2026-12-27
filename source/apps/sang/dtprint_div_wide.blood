@@ -1,0 +1,187 @@
+/// SplitVarnode storage for 128-bit unique temporaries. A pair represents
+/// one p-code value and is invalidated as a unit on an overlapping write.
+namespace sang
+
+@derive(Copy)
+struct WideTemp {
+    offset: u64
+    lo: bw.Arg
+    hi: bw.Arg
+    extension: u8 = 0
+}
+
+fn PcodeLayout.forget_wide(mut layout: PcodeLayout, v: sleigh.Var) {
+    for i in 0u64..layout.wide.len() {
+        let off = layout.wide[i].offset
+        if v.offset < off + 16 && off < v.offset + v.size.to_u64() { layout.wide[i].lo = .None }
+    }
+}
+
+fn wide_half(v: sleigh.Var, second: bool) -> sleigh.Var {
+    sleigh.Var { space: v.space, size: 8, offset: if second { v.offset + 8 } else { v.offset } }
+}
+
+fn WideTemp.piece(t: WideTemp, mut l: bw.Lifted, w: u8, shift: u64) -> bw.Arg {
+    let bit = shift % 64
+    let src = if shift < 64 { t.lo } else { t.hi }
+    let value = l.read_piece(src, 8, w, bit)
+    if shift < 64 && shift + w.to_u64() * 8 > 64 {
+        let high = l.get(.Shl, 8, t.hi, .Const(64 - bit))
+        value = l.get(.Or, w, value, high)
+    }
+    value
+}
+
+fn PcodeLayout.wide_input(layout: PcodeLayout, lang: sleigh.Language, mut l: bw.Lifted, v: sleigh.Var) -> Option<WideTemp> {
+    let space = lang.spaces[v.space.to_u64()]
+    if v.size == 16 && space.name == "register" {
+        let lo = layout.input(lang, mut l, wide_half(v, space.big))?
+        let hi = layout.input(lang, mut l, wide_half(v, !space.big))?
+        return .Some(WideTemp { offset: v.offset, lo, hi })
+    }
+    if v.space != lang.unique_space || v.size != 16 { return .None }
+    for t in layout.wide { if t.offset == v.offset && t.lo != bw.Arg.None { return .Some(t) } }
+    .None
+}
+
+priv fn split_product(mut l: bw.Lifted, a: WideTemp, b: WideTemp, off: u64) -> WideTemp {
+    let lo = l.get(.Mul, 8, a.lo, b.lo)
+    let hi = l.get(if a.extension == 18 && b.extension == 18 { bw.Il.MulHiS } else { bw.Il.MulHiU }, 8, a.lo, b.lo)
+    if a.extension != b.extension || a.extension == 0 {
+        let x = l.get(.Mul, 8, a.hi, b.lo)
+        let y = l.get(.Mul, 8, b.hi, a.lo)
+        let cross = l.get(.Add, 8, x, y)
+        hi = l.get(.Add, 8, hi, cross)
+    }
+    WideTemp { offset: off, lo, hi }
+}
+
+fn PcodeLayout.lower_wide(mut layout: PcodeLayout, lang: sleigh.Language, mut l: bw.Lifted, step: RawStep, op: sleigh.Pcode) -> bool {
+    let i = op.ins.to_u64()
+    let x = step.vars[i]
+    let dest = step.vars[op.out.to_u64()]
+    let space = lang.spaces[dest.space.to_u64()]
+    if dest.size == 16 && dest.space != lang.unique_space && space.name != "register" { return false }
+    let t = WideTemp { offset: dest.offset, lo: .None, hi: .None }
+    if op.code == 17 || op.code == 18 {
+        if dest.size != 16 || x.size > 8 || op.n_ins != 1 { return false }
+        let .Some(a) = layout.input(lang, mut l, x) else { return false }
+        t.extension = op.code
+        t.lo = l.get(if op.code == 18 { bw.Il.Sext } else { bw.Il.Copy }, x.size.to_u8(), a, .None)
+        t.hi = if op.code == 18 { l.get(.Sar, 8, t.lo, .Const(63)) } else { bw.Arg.Const(0) }
+    } else if op.code == 62 {
+        if dest.size != 16 || op.n_ins != 2 || x.size != 8 || step.vars[i+1].size != 8 { return false }
+        t.hi = layout.input(lang, mut l, x) ?? return false
+        t.lo = layout.input(lang, mut l, step.vars[i+1]) ?? return false
+    } else {
+        let .Some(a) = layout.wide_input(lang, mut l, x) else { return false }
+        if op.code == 1 && dest.size == 16 { t.lo = a.lo; t.hi = a.hi; t.extension = a.extension }
+        else if (op.code == 24 || op.code == 25) && op.n_ins == 1 && dest.size == 16 {
+            if op.code == 25 {
+                t.lo = l.get(.Xor, 8, a.lo, .Const(std.u64.MAX))
+                t.hi = l.get(.Xor, 8, a.hi, .Const(std.u64.MAX))
+            } else {
+                t.lo = l.get(.Sub, 8, .Const(0), a.lo)
+                let borrow = l.get(.Ne, 8, a.lo, .Const(0))
+                let high = l.get(.Sub, 8, .Const(0), a.hi)
+                t.hi = l.get(.Sub, 8, high, borrow)
+            }
+        }
+        else if op.n_ins != 2 { return false }
+        else if op.code >= 29 && op.code <= 31 && dest.size == 16 {
+            let .Some(count) = layout.input(lang, mut l, step.vars[i+1]) else { return false }
+            t = split_shift(mut l, a, count, op.code, dest.offset)
+        }
+        else if op.code == 63 {
+            let start = step.vars[i+1]
+            if start.space != 0 || dest.size > 8 || start.offset > 16 - dest.size.to_u64() { return false }
+            let value = a.piece(mut l, dest.size.to_u8(), start.offset * 8)
+            return layout.output(lang, mut l, dest, value)
+        } else {
+            let .Some(b) = layout.wide_input(lang, mut l, step.vars[i+1]) else { return false }
+            if (op.code == 11 || op.code == 12) && dest.size == 1 {
+                let k = if op.code == 11 { bw.Il.Eq } else { bw.Il.Ne }
+                let xcmp = l.get(k, 8, a.lo, b.lo)
+                let ycmp = l.get(k, 8, a.hi, b.hi)
+                let value = l.get(if op.code == 11 { bw.Il.And } else { bw.Il.Or }, 1, xcmp, ycmp)
+                return layout.output(lang, mut l, dest, value)
+            }
+            if op.code >= 13 && op.code <= 16 && dest.size == 1 {
+                let less = l.get(if op.code <= 14 { bw.Il.LtS } else { bw.Il.LtU }, 8, a.hi, b.hi)
+                let same = l.get(.Eq, 8, a.hi, b.hi)
+                let low = l.get(if op.code == 14 || op.code == 16 { bw.Il.LeU } else { bw.Il.LtU }, 8, a.lo, b.lo)
+                let value = l.get3(.Select, 1, same, low, less)
+                return layout.output(lang, mut l, dest, value)
+            }
+            if dest.size != 16 { return false }
+            if op.code == 32 { t = split_product(mut l, a, b, dest.offset) }
+            else if op.code == 19 || op.code == 20 {
+                let k = if op.code == 19 { bw.Il.Add } else { bw.Il.Sub }
+                let carry = l.get(if op.code == 19 { bw.Il.Carry } else { bw.Il.LtU }, 8, a.lo, b.lo)
+                t.lo = l.get(k, 8, a.lo, b.lo)
+                let combined = l.get(k, 8, a.hi, b.hi)
+                t.hi = l.get(k, 8, combined, carry)
+            } else if op.code >= 26 && op.code <= 28 {
+                let k = if op.code == 26 { bw.Il.Xor } else if op.code == 27 { bw.Il.And } else { bw.Il.Or }
+                t.lo = l.get(k, 8, a.lo, b.lo)
+                t.hi = l.get(k, 8, a.hi, b.hi)
+            } else { return false }
+        }
+    }
+    if space.name == "register" {
+        return layout.output(lang, mut l, wide_half(dest, space.big), t.lo)
+            && layout.output(lang, mut l, wide_half(dest, !space.big), t.hi)
+    }
+    layout.forget_wide(dest)
+    layout.forget_temps(dest)
+    layout.wide.push(t)
+    true
+}
+
+/// Logical low-half shifts never copy the high sign. Only the high
+/// arithmetic shift (or its spill after 64 bits) sign-fills. IL shifts
+/// saturate beyond the word width, including the 0 and 128 endpoints.
+priv fn split_shift(mut l: bw.Lifted, a: WideTemp, count: bw.Arg, code: u8, off: u64) -> WideTemp {
+    let left = code == 29
+    let op = if left { bw.Il.Shl } else if code == 30 { bw.Il.Shr } else { bw.Il.Sar }
+    let x = if left { a.lo } else { a.hi }
+    let y = if left { a.hi } else { a.lo }
+    let full = l.get(.LeU, 8, .Const(64), count)
+    let over = l.get(.Sub, 8, count, .Const(64))
+    let rest = l.get(.Sub, 8, .Const(64), count)
+    let first = l.get(op, 8, x, count)
+    let spill = l.get(op, 8, x, over)
+    let part = l.get(if left { bw.Il.Shl } else { bw.Il.Shr }, 8, y, count)
+    let extra = l.get(if left { bw.Il.Shr } else { bw.Il.Shl }, 8, x, rest)
+    let joined = l.get(.Or, 8, part, extra)
+    let second = l.get3(.Select, 8, full, spill, joined)
+    WideTemp { offset: off, lo: if left { first } else { second }, hi: if left { second } else { first } }
+}
+
+test "paired shifts preserve cross-word carries and saturate at the p-code limit" {
+    for code in [29u8,30u8,31u8] {
+        for count in [0u64,1u64,32u64,63u64,64u64,65u64,99u64,127u64,128u64,129u64,std.u64.MAX] {
+            let lo: u64 = 0xa117_0304_5067_1234
+            let hi: u64 = 0xfafa_2121_9876_5432
+            let l = bw.Lifted.new()
+            let a = WideTemp { offset: 0, lo: .Const(lo), hi: .Const(hi) }
+            let t = split_shift(mut l, a, .Const(count), code, 0)
+            l.set(0, .Copy, 8, t.lo, .None)
+            l.set(1, .Copy, 8, t.hi, .None)
+            l.act(.Return, 8, .None, .None)
+            let block = bw.Block { start: 0, end: 4, from: 0, to: l.ops.len(), next: [] }
+            let flow = bw.Flow { entry: 0, ops: l.ops.clone(), temps: l.temps, blocks: [move block],
+                at: std.Vec.filled(l.ops.len(), 0u64), missed: 0, count: 1 }
+            let s = bw.build_pcode_ssa(flow, 2)
+            s.settle()
+            let steps = if count > 128 { 128 } else { count }
+            for i in 0u64..steps {
+                if code == 29 { hi = (hi << 1) | (lo >> 63); lo = lo << 1 }
+                else { lo = (lo >> 1) | (hi << 63); hi = if code == 30 { hi >> 1 } else { (hi.to_i64() >> 1).to_u64() } }
+            }
+            let ret = s.nodes[s.blocks[0].last.to_u64()]
+            assert s.value(ret.args[0]) == .Some(lo)
+            assert s.value(ret.args[1]) == .Some(hi)
+        }
+    }
+}

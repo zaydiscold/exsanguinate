@@ -1,0 +1,140 @@
+namespace sang
+
+@derive(Show, Copy, Eq)
+enum CParseError { UnsupportedToken, UnclosedComment, Syntax, UnknownType, DuplicateName,
+    UnsupportedDeclaration, IncompleteType, InvalidNumber, TooLarge, EmptyHeader, InvalidProject, IncompatibleAbi }
+
+struct CpToken {
+    text: str
+    line: u64
+}
+
+struct CpField {
+    name: str
+    ty: u64
+    offset: u64
+}
+
+struct CpValue {
+    name: str
+    value: i64
+}
+
+struct CpType {
+    kind: str
+    name: str
+    size: u64 = 0
+    alignment: u64 = 1
+    base: u64 = 0
+    fields: Vec<CpField> = []
+    values: Vec<CpValue> = []
+}
+
+struct CpParser {
+    tokens: Vec<CpToken> = []
+    at: u64 = 0
+    line: u64 = 1
+    word: u64 = 8
+    items: Vec<CpType> = []
+    tags: Map<str, u64> = Map.new()
+    names: Map<str, u64> = Map.new()
+    builtins: Map<str, u64> = Map.new()
+    pointers: Map<u64, u64> = Map.new()
+    arrays: Map<str, u64> = Map.new()
+    enums: Map<str, i64> = Map.new()
+}
+
+priv fn cp_lex(mut p: CpParser, src: [u8]) fails { CParseError } {
+    // Translation phase line splicing also changes line comments. Reject it
+    // before discarding any comments or interpreting declarations.
+    for j in 0u64..src.len {
+        if src[j] == '\\' && j + 1 < src.len && (src[j + 1] == '\n' || src[j + 1] == '\r') {
+            fail CParseError.UnsupportedToken
+        }
+        if src[j] == '?' && j + 2 < src.len && src[j + 1] == '?' && src[j + 2] == '/' {
+            fail CParseError.UnsupportedToken
+        }
+    }
+    let i = 0u64
+    while i < src.len {
+        let ch = src[i]
+        let start = i
+        i += 1
+        if ch == '\n' { p.line += 1; continue }
+        if ch == ' ' || ch == '\t' || ch == '\r' || ch == 11 || ch == 12 { continue }
+        if ch == '/' && i < src.len && src[i] == '/' {
+            while i < src.len && src[i] != '\n' { i += 1 }
+            continue
+        }
+        if ch == '/' && i < src.len && src[i] == '*' {
+            i += 1
+            while i + 1 < src.len && (src[i] != '*' || src[i + 1] != '/') {
+                if src[i] == '\n' { p.line += 1 }
+                i += 1
+            }
+            if i + 1 >= src.len { fail CParseError.UnclosedComment }
+            i += 2
+            continue
+        }
+        if ch == '#' {
+            if p.tokens.len() != 0 && p.tokens[p.tokens.len() - 1].line == p.line { fail CParseError.UnsupportedToken }
+            while i < src.len && src[i] != '\n' { i += 1 }
+            let directive = std.bytes.to_str(src[start..i]) ?? fail CParseError.UnsupportedToken
+            let cleaned = directive.trim()
+            if cleaned == "#include <stdint.h>" || cleaned == "#include <stddef.h>" { continue }
+            fail CParseError.UnsupportedToken
+        }
+        if std.text.is_ascii_alnum(ch) || ch == '_' {
+            while i < src.len && (std.text.is_ascii_alnum(src[i]) || src[i] == '_') { i += 1 }
+        } else if ch != ';' && ch != ',' && ch != '{' && ch != '}' && ch != '[' && ch != ']' &&
+            ch != '*' && ch != '=' && ch != '-' && ch != '+' { fail CParseError.UnsupportedToken }
+        if i - start > 255 || p.tokens.len() >= 131072 { fail CParseError.TooLarge }
+        let word = std.bytes.to_str(src[start..i]) ?? fail CParseError.UnsupportedToken
+        p.tokens.push(CpToken { text: word.clone(), line: p.line })
+    }
+}
+
+priv fn cp_word(p: CpParser) -> str {
+    if p.at >= p.tokens.len() { return "" }
+    p.tokens[p.at].text.clone()
+}
+
+priv fn cp_take(mut p: CpParser, word: str) -> bool {
+    if p.at >= p.tokens.len() || p.tokens[p.at].text != word { return false }
+    p.at += 1
+    true
+}
+
+priv fn cp_expect(mut p: CpParser, word: str) fails { CParseError } {
+    if !cp_take(mut p, word) { fail CParseError.Syntax }
+}
+
+priv fn cp_name(mut p: CpParser) -> str fails { CParseError } {
+    let name = cp_word(p)
+    if name == "" || (name.byte(0) != '_' && !std.text.is_ascii_alpha(name.byte(0))) { fail CParseError.Syntax }
+    let reserved = " auto break case char const continue default do double else enum extern float for goto if inline int long register restrict return short signed sizeof static struct switch typedef union unsigned void volatile while _Alignas _Alignof _Atomic _Bool _Complex _Generic _Imaginary _Noreturn _Static_assert _Thread_local "
+    if reserved.contains(" $name ") { fail CParseError.Syntax }
+    p.at += 1
+    move name
+}
+
+priv fn cp_number(mut p: CpParser) -> i64 fails { CParseError } {
+    let negative = cp_take(mut p, "-")
+    if !negative { let _ = cp_take(mut p, "+") }
+    let t = cp_word(p)
+    if t == "" { fail CParseError.InvalidNumber }
+    let value: i64 = 0
+    if p.enums.lookup(t) is .Some(prev) { value = prev }
+    else {
+        let n = if t.starts_with("0x") || t.starts_with("0X") {
+            std.num.parse_u64_radix(t[2..t.len], 16) ?? fail CParseError.InvalidNumber
+        } else if t.len > 1 && t.starts_with("0") {
+            std.num.parse_u64_radix(t, 8) ?? fail CParseError.InvalidNumber
+        } else { std.num.parse_u64(t) ?? fail CParseError.InvalidNumber }
+        if n > 2147483648 { fail CParseError.InvalidNumber }
+        value = n.to_i64()
+    }
+    p.at += 1
+    if negative { return -value }
+    value
+}

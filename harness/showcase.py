@@ -1,4 +1,4 @@
-"""Produce linked offline examples with a local Sanguinate release and Ghidra data."""
+"""Produce linked offline examples with a local Exsanguinate release and Ghidra data."""
 from pathlib import Path
 import argparse
 import json

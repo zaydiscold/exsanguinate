@@ -1,0 +1,137 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0. See LICENSE.
+// Derived from Ghidra 12.0.3 DataTypeWriter.writeCompositeBody/writeComponent.
+namespace sang
+
+priv fn cheader_field(mut out: std.bytes.Bytes, db: CHeaderDb, f: DtmMember, name: str) {
+    let fallback = "    unsigned char ${name}[${f.length}];"
+    if cheader_type(db, f) is .Some(ty) {
+        let base = cheader_scalar(db, ty)
+        if base != "" {
+            if ty.pointers != "" {
+                out.push_str("#if defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == ${ty.width}\n")
+            }
+            out.push_str("    $base ${ty.pointers}${name}${ty.array};\n")
+            if ty.pointers != "" {
+                out.push_str("#else\n$fallback /* pointer storage for a different ABI */\n#endif\n")
+            }
+            return
+        }
+    }
+    out.push_str("$fallback /* opaque type 0x")
+    out.push_hex(f.type_id, 16, std.enc.Case.Lower)
+    let label = dtm_label(db.refs, f.type_id)
+    if label.len > 0 && label.len <= 100 {
+        out.push_str(", ")
+        for c in std.bytes.of_str(label) {
+            if std.text.is_ascii_alnum(c) || c == '_' || c == ' ' || c == '[' || c == ']' || c == '*' {
+                out.push_byte(c)
+            } else { out.push_byte('_') }
+        }
+    }
+    out.push_str(" */\n")
+}
+
+priv fn cheader_check(mut checks: std.bytes.Bytes, tag: str, name: str, offset: i32, size: i32) {
+    checks.push_str("_Static_assert(__builtin_offsetof($tag, $name) == $offset, \"$tag.$name offset\");\n")
+    checks.push_str("_Static_assert(sizeof((($tag *)0)->$name) == $size, \"$tag.$name size\");\n")
+}
+
+priv fn cheader_body(mut out: std.bytes.Bytes, db: CHeaderDb, slot: u64) fails { DocError } {
+    let tag = db.tags[slot]
+    let entry = db.entries[slot]
+    if entry.size == 0 {
+        out.push_str("/* $tag has zero stored length, declaration only. */\n")
+        return
+    }
+    let is_union = entry.kind == "union"
+    let alignment = entry.alignment
+    let attr = ""
+    if alignment > 0 {
+        if alignment > 8192 || (alignment & (alignment - 1)) != 0 || entry.size % alignment != 0 {
+            fail DocError.InvalidRecord
+        }
+        attr = " __attribute__((__aligned__($alignment)))"
+    }
+    let checks = std.bytes.Bytes.new()
+    let used: Map<str, bool> = Map.new()
+    out.push_str("$tag {\n")
+    let pos: i32 = 0
+    let j = db.first[slot]
+    let end = db.first[slot + 1]
+    while j < end {
+        if out.len() + checks.len() > 67108864 { fail DocError.InvalidRecord }
+        let f = db.fields[j]
+        let name = cheader_identifier(f.name, "sang_field_$j", mut used)
+        j += 1
+        if (f.type_id >> 56) == 9 && (f.type_id & 255) == 0 {
+            out.push_str("    /* zero-width bitfield at byte ${f.offset} */\n")
+            continue
+        }
+        if f.length == 0 {
+            out.push_str("    /* $name: zero length at ${f.offset}, omitted. */\n")
+            continue
+        }
+        if !is_union && f.offset < pos { fail DocError.InvalidRecord }
+        if !is_union && f.offset > pos {
+            out.push_str("    unsigned char sang_pad_${pos}[${f.offset - pos}];\n")
+        }
+        let next = f.offset + f.length
+        if (f.type_id >> 56) == 9 {
+            // The archive records bit positions. C bitfield order depends on
+            // the compiler ABI, so keep shared storage and describe each slice.
+            out.push_str("    /* $name: byte ${f.offset}, bit ${(f.type_id >> 8) & 255}, width ${f.type_id & 255} */\n")
+            while !is_union && j < end && db.fields[j].offset < next && (db.fields[j].type_id >> 56) == 9 {
+                let bit = db.fields[j]
+                let label = cheader_identifier(bit.name, "sang_field_$j", mut used)
+                out.push_str("    /* $label: byte ${bit.offset}, bit ${(bit.type_id >> 8) & 255}, width ${bit.type_id & 255} */\n")
+                if bit.offset < f.offset { fail DocError.InvalidRecord }
+                if (bit.type_id & 255) != 0 && bit.offset + bit.length > next { next = bit.offset + bit.length }
+                j += 1
+            }
+            let storage = "sang_bits_$j"
+            out.push_str("    unsigned char ${storage}[${next - f.offset}];\n")
+            cheader_check(mut checks, tag, storage, f.offset, next - f.offset)
+        } else {
+            // Some archives put multiple ordinary fields at exactly the same
+            // offset with zero-width bitfield separators between them.
+            let group = j
+            while !is_union && group < end {
+                let other = db.fields[group]
+                if (other.type_id >> 56) == 9 {
+                    if (other.type_id & 255) != 0 { break }
+                } else if other.offset != f.offset || other.length == 0 { break }
+                group += 1
+            }
+            while group > j && (db.fields[group - 1].type_id >> 56) == 9 { group -= 1 }
+            let overlap = group > j
+            if overlap { out.push_str("    union { /* coincident stored offsets */\n") }
+            cheader_field(mut out, db, f, name)
+            cheader_check(mut checks, tag, name, f.offset, f.length)
+            while j < group {
+                let other = db.fields[j]
+                let alias = cheader_identifier(other.name, "sang_field_$j", mut used)
+                j += 1
+                if (other.type_id >> 56) == 9 {
+                    out.push_str("    /* zero-width bitfield at byte ${other.offset} */\n")
+                    continue
+                }
+                cheader_field(mut out, db, other, alias)
+                cheader_check(mut checks, tag, alias, other.offset, other.length)
+                if other.offset + other.length > next { next = other.offset + other.length }
+            }
+            if overlap { out.push_str("    };\n") }
+        }
+        if next > pos { pos = next }
+    }
+    if pos < entry.size {
+        let width = if is_union { entry.size } else { entry.size - pos }
+        out.push_str("    unsigned char sang_pad_${pos}[$width];\n")
+    }
+    out.push_str("}${attr};\n_Static_assert(sizeof($tag) == ${entry.size}, \"$tag size\");\n")
+    if alignment > 0 {
+        out.push_str("_Static_assert(_Alignof($tag) == $alignment, \"$tag alignment\");\n")
+    }
+    out.push_bytes(checks.view_of())
+    out.push_byte(10)
+}

@@ -1,0 +1,143 @@
+/// A demand-driven SubvariableFlow. Only the requested use is replaced:
+/// wider consumers keep the original definition, and loads are never split.
+/// Build the transform graph before mutating SSA so a failed trace is a no-op.
+namespace bw
+
+@derive(Copy)
+priv struct SliceOp {
+    k: Il
+    id: u32
+    a: u32 = NIL
+    b: u32 = NIL
+    offset: u64 = 0
+    value: u64 = 0
+}
+
+priv struct SlicePlan {
+    ops: Vec<SliceOp>
+    seen: Map<(u64, u64), u32>
+    width: u8
+    reduced: bool
+}
+
+priv fn SlicePlan.add(mut plan: SlicePlan, op: SliceOp, key: (u64, u64)) -> u32 {
+    let result = plan.ops.len().to_u32()
+    plan.ops.push(op)
+    plan.seen.insert(key, result)
+    result
+}
+
+/// Translate one bit range through the producing operation. COPY is an
+/// input slice and a COPY without an input is an immediate. ADD/SUB/MULT
+/// commute only with a low slice, where no carry can enter from below.
+priv fn SlicePlan.trace(mut plan: SlicePlan, s: Ssa, id: u32, offset: u64, depth: u8) -> Option<u32> {
+    if depth == 0 || plan.ops.len() >= 48 { return .None }
+    let key = (id.to_u64(), offset)
+    let prior = plan.seen.get(key) ?? NIL
+    if prior != NIL { return .Some(prior) }
+    let n = s.nodes[id.to_u64()]
+    let size = plan.width.to_u64() * 8
+    let end = size + offset
+    if end > 64 { return .None }
+    let mask = mask_of(plan.width)
+    if n.tag == Tag.Const || ((s.nz_mask(id, 2) >> offset) & mask) == 0 {
+        let value = if n.tag == Tag.Const { (n.x >> offset) & mask } else { 0 }
+        if n.tag != Tag.Const { plan.reduced = true }
+        return .Some(plan.add(SliceOp { k: .Copy, id: NIL, value }, key))
+    }
+    if n.tag == Tag.Op && end <= n.w.to_u64() * 8 {
+        let left = s.real(n.a)
+        let right = s.real(n.b)
+        if n.k == Il.Copy || n.k == Il.Sext {
+            plan.reduced = true
+            return plan.trace(s, left, offset, depth - 1)
+        }
+        if n.k == Il.Shr || n.k == Il.Sar || n.k == Il.Shl {
+            if s.value(right) is .Some(amount) && amount < n.w.to_u64() * 8 {
+                if n.k == Il.Shl && amount <= offset {
+                    plan.reduced = true
+                    return plan.trace(s, left, offset - amount, depth - 1)
+                }
+                if n.k != Il.Shl && end + amount <= n.w.to_u64() * 8 {
+                    return plan.trace(s, left, offset + amount, depth - 1)
+                }
+            }
+        }
+        let logic = n.k == Il.And || n.k == Il.Or || n.k == Il.Xor
+        let arithmetic = offset == 0 && (n.k == Il.Add || n.k == Il.Sub || n.k == Il.Mul)
+        if logic || arithmetic || n.k == Il.Select {
+            if n.k == Il.Select && plan.width < n.w { plan.reduced = true }
+            let a = plan.trace(s, if n.k == Il.Select { right } else { left }, offset, depth - 1)?
+            let b = plan.trace(s, if n.k == Il.Select { s.real(n.c) } else { right }, offset, depth - 1)?
+            let aa = plan.ops[a.to_u64()]; let bb = plan.ops[b.to_u64()]
+            if logic && (aa.id == NIL || bb.id == NIL) {
+                let literal = if aa.id == NIL { aa.value } else { bb.value }
+                let other = if aa.id == NIL { b } else { a }
+                if literal == 0 || n.k == Il.And && literal == mask || n.k == Il.Or && literal == mask {
+                    plan.reduced = true
+                    if n.k == Il.And && literal == 0 || n.k == Il.Or && literal == mask {
+                        return .Some(plan.add(SliceOp { k: .Copy, id: NIL, value: literal }, key))
+                    }
+                    return .Some(other)
+                }
+            }
+            return .Some(plan.add(SliceOp { k: n.k, id, a, b }, key))
+        }
+    }
+    .Some(plan.add(SliceOp { k: .Copy, id, offset }, key))
+}
+
+/// TransformManager::apply with topologically numbered inputs. No
+/// operation is inserted until all the prerequisites have been checked.
+priv fn SlicePlan.apply(plan: SlicePlan, mut s: Ssa, op: RuleOp, result: u32) -> u32 {
+    let replacement: Vec<u32> = []
+    for step in plan.ops {
+        let x = NIL
+        if step.id == NIL { x = s.constant(step.value) }
+        else if step.k == Il.Copy {
+            x = step.id
+            if step.offset != 0 {
+                let shift = s.constant(step.offset)
+                x = s.op(Il.Shr, 8, x, shift, NIL, op.block, op.at)
+            }
+            x = s.op(Il.Copy, plan.width, x, NIL, NIL, op.block, op.at)
+        } else {
+            let a = replacement[step.a.to_u64()]; let b = replacement[step.b.to_u64()]
+            if step.k == Il.Select {
+                let cond = s.real(s.nodes[step.id.to_u64()].a)
+                x = s.op(Il.Select, plan.width, cond, a, b, op.block, op.at)
+            } else { x = s.op(step.k, plan.width, a, b, NIL, op.block, op.at) }
+        }
+        replacement.push(x)
+    }
+    replacement[result.to_u64()]
+}
+
+fn Ssa.rule_subflow(mut s: Ssa, op: RuleOp) -> u32 {
+    let src = op.a
+    let width = op.w
+    let offset: u64 = 0
+    let expected: u64 = 0
+    let cmp = op.k == Il.Eq || op.k == Il.Ne
+    if cmp {
+        if !s.has_width(src, Il.And, op.w) { return NIL }
+        let cut = s.rule_op(src.to_u64())
+        let .Some(mask) = s.value(cut.b) else { return NIL }
+        let .Some(value) = s.value(op.b) else { return NIL }
+        if mask == 0 || (mask & value) != value { return NIL }
+        let count = mask.popcount()
+        if count != 8 && count != 16 && count != 32 { return NIL }
+        width = (count / 8).to_u8()
+        offset = 64 - mask.leading_zeros() - count
+        if offset == 0 || offset % 8 != 0 || mask != mask_of(width) << offset { return NIL }
+        expected = value >> offset
+        src = cut.a
+    } else if width >= 8 || s.nodes[src.to_u64()].tag != Tag.Op { return NIL }
+    let plan = SlicePlan { ops: [], seen: Map.new(), width, reduced: cmp }
+    let .Some(root) = plan.trace(s, src, offset, 16) else { return NIL }
+    if !plan.reduced { return NIL }
+    let value = plan.apply(mut s, op, root)
+    if !cmp { return value }
+    let bound = s.constant(expected)
+    s.op(op.k, width, value, bound, NIL, op.block, op.at)
+}

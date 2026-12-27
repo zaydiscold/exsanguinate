@@ -1,0 +1,138 @@
+/// ArraySequence and HeapSequence over little-endian SSA stores. We know
+/// the byte extent but generally lack a character type, so use Ghidra's
+/// memcpy fallback. Keep the original graph for memory and alias analysis.
+namespace bw
+
+priv const LITERAL_LIMIT: u64 = 512
+
+priv fn Ssa.store_base(s: Ssa, id: u32) -> (u32, u64) {
+    let base = s.real(id)
+    let off: u64 = 0
+    while s.has_width(base, .Add, 8) {
+        let op = s.rule_op(base.to_u64())
+        let .Some(k) = s.value(op.b) else { break }
+        off = off.wrapping_add(k); base = op.a
+    }
+    (base, off)
+}
+
+/// Only printable ASCII code units are translated. A narrow literal
+/// may contain consecutive messages. Three octal digits delimit a NUL
+/// even if the next character is a digit. The exact byte count on the
+/// copy retains the distinction between terminated and unterminated data.
+priv fn character_sequence(bytes: Vec<u16>, lo: u64, hi: u64, unit: u64) -> Option<str> {
+    if hi - lo < 4 * unit || (hi - lo) % unit != 0 { return .None }
+    let out = std.bytes.Bytes.with_capacity(hi - lo)
+    if unit == 2 { out.push_byte('u') }
+    if unit == 4 { out.push_byte('U') }
+    out.push_byte('"')
+    let i = lo
+    let run: u64 = 0
+    while i < hi {
+        let x = bytes[i]
+        for j in 1u64..unit { if bytes[i+j] != 0 { return .None } }
+        i += unit
+        if x == 0 {
+            if run < 3 { return .None }
+            if i == hi { break }
+            if bytes[i] == 0 { return .None }
+            out.push_str("\\000"); run = 0; continue
+        }
+        run += 1
+        if x == 10 { out.push_str("\\n"); continue }
+        if x == 13 { out.push_str("\\r"); continue }
+        if x == 9 { out.push_str("\\t"); continue }
+        if x < 32 || x > 126 { return .None }
+        if x == 34 || x == 92 || x == 63 { out.push_byte(92) }
+        out.push_byte(x.to_u8())
+    }
+    if run < 3 { return .None }
+    out.push_byte('"')
+    .Some(out.to_str() ?? return .None)
+}
+
+priv fn literal_text(bytes: Vec<u16>, lo: u64, hi: u64) -> Option<str> {
+    if hi - lo < 4 || hi - lo > LITERAL_LIMIT { return .None }
+    for unit in [4u64, 2u64, 1u64] {
+        if character_sequence(bytes, lo, hi, unit) is .Some(text) { return .Some(move text) }
+    }
+    .None
+}
+
+/// Match a prefix of the statement list to consecutive memory effects.
+/// Even a load that would otherwise inline in a later statement is a barrier.
+/// The sentinel 256 distinguishes a hole from an explicitly stored NUL.
+fn Ssa.store_literal(s: Ssa, ids: Vec<u32>, start: u64) -> Option<(u64, u32, str, u64)> {
+    if start + 1 >= ids.len() || !s.is_op(ids[start], .Store) || !s.is_op(ids[start + 1], .Store) { return .None }
+    let initial = s.rule_op(ids[start].to_u64())
+    if s.value(initial.b) is .None { return .None }
+    let (root, offset) = s.store_base(initial.a)
+    if s.value(root) is .Some(_) { return .None }
+    let body = s.blocks[initial.block].body
+    let first: u64 = 0; let end = body.len()
+    while first < end {
+        let middle = (first + end) / 2
+        if body[middle] < ids[start] { first = middle + 1 } else { end = middle }
+    }
+    let bytes: Vec<u16> = std.Vec.filled(LITERAL_LIMIT * 2, 256u16)
+    let lo = LITERAL_LIMIT; let hi = LITERAL_LIMIT
+    let addr = initial.a
+    let best: Option<(u64, u32, str, u64)> = .None
+    for j in start..ids.len() {
+        let i = first + (j - start)
+        if i >= body.len() || body[i] != ids[j] || !s.is_op(ids[j], .Store) { break }
+        let op = s.rule_op(ids[j].to_u64())
+        let .Some(value) = s.value(op.b) else { break }
+        if op.w == 0 || op.w > 8 || s.is_address(op.b) { break }
+        let (base, off) = s.store_base(op.a)
+        let pos = off.wrapping_sub(offset).wrapping_add(LITERAL_LIMIT)
+        if base != root || pos >= bytes.len() || pos + op.w.to_u64() > bytes.len() { break }
+        if pos < lo { lo = pos; addr = op.a }
+        if pos + op.w.to_u64() > hi { hi = pos + op.w.to_u64() }
+        if hi - lo > LITERAL_LIMIT { break }
+        for k in 0u64..op.w.to_u64() {
+            let x = ((value >> (8 * k)) & 255).to_u16()
+            if bytes[pos + k] != 256 && bytes[pos + k] != x { return move best }
+            bytes[pos + k] = x
+        }
+        if j > start && literal_text(bytes, lo, hi) is .Some(text) {
+            best = .Some((j + 1, addr, text.clone(), hi - lo))
+        }
+    }
+    move best
+}
+
+fn constant_store_line(p: Program, s: Ssa, mut cx: Cx, ids: Vec<u32>, start: u64) -> Option<(u64, str)> {
+    let (stop, addr, text, count) = s.store_literal(ids, start)?
+    let e = cast(expr(p, s, mut cx, addr), uint(8), false)
+    .Some((stop, "__builtin_memcpy((void *)(${e.t}), $text, $count);"))
+}
+
+test "constant stores combine only contiguous bytes with no intervening read" {
+    for mode in 0u64..4 {
+        let l = Lifted.new()
+        let dst = l.get(.Add, 8, .Slot(0), .Const(if mode == 1 { 5 } else { 3 }))
+        l.act(.Store, 4, dst, .Const(0x000a_3f44))
+        if mode == 2 { let _ = l.get(.Load, 4, .Slot(1), .None) }
+        l.act(.Store, 4, .Slot(0), .Const(if mode == 3 { 0x4543_4241 } else { 0x4443_4241 }))
+        l.act(.Return, 8, .None, .None)
+        let block = Block { start: 0, end: 24, from: 0, to: l.ops.len(), next: [] }
+        let flow = Flow { entry: 0, ops: l.ops.clone(), temps: l.temps, blocks: [move block],
+            at: std.Vec.filled(l.ops.len(), 0u64), missed: 0, count: 6 }
+        let s = build_ssa(.A64, flow)
+        s.settle()
+        let ids: Vec<u32> = [s.memory[0].0, s.memory[s.memory.len() - 1].0]
+        let seq = s.store_literal(ids, 0)
+        if mode != 0 { assert seq is .None; continue }
+        let .Some((end, addr, text, size)) = seq else { assert false; continue }
+        assert end == 2 && addr == s.rule_arg(0) && size == 7 && text == "\"ABCD\\?\\n\""
+    }
+}
+
+test "wide copies and adjacent strings retain explicit zero bytes" {
+    assert literal_text([65,0,66,0,67,0,0,0], 0, 8) == .Some("u\"ABC\"")
+    assert literal_text([65,0,0,0,66,0,0,0,67,0,0,0,68,0,0,0], 0, 16) == .Some("U\"ABCD\"")
+    assert literal_text([65,66,67,0,49,50,51,0], 0, 8) == .Some("\"ABC\\000123\"")
+    assert literal_text([65,0,66,256,67,0,0,0], 0, 8) is .None
+    assert literal_text([65,66,67,0,0,49,50,51], 0, 8) is .None
+}

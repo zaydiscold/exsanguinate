@@ -1,0 +1,137 @@
+/// Supply explicit map addr extents to the SSA address rules. A declaration
+/// applies only after it is seen. Discard ambiguous and overlapping layouts.
+namespace sang
+
+priv fn object_range(words: Vec<str>) -> Option<bw.ObjectRange> {
+    if words.len() != 5 || words[0] != "map" || words[1] != "addr" { return .None }
+    let addr = dt_native_address(words[2]) ?? return .None
+    let width = dt_proto_integer_width(words[3])
+    if width == 0 || words[3] == "char" || addr % width != 0 { return .None }
+    let decl = std.text.split(words[4], "[")
+    if decl.len() == 0 || decl.len() > 9 || !dt_parameter_name(decl[0]) { return .None }
+    let name = decl[0]
+    if name == "frame" || name == "frame_end" || name == "both" || name.starts_with("data_") || name.starts_with("bits_") { return .None }
+    if name.len > 1 && std.text.is_ascii_digit(name.byte(1)) && (name.byte(0) == 'v' || name.byte(0) == 'a' || name.byte(0) == 'd') { return .None }
+    let strides: Vec<u64> = []
+    let extent = width
+    let i = decl.len()
+    while i > 1 {
+        i -= 1
+        let count = decl[i]
+        if count.len < 2 || !count.ends_with("]") { return .None }
+        for k in 0u64..count.len - 1 { if !std.text.is_ascii_digit(count.byte(k)) { return .None } }
+        let n = std.num.parse_u64_radix(count[0..count.len - 1], 10) ?? return .None
+        if n < 2 || n > std.u64.MAX / extent { return .None }
+        strides.push(extent)
+        extent *= n
+    }
+    if addr > std.u64.MAX - extent { return .None }
+    strides.reverse()
+    let element = if words[3].starts_with("u") || words[3] == "byte" { bw.uint(width.to_u8()) } else { bw.sint(width.to_u8()) }
+    .Some(bw.ObjectRange { name: name.clone(), addr, extent, element, strides: move strides })
+}
+
+fn dt_address_ranges(script: DtScript, index: u64, symbols: Vec<bw.Sym>, calls: Vec<DtCallProto>) -> Vec<bw.ObjectRange> {
+    let ranges: Vec<bw.ObjectRange> = []
+    let seen: u64 = 0
+    for line in script.commands {
+        let words = std.text.split_whitespace(line)
+        if words.len() == 0 { continue }
+        if words[0] == "quit" { break }
+        if words.len() == 2 && words[0] == "print" && words[1] == "C" {
+            if seen == index { return move ranges }
+            seen += 1
+        }
+        if line.contains("volatile") { return [] }
+        if words.len() < 3 || words[0] != "map" || words[1] != "addr" || words[2].starts_with("s0x") { continue }
+        let .Some(r) = object_range(words) else { return [] }
+        for sym in symbols { if sym.name == r.name || sym.addr >= r.addr && sym.addr - r.addr < r.extent { return [] } }
+        for call in calls {
+            for param in call.proto.names { if param == r.name { return [] } }
+        }
+        for prev in ranges {
+            if prev.name == r.name || prev.addr < r.addr + r.extent && r.addr < prev.addr + prev.extent { return [] }
+        }
+        ranges.push(move r)
+    }
+    []
+}
+
+test "mapped strides must be declared, non-overlapping and visible at print time" {
+    let script = DtScript { commands: ["print C", "map addr r0x1000 int4 a[10][20][3]", "print C",
+        "map addr r0x1800 int4 b", "print C"], checks: [] }
+    assert dt_address_ranges(script, 0, [], []).len() == 0
+    let r = dt_address_ranges(script, 1, [], [])
+    assert r.len() == 1 && r[0].extent == 2400 && r[0].strides == [240,12,4]
+    assert dt_address_ranges(script, 2, [], []).len() == 0
+    for text in ["a[0]", "a[2x]", "a[18446744073709551615]", "int", "a[10", "v2"] {
+        assert object_range(["map","addr","r0x100","int8",text.clone()]) is .None
+    }
+}
+
+/// Use the same prototype validation as the division printer. Only the
+/// explicit pointee width can turn a byte displacement into an index.
+fn dt_argument_ranges(mut ranges: Vec<bw.ObjectRange>, arch: bw.Arch, name: str, addr: u64, sig: bw.Sig, calls: Vec<DtCallProto>, script: DtScript, index: u64) {
+    if sig.ints == 0 || sig.ints > bw.arg_count(arch) || sig.ret != .Nothing || sig.floats.len() != 0 || sig.over != 0 || sig.more != 0 { return }
+    let decl = dtproto_declaration(script, index, name) ?? return
+    let left = decl.find("(") ?? return
+    let right = decl.find(")") ?? return
+    if right <= left { return }
+    let args = std.text.split(decl[left + 1..right].clone(), ",")
+    if args.len() != sig.ints { return }
+    for call in calls {
+        if !call.complete || call.addr != addr || call.proto.name != name || call.proto.ret != 0 || call.proto.names.len() != args.len() { continue }
+        for i in 0u64..args.len() {
+            let words = std.text.split_whitespace(std.text.replace(args[i], "*", " * "))
+            if words.len() != 3 || words[1] != "*" || words[2] != call.proto.names[i] || !dt_parameter_name(words[2]) { continue }
+            let width = dt_proto_integer_width(words[0])
+            if width == 0 || words[0] == "char" { continue }
+            let element = if words[0].starts_with("u") || words[0] == "byte" { bw.uint(width.to_u8()) } else { bw.sint(width.to_u8()) }
+            ranges.push(bw.ObjectRange { name: words[2].clone(), addr: 0, extent: 0, element, strides: [], param: i.to_u32() })
+        }
+    }
+}
+
+/// Move a proven pointer cast to the declaration only if every use has
+/// exactly that cast. Mixed-width loads, numeric uses and escaped pointers
+/// keep their original expressions.
+fn dt_pointer_header(text: str, ranges: Vec<bw.ObjectRange>) -> Option<str> {
+    if !text.starts_with("void ") || text.contains("\"") || text.contains("/*") || text.contains("//") { return .None }
+    let left = text.find("(") ?? return .None
+    let right = text.find(") {\n") ?? return .None
+    if right <= left { return .None }
+    let slots = std.text.split(text[left+1..right].clone(), ", ")
+    let body = text[right..text.len].clone()
+    let changed = false
+    for r in ranges {
+        if r.param == bw.NIL || r.param.to_u64() >= slots.len() { continue }
+        let name = r.name
+        let i = r.param.to_u64()
+        if slots[i] != "uint64_t $name" { continue }
+        let ty = bw.type_name(r.element)
+        let cast = "(($ty *)$name)"
+        if !body.contains(cast) || std.text.replace(body, cast, "").contains(name) { continue }
+        slots[i] = "$ty *$name"
+        body = std.text.replace(body, cast, name)
+        changed = true
+    }
+    if !changed { return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str(text[0..left+1])
+    for i in 0u64..slots.len() {
+        if i > 0 { out.push_str(", ") }
+        out.push_str(slots[i])
+    }
+    out.push_str(body)
+    .Some(out.to_str() ?? return .None)
+}
+
+test "pointer indexing preserves numeric and mixed-width uses" {
+    let ranges: Vec<bw.ObjectRange> = [bw.ObjectRange { name: "dst", addr: 0, extent: 0, element: bw.sint(4), strides: [], param: 0 }]
+    let p = "void example(uint64_t dst) {\n    ((int32_t *)dst)[3] = 7;\n"
+    let text = "${p}}\n"
+    assert dt_pointer_header(text, ranges) == .Some("void example(int32_t *dst) {\n    dst[3] = 7;\n}\n")
+    for line in ["out = dst;", "*(uint8_t *)dst = 5;", "other(dst);"] {
+        assert dt_pointer_header("${p}${line}\n}\n", ranges) is .None
+    }
+}

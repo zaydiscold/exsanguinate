@@ -110,6 +110,6 @@ fn catalog_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fai
         context(proc.view_of(), l, mut e)?
         return sweep(l, mut e, args.len() == 6)?
     }
-    std.sys.Stdio.eprintln("sanguinate: unknown Ghidra language ${args[2]}")
+    std.sys.Stdio.eprintln("exsanguinate: unknown Ghidra language ${args[2]}")
     2
 }

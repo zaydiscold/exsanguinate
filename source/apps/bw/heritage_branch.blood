@@ -1,0 +1,94 @@
+/// ActionDeterminedBranch / Funcdata::removeBranch and removeUnreachableBlocks.
+/// IL successors are taken then fall-through. Rebuild in reverse postorder
+/// and use the same predecessor permutation for every phi at a join.
+namespace bw
+
+priv fn Ssa.reachable(s: Ssa) -> Vec<u64> {
+    let stack: Vec<(u64, u64)> = [(0, 0)]
+    let seen: Vec<bool> = std.Vec.filled(s.blocks.len(), false)
+    seen[0] = true
+    let order: Vec<u64> = []
+    while stack.len() != 0 {
+        let top = stack.len() - 1
+        let (b, i) = stack[top]
+        if i == s.blocks[b].next.len() {
+            order.push(b)
+            stack.truncate(top)
+            continue
+        }
+        stack[top] = (b, i + 1)
+        let dest = s.blocks[b].next[i]
+        if !seen[dest] { stack.push((dest, 0)); seen[dest] = true }
+    }
+    order.reverse()
+    move order
+}
+
+priv fn Ssa.repair_merges(mut s: Ssa, b: u64, place: Vec<u64>, changed: Vec<bool>) {
+    let preds: Vec<u64> = []
+    let kept: Vec<u64> = []
+    for j in 0u64..s.blocks[b].preds.len() {
+        let p = s.blocks[b].preds[j]
+        if place[p] == NO_BLOCK { continue }
+        if changed[p] {
+            if s.blocks[p].next[0] != b { continue }
+            if j > 0 && s.blocks[b].preds[j - 1] == p { continue }
+        }
+        preds.push(place[p]); kept.push(j)
+    }
+    if kept.len() != s.blocks[b].preds.len() {
+        for j in 0u64..s.blocks[b].phis.len() {
+            let phi = s.blocks[b].phis[j].to_u64()
+            let args: Vec<u32> = []
+            for k in kept { args.push(s.nodes[phi].args[k]) }
+            s.nodes[phi].args = move args
+        }
+    }
+    s.blocks[b].preds = move preds
+}
+
+fn Ssa.prune_branches(mut s: Ssa) -> bool {
+    if s.blocks.len() < 2 { return false }
+    let changed: Vec<bool> = std.Vec.filled(s.blocks.len(), false)
+    let any = false
+    for b in 0u64..s.blocks.len() {
+        let last = s.blocks[b].last
+        if s.blocks[b].next.len() != 2 || !s.is_op(last, .CJump) { continue }
+        let yes = s.blocks[b].next[0]; let no = s.blocks[b].next[1]
+        let cond = s.value(s.nodes[last.to_u64()].b)
+        if yes != no && cond is .None { continue }
+        let dest = if ((cond ?? 1) & 1) == 1 { yes } else { no }
+        s.blocks[b].next = [dest]
+        s.blocks[b].last = NIL
+        s.nodes[last.to_u64()].tag = Tag.Undef
+        changed[b] = true; any = true
+    }
+    if !any { return false }
+    let order = s.reachable()
+    let place: Vec<u64> = std.Vec.filled(s.blocks.len(), NO_BLOCK)
+    for i in 0u64..order.len() { place[order[i]] = i }
+    for b in order { s.repair_merges(b, place, changed) }
+    let blocks: Vec<SsaBlock> = []
+    for b in order {
+        let block = s.blocks[b].clone()
+        for i in 0u64..block.next.len() { block.next[i] = place[block.next[i]] }
+        blocks.push(move block)
+    }
+    s.blocks = move blocks
+    s.order.truncate(order.len())
+    let dom = dominators(s)
+    for b in 0u64..dom.len() { s.blocks[b].idom = dom[b] }
+    let memory: Vec<(u32, u64)> = []
+    for (id, index) in s.memory {
+        if place[s.nodes[id.to_u64()].block.to_u64()] != NO_BLOCK { memory.push((id, index)) }
+    }
+    s.memory = move memory
+    for i in 0u64..s.nodes.len() {
+        let dest = place[s.nodes[i].block.to_u64()]
+        if dest == NO_BLOCK {
+            s.nodes[i].tag = Tag.Undef
+            s.nodes[i].block = 0
+        } else { s.nodes[i].block = dest.to_u32() }
+    }
+    true
+}

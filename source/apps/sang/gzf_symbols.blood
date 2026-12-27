@@ -31,7 +31,8 @@ priv fn gzf_symbol_schema(t: DbTable) fails { DocError } {
     }
 }
 
-priv fn gzf_symbol_sparse(record: [u8], at: u64) fails { DocError } {
+priv fn gzf_symbol_sparse(record: [u8], at: u64) -> (bool, str) fails { DocError } {
+    let external_address = ""
     let count = record[at].to_u64()
     if count > 8 { fail DocError.InvalidRecord }
     let pos = at + 1
@@ -53,19 +54,45 @@ priv fn gzf_symbol_sparse(record: [u8], at: u64) fails { DocError } {
             pos += 4
         }
         if size > record.len - pos { fail DocError.InvalidRecord }
+        if col == 10 {
+            external_address = std.bytes.to_str(record[pos..pos + size]) ?? fail DocError.InvalidRecord
+        }
         pos += size
     }
     if pos != record.len { fail DocError.InvalidRecord }
+    ((seen & (1u64 << 6)) != 0, move external_address)
 }
 
-fn gzf_symbols(src: [u8], h: DbHeader, tables: Vec<DbTable>, addresses: GzfAddresses) -> std.bytes.Bytes fails { DocError } {
+priv fn gzf_symbol_source(flags: u8) -> str fails { DocError } {
+    match ((flags & 8) >> 1) | (flags & 3) {
+        0 => "ANALYSIS", 1 => "USER_DEFINED", 2 => "DEFAULT", 3 => "IMPORTED", 4 => "AI",
+        _ => fail DocError.InvalidRecord,
+    }
+}
+
+struct GzfSymbol {
+    id: u64
+    key: u64
+    parent: u64
+    typ: u8
+    flags: u8
+    primary: bool
+    name: str
+    external_address: str
+}
+
+struct GzfDirectory {
+    symbols: Vec<GzfSymbol> = []
+    parents: Map<u64, u64>
+}
+
+fn gzf_symbols(src: [u8], h: DbHeader, tables: Vec<DbTable>) -> GzfDirectory fails { DocError } {
     for t in tables {
         if t.name != "Symbols" { continue }
         gzf_symbol_schema(t)?
         let rows = db_rows(src, h, t.root)?
         if rows.len() != t.count.to_u64() { fail DocError.InvalidRecord }
-        let out = std.bytes.Bytes.new()
-        out.push_byte('[')
+        let directory = GzfDirectory { parents: Map.new() }
         for row in rows {
             let bytes = db_record(src, h, row)?
             let record = bytes.view_of()
@@ -75,24 +102,79 @@ fn gzf_symbols(src: [u8], h: DbHeader, tables: Vec<DbTable>, addresses: GzfAddre
             let name_len = if size == 0xffffffff { 0u64 } else { size.to_u64() }
             if name_len > record.len - 23 { fail DocError.InvalidRecord }
             let at = 4 + name_len
-            gzf_symbol_sparse(record, at + 18)?
+            let (primary, external_address) = gzf_symbol_sparse(record, at + 18)?
             let typ = record[at + 16]
-            if typ != 0 && typ != 5 { continue }
-            let kind = if typ == 0 { "label" } else { "function" }
+            if typ == 1 || typ == 3 || typ == 4 || typ == 5 {
+                directory.parents.insert(row.key, directory.symbols.len())
+            } else if typ != 0 { continue }
             let name = std.bytes.to_str(record[4..at]) ?? fail DocError.InvalidRecord
-            let key = std.bytes.load_u64_be(record, at)
-            let address = gzf_address(addresses, key)?
-            if out.len() > 1 { out.push_byte(',') }
-            out.push_str("{\"name\":")
-            bw.push_json(mut out, name)
-            out.push_str(",\"address_key\":\"0x")
-            out.push_hex(key, 16, std.enc.Case.Lower)
-            out.push_str("\",\"address\":")
-            bw.push_json(mut out, address)
-            out.push_str(",\"kind\":\"${kind}\"}")
+            directory.symbols.push(GzfSymbol {
+                id: row.key, name: move name, typ, flags: record[at + 17], primary,
+                external_address: move external_address,
+                key: std.bytes.load_u64_be(record, at), parent: std.bytes.load_u64_be(record, at + 8)
+            })
         }
-        out.push_str("]\n")
-        return move out
+        return move directory
     }
     fail DocError.InvalidSpec
+}
+
+// SymbolTableXmlMgr spells a namespace as Outer::Inner:: and gives
+// function-local labels their own scope. Resolve IDs after reading every row.
+priv fn gzf_write_scope(d: GzfDirectory, parent: u64, mut out: std.bytes.Bytes) fails { DocError } {
+    if parent == 0 { out.push_str(",\"namespace\":\"\",\"type\":\"global\""); return }
+    let index = d.parents.get_cloned(parent) ?? fail DocError.InvalidRecord
+    let local = d.symbols[index].typ == 5
+    let path: Vec<u64> = []
+    loop {
+        if path.len() >= d.parents.len() { fail DocError.InvalidRecord }
+        if path.len() >= 256 { fail DocError.InvalidSpec }
+        path.push(index)
+        let next = d.symbols[index].parent
+        if next == 0 { break }
+        index = d.parents.get_cloned(next) ?? fail DocError.InvalidRecord
+    }
+    let name = std.bytes.Bytes.new()
+    while path.len() != 0 {
+        let i = path.pop() ?? fail DocError.InvalidRecord
+        if d.symbols[i].name == "" { fail DocError.InvalidSpec }
+        name.push_str(d.symbols[i].name)
+        name.push_str("::")
+        if name.len() > 65536 { fail DocError.InvalidSpec }
+    }
+    out.push_str(",\"namespace\":")
+    bw.push_json(mut out, name.to_str() ?? fail DocError.InvalidRecord)
+    out.push_str(if local { ",\"type\":\"local\"" } else { ",\"type\":\"global\"" })
+}
+
+fn gzf_write_symbols(d: GzfDirectory, addresses: GzfAddresses, links: GzfLinks, mut out: std.bytes.Bytes) fails { DocError } {
+    for group in ["symbols", "functions", "labels"] {
+        out.push_str(",\"${group}\":[")
+        let first = true
+        for s in d.symbols {
+            if (s.typ != 0 && s.typ != 5) || (s.key >> 60) == 5 { continue }
+            if (group == "functions" && s.typ == 0) || (group == "labels" && s.typ == 5) { continue }
+            let address = gzf_offset(addresses, s.key)?
+            if !first { out.push_byte(',') }
+            first = false
+            out.push_str("{\"name\":")
+            bw.push_json(mut out, s.name)
+            out.push_str(",\"address\":\"${ix_hex(address)}\",\"source\":\"${gzf_symbol_source(s.flags)?}\"")
+            out.push_str(",\"primary\":${s.primary}")
+            gzf_write_scope(d, s.parent, mut out)?
+            if group == "symbols" {
+                let kind = if s.typ == 0 { "label" } else { "function" }
+                out.push_str(",\"kind\":\"$kind\",\"symbol_id\":\"${s.id}\",\"address_key\":\"0x")
+                out.push_hex(s.key, 16, std.enc.Case.Lower)
+                out.push_str("\",\"pinned\":")
+                out.push_str(if (s.flags & 4) != 0 { "true" } else { "false" })
+            } else if group == "functions" {
+                out.push_str(",\"import\":false,\"blocks\":[],\"complete\":false,\"start_evidence\":\"file\"")
+                gzf_write_body(links, s.id, address, mut out)?
+            }
+            out.push_byte('}')
+            if out.len() > 134217728 { fail DocError.InvalidSpec }
+        }
+        out.push_byte(']')
+    }
 }

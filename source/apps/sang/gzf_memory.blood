@@ -70,6 +70,10 @@ priv fn gzf_memory_json(mut out: std.bytes.Bytes, b: [u8], addresses: GzfAddress
     if out.len() > 1 { out.push_byte(',') }
     out.push_str("{\"name\":")
     bw.push_json(mut out, name)
+    if comment_end > name_end + 4 {
+        out.push_str(",\"comment\":")
+        bw.push_json(mut out, gzf_db_string(b, name_end)?)
+    }
     out.push_str(",\"start_key\":\"0x")
     out.push_hex(key, 16, std.enc.Case.Lower)
     out.push_str("\",\"start\":")

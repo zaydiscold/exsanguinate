@@ -1,0 +1,117 @@
+/// Ghidra 12.0.3 PROGRAM record vocabulary. The reader and writer share the
+/// same parent/child rules and required attributes. No tag or attribute name
+/// from a project is interpolated into XML without matching this vocabulary.
+namespace sang
+
+fn ix_section_key(group: str) -> str {
+    match group {
+        "DATATYPES" => "data_types",
+        "REGISTER_VALUES" => "register_values",
+        "CODE" => "code_blocks",
+        "DATA" => "defined_data",
+        "EQUATES" => "equate_groups",
+        "PROPERTIES" => "properties",
+        "PROGRAM_TREES" => "program_trees",
+        "RELOCATION_TABLE" => "relocations",
+        "EXT_LIBRARY_TABLE" => "external_libraries",
+        _ => "",
+    }
+}
+
+fn ix_children(parent: str) -> str {
+    match parent {
+        "DATATYPES" => "STRUCTURE UNION FUNCTION_DEF ENUM TYPE_DEF",
+        "STRUCTURE" | "UNION" => "REGULAR_CMT REPEATABLE_CMT MEMBER",
+        "ENUM" => "REGULAR_CMT REPEATABLE_CMT DISPLAY_SETTINGS ENUM_ENTRY",
+        "FUNCTION_DEF" => "REGULAR_CMT REPEATABLE_CMT RETURN_TYPE PARAMETER",
+        "MEMBER" | "PARAMETER" => "REGULAR_CMT REPEATABLE_CMT DISPLAY_SETTINGS",
+        "ENUM_ENTRY" | "TYPE_DEF" | "STACK_VAR" | "EQUATE" | "BIT_MASK" => "REGULAR_CMT REPEATABLE_CMT",
+        "REGISTER_VAR" => "REGULAR_CMT",
+        "STACK_FRAME" => "STACK_VAR",
+        "REGISTER_VALUES" => "REGISTER_VALUE_RANGE",
+        "CODE" => "CODE_BLOCK",
+        "DATA" => "DEFINED_DATA",
+        "DEFINED_DATA" => "DISPLAY_SETTINGS DISPLAY_SETTING TYPEINFO_CMT",
+        "EQUATES" => "EQUATE_GROUP",
+        "EQUATE_GROUP" => "REGULAR_CMT REPEATABLE_CMT DISPLAY_SETTINGS EQUATE BIT_MASK",
+        "PROPERTIES" => "PROPERTY",
+        "PROGRAM_TREES" => "TREE",
+        "TREE" | "FOLDER" => "FOLDER FRAGMENT",
+        "FRAGMENT" => "ADDRESS_RANGE",
+        "RELOCATION_TABLE" => "RELOCATION",
+        "MARKUP" => "STACK_REFERENCE EXT_LIBRARY_REFERENCE EQUATE_REFERENCE MANUAL_OPERAND MANUAL_INSTRUCTION",
+        "EXT_LIBRARY_TABLE" => "EXT_LIBRARY",
+        _ => "",
+    }
+}
+
+fn ix_accepts(parent: str, tag: str) -> bool {
+    if tag == "" || tag.contains(" ") { return false }
+    let allowed = ix_children(parent)
+    let names = " $allowed "
+    names.contains(" $tag ")
+}
+
+fn ix_text_tag(tag: str) -> bool {
+    match tag {
+        "DESCRIPTION" | "REGULAR_CMT" | "REPEATABLE_CMT" | "TYPEINFO_CMT" |
+        "MANUAL_OPERAND" | "MANUAL_INSTRUCTION" => true,
+        _ => false,
+    }
+}
+
+// Optional attributes end in '?'. Keep numeric spellings as strings, including
+// signed offsets, enum values, and options wider than a JSON double.
+fn ix_schema(tag: str) -> str {
+    match tag {
+        "INFO_SOURCE" => "USER? TOOL? FILE? TIMESTAMP?",
+        "COMPILER" => "NAME",
+        "STRUCTURE" => "NAME NAMESPACE? SIZE? VARIABLE_LENGTH?",
+        "UNION" | "ENUM" => "NAME NAMESPACE? SIZE?",
+        "FUNCTION_DEF" => "NAME NAMESPACE?",
+        "TYPE_DEF" => "NAME NAMESPACE? DATATYPE DATATYPE_NAMESPACE?",
+        "ENUM_ENTRY" => "NAME VALUE COMMENT?",
+        "MEMBER" => "OFFSET DATATYPE DATATYPE_NAMESPACE? NAME? SIZE?",
+        "PARAMETER" => "ORDINAL DATATYPE DATATYPE_NAMESPACE? NAME? SIZE?",
+        "RETURN_TYPE" => "DATATYPE DATATYPE_NAMESPACE? SIZE?",
+        "STACK_FRAME" => "LOCAL_VAR_SIZE? PARAM_OFFSET? REGISTER_SAVE_SIZE? RETURN_ADDR_SIZE? BYTES_PURGED?",
+        "STACK_VAR" => "STACK_PTR_OFFSET FRAME_PTR_OFFSET? NAME? DATATYPE DATATYPE_NAMESPACE? SIZE?",
+        "REGISTER_VAR" => "NAME REGISTER DATATYPE? DATATYPE_NAMESPACE? SIZE?",
+        "REGISTER_VALUE_RANGE" => "REGISTER VALUE START_ADDRESS LENGTH",
+        "CODE_BLOCK" | "ADDRESS_RANGE" => "START END",
+        "DEFINED_DATA" => "ADDRESS DATATYPE DATATYPE_NAMESPACE? SIZE? VALUE?",
+        "DISPLAY_SETTINGS" | "DISPLAY_SETTING" => "FORMAT? SIGNED? ZERO_PAD? ENDIAN? SHOW_TERMINATOR?",
+        "EQUATE_GROUP" => "NAME? BIT_FIELD?",
+        "EQUATE" => "NAME VALUE BIT_MASK?",
+        "BIT_MASK" => "NAME VALUE",
+        "PROPERTY" => "NAME ADDRESS? TYPE? VALUE?",
+        "TREE" | "FOLDER" | "FRAGMENT" => "NAME",
+        "RELOCATION" => "ADDRESS TYPE STATUS? VALUE? BYTES? SYMBOL_NAME?",
+        "STACK_REFERENCE" => "ADDRESS OPERAND_INDEX? USER_DEFINED? STACK_PTR_OFFSET FRAME_PTR_OFFSET?",
+        "EXT_LIBRARY_REFERENCE" => "ADDRESS OPERAND_INDEX? USER_DEFINED? LIB_PROG_NAME LIB_LABEL? LIB_ORDINAL? LIB_ADDR?",
+        "EQUATE_REFERENCE" => "ADDRESS OPERAND_INDEX? NAME VALUE?",
+        "MANUAL_OPERAND" => "ADDRESS OPERAND_INDEX",
+        "MANUAL_INSTRUCTION" => "ADDRESS",
+        "EXT_LIBRARY" => "NAME PATH?",
+        _ => "",
+    }
+}
+
+fn ix_attr_name(rule: str) -> str {
+    if rule.ends_with("?") { return rule[0..rule.len - 1].clone() }
+    rule.clone()
+}
+
+fn ix_offset_field(key: str) -> bool {
+    key == "ADDRESS" || key == "START_ADDRESS" || key == "START" || key == "END"
+}
+
+fn ix_check_range(start: str, end: str) fails { DocError } {
+    if ix_address(start)? > ix_address(end)? { fail DocError.InvalidRecord }
+}
+
+fn ix_check_size(start: str, size: str) fails { DocError } {
+    if size == "" { return }
+    let n = number(size)?
+    if n == 0 || n - 1 > std.u64.MAX - ix_address(start)? { fail DocError.InvalidRecord }
+}

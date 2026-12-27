@@ -15,6 +15,7 @@ namespace sang
 
 struct GzfAddresses {
     language: str = ""
+    compiler: str = ""
     image: u64 = 0
     mask: u64 = std.u64.MAX
     segments: Vec<u64> = []
@@ -51,6 +52,9 @@ priv fn gzf_metadata(src: [u8], h: DbHeader, t: DbTable, mut a: GzfAddresses) fa
             if image_seen { fail DocError.InvalidRecord }
             a.image = std.num.parse_u64_radix(value, 16) ?? fail DocError.InvalidRecord
             image_seen = true
+        } else if key == "Compiler Spec ID" {
+            if a.compiler != "" || value == "" || value.contains(":") { fail DocError.InvalidRecord }
+            a.compiler = value.clone()
         } else if key == "Language ID" {
             if a.language != "" { fail DocError.InvalidRecord }
             a.language = value.clone()
@@ -83,15 +87,19 @@ priv fn gzf_segments(src: [u8], h: DbHeader, t: DbTable, mut a: GzfAddresses) fa
 
 // AddressMapDB uses addWrapSpace for relocatable offsets only.
 @overflow(wrap)
-fn gzf_address(addresses: GzfAddresses, key: u64) -> str fails { DocError } {
+fn gzf_offset(addresses: GzfAddresses, key: u64) -> u64 fails { DocError } {
     let kind = key >> 60
     let index = (key >> 32) & 0x0fffffff
     if index >= addresses.segments.len() || !addresses.ram[index] { fail DocError.InvalidSpec }
     let value = addresses.segments[index] | (key & 0xffffffff)
     if value > addresses.mask { fail DocError.InvalidRecord }
-    if kind == 1 { return gzf_hex(value) }
+    if kind == 1 { return value }
     if kind != 2 { fail DocError.InvalidSpec }
-    gzf_hex((addresses.image + value) & addresses.mask)
+    (addresses.image + value) & addresses.mask
+}
+
+fn gzf_address(addresses: GzfAddresses, key: u64) -> str fails { DocError } {
+    gzf_hex(gzf_offset(addresses, key)?)
 }
 
 fn gzf_field(row: std.json.DocNode, key: str) -> str fails { DocError } {
@@ -124,7 +132,7 @@ priv fn gzf_comments(src: [u8], h: DbHeader, tables: Vec<DbTable>, a: GzfAddress
     out.push_byte(']')
 }
 
-priv fn gzf_program(src: [u8], project: bool) -> std.bytes.Bytes fails { DocError } {
+fn gzf_program(src: [u8], project: bool) -> std.bytes.Bytes fails { DocError } {
     let packed = packed_header(src)?
     if packed.content_type != "Program" || packed.file_type != 0 { fail DocError.InvalidSpec }
     let plain = packed_payload(src, packed)?
@@ -139,20 +147,30 @@ priv fn gzf_program(src: [u8], project: bool) -> std.bytes.Bytes fails { DocErro
     }
     if !mapped || a.language == "" { fail DocError.InvalidSpec }
     let memory = gzf_memory(data, h, tables, a)?
-    let symbols = gzf_symbols(data, h, tables, a)?
+    let symbols = gzf_symbols(data, h, tables)?
+    let links = gzf_links(data, h, tables, a)?
     let out = std.bytes.Bytes.new()
     out.push_str("{\"name\":")
     bw.push_json(mut out, packed.name)
     out.push_str(",\"language\":")
-    bw.push_json(mut out, a.language)
+    if project && a.compiler != "" { bw.push_json(mut out, "${a.language}:${a.compiler}") }
+    else { bw.push_json(mut out, a.language) }
+    if a.compiler != "" {
+        out.push_str(",\"compiler_spec\":")
+        bw.push_json(mut out, a.compiler)
+    }
+    gzf_summary(data, h, tables, a.language, mut out)?
     out.push_str(",\"image_base\":\"${gzf_hex(a.image)}\",\"memory\":")
     out.push_bytes(memory.view_of())
-    out.push_str(",\"symbols\":")
-    out.push_bytes(symbols.view_of())
+    gzf_write_symbols(symbols, a, links, mut out)?
+    gzf_write_externals(symbols, links, mut out)?
     out.push_str(",\"comments\":")
     gzf_comments(data, h, tables, a, mut out)?
-    if project { gzf_project_rows(symbols.view_of(), memory.view_of(), a.language, mut out)? }
+    gzf_bookmarks(data, h, tables, a, mut out)?
+    gzf_write_links(links, mut out)?
+    if project { gzf_project_rows(memory.view_of(), mut out)? }
     out.push_str("}\n")
+    if project && out.len() > 16777216 { fail DocError.InvalidSpec }
     move out
 }
 
@@ -160,7 +178,7 @@ fn gzf_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails {
     if args.len() != 2 { return usage() }
     let file = std.sys.Fs.read_regular_bounded(args[1], 134217728)?
     let out = try { gzf_program(file.view_of(), args[0] == "import-gzf")? } catch {
-        err => { std.sys.Stdio.eprintln("sanguinate: invalid or unsupported program or address map: ${err}"); return 1 },
+        err => { std.sys.Stdio.eprintln("exsanguinate: invalid or unsupported program or address map: ${err}"); return 1 },
     }
     std.sys.Stdio.write_out(out)?
     0

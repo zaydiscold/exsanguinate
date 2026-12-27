@@ -1,0 +1,107 @@
+/// RuleFloatCast, RuleFloatSign and SubfloatFlow on the 32/64-bit IL.
+/// Only discard an intermediate precision when the conversion is exact.
+/// A round trip through double can quiet a NaN and change its payload.
+namespace bw
+
+priv fn Ssa.promoted_float(s: Ssa, x: u32) -> u32 {
+    if !s.has_width(x, .FFromF, 8) { return NIL }
+    let n = s.rule_op(x.to_u64())
+    if s.value(n.b) != .Some(4) { return NIL }
+    n.a
+}
+
+priv fn Ssa.sign_flip(s: Ssa, id: u32, w: u8) -> u32 {
+    if !s.has_width(id, .Xor, w) { return NIL }
+    let n = s.rule_op(id.to_u64())
+    if s.value(n.b) != .Some(1u64 << (8 * w.to_u64() - 1)) { return NIL }
+    n.a
+}
+
+priv fn Ssa.exact_single(s: Ssa, id: u32) -> Option<u64> {
+    let x = s.value(id) ?? return .None
+    let single = eval(.FFromF, 4, x, 8, 0)?
+    if eval(.FFromF, 8, single, 4, 0) != .Some(x) { return .None }
+    .Some(single)
+}
+
+fn Ssa.rule_float(mut s: Ssa, op: RuleOp) -> u32 {
+    if op.w != 4 && op.w != 8 { return NIL }
+    let a = op.a; let b = op.b
+    let left = s.promoted_float(a)
+    match op.k {
+        Il.FToX | Il.FToS | Il.FToU => {
+            if op.w != 8 || left == NIL { return NIL }
+            return s.op(op.k, 4, left, b, NIL, op.block, op.at)
+        },
+        Il.FFromF => {
+            if op.w != 4 || s.value(b) != .Some(8) { return NIL }
+            if !s.has_width(a, .FFromS, 8) && !s.has_width(a, .FFromU, 8) { return NIL }
+            let n = s.rule_op(a.to_u64())
+            if s.value(n.b) != .Some(4) && s.nz_mask(n.a, 4) >= 1u64 << 53 { return NIL }
+            return s.op(n.k, 4, n.a, n.b, NIL, op.block, op.at)
+        },
+        Il.FFromS | Il.FFromU => {
+            if s.value(b) != .Some(8) { return NIL }
+            if op.k == Il.FFromS && s.has_width(a, .Sext, 4) {
+                let src = s.real(s.nodes[a.to_u64()].a)
+                return s.binary_rule(op, .FFromS, src, 4)
+            }
+            if s.has_width(a, .Copy, 4) {
+                let src = s.real(s.nodes[a.to_u64()].a)
+                return s.binary_rule(op, .FFromU, src, 4)
+            }
+            return NIL
+        },
+        Il.FEq | Il.FLt | Il.FLe | Il.FUnordered => {},
+        _ => return NIL,
+    }
+    let x = s.sign_flip(a, op.w); let y = s.sign_flip(b, op.w)
+    if x != NIL && y != NIL { return s.op(op.k, op.w, y, x, NIL, op.block, op.at) }
+    if op.k == Il.FUnordered && (x != NIL || y != NIL) {
+        return s.op(op.k, op.w, if x == NIL { a } else { x }, if y == NIL { b } else { y }, NIL, op.block, op.at)
+    }
+    if op.w != 8 { return NIL }
+    let right = s.promoted_float(b)
+    if left == NIL && right == NIL { return NIL }
+    if left == NIL {
+        let .Some(v) = s.exact_single(a) else { return NIL }
+        left = s.constant(v)
+    } else if right == NIL {
+        let .Some(v) = s.exact_single(b) else { return NIL }
+        right = s.constant(v)
+    }
+    s.op(op.k, 4, left, right, NIL, op.block, op.at)
+}
+
+/// RuleUnsigned2Float and RuleInt2FloatCollapse. (x >> 1 | x & 1)
+/// keeps the sticky bit needed for rounding when x has its top bit set.
+/// For small odd x, doubling that conversion would give the wrong value.
+/// Require the matching sign branch and the signed conversion on its peer.
+fn Ssa.unsigned_float_join(mut s: Ssa, cond: u32, yes: u32, no: u32, block: u64, at: u64) -> u32 {
+    let cmp = s.rule_op(cond.to_u64())
+    let w = cmp.w
+    if w != 4 && w != 8 { return NIL }
+    let high = yes; let low = no; let base = cmp.a
+    if cmp.k == Il.LtS && s.value(cmp.b) == .Some(0) {
+        base = cmp.a
+    } else if cmp.k == Il.LeS && s.value(cmp.a) == .Some(0) || cmp.k == Il.LtS && s.value(cmp.a) == .Some(mask_of(w)) {
+        base = cmp.b; high = no; low = yes
+    } else { return NIL }
+    if !s.is_op(low, Il.FFromS) || !s.is_op(high, Il.FAdd) { return NIL }
+    let plain = s.rule_op(low.to_u64())
+    let twice = s.rule_op(high.to_u64())
+    if plain.w != twice.w || plain.w != 4 && plain.w != 8 || w == 4 && plain.w == 8 { return NIL }
+    if plain.a != base || s.value(plain.b) != .Some(w.to_u64()) || twice.a != twice.b || !s.has_width(twice.a, Il.FFromS, plain.w) { return NIL }
+    let half = s.rule_op(twice.a.to_u64())
+    if half.b != plain.b || !s.has_width(half.a, Il.Or, w) { return NIL }
+    let bits = s.rule_op(half.a.to_u64())
+    for (shift, last) in [(bits.a, bits.b), (bits.b, bits.a)] {
+        if !s.has_width(shift, Il.Shr, w) || !s.is_op(last, Il.And) { continue }
+        let shr = s.rule_op(shift.to_u64())
+        let mask = s.rule_op(last.to_u64())
+        if shr.a != base || s.value(shr.b) != .Some(1) || s.value(mask.b) != .Some(1) { continue }
+        if s.narrow(mask.a, 1) != s.narrow(base, 1) { continue }
+        return s.op(Il.FFromU, plain.w, base, plain.b, NIL, block, at)
+    }
+    NIL
+}

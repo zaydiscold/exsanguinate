@@ -42,10 +42,10 @@ pub fn list_range(im: Image, bytes: [u8], i: u64, from: u64, to: u64) needs { st
 
 /// `where` is empty for everything, or a hexadecimal address, or a symbol name.
 pub fn disasm(im: Image, bytes: [u8], place: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
-    if im.arch == Arch.Other { std.sys.Stdio.eprintln("sanguinate: this processor is not supported"); return 2 }
+    if im.arch == Arch.Other { std.sys.Stdio.eprintln("exsanguinate: this processor is not supported"); return 2 }
     if place.len > 0 {
-        let .Some(addr) = im.find(place) else { std.sys.Stdio.eprintln("sanguinate: no such symbol or address: $place"); return 2 }
-        let .Some(i) = im.exec_region(addr) else { std.sys.Stdio.eprintln("sanguinate: not in executable code: $place"); return 2 }
+        let .Some(addr) = im.find(place) else { std.sys.Stdio.eprintln("exsanguinate: no such symbol or address: $place"); return 2 }
+        let .Some(i) = im.exec_region(addr) else { std.sys.Stdio.eprintln("exsanguinate: not in executable code: $place"); return 2 }
         list_range(im, bytes, i, addr, im.end_of(addr, i))?
         return 0
     }

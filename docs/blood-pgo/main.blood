@@ -1,0 +1,9 @@
+namespace probe
+
+pub fn main() -> u8 needs { std.sys.Fs } fails { std.sys.IoError } {
+    for _ in 0..184 {
+        let entries = std.sys.Fs.list("probe")?
+        if entries.len() != 2 { return 1 }
+    }
+    0
+}

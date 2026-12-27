@@ -59,6 +59,12 @@ def check(binary, directory, exports):
 
     plain = load(source)
     assert plain['strings'] == [] and plain['unresolved_strings'] == 3
+    assert [d['datatype'] for d in plain['defined_data']] == ['string', 'unicode', 'string']
+    assert 'sidecar_sha256' not in plain
+    without = directory / 'metadata.xml'
+    without.write_bytes(subprocess.check_output([binary, 'export-xml', project]))
+    assert b'MEMORY_CONTENTS' not in without.read_bytes()
+    assert load(without) == plain
     p = load(source, sidecar)
     assert p['source'] == 'ghidra_xml' and p['bloodwork_project'] == 1
     assert p['entry'] == '0x1000' == p['image_base'] and p['entry_points'] == ['0x1000']
@@ -78,6 +84,14 @@ def check(binary, directory, exports):
     assert len(p['references']) == 3 and first['references'] == p['references'][::2]
     assert first['references'][0] == dict(at='0x1003', to='0x1020', kind='memory')
     assert 'end' not in empty and empty['references'] == []
+    returned = directory / 'returned.xml'
+    returned.write_bytes(subprocess.check_output([binary, 'export-xml', project, sidecar]))
+    assert load(returned, sidecar) == p
+    sidecar.write_bytes(b'XXabc\0' + 'A🙂\0'.encode('utf-16-be'))
+    bad = subprocess.run([binary, 'export-xml', project, sidecar], capture_output=True)
+    assert bad.returncode == 1 and not bad.stdout
+    source.write_text(SAMPLE.replace('SIZE="0x8"/>', 'SIZE="0x8"><DISPLAY_SETTINGS ENDIAN="big"/></DEFINED_DATA>'))
+    assert load(source, sidecar)['strings'] == p['strings']
     source.write_text('<PROGRAM/>')
     assert load(source)['functions'] == []
     for before, after in [('ram:00001004', '0000:1004'), ('ram:00001004', 'io:1004'),
@@ -97,7 +111,12 @@ def check(binary, directory, exports):
         assert len(loaded['functions']) == len(root.findall('./FUNCTIONS/FUNCTION'))
         assert len(loaded['references']) == len(root.findall('./MARKUP/MEMORY_REFERENCE'))
         assert len(loaded['labels']) == len(root.findall('./SYMBOL_TABLE/SYMBOL'))
-        assert len(loaded['bookmarks']) == len(root.findall('./BOOKMARKS/BOOKMARK'))
+        properties = root.findall('./PROPERTIES/PROPERTY')
+        old_notes = sum(r.get('TYPE', '').lower() == 'bookmarks' and 'ADDRESS' in r.attrib for r in properties)
+        assert len(loaded['bookmarks']) == len(root.findall('./BOOKMARKS/BOOKMARK')) + old_notes
+        assert len(loaded.get('properties', [])) == len(properties) - old_notes
+        assert len(loaded.get('defined_data', [])) == len(root.findall('./DATA/DEFINED_DATA'))
+        assert len(loaded.get('data_types', [])) == len(root.findall('./DATATYPES/*'))
         comments = root.findall('./COMMENTS/COMMENT')
         assert loaded['comments'][:len(comments)] == [
             dict(address=hex(int(c.attrib['ADDRESS'].removeprefix('ram:'), 16)),

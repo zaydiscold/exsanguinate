@@ -1,0 +1,82 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0 (the "License").
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+// http://www.apache.org/licenses/LICENSE-2.0
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// Ghidra's ExternalLocationDB resolves library names through the namespace chain.
+// Keep external keys out of the flat RAM label and function lists.
+namespace sang
+
+priv fn gzf_library(d: GzfDirectory, parent: u64) -> u64 fails { DocError } {
+    let id = parent
+    for _ in 0u64..256u64 {
+        let i = d.parents.get_cloned(id) ?? fail DocError.InvalidRecord
+        if d.symbols[i].typ == 1 { return i }
+        id = d.symbols[i].parent
+    }
+    fail DocError.InvalidSpec
+}
+
+fn gzf_write_externals(d: GzfDirectory, links: GzfLinks, mut out: std.bytes.Bytes) fails { DocError } {
+    out.push_str(",\"external_libraries\":[")
+    let first = true
+    for s in d.symbols {
+        if s.typ != 1 { continue }
+        if !first { out.push_byte(',') }
+        first = false
+        out.push_str("{\"name\":")
+        bw.push_json(mut out, s.name)
+        out.push_byte('}')
+    }
+    let locations: Map<u64, u64> = Map.new()
+    out.push_str("],\"external_symbols\":[")
+    for i in 0u64..d.symbols.len() {
+        let s = d.symbols[i]
+        if (s.typ != 0 && s.typ != 5) || (s.key >> 60) != 5 { continue }
+        if locations.contains(s.key) { fail DocError.InvalidRecord }
+        if locations.len() != 0 { out.push_byte(',') }
+        locations.insert(s.key, i)
+        let library = gzf_library(d, s.parent)?
+        let kind = if s.typ == 5 { "function" } else { "label" }
+        out.push_str("{\"kind\":\"$kind\",\"symbol_id\":\"${s.id}\",\"library\":")
+        bw.push_json(mut out, d.symbols[library].name)
+        out.push_str(",\"name\":")
+        bw.push_json(mut out, s.name)
+        if s.external_address != "" {
+            out.push_str(",\"library_address\":")
+            bw.push_json(mut out, s.external_address)
+        }
+        out.push_byte('}')
+        if out.len() > 134217728 { fail DocError.InvalidSpec }
+    }
+    out.push_str("],\"markup\":[")
+    first = true
+    for r in links.external {
+        let index = locations.get_cloned(r.key) ?? fail DocError.InvalidRecord
+        let s = d.symbols[index]
+        let library = gzf_library(d, s.parent)?
+        if !first { out.push_byte(',') }
+        first = false
+        out.push_str("{\"kind\":\"ext_library_reference\",\"address\":\"${ix_hex(r.at)}\",\"lib_prog_name\":")
+        bw.push_json(mut out, d.symbols[library].name)
+        if s.name != "" {
+            out.push_str(",\"lib_label\":")
+            bw.push_json(mut out, s.name)
+        }
+        if s.external_address != "" {
+            out.push_str(",\"lib_addr\":")
+            bw.push_json(mut out, s.external_address)
+        }
+        if r.operand >= 0 { out.push_str(",\"operand_index\":\"${ix_hex(r.operand.to_u64())}\"") }
+        else if r.operand != -1 { fail DocError.InvalidRecord }
+        out.push_str(if r.user_defined { ",\"user_defined\":\"y\"}" } else { ",\"user_defined\":\"n\"}" })
+        if out.len() > 134217728 { fail DocError.InvalidSpec }
+    }
+    out.push_byte(']')
+}

@@ -53,3 +53,27 @@ echo 'All three diagnostics matched. Both working versions ran successfully.'
 ```
 
 The example needs only the standard library. The commands run in a temporary directory and leave the original example untouched.
+
+## Candidate lint fix tested on 2026-12-27
+
+The [candidate patch](fix.patch) tracks string slice origins. It withholds the
+advice for a slice whose consumer can return an owning value. Scalar reads
+and an ordinary parameter retain the advice. It leaves ownership checking
+unchanged. This conservative rule can hide advice for a safe call.
+
+On [Blood dev c537862f](https://github.com/anomalyco/blood/commit/c537862fb4387f676f8c5e5ebb939e36bf36c0c2)
+on macOS arm64, the test alone failed with `substring: got 1, want 0`.
+The test plus the fix passed 489 of 489 lint tests with zero skips and refusals.
+A rebuilt compiler reported zero lint findings on the original example.
+Removing the copy still produced `view_escapes`. The installed compiler
+remains the upstream build. This is related to [issue 2719](https://github.com/anomalyco/blood/issues/2719).
+Its enum case has a different origin and is outside this patch.
+
+Use a clean checkout of that revision and a matching compiler to reproduce.
+The commands below run from the root of that disposable Blood checkout.
+
+```sh
+git apply --check "$EXSANGUINATE/docs/blood-split/fix.patch"
+git apply "$EXSANGUINATE/docs/blood-split/fix.patch"
+BLOOD_DB="$(mktemp -d)" BLOOD_OFFLINE=1 BLOOD_JOBS=2 blood-dev-head test compiler/lint/
+```

@@ -1,0 +1,336 @@
+namespace bw
+
+fn rule_graph() -> Ssa {
+    let ret = Op { k: .Return, w: 8, out: SLOT_NONE, a: .None, b: .None, c: .None }
+    let block = Block { start: 0, end: 4, from: 0, to: 1, next: [] }
+    let flow = Flow { entry: 0, ops: [ret], temps: SLOT_TEMP, blocks: [move block], at: [0], missed: 0, count: 1 }
+    build_ssa(.A64, flow)
+}
+
+fn Ssa.rule_arg(s: Ssa, i: u64) -> u32 { s.real(s.nodes[s.blocks[0].last.to_u64()].args[i]) }
+
+fn Ssa.rule_eval(s: Ssa, id: u32, a: u64, b: u64) -> u64 {
+    if id == NIL { return 0 }
+    let n = s.nodes[s.real(id).to_u64()]
+    if n.tag == Tag.Const { return n.x }
+    if n.tag == Tag.Param { return if n.x == 0 { a } else { b } }
+    assert n.tag == Tag.Op
+    let x = s.rule_eval(n.a, a, b)
+    let y = s.rule_eval(n.b, a, b)
+    let z = s.rule_eval(n.c, a, b)
+    let .Some(result) = eval(n.k, n.w, x, y, z) else { assert false; return 0 }
+    result
+}
+
+test "SSA comparisons preserve ordered, unordered and signed outcomes" {
+    let s = rule_graph()
+    let x = s.rule_arg(0); let y = s.rule_arg(1)
+    for (lt, eq, le) in [(Il.LtS, Il.Eq, Il.LeS), (Il.LtU, Il.Eq, Il.LeU), (Il.FLt, Il.FEq, Il.FLe)] {
+        let less = s.op(lt, 8, x, y, NIL, 0, 0)
+        let equal = s.op(eq, 8, y, x, NIL, 0, 0)
+        let op = RuleOp { k: .Or, w: 1, a: less, b: equal, c: NIL, block: 0, at: 0 }
+        let r = s.rule_boolean(op)
+        assert s.is_op(r, le)
+        for a in [0u64, 1u64, std.u64.MAX, 0x8000_0000_0000_0000u64, 0x7ff8_0000_0000_0001u64] {
+            for b in [0u64, 1u64, std.u64.MAX] {
+                assert s.rule_eval(r, a, b) == (s.rule_eval(less, a, b) | s.rule_eval(equal, a, b))
+            }
+        }
+    }
+}
+
+test "SSA compares through sign and zero extensions only at the proven width" {
+    let s = rule_graph()
+    let x = s.rule_arg(0)
+    for extend in [Il.Copy, Il.Sext] {
+        let input = s.op(extend, 1, x, NIL, NIL, 0, 0)
+        for k in [Il.Eq, Il.Ne, Il.LtS, Il.LeS, Il.LtU, Il.LeU] {
+            for bound in [0u64, 1u64, 127u64, 128u64, 255u64, 256u64, 0xffff_ff80u64, 0xffff_ffffu64] {
+                let c = s.constant(bound)
+                for (left, right) in [(input, c), (c, input)] {
+                    let op = RuleOp { k, w: 4, a: left, b: right, c: NIL, block: 0, at: 0 }
+                    let r = s.rule_compare(op)
+                    if r == NIL { continue }
+                    for v in 0u64..256 {
+                        let a = s.rule_eval(left, v, 0); let b = s.rule_eval(right, v, 0)
+                        assert eval(k, 4, a, b, 0) == .Some(s.rule_eval(r, v, 0))
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "nonzero masks never drop a possible sign bit or a byte of a wider operand" {
+    let s = rule_graph()
+    let arg = s.rule_arg(0)
+    for k in [Il.Shl, Il.Shr, Il.Sar, Il.And, Il.Or, Il.Xor, Il.Mul] {
+        for v in [1u64, 3u64, 7u64, 8u64, 128u64, 255u64] {
+            let c = s.constant(v)
+            let id = s.op(k, 1, arg, c, NIL, 0, 0)
+            let nz = s.nz_mask(id, 4)
+            for x in 0u64..256 {
+                let y = s.rule_eval(id, x, 0)
+                assert (y & nz) == y
+            }
+        }
+    }
+}
+
+test "same block CSE leaves loads separate and preserves memory order" {
+    let l = Lifted.new()
+    let one = l.get(.Load, 8, .Slot(0), .None)
+    let two = l.get(.Load, 8, .Slot(0), .None)
+    let a = l.get(.Add, 8, one, two)
+    let b = l.get(.Add, 8, one, two)
+    l.set(0, .Xor, 8, a, b)
+    l.act(.Return, 8, .None, .None)
+    let block = Block { start: 0, end: 24, from: 0, to: l.ops.len(), next: [] }
+    let flow = Flow { entry: 0, ops: l.ops.clone(), temps: l.temps, blocks: [move block],
+        at: std.Vec.filled(l.ops.len(), 0u64), missed: 0, count: 6 }
+    let s = build_ssa(.A64, flow)
+    s.settle()
+    assert s.value(s.rule_arg(0)) == .Some(0)
+    assert s.memory.len() == 2 && s.real(s.memory[0].0) < s.real(s.memory[1].0)
+}
+
+test "subvariable trace isolates one byte and preserves carries into the byte" {
+    let s = rule_graph()
+    let x = s.rule_arg(0); let y = s.rule_arg(1)
+    let shift = s.constant(8)
+    let mask = s.constant(0xff00)
+    let want = s.constant(0x5a00)
+    let shifted = s.op(Il.Shl, 8, y, shift, NIL, 0, 0)
+    for k in [Il.Or, Il.Add, Il.Sub] {
+        let src = s.op(k, 8, x, if k == Il.Or { shifted } else { y }, NIL, 0, 0)
+        let masked = s.op(Il.And, 8, src, mask, NIL, 0, 0)
+        let op = RuleOp { k: .Eq, w: 8, a: masked, b: want, c: NIL, block: 0, at: 0 }
+        let r = s.rule_subflow(op)
+        assert r != NIL && s.nodes[r.to_u64()].w == 1
+        for a in [0u64, 0x59ffu64, 0x5a00u64, 0x5b00u64, std.u64.MAX] {
+            for b in 0u64..257 {
+                let result = s.rule_eval(masked, a, b) == 0x5a00
+                assert (s.rule_eval(r, a, b) == 1) == result
+            }
+        }
+        let before = s.nodes.len()
+        assert s.rule_subflow(RuleOp { k: .Eq, w: 8, a: masked, b: shift, c: NIL, block: 0, at: 0 }) == NIL
+        assert before == s.nodes.len()
+    }
+}
+
+test "additive trees fold coefficients modulo the destination width and keep distinct leaves" {
+    let s = rule_graph()
+    let x = s.rule_arg(0); let y = s.rule_arg(1)
+    for w in [1u8, 2u8, 4u8, 8u8] {
+        let a = s.constant(3); let b = s.constant(7)
+        let scaled = s.op(Il.Shl, w, x, a, NIL, 0, 0)
+        let product = s.op(Il.Mul, w, x, b, NIL, 0, 0)
+        let sum = s.op(Il.Add, w, scaled, y, NIL, 0, 0)
+        let folded = s.rule_terms(RuleOp { k: .Sub, w, a: sum, b: product, c: NIL, block: 0, at: 0 })
+        assert s.is_op(folded, .Add)
+        for v in [0u64, 1u64, 255u64, 65535u64, std.u64.MAX] {
+            assert s.rule_eval(folded, v, 9) == (v.wrapping_add(9) & mask_of(w))
+        }
+    }
+}
+
+test "range unions and intersections respect wrapping and signed boundaries" {
+    let s = rule_graph()
+    let x = s.rule_arg(0)
+    let rewrites: u64 = 0
+    for k in [Il.LtU, Il.LtS, Il.Eq, Il.Ne] {
+        for low in [0u64, 1u64, 126u64, 127u64, 128u64, 254u64] {
+            let c = s.constant(low)
+            let a = s.op(k, 1, x, c, NIL, 0, 0)
+            for kind in [Il.LtU, Il.LtS, Il.Eq, Il.Ne] {
+                let d = s.constant(low + 1)
+                let b = s.op(kind, 1, d, x, NIL, 0, 0)
+                for join in [Il.Or, Il.And] {
+                    let op = RuleOp { k: join, w: 1, a, b, c: NIL, block: 0, at: 0 }
+                    let r = s.rule_range(op)
+                    if r == NIL { continue }
+                    rewrites += 1
+                    for v in 0u64..256 {
+                        let l = s.rule_eval(a, v, 0); let h = s.rule_eval(b, v, 0)
+                        assert eval(join, 1, l, h, 0) == .Some(s.rule_eval(r, v, 0))
+                    }
+                }
+            }
+        }
+    }
+    assert rewrites > 20
+}
+
+test "float comparisons through exact promotion retain NaN and negative zero semantics" {
+    let s = rule_graph()
+    let x = s.rule_arg(0); let y = s.rule_arg(1)
+    let four = s.constant(4)
+    let a = s.op(Il.FFromF, 8, x, four, NIL, 0, 0)
+    let b = s.op(Il.FFromF, 8, y, four, NIL, 0, 0)
+    let samples = [0u64, 0x80000000u64, 0x7f800000u64, 0xff800000u64, 0x7fc00001u64, 1u64, 0x3fc00000u64]
+    for k in [Il.FEq, Il.FLt, Il.FLe, Il.FUnordered] {
+        let r = s.rule_float(RuleOp { k, w: 8, a, b, c: NIL, block: 0, at: 0 })
+        assert r != NIL && s.nodes[r.to_u64()].w == 4
+        for u in samples {
+            for v in samples {
+                let l = s.rule_eval(a, u, v); let h = s.rule_eval(b, u, v)
+                assert eval(k, 8, l, h, 0) == .Some(s.rule_eval(r, u, v))
+            }
+        }
+        let exact = s.constant(0x3ff0000000000000)
+        let inexact = s.constant(0x3ff0000000000001)
+        assert s.rule_float(RuleOp { k, w: 8, a, b: exact, c: NIL, block: 0, at: 0 }) != NIL
+        assert s.rule_float(RuleOp { k, w: 8, a, b: inexact, c: NIL, block: 0, at: 0 }) == NIL
+    }
+}
+
+@overflow(wrap)
+priv fn rule_random(mut state: u64) -> u64 {
+    state = state * 6364136223846793005 + 1442695040888963407
+    state >> 16
+}
+
+test "rewritten mixed-width expressions agree with the IL interpreter" {
+    let keys = [Il.Copy, Il.Sext, Il.Add, Il.Sub, Il.Mul, Il.MulHiU, Il.MulHiS,
+        Il.DivU, Il.DivS, Il.RemU, Il.RemS, Il.And, Il.Or, Il.Xor, Il.Shl, Il.Shr, Il.Sar,
+        Il.Eq, Il.Ne, Il.LtU, Il.LeU, Il.LtS, Il.LeS, Il.Carry, Il.OverAdd, Il.OverSub,
+        Il.Select, Il.Clz, Il.Popcount, Il.ReverseBits, Il.SwapBytes]
+    let literals = [0u64, 1u64, 2u64, 3u64, 7u64, 8u64, 15u64, 16u64, 31u64, 32u64, 63u64, 64u64,
+        127u64, 128u64, 255u64, 256u64, 65535u64, 0xffffffffu64, 0x8000000000000000u64, std.u64.MAX]
+    let seed = 6157u64
+    for trial in 0u64..10000 {
+        let l = Lifted.new()
+        let prev: Vec<Arg> = [.Slot(0), .Slot(1)]
+        for step in 0u64..14 {
+            let k = keys[rule_random(mut seed) % keys.len]
+            let w = 1u8 << (rule_random(mut seed) % 4).to_u8()
+            let a = prev[prev.len() - 1]
+            let b = if rule_random(mut seed) % 2 == 0 { prev[rule_random(mut seed) % prev.len()] }
+                else { Arg.Const(literals[rule_random(mut seed) % literals.len]) }
+            let value = match k {
+                Il.Copy | Il.Sext | Il.Popcount | Il.Clz | Il.ReverseBits | Il.SwapBytes => l.get(k, w, a, .None),
+                Il.Select => l.get3(k, w, a, b, prev[rule_random(mut seed) % prev.len()]),
+                _ => l.get(k, w, a, b),
+            }
+            prev.push(value)
+        }
+        for i in 0u64..14 { l.set(i.to_u32(), .Copy, 8, prev[i + 2], .None) }
+        l.act(.Return, 8, .None, .None)
+        let block = Block { start: 0, end: 64, from: 0, to: l.ops.len(), next: [] }
+        let flow = Flow { entry: 0, ops: l.ops.clone(), temps: l.temps, blocks: [move block],
+            at: std.Vec.filled(l.ops.len(), 0u64), missed: 0, count: 16 }
+        let s = build_ssa(.A64, flow)
+        s.settle()
+        let m = Machine { slots: std.Vec.filled(l.temps.to_u64(), 0u64), base: 0, size: 0,
+            at: [], byte: [], went: .None, unknown: false }
+        for x in [0u64, 1u64, 0x80000000u64, 0x8000000000000000u64, std.u64.MAX, seed] {
+            let y = x ^ seed
+            m.slots[0] = x; m.slots[1] = y
+            assert m.run(l)
+            for i in 0u64..14 { assert s.rule_eval(s.rule_arg(i), x, y) == m.slots[i] }
+        }
+    }
+}
+
+test "three-way compare includes reversed predicates and unordered inputs" {
+    let s = rule_graph()
+    let x = s.rule_arg(0); let y = s.rule_arg(1)
+    let m = s.constant(0xffff_ffff)
+    let count: u64 = 0
+    for (lt, le) in [(Il.LtS,Il.LeS), (Il.LtU,Il.LeU), (Il.FLt,Il.FLe)] {
+        let a = s.op(lt, 8, x, y, NIL, 0, 0)
+        let b = s.op(le, 8, x, y, NIL, 0, 0)
+        let c = s.op(lt, 8, y, x, NIL, 0, 0)
+        let sum = s.op(.Add, 4, a, b, NIL, 0, 0)
+        let biased = s.op(.Add, 4, sum, m, NIL, 0, 0)
+        let diff = s.op(.Sub, 4, c, a, NIL, 0, 0)
+        for term in [sum, biased, diff] {
+            for k in [Il.Eq, Il.Ne, Il.LtS, Il.LeS, Il.LtU, Il.LeU] {
+                for bound in [0u64, 1u64, 2u64, 0xffff_ffffu64] {
+                    let val = s.constant(bound)
+                    for (u, v) in [(term,val), (val,term)] {
+                        let op = RuleOp { k, w: 4, a: u, b: v, c: NIL, block: 0, at: 0 }
+                        let r = s.three_way(op)
+                        if r == NIL { assert lt == Il.FLt; continue }
+                        count += 1
+                        for i in [0u64, 1u64, 0x8000_0000_0000_0000u64, 0x7ff8_0000_0000_0001u64] {
+                            for j in [0u64, 1u64, 0xffff_ffff_ffff_ffffu64] {
+                                let want = eval(k, 4, s.rule_eval(u, i, j), s.rule_eval(v, i, j), 0)
+                                assert want == .Some(s.rule_eval(r, i, j))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert count > 350
+}
+
+test "constant carry and borrow intervals cover every signed byte including the minimum" {
+    let s = rule_graph()
+    let x = s.rule_arg(0)
+    for v in 0u64..256 {
+        let c = s.constant(v)
+        for (k,a,b) in [(Il.OverSub,x,c),(Il.OverSub,c,x),(Il.OverAdd,x,c)] {
+            let op = RuleOp { k, w: 1, a, b, c: NIL, block: 0, at: 0 }
+            let r = s.rule_overflow(op)
+            assert r != NIL
+            for i in 0u64..256 {
+                let want = if a == x { eval(k, 1, i, v, 0) } else { eval(k, 1, v, i, 0) }
+                assert want == .Some(s.rule_eval(r, i, 0))
+            }
+        }
+    }
+}
+
+test "shift comparisons preserve discarded bits and signed mask boundaries" {
+    let s = rule_graph()
+    let x = s.rule_arg(0)
+    for (k, amount) in [(Il.Sar,7u64),(Il.Shr,7u64),(Il.Shr,3u64),(Il.And,128u64),(Il.And,248u64)] {
+        let c = s.constant(amount)
+        let input = s.op(k, 1, x, c, NIL, 0, 0)
+        for cmp in [Il.Eq, Il.Ne] {
+            for val in [0u64,1u64,17u64,128u64,255u64] {
+                let op = RuleOp { k: cmp, w: 1, a: input, b: s.constant(val), c: NIL, block: 0, at: 0 }
+                let r = s.rule_sign_test(op)
+                if r == NIL { assert val != 0; continue }
+                for i in 0u64..256 {
+                    let y = eval(k, 1, i, amount, 0) ?? 0
+                    assert eval(cmp, 1, y, val, 0) == .Some(s.rule_eval(r, i, 0))
+                }
+            }
+        }
+    }
+}
+
+test "a wide right shift never reintroduces bits discarded by an earlier narrow OR" {
+    let s = rule_graph()
+    let x = s.rule_arg(0)
+    let c = s.constant(160)
+    let byte = s.op(.Or, 1, x, c, NIL, 0, 0)
+    for distance in [1u64, 7u64, 8u64, 32u64] {
+        let count = s.constant(distance)
+        let result = s.op(.Shr, 8, byte, count, NIL, 0, 0)
+        for value in [0u64, 0x8000000000000000u64, 0x100u64, std.u64.MAX] {
+            assert s.rule_eval(result, value, 0) == (((value & 255) | 160) >> distance)
+        }
+    }
+}
+
+test "mask and shift candidates do not expand a shared OR graph per path" {
+    let s = rule_graph()
+    let a = s.rule_arg(0); let b = s.rule_arg(1)
+    for i in 0u64..96 {
+        let next = s.op(.Or, 8, a, b, NIL, 0, 0)
+        a = b; b = next
+    }
+    let distance = s.constant(17)
+    let mask = s.constant(0x1ff00)
+    let before = s.nodes.len()
+    let shift = s.op(.Shr, 8, b, distance, NIL, 0, 0)
+    let restrict = s.op(.And, 8, b, mask, NIL, 0, 0)
+    assert s.nodes.len() == before + 2
+    assert s.is_op(shift, .Shr) && s.is_op(restrict, .And)
+}

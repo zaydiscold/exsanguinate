@@ -1,0 +1,106 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0. See LICENSE.
+// Ghidra DataTypeWriter defers definitions until value dependencies are ready.
+namespace sang
+
+struct CHeaderType {
+    base: u64
+    width: u64
+    array: str
+    pointers: str
+}
+
+// Array extents are generated from unsigned integers by dtm_references.
+// Never pass an arbitrary type label through to C source.
+priv fn cheader_type(db: CHeaderDb, f: DtmMember) -> Option<CHeaderType> {
+    let key = f.type_id
+    let array = ""
+    let pointer = ""
+    let width = f.length.to_u64()
+    for _ in 0u64..32 {
+        if key >> 56 == 5 {
+            key = db.aliases.get(key) ?? return .None
+            continue
+        }
+        if key >> 56 == 3 {
+            if pointer != "" { return .None }
+            let r = db.refs.get(key) ?? return .None
+            if r.label.len < 3 || !r.label.starts_with("[") || !r.label.ends_with("]") { return .None }
+            let count = std.num.parse_u64_radix(r.label[1..r.label.len - 1], 10) ?? return .None
+            if count == 0 || width % count != 0 { return .None }
+            width /= count
+            array = "${array}[${count}]"
+            key = r.base
+            continue
+        }
+        if key >> 56 == 4 {
+            let r = db.refs.get(key) ?? return .None
+            pointer = "${pointer}*"
+            key = r.base
+            continue
+        }
+        return .Some(CHeaderType { base: key, width, array: move array, pointers: move pointer })
+    }
+    .None
+}
+
+priv fn cheader_integer(width: u64, unsigned: bool) -> str {
+    let t = match width { 1 => "char", 2 => "short", 4 => "int", 8 => "long long", _ => "" }
+    if t == "" { return "" }
+    if unsigned { return "unsigned $t" }
+    if width == 1 { return "signed char" }
+    t
+}
+
+priv fn cheader_scalar(db: CHeaderDb, ty: CHeaderType) -> str {
+    if db.index.lookup(ty.base) is .Some(slot) {
+        if ty.pointers == "" && ty.width != db.entries[slot].size.to_u64() { return "" }
+        return db.tags[slot].clone()
+    }
+    if ty.base >> 56 != 0 { return "" }
+    let r = db.refs.get(ty.base) ?? return ""
+    let name = r.label
+    if ty.pointers != "" {
+        return match name {
+            "void" => "void", "char" => "char", "sbyte" => "signed char",
+            "uchar" => "unsigned char", "byte" => "unsigned char",
+            "ushort" => "unsigned short", "short" => "short", "int" => "int",
+            "uint" => "unsigned int", "float" => "float", "double" => "double",
+            _ => "",
+        }
+    }
+    if name == "char" && ty.width == 1 { return "char" }
+    if name == "double" && ty.width == 8 { return "double" }
+    if name == "float" && ty.width == 4 { return "float" }
+    if name == "sbyte" || name == "sword" || name == "sdword" || name == "sqword" ||
+        name == "short" || name == "int" || name == "long" || name == "longlong" {
+        return cheader_integer(ty.width, false)
+    }
+    if name == "byte" || name == "word" || name == "dword" || name == "qword" ||
+        name == "uchar" || name == "ushort" || name == "uint" || name == "ulong" || name == "ulonglong" {
+        return cheader_integer(ty.width, true)
+    }
+    ""
+}
+
+// A forward declaration suffices for pointer targets. By-value cycles have
+// no finite C definition and are rejected before publishing any output.
+priv fn cheader_order(db: CHeaderDb, slot: u64, depth: u64, mut state: Vec<u8>,
+    mut order: Vec<u64>) fails { DocError } {
+    if state[slot] == 3 { return }
+    if state[slot] == 2 || depth > 128 { fail DocError.InvalidRecord }
+    state[slot] = 2
+    for j in db.first[slot]..db.first[slot + 1] {
+        let f = db.fields[j]
+        if f.length == 0 { continue }
+        let ty = cheader_type(db, f) ?? continue
+        let child = db.index.get(ty.base) ?? continue
+        if ty.pointers != "" {
+            if state[child] == 0 { state[child] = 1 }
+        } else if ty.width == db.entries[child].size.to_u64() {
+            cheader_order(db, child, depth + 1, mut state, mut order)?
+        }
+    }
+    state[slot] = 3
+    order.push(slot)
+}

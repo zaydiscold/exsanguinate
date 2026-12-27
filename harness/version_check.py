@@ -1,4 +1,4 @@
-"""Exercise sanguinate compare against synthetic projects and an optional analyze input."""
+"""Exercise exsanguinate compare against synthetic projects and an optional analyze input."""
 
 import argparse
 import json
@@ -134,7 +134,7 @@ def check_desk_notes(sang, directory):
               for gap in (-1, 8, 11, 28, 32, 33, 49)],
         ]
         doc["bookmarks"] = [dict(address=hex(base + 24), type="Note",
-                                 category="Sanguinate", description="")] if mark else []
+                                 category="Exsanguinate", description="")] if mark else []
         return doc
 
     before = snapshot(0x100)

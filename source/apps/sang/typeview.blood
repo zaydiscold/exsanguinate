@@ -179,7 +179,7 @@ priv fn typeview_page(payload: [u8]) -> std.bytes.Bytes {
     out.push_str("<!doctype html><html lang='en'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>")
     out.push_str("<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; script-src 'sha256-")
     out.push_str(std.enc.base64_str(digest[0..32], .Standard))
-    out.push_str("'\"><title>Sanguinate · Data types</title><style>")
+    out.push_str("'\"><title>Exsanguinate · Data types</title><style>")
     desk_style(mut out)
     typeview_style(mut out)
     out.push_str("</style><body>")
@@ -194,7 +194,7 @@ priv fn typeview_page(payload: [u8]) -> std.bytes.Bytes {
 
 fn typeview_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     if args.len() != 2 {
-        std.sys.Stdio.eprintln("usage: sanguinate typeview ARCHIVE.gdt")
+        std.sys.Stdio.eprintln("usage: exsanguinate typeview ARCHIVE.gdt")
         return 2
     }
     let src = std.sys.Fs.read_regular_bounded(args[1], 134217728)?
@@ -205,7 +205,7 @@ fn typeview_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fa
         let payload = typeview_data(plain.view_of(), h.name)?
         typeview_page(payload.view_of())
     } catch {
-        err => { std.sys.Stdio.eprintln("sanguinate typeview: invalid or unsupported type archive: ${err}"); return 2 },
+        err => { std.sys.Stdio.eprintln("exsanguinate typeview: invalid or unsupported type archive: ${err}"); return 2 },
     }
     std.sys.Stdio.write_out(html)?
     0

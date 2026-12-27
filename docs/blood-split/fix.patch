@@ -1,0 +1,65 @@
+diff --git a/compiler/lint/copy_rules/borrow_arg.blood b/compiler/lint/copy_rules/borrow_arg.blood
+index 241934b..2f68b59 100644
+--- a/compiler/lint/copy_rules/borrow_arg.blood
++++ b/compiler/lint/copy_rules/borrow_arg.blood
+@@ -1165,7 +1165,16 @@ priv fn copy_consumer_safe(
+                                 return false
+                             }
+                         }
+-                        .Direct => ()
++                        .Direct => {
++                            // A plain str parameter can keep a substring through an owned result.
++                            // Lint lacks the callee's transient facts used by check_call.
++                            if copy_roots.from_str_slice {
++                                let di = blood.Ordinal.index(dst)
++                                if di >= g.temps.rows.len() || !copy_ty_is_implicit_copy(
++                                    g, subject.env, mut w, mut tc_grants, mut memo, mut root, g.temps.rows[di],
++                                ) { return false }
++                            }
++                        }
+                     }
+                 }
+                 .ClobberCheck => {
+diff --git a/compiler/lint/copy_rules/borrow_walk.blood b/compiler/lint/copy_rules/borrow_walk.blood
+index 9900d5d..c476d66 100644
+--- a/compiler/lint/copy_rules/borrow_walk.blood
++++ b/compiler/lint/copy_rules/borrow_walk.blood
+@@ -502,7 +502,7 @@ priv fn copy_ty_may_borrow(
+
+ priv const COPY_ORIGIN_STEP_CAP: u32 = 32u32
+
+-priv struct CopyOrigins { unknown: bool, locals: Vec<u32> }
++priv struct CopyOrigins { unknown: bool, locals: Vec<u32>, from_str_slice: bool = false }
+
+ @inline
+ priv fn copy_origins_has(items: Vec<u32>, local: u32) -> bool {
+@@ -841,6 +841,7 @@ priv fn copy_collect_origins(
+             }
+             blood.cfg.Op.Intrinsic { dst, row, args, .. } => {
+                 if !blood.intrinsics.accepts_id(row, args.len()) { out.unknown = true; break () }
++                if row is .StrSlice { out.from_str_slice = true }
+                 let info = blood.intrinsics.row_at(row)
+                 let di = blood.Ordinal.index(dst)
+                 let may_ref = di >= g.temps.rows.len()
+diff --git a/compiler/lint/lint_tests.blood b/compiler/lint/lint_tests.blood
+index 3dec21c..e254b8a 100644
+--- a/compiler/lint/lint_tests.blood
++++ b/compiler/lint/lint_tests.blood
+@@ -1780,6 +1780,17 @@ priv fn lint_std_snippet(src: str, target: u32, cfg: LintConfig) -> LintReport f
+     lint(LintSubject { env: closed, ..sub }, cfg)
+ }
+
++test "lint keeps a substring copy before an owning result but still advises on a scalar read" {
++    let owned = "namespace demo; fn keep(s: str) -> str { s.clone() } "
++    let scalar = "namespace demo; fn size(s: str) -> u64 { s.len() } "
++    let slice = "let line = s.clone(); let part = line[0..1]; "
++    assert_checked_cases(.NeedlessClone, [
++        ("substring", 1, 0, "${owned}fn f(s: str) -> str { ${slice}keep(part.clone()) }"),
++        ("scalar", 1, 1, "${scalar}fn f(s: str) -> u64 { ${slice}size(part.clone()) }"),
++        ("parameter", 1, 1, "${owned}fn f(s: str) -> str { keep(s.clone()) }"),
++    ])?
++}
++
+ test "lint NeedlessClone: flags clones passed directly to read-borrow parameters as non-fixable advice" {
+     let cfg = LintConfig.empty()
+     let param_src = "namespace demo; fn peek(s: str) -> u64 { s.len } fn g(s: str) -> u64 { peek(s.clone()) }"

@@ -1,4 +1,4 @@
-"""Render a self-contained Sanguinate scorecard from inventory and measured checks."""
+"""Render a self-contained Exsanguinate scorecard from inventory and measured checks."""
 import argparse
 from html import escape
 import json
@@ -135,11 +135,15 @@ def timing(run):
     change = f'{abs(delta):.1f}% {"less" if delta < 0 else "more"} time' if delta else 'Equal time'
     color = 'var(--amber)' if delta > 0 else 'var(--teal)'
     scale = max(blood, cpp)
+    memory = ''
+    if 'blood_rss' in run and 'cpp_rss' in run:
+        memory = (f"<small>Peak RSS · Blood {run['blood_rss'] / 1048576:.1f} MiB"
+                  f" · C++ {run['cpp_rss'] / 1048576:.1f} MiB</small>")
     return f"""<article class="timing">
     <div class="row"><h3>{escape(run['arch'])}</h3><b style="color:{color}">{change}</b></div>
     <div class="bar">Blood {bar(100 * blood / scale)}<b>{blood:,.2f} ms</b></div>
     <div class="bar cpp">C++ {bar(100 * cpp / scale)}<b>{cpp:,.2f} ms</b></div>
-    <small>{run['instructions']:,} instructions · {run['ops']:,} p-code operations</small></article>"""
+    <small>{run['instructions']:,} instructions · {run['ops']:,} p-code operations</small>{memory}</article>"""
 
 
 def module(item):
@@ -182,14 +186,18 @@ def render(data, results):
     gates = ''.join(map(check, results['gates'])) or '<p>No checks recorded.</p>'
     speeds = ''.join(map(timing, results['benchmarks'])) or '<p>No timings recorded.</p>'
     gaps = ''.join(f'<li>{escape(gap)}</li>' for gap in results['remaining'])
+    size = ''
+    if 'binary_bytes' in results:
+        size = (f"<p>Executable · {results['binary_bytes']:,} bytes on Apple silicon."
+                " Ghidra processor data and type archives are separate.</p>")
     return f"""<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Sanguinate · Ghidra port scorecard</title><style>{STYLE}</style>
-<body><header><nav><strong>Sanguinate</strong><a href="#checks">Checks</a>
+<title>Exsanguinate · Ghidra port scorecard</title><style>{STYLE}</style>
+<body><header><nav><strong>Exsanguinate</strong><a href="#checks">Checks</a>
 <a href="#speed">Timing</a><a href="#map">Module map</a><a href="workbench.html">Open workbench ↗</a>
 </nav></header><main><div class="tag">Blood / Ghidra {escape(data['version'])} · {escape(results['date'])}</div>
 <h1>Ghidra port scorecard</h1>
-<p>Each check measures a specific task. The suites use different inputs and cannot establish overall parity.</p>
+<p>Each check measures a specific task. The suites use different inputs and cannot establish overall parity.</p>{size}
 <section><h2>Explore the local build</h2><div class="tools">
 <a href="workbench.html">ARM64 workbench ↗</a><a href="edited.html">Saved edits ↗</a>
 <a href="comparison.json">Version comparison ↗</a><a href="types.html">C type archive ↗</a>
@@ -198,7 +206,7 @@ def render(data, results):
 <small>Passed / tested · Pass rates apply only to the cases shown.</small>{gates}</section>
 <aside><section id="speed"><h2>SLEIGH decode time</h2>
 <small>Both builds use profile-guided optimization. Medians of ten alternating pairs on the same input. Lower is better. Each architecture has its own scale.</small>
-{speeds}<small>The timed loop decodes instructions, formats assembly and emits raw p-code. Excludes loading, program analysis and decompilation.</small></section>
+{speeds}<small>The timed loop decodes instructions, formats assembly and emits raw p-code. It excludes loading, program analysis and decompilation. RSS is the median whole-process peak across the same runs.</small></section>
 <section id="gaps"><div class="tag">Open work</div><h2>Remaining gaps</h2>
 <ul>{gaps or '<li>No gaps listed in this snapshot.</li>'}</ul></section></aside></div>
 {inventory(data)}</main><script>{SCRIPT}</script></body></html>"""

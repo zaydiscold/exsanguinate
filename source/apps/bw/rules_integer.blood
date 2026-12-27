@@ -1,0 +1,81 @@
+/// Integer identities from ruleaction.cc. IL values occupy 64-bit slots,
+/// so removing an operation may still require a low-part copy.
+namespace bw
+
+fn Ssa.low(mut s: Ssa, op: RuleOp, x: u32) -> u32 {
+    s.op(Il.Copy, op.w, x, NIL, NIL, op.block, op.at)
+}
+
+fn Ssa.binary_rule(mut s: Ssa, op: RuleOp, k: Il, a: u32, value: u64) -> u32 {
+    let b = s.constant(value)
+    s.op(k, op.w, a, b, NIL, op.block, op.at)
+}
+
+fn Ssa.rule_identity(mut s: Ssa, op: RuleOp) -> u32 {
+    let a = op.a; let b = op.b; let w = op.w
+    let n = s.nodes[a.to_u64()]
+    let ka = n.k; let x = s.real(n.a); let y = s.real(n.b)
+    let same = n.tag == Tag.Op && n.w == w
+    let m = mask_of(w)
+    match op.k {
+        Il.Add => {
+            if same && ka == Il.Sub && y == b { return s.low(op, x) }
+            if s.is_op(b, Il.Sub) && s.nodes[b.to_u64()].w == w && s.real(s.nodes[b.to_u64()].b) == a {
+                let v = s.real(s.nodes[b.to_u64()].a)
+                return s.low(op, v)
+            }
+        },
+        Il.Sub => {
+            if same && ka == Il.Add && (x == b || y == b) { return s.low(op, if x == b { y } else { x }) }
+            if s.value(a) == .Some(0) && s.is_op(b, Il.Sub) && s.nodes[b.to_u64()].w == w && s.value(s.nodes[b.to_u64()].a) == .Some(0) {
+                let v = s.real(s.nodes[b.to_u64()].b)
+                return s.low(op, v)
+            }
+        },
+        Il.Or => if s.value(b) == .Some(m) { return b },
+        Il.Xor => if same && ka == Il.Xor && (x == b || y == b) { return s.low(op, if x == b { y } else { x }) },
+        Il.DivU | Il.DivS => if s.value(b) == .Some(1) { return s.low(op, a) },
+        Il.RemU | Il.RemS => if s.value(b) == .Some(1) { return s.constant(0) },
+        Il.SwapBytes | Il.ReverseBits => if same && op.k == ka { return s.low(op, x) },
+        _ => {},
+    }
+    NIL
+}
+
+/// RuleAndOrLump, RuleXorCollapse, RuleAddMultCollapse.
+@overflow(wrap)
+fn Ssa.rule_collapse(mut s: Ssa, op: RuleOp) -> u32 {
+    let n = s.nodes[op.a.to_u64()]
+    if n.tag != Tag.Op || n.w != op.w || n.k != op.k { return NIL }
+    let .Some(x) = s.value(n.b) else { return NIL }
+    let .Some(y) = s.value(op.b) else { return NIL }
+    let v = match op.k { Il.Or => x | y, Il.And => x & y, Il.Xor => x ^ y, Il.Mul => x * y, _ => return NIL }
+    let a = s.real(n.a)
+    s.binary_rule(op, op.k, a, v & mask_of(op.w))
+}
+
+/// RuleTrivialShift, RuleDoubleShift, RuleDoubleArithShift, RuleLeftRight.
+fn Ssa.rule_shift(mut s: Ssa, op: RuleOp) -> u32 {
+    let .Some(amount) = s.value(op.b) else { return NIL }
+    let bits = op.w.to_u64() * 8
+    let y = amount & mask_of(op.w)
+    if y >= bits {
+        if op.k != Il.Sar { return s.constant(0) }
+        return s.binary_rule(op, Il.Sar, op.a, bits - 1)
+    }
+    if y != amount { return s.binary_rule(op, op.k, op.a, y) }
+    let n = s.nodes[op.a.to_u64()]
+    if n.tag != Tag.Op || n.w != op.w { return NIL }
+    let .Some(x) = s.value(n.b) else { return NIL }
+    if x >= bits { return NIL }
+    let k = n.k; let a = s.real(n.a)
+    if k == op.k {
+        if x + y < bits { return s.binary_rule(op, k, a, x + y) }
+        if k == Il.Sar { return s.binary_rule(op, k, a, bits - 1) }
+        return s.constant(0)
+    }
+    if op.k == Il.Shl && (k == Il.Shr || k == Il.Sar) && x == y {
+        return s.binary_rule(op, Il.And, a, mask_of(op.w) << x)
+    }
+    NIL
+}

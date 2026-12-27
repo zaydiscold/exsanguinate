@@ -1,0 +1,350 @@
+/// SLEIGH p-code input for the native SSA rule pool. Register ranges are
+/// merged before lifting. Unique temporaries are instruction-local, memory
+/// accesses retain their order, and opaque operations refuse the function.
+namespace sang
+
+struct RawStep {
+    at: u64
+    end: u64
+    vars: Vec<sleigh.Var>
+    ops: Vec<sleigh.Pcode>
+}
+
+@derive(Copy)
+priv struct RegisterRange { lo: u64, hi: u64 }
+
+struct PcodeLayout {
+    regs: Vec<RegisterRange>
+    written: Vec<bool>
+    temps: Vec<(sleigh.Var, bw.Arg)>
+    wide: Vec<WideTemp>
+    locals: Vec<sleigh.Var>
+}
+
+priv fn PcodeLayout.include(mut layout: PcodeLayout, v: sleigh.Var) -> bool {
+    let lo = v.offset
+    let hi = v.offset + v.size.to_u64()
+    let i: u64 = 0
+    while i < layout.regs.len() {
+        let r = layout.regs[i]
+        if hi <= r.lo || lo >= r.hi { i += 1; continue }
+        if r.lo <= lo && hi <= r.hi { return true }
+        if r.lo < lo { lo = r.lo }
+        if r.hi > hi { hi = r.hi }
+        layout.regs.swap(i, layout.regs.len() - 1)
+        layout.regs.truncate(layout.regs.len() - 1)
+    }
+    if hi - lo > 8 || layout.regs.len() >= (std.u32.MAX - 64).to_u64() { return false }
+    layout.regs.push(RegisterRange { lo, hi })
+    true
+}
+
+priv fn PcodeLayout.location(layout: PcodeLayout, v: sleigh.Var, big: bool) -> Option<(u32, u8, u64)> {
+    for i in 0u64..layout.regs.len() {
+        let r = layout.regs[i]
+        if r.lo > v.offset || v.offset + v.size.to_u64() > r.hi { continue }
+        let size = (r.hi - r.lo).to_u8()
+        let shift = bw.pcode_shift(big, size, v.size.to_u8(), v.offset - r.lo)
+        return .Some((i.to_u32(), size, shift))
+    }
+    .None
+}
+
+fn PcodeLayout.input(layout: PcodeLayout, lang: sleigh.Language, mut l: bw.Lifted, v: sleigh.Var) -> Option<bw.Arg> {
+    if v.size > 8 { return .None }
+    let w = v.size.to_u8()
+    let space = lang.spaces[v.space.to_u64()]
+    if v.space == 0 { return .Some(.Const(v.offset & bw.mask_of(w))) }
+    if v.space == lang.code_space { return .Some(l.get(.Load, w, .Const(v.offset), .None)) }
+    if v.space == lang.unique_space {
+        if layout.locals.len() > 0 {
+            let i = layout.local_index(v)?
+            return .Some(l.get(.Copy, w, .Slot((layout.regs.len() + i).to_u32()), .None))
+        }
+        for (var, value) in layout.temps {
+            if value == bw.Arg.None || v.offset < var.offset || v.offset + v.size.to_u64() > var.offset + var.size.to_u64() { continue }
+            let size = var.size.to_u8()
+            return .Some(l.read_piece(value, size, w, bw.pcode_shift(space.big, size, w, v.offset - var.offset)))
+        }
+        for t in layout.wide {
+            if t.lo == bw.Arg.None || v.offset < t.offset || v.offset + v.size.to_u64() > t.offset + 16 { continue }
+            let shift = bw.pcode_shift(space.big, 16, w, v.offset - t.offset)
+            return .Some(t.piece(mut l, w, shift))
+        }
+        return .None
+    }
+    if space.name != "register" { return .None }
+    let (slot, size, shift) = layout.location(v, space.big)?
+    .Some(l.read_piece(.Slot(slot), size, w, shift))
+}
+
+fn PcodeLayout.forget_temps(mut layout: PcodeLayout, v: sleigh.Var) {
+    for i in 0u64..layout.temps.len() {
+        let old = layout.temps[i].0
+        if old.offset < v.offset + v.size.to_u64() && v.offset < old.offset + old.size.to_u64() {
+            layout.temps[i] = (old, .None)
+        }
+    }
+}
+
+fn PcodeLayout.output(mut layout: PcodeLayout, lang: sleigh.Language, mut l: bw.Lifted, v: sleigh.Var, value: bw.Arg) -> bool {
+    let w = v.size.to_u8()
+    if v.space == lang.code_space { l.act(.Store, w, .Const(v.offset), value); return true }
+    if v.space == lang.unique_space {
+        if layout.locals.len() > 0 {
+            let i = layout.local_index(v) ?? return false
+            l.set((layout.regs.len() + i).to_u32(), .Copy, w, value, .None)
+            return true
+        }
+        layout.forget_temps(v)
+        layout.forget_wide(v)
+        let saved = l.get(.Copy, w, value, .None)
+        layout.temps.push((v, saved))
+        return true
+    }
+    let space = lang.spaces[v.space.to_u64()]
+    if space.name != "register" { return false }
+    let .Some((slot, size, shift)) = layout.location(v, space.big) else { return false }
+    l.write_piece(slot, size, w, shift, value)
+    layout.written[slot.to_u64()] = true
+    true
+}
+
+priv fn PcodeLayout.lower(mut layout: PcodeLayout, lang: sleigh.Language, mut l: bw.Lifted, step: RawStep, op: sleigh.Pcode, dest_op: u64) -> bool {
+    if op.n_ins == 0 || op.n_ins > 3 { return false }
+    let i = op.ins.to_u64()
+    let x = step.vars[i]
+    let w = x.size.to_u8()
+    let code = op.code
+    if op.out != sleigh.NIL && (w == 16 || step.vars[op.out.to_u64()].size == 16) {
+        return layout.lower_wide(lang, mut l, step, op)
+    }
+    if code == 4 || code == 5 {
+        if dest_op == bw.NO_BLOCK || op.n_ins != (if code == 4 { 1 } else { 2 }) { return false }
+        if code == 4 { l.act(.Jump, w, .Const(dest_op), .None) }
+        else {
+            let testvar = step.vars[i+1]
+            let .Some(arg) = layout.input(lang, mut l, testvar) else { return false }
+            let cond = l.get(.Ne, testvar.size.to_u8(), arg, .Const(0))
+            l.act(.CJump, w, .Const(dest_op), cond)
+        }
+        return true
+    }
+    if code == 10 {
+        let .Some(target) = layout.input(lang, mut l, x) else { return false }
+        l.act(.Return, w, target, .None)
+        return true
+    }
+    if code == 2 || code == 3 {
+        if x.space != 0 || x.offset != lang.code_space.to_u64() || op.n_ins != code.to_u32() { return false }
+        let .Some(addr) = layout.input(lang, mut l, step.vars[i+1]) else { return false }
+        if code == 3 {
+            let val = step.vars[i+2]
+            let .Some(v) = layout.input(lang, mut l, val) else { return false }
+            l.act(.Store, val.size.to_u8(), addr, v); return true
+        }
+        if op.out == sleigh.NIL { return false }
+        let dest = step.vars[op.out.to_u64()]
+        let read = l.get(.Load, dest.size.to_u8(), addr, .None)
+        return layout.output(lang, mut l, dest, read)
+    }
+    if op.out == sleigh.NIL || code >= 41 && code <= 59 && w < 4 { return false }
+    let dest = step.vars[op.out.to_u64()]
+    let .Some(a) = layout.input(lang, mut l, x) else { return false }
+    let b = bw.Arg.None; let c = bw.Arg.None; let w2: u8 = 0
+    if op.n_ins > 1 {
+        b = layout.input(lang, mut l, step.vars[i+1]) ?? return false
+        w2 = step.vars[i+1].size.to_u8()
+    }
+    if op.n_ins > 2 { c = layout.input(lang, mut l, step.vars[i+2]) ?? return false }
+    let .Some(v) = l.scalar_pcode(code, dest.size.to_u8(), w, w2, a, b, c) else { return false }
+    layout.output(lang, mut l, dest, v)
+}
+
+/// Branch targets are instruction addresses. A constant-space target is
+/// instead a p-code-relative edge and must not be treated as a machine PC.
+priv fn PcodeLayout.flow(mut layout: PcodeLayout, lang: sleigh.Language, steps: Vec<RawStep>, mut bad: u64, mut opcode: u8) -> Option<bw.Flow> {
+    let count = steps.len()
+    if count == 0 || lang.spaces[lang.code_space.to_u64()].unit != 1 { return .None }
+    let leaders: Map<u64, u64> = Map.new()
+    let pcs: Map<u64, u64> = Map.new()
+    let base: u64 = 0
+    for step in steps { pcs.insert(step.at, base); base += step.span() }
+    let limit = base
+    base = 0
+    leaders.insert(0, 0)
+    for step in steps {
+        bad = step.at
+        for j in 0u64..step.ops.len() {
+            let op = step.ops[j]
+            opcode = op.code
+            for k in 0u32..op.n_ins + 1 {
+                let index = if k == op.n_ins { op.out } else { op.ins + k }
+                if index == sleigh.NIL { continue }
+                let v = step.vars[index.to_u64()]
+                if v.space.to_u64() >= lang.spaces.len() { return .None }
+                let register = lang.spaces[v.space.to_u64()].name == "register"
+                let paired = v.size == 16 && (v.space == lang.unique_space || register)
+                if !bw.pcode_width(v.size) && !paired { return .None }
+                if v.space == 0 { continue }
+                if v.offset > std.u64.MAX - v.size.to_u64() { return .None }
+                if register {
+                    if v.size == 16 {
+                        if !layout.include(wide_half(v, false)) || !layout.include(wide_half(v, true)) { return .None }
+                    } else if !layout.include(v) { return .None }
+                }
+            }
+            if op.code == 4 || op.code == 5 || op.code == 10 {
+                if op.n_ins < 1 { return .None }
+                if op.code != 10 {
+                    let dest = step.target(lang, pcs, base, j)?
+                    leaders.insert(dest, bw.NO_BLOCK)
+                }
+                leaders.insert(base + j + 1, bw.NO_BLOCK)
+            }
+        }
+        base += step.span()
+    }
+    for r in layout.regs {
+        if !bw.pcode_width((r.hi - r.lo).to_u32()) { return .None }
+        layout.written.push(false)
+    }
+    let blocks: Vec<bw.Block> = []
+    let l = bw.Lifted.new()
+    l.temps = bw.pcode_temp_base(layout.regs.len().to_u32())
+    let at: Vec<u64> = []
+    base = 0
+    for step in steps {
+        bad = step.at
+        layout.temps = []; layout.wide = []
+        if !layout.locals_for_step(step, lang) { return .None }
+        for j in 0u64..step.span() {
+            if leaders.contains(base + j) {
+                leaders.insert(base + j, blocks.len())
+                blocks.push(bw.Block { start: step.at, end: step.end, from: l.ops.len(), to: l.ops.len(), next: [] })
+            }
+            if j < step.ops.len() {
+                let op = step.ops[j]
+                opcode = op.code
+                let dest = bw.NO_BLOCK
+                if op.code == 4 || op.code == 5 { dest = step.target(lang, pcs, base, j)? }
+                if !layout.lower(lang, mut l, step, op, dest) { return .None }
+            }
+            let b = blocks.len() - 1
+            blocks[b].end = step.end; blocks[b].to = l.ops.len()
+        }
+        while at.len() < l.ops.len() { at.push(step.at) }
+        base += step.span()
+    }
+    if leaders.contains(limit) {
+        let end = steps[count-1].end
+        leaders.insert(limit, blocks.len())
+        blocks.push(bw.Block { start: end, end, from: l.ops.len(), to: l.ops.len(), next: [] })
+    }
+    let loop_entry = false
+    for i in 0u64..blocks.len() {
+        bad = blocks[i].start
+        let last = if blocks[i].to == blocks[i].from { bw.Il.Copy } else { l.ops[blocks[i].to - 1].k }
+        if last == bw.Il.Return { continue }
+        if last == bw.Il.Jump || last == bw.Il.CJump {
+            let bw.Arg.Const(dest) = l.ops[blocks[i].to - 1].a else { return .None }
+            let target = leaders.get(dest) ?? return .None
+            if target == bw.NO_BLOCK { return .None }
+            if target == 0 { loop_entry = true }
+            blocks[i].next.push(target)
+            if last == bw.Il.Jump { continue }
+        }
+        if i + 1 < blocks.len() { blocks[i].next.push(i + 1) }
+        else if last == bw.Il.CJump { return .None }
+        else {
+            // A byte slice ending at a non-branch has an observable fall-through.
+            l.act(.Return, 8, .None, .None); at.push(blocks[i].end)
+            blocks[i].to = l.ops.len()
+        }
+    }
+    let entry = steps[0].at
+    if loop_entry { blocks.push(bw.Block { start: entry, end: entry, from: l.ops.len(), to: l.ops.len(), next: [0] }) }
+    .Some(bw.Flow { entry, ops: l.ops.clone(), temps: l.temps, blocks: move blocks, at: move at, missed: 0, count })
+}
+
+priv fn raw_name(mut out: std.bytes.Bytes, range: RegisterRange) {
+    out.push_str("register:"); sleigh.push_hex(mut out, range.lo)
+    out.push_byte(':'); out.push_u64(range.hi - range.lo)
+}
+
+priv fn PcodeLayout.operand(layout: PcodeLayout, mut out: std.bytes.Bytes, s: bw.Ssa, id: u32) {
+    if id == bw.NIL { return }
+    out.push_byte(' ')
+    let x = s.real(id)
+    let n = s.nodes[x.to_u64()]
+    match n.tag {
+        bw.Tag.Const => { out.push_str("0x"); sleigh.push_hex(mut out, n.x) },
+        bw.Tag.Param => raw_name(mut out, layout.regs[n.x]),
+        bw.Tag.Undef => out.push_str("undef"),
+        _ => { out.push_byte('%'); out.push_u64(x.to_u64()) },
+    }
+}
+
+priv fn PcodeLayout.listing(layout: PcodeLayout, s: bw.Ssa) -> std.bytes.Bytes {
+    let live = bw.live_nodes(s)
+    let out = std.bytes.Bytes.new()
+    let ids: Vec<Vec<u32>> = []
+    for i in 0u64..s.blocks.len() { ids.push([]) }
+    for i in 0u64..s.nodes.len() {
+        let n = s.nodes[i]
+        if live[i] && (n.tag == bw.Tag.Op || n.tag == bw.Tag.Phi) { ids[n.block.to_u64()].push(i.to_u32()) }
+    }
+    for i in 0u64..s.blocks.len() {
+        let block = s.blocks[i]
+        out.push_str("block "); out.push_u64(i); out.push_str(" 0x"); sleigh.push_hex(mut out, block.start)
+        out.push_str(" from")
+        for src in block.preds { out.push_byte(' '); out.push_u64(src) }
+        out.push_str(" ->")
+        for dest in block.next { out.push_byte(' '); out.push_u64(dest) }
+        out.push_byte('\n')
+        for id in ids[i] {
+            let n = s.nodes[id.to_u64()]
+            out.push_str("  %"); out.push_u64(id.to_u64()); out.push_str(" = ")
+            out.push_str(if n.tag == bw.Tag.Phi { "phi" } else if n.k == bw.Il.Return && n.a == bw.NIL { "exit" } else { bw.il_name(n.k) })
+            let w = if n.tag == bw.Tag.Phi && n.x < layout.regs.len() { layout.regs[n.x].hi - layout.regs[n.x].lo } else { n.w.to_u64() }
+            out.push_byte('.'); out.push_u64(w)
+            if n.k == bw.Il.Jump || n.k == bw.Il.CJump {
+                out.push_str(" block"); out.push_u64(block.next[0])
+            } else { layout.operand(mut out, s, n.a) }
+            layout.operand(mut out, s, n.b); layout.operand(mut out, s, n.c)
+            if n.tag == bw.Tag.Phi { for a in n.args { layout.operand(mut out, s, a) } }
+            out.push_byte('\n')
+            if n.k == bw.Il.Return {
+                for j in 0u64..n.args.len() {
+                    if !layout.written[j] { continue }
+                    out.push_str("    "); raw_name(mut out, layout.regs[j]); out.push_str(" =")
+                    layout.operand(mut out, s, n.args[j]); out.push_byte('\n')
+                }
+            }
+        }
+    }
+    move out
+}
+
+fn pcode_ssa(lang: sleigh.Language, mut e: sleigh.Engine) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let steps: Vec<RawStep> = []
+    let at = e.base
+    let end = e.base + e.code.len()
+    while at < end {
+        let size = try { e.pcode(lang, at)? } catch { err => { std.sys.Stdio.eprintln("exsanguinate: p-code at $at: $err"); return 1 } }
+        if size == 0 || size > end - at { std.sys.Stdio.eprintln("exsanguinate: incomplete instruction at $at"); return 1 }
+        steps.push(RawStep { at, end: at + size, ops: e.ops.clone(), vars: e.vars.clone() })
+        at += size
+    }
+    let layout = PcodeLayout { regs: [], written: [], temps: [], wide: [], locals: [] }
+    let bad = e.base; let opcode: u8 = 0
+    let .Some(flow) = layout.flow(lang, steps, mut bad, mut opcode) else {
+        std.sys.Stdio.eprintln("exsanguinate: unsupported p-code, range or flow at $bad (opcode $opcode)")
+        return 1
+    }
+    let s = bw.build_pcode_ssa(flow, layout.regs.len().to_u32())
+    s.settle()
+    let out = layout.listing(s)
+    std.sys.Stdio.write_out(out)?
+    0
+}

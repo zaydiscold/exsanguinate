@@ -1,0 +1,67 @@
+/// Heritage::calcMultiequals and renameRecurse for normalized slot ranges.
+/// A fixed slot is one register, flag, or promoted stack range. The write
+/// sets seed the iterated dominance frontier. A slot with no downstream
+/// read never needs a materialized MULTIEQUAL.
+namespace bw
+
+const MERGE_SLOT: u32 = 0xffff_fffe
+
+priv fn Ssa.frontiers(s: Ssa, dom: Vec<u64>) -> Vec<Vec<u64>> {
+    let front: Vec<Vec<u64>> = []
+    for i in 0u64..dom.len() { front.push([]) }
+    for b in 1u64..dom.len() {
+        if s.blocks[b].preds.len() < 2 { continue }
+        for pred in s.blocks[b].preds {
+            let x = pred
+            while x != dom[b] {
+                let n = front[x].len()
+                if n > 0 && front[x][n - 1] == b { break }
+                front[x].push(b)
+                x = dom[x]
+            }
+        }
+    }
+    move front
+}
+
+priv fn add_write(mut writes: Vec<Vec<u64>>, slot: u64, block: u64) {
+    let n = writes[slot].len()
+    if n == 0 || writes[slot][n - 1] != block { writes[slot].push(block) }
+}
+
+fn Ssa.place_merges(mut s: Ssa, flow: Flow, order: Vec<u64>, places: Vec<(u32, u8)>) {
+    if order.len() < 2 { return }
+    let dom = dominators(s)
+    let front = s.frontiers(dom)
+    let writes: Vec<Vec<u64>> = []
+    for i in 0u64..s.params.len() { writes.push([]) }
+    for b in 0u64..order.len() {
+        s.blocks[b].idom = dom[b]
+        let block = flow.blocks[order[b]]
+        for i in block.from..block.to {
+            let op = flow.ops[i]
+            if op.out < s.temp_base() { add_write(mut writes, op.out.to_u64(), b) }
+            if op.k == Il.Store && places.len() > 0 && places[i].0 != 0 {
+                add_write(mut writes, SLOT_TEMP.to_u64() + places[i].0.to_u64() - 1, b)
+            }
+            if op.k == Il.Call {
+                for j in 0u32..SLOT_TEMP {
+                    if clobbered(s.arch, j) || s.arch == Arch.X64 && j == 4 { add_write(mut writes, j.to_u64(), b) }
+                }
+            }
+        }
+    }
+    let seen: Vec<u64> = std.Vec.filled(order.len(), NO_BLOCK)
+    for slot in 0u64..writes.len() {
+        while writes[slot].len() > 0 {
+            let x = writes[slot].pop() ?? NO_BLOCK
+            if seen[x] == slot { continue }
+            seen[x] = slot
+            for b in front[x] {
+                if s.blocks[b].defs[slot] == MERGE_SLOT { continue }
+                s.blocks[b].defs[slot] = MERGE_SLOT
+                if seen[b] != slot { writes[slot].push(b) }
+            }
+        }
+    }
+}

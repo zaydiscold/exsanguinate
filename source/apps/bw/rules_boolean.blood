@@ -1,0 +1,214 @@
+/// RuleBooleanDedup, RuleBooleanUndistribute, RuleLessEqual,
+/// RuleLessNotEqual and RuleFloatRange.
+namespace bw
+
+/// Bit 0 means less, bit 1 equal, bit 2 greater. Bit 3 (unordered)
+/// stays clear for IEEE ordered comparisons. Never use integer complements
+/// on a float predicate.
+@derive(Copy)
+priv struct Relation {
+    a: u32
+    b: u32
+    w: u8
+    outcomes: u8
+    domain: u8
+}
+
+priv fn Ssa.relation(s: Ssa, id: u32) -> Option<Relation> {
+    let n = s.nodes[id.to_u64()]
+    if n.tag != Tag.Op { return .None }
+    let outcomes: u8 = match n.k {
+        Il.LtU | Il.LtS | Il.FLt => 1,
+        Il.Eq | Il.FEq => 2,
+        Il.LeU | Il.LeS | Il.FLe => 3,
+        Il.Ne => 5,
+        Il.FUnordered => 8,
+        _ => return .None,
+    }
+    let domain: u8 = match n.k {
+        Il.LtU | Il.LeU => 1,
+        Il.LtS | Il.LeS => 2,
+        Il.FLt | Il.FLe | Il.FEq | Il.FUnordered => 3,
+        _ => 0,
+    }
+    .Some(Relation { a: s.real(n.a), b: s.real(n.b), w: n.w, outcomes, domain })
+}
+
+priv fn Ssa.combine_relations(mut s: Ssa, op: RuleOp) -> u32 {
+    let .Some(x) = s.relation(op.a) else { return NIL }
+    let .Some(y) = s.relation(op.b) else { return NIL }
+    let .Some(r) = x.orient(y) else { return NIL }
+    let mask = if op.k == Il.Or { x.outcomes | r } else if op.k == Il.And { x.outcomes & r } else { x.outcomes ^ r }
+    if mask == 0 { return s.constant(0) }
+    if mask == x.outcomes { return op.a }
+    if mask == r { return op.b }
+    let result = x
+    if result.domain == 0 { result.domain = y.domain }
+    s.emit_relation(op, result, mask)
+}
+
+priv fn Relation.orient(x: Relation, y: Relation) -> Option<u8> {
+    if x.w != y.w || x.domain != y.domain && (x.domain == 3 || y.domain == 3 || x.domain != 0 && y.domain != 0) { return .None }
+    let r = y.outcomes
+    if x.a == y.b && x.b == y.a { r = ((r & 1) << 2) | (r & 10) | ((r & 4) >> 2) }
+    else if x.a != y.a || x.b != y.b { return .None }
+    .Some(r)
+}
+
+priv fn Ssa.emit_relation(mut s: Ssa, op: RuleOp, x: Relation, mask: u8) -> u32 {
+    let float = x.domain == 3
+    let signed = x.domain == 2
+    if mask == 0 || !float && mask == 8 { return s.constant(0) }
+    if mask == 15 || mask == 7 && !float { return s.constant(1) }
+    if float && mask == 8 { return s.op(Il.FUnordered, x.w, x.a, x.b, NIL, op.block, op.at) }
+    let k = match mask {
+        1 | 4 => if float { Il.FLt } else if signed { Il.LtS } else { Il.LtU },
+        2 => if float { Il.FEq } else { Il.Eq },
+        3 | 6 => if float { Il.FLe } else if signed { Il.LeS } else { Il.LeU },
+        5 => if float { return NIL } else { Il.Ne },
+        _ => return NIL,
+    }
+    if mask == 4 || mask == 6 { return s.op(k, x.w, x.b, x.a, NIL, op.block, op.at) }
+    s.op(k, x.w, x.a, x.b, NIL, op.block, op.at)
+}
+
+/// A lone flag at a proven position. Used by RuleOrCompare and
+/// RulePopcountBoolXor, which care only whether the bit is set.
+fn Ssa.flag_bit(s: Ssa, id: u32, w: u8) -> Option<(u32, u64)> {
+    if s.is_flag(id) { return .Some((id, 0)) }
+    let n = s.nodes[id.to_u64()]
+    if n.tag != Tag.Op { return .None }
+    let a = s.real(n.a)
+    let shift: u64 = 0
+    if n.k == Il.Shl { shift = s.value(n.b) ?? return .None }
+    else if n.k == Il.Add && a == s.real(n.b) { shift = 1 }
+    else if n.k == Il.Mul {
+        let m = s.value(n.b) ?? return .None
+        if m.popcount() != 1 { return .None }
+        shift = 63 - m.leading_zeros()
+    } else { return .None }
+    if shift >= n.w.to_u64() * 8 || shift >= w.to_u64() * 8 || !s.is_flag(a) { return .None }
+    .Some((a, shift))
+}
+
+priv fn Ssa.parity_flags(mut s: Ssa, op: RuleOp) -> u32 {
+    if s.value(op.b) != .Some(1) || !s.is_op(op.a, Il.Popcount) { return NIL }
+    let pc = s.nodes[op.a.to_u64()]
+    let input = s.real(pc.a)
+    if !s.is_op(input, Il.Or) && !s.is_op(input, Il.Xor) { return NIL }
+    let n = s.nodes[input.to_u64()]
+    let w = if n.w < pc.w { n.w } else { pc.w }
+    let .Some((x, i)) = s.flag_bit(s.real(n.a), w) else { return NIL }
+    let .Some((y, j)) = s.flag_bit(s.real(n.b), w) else { return NIL }
+    if i == j && n.k != Il.Xor { return NIL }
+    s.op(Il.Xor, 1, x, y, NIL, op.block, op.at)
+}
+
+fn Ssa.rule_boolean(mut s: Ssa, op: RuleOp) -> u32 {
+    let a = op.a; let b = op.b
+    if op.k == Il.And {
+        let r = s.parity_flags(op)
+        if r != NIL { return r }
+    }
+    if op.k == Il.Select {
+        if !s.is_flag(a) || !s.is_flag(b) || !s.is_flag(op.c) { return NIL }
+        if s.value(op.c) == .Some(0) || op.c == a { return s.op(Il.And, 1, a, b, NIL, op.block, op.at) }
+        if s.value(b) == .Some(1) || b == a { return s.op(Il.Or, 1, a, op.c, NIL, op.block, op.at) }
+        if s.value(b) == .Some(0) || s.value(op.c) == .Some(1) {
+            let inv = s.negate(a, op.block, op.at)
+            if s.value(b) == .Some(0) { return s.op(Il.And, 1, inv, op.c, NIL, op.block, op.at) }
+            return s.op(Il.Or, 1, inv, b, NIL, op.block, op.at)
+        }
+        return NIL
+    }
+    // RuleNotDistribute acts only on two boolean inputs. A masked
+    // integer AND can also have a boolean output without boolean inputs.
+    if op.k == Il.Xor && s.value(b) == .Some(1) && (s.is_op(a, Il.And) || s.is_op(a, Il.Or)) {
+        let n = s.rule_op(a.to_u64())
+        if s.is_flag(n.a) && s.is_flag(n.b) {
+            let x = s.negate(n.a, op.block, op.at)
+            let y = s.negate(n.b, op.block, op.at)
+            return s.op(if n.k == Il.And { Il.Or } else { Il.And }, 1, x, y, NIL, op.block, op.at)
+        }
+    }
+    let r = s.combine_relations(op)
+    if r != NIL { return r }
+    if op.k != Il.And && op.k != Il.Or { return NIL }
+    let dual = if op.k == Il.And { Il.Or } else { Il.And }
+    for (inside, other) in [(a, b), (b, a)] {
+        let n = s.nodes[inside.to_u64()]
+        if n.tag != Tag.Op || n.w < op.w { continue }
+        let x = s.real(n.a); let y = s.real(n.b)
+        if n.k == Il.Xor && x == other && s.value(y) == .Some(mask_of(n.w)) {
+            return s.constant(if op.k == Il.And { 0 } else { mask_of(op.w) })
+        }
+        if x != other && y != other { continue }
+        if n.k == dual { return s.low(op, other) }
+        if n.k == op.k { return s.low(op, inside) }
+    }
+    if !s.has_width(a, dual, op.w) || !s.has_width(b, dual, op.w) { return NIL }
+    let left = s.rule_op(a.to_u64()); let right = s.rule_op(b.to_u64())
+    for (common, x) in [(left.a, left.b), (left.b, left.a)] {
+        if common != right.a && common != right.b { continue }
+        let y = if common == right.a { right.b } else { right.a }
+        let z = s.op(op.k, op.w, x, y, NIL, op.block, op.at)
+        return s.op(dual, op.w, common, z, NIL, op.block, op.at)
+    }
+    NIL
+}
+
+/// RuleThreeWayCompare. Map the less, equal, greater and unordered
+/// outcomes through the exact sequence of sized integer operations. This
+/// covers both sums of extended comparisons minus one and differences
+/// of two comparisons. Stop if the leaves disagree about the operands.
+@derive(Copy)
+priv struct ThreeWay {
+    first: Option<Relation>
+    count: u8
+}
+
+priv fn ThreeWay.evaluate(mut t: ThreeWay, s: Ssa, id: u32, depth: u8) -> Option<Vec<u64>> {
+    if id == NIL || depth == 0 { return .None }
+    if s.value(id) is .Some(v) { return .Some([v,v,v,v]) }
+    if s.relation(id) is .Some(r) {
+        let m = r.outcomes
+        if t.first is .Some(x) {
+            m = x.orient(r)?
+            if x.domain == 0 { let typed = x; typed.domain = r.domain; t.first = .Some(typed) }
+        } else { t.first = .Some(r) }
+        t.count += 1
+        let values: Vec<u64> = []
+        for j in 0u64..4 { values.push((m.to_u64() >> j) & 1) }
+        return .Some(move values)
+    }
+    if s.nodes[id.to_u64()].tag != Tag.Op { return .None }
+    let n = s.rule_op(id.to_u64())
+    match n.k {
+        Il.Sub | Il.Add | Il.Xor | Il.Mul | Il.Or | Il.And => {},
+        _ => return .None,
+    }
+    let left = t.evaluate(s, n.a, depth - 1)?
+    let right = t.evaluate(s, n.b, depth - 1)?
+    for i in 0u64..4 { left[i] = eval(n.k, n.w, left[i], right[i], 0)? }
+    .Some(move left)
+}
+
+fn Ssa.three_way(mut s: Ssa, op: RuleOp) -> u32 {
+    let reverse = s.value(op.a) is .Some(_)
+    let term = if reverse { op.b } else { op.a }
+    let .Some(value) = s.value(if reverse { op.a } else { op.b }) else { return NIL }
+    if !s.is_op(term, Il.Add) && !s.is_op(term, Il.Sub) { return NIL }
+    let tree = ThreeWay { first: .None, count: 0 }
+    let .Some(values) = tree.evaluate(s, term, 4) else { return NIL }
+    let .Some(r) = tree.first else { return NIL }
+    if tree.count != 2 { return NIL }
+    let result: u64 = 0
+    let n: u64 = if r.domain == 3 { 4 } else { 3 }
+    for i in 0u64..n {
+        let a = if reverse { value } else { values[i] }
+        let b = if reverse { values[i] } else { value }
+        let bit = eval(op.k, op.w, a, b, 0) ?? return NIL
+        result = result | (bit << i)
+    }
+    s.emit_relation(op, r, result.to_u8())
+}

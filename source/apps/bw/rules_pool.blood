@@ -1,0 +1,167 @@
+/// ActionPool (action.cc / coreaction.cc). Rules share an immutable view of
+/// one operation. A replacement is a value number, never a reference into
+/// nodes, since adding an operation can move the entire table.
+namespace bw
+
+@derive(Copy)
+struct RuleOp {
+    k: Il
+    w: u8
+    a: u32
+    b: u32
+    c: u32
+    block: u64
+    at: u64
+}
+
+fn Ssa.rule_op(s: Ssa, i: u64) -> RuleOp {
+    let n = s.nodes[i]
+    RuleOp { k: n.k, w: n.w, a: s.real(n.a), b: s.real(n.b), c: s.real(n.c), block: n.block.to_u64(), at: n.at }
+}
+
+/// Rules registered for an opcode, in ActionPool order. An empty list
+/// protects control flow, memory, calls and unknown instructions.
+@derive(Eq, Copy)
+enum Rule { Local, Identity, Collapse, Shift, Pieces, Division, Boolean, ThreeWay, Overflow, SignTest, Compare, Bits, ShiftMask, PullSub, Subflow, Terms, PositiveDiv, Range, Float }
+
+priv fn rule_list(k: Il) -> Vec<Rule> {
+    match k {
+        Il.Load | Il.Store | Il.Unknown | Il.Jump | Il.CJump | Il.Call | Il.Return | Il.Trap => [],
+        Il.And | Il.Or => [.Local, .Identity, .Collapse, .Pieces, .Boolean, .Range, .Bits],
+        Il.Select => [.Local, .Division, .Pieces, .Boolean],
+        Il.Copy => [.Local, .Pieces, .PullSub, .Subflow],
+        Il.Eq | Il.Ne => [.Local, .Pieces, .ThreeWay, .SignTest, .Compare, .Subflow],
+        Il.LtU | Il.LtS | Il.LeU | Il.LeS => [.Local, .ThreeWay, .Compare],
+        Il.Xor => [.Local, .Identity, .Collapse, .Boolean, .Bits],
+        Il.OverSub | Il.OverAdd => [.Local, .Overflow],
+        Il.Mul => [.Local, .Identity, .Collapse],
+        Il.Add | Il.Sub => [.Local, .Identity, .Division, .Terms],
+        Il.DivU => [.Local, .Identity, .Division],
+        Il.DivS => [.Local, .Identity, .Division, .PositiveDiv],
+        Il.RemS => [.Local, .Identity, .PositiveDiv],
+        Il.MulHiU => [.Local, .Division],
+        Il.RemU | Il.SwapBytes | Il.ReverseBits => [.Local, .Identity],
+        Il.Shl => [.Local, .Shift, .ShiftMask],
+        Il.Shr | Il.Sar => [.Local, .Division, .Pieces, .Shift, .ShiftMask],
+        Il.FEq | Il.FLt | Il.FLe | Il.FUnordered | Il.FFromF | Il.FFromS | Il.FFromU |
+        Il.FToX | Il.FToS | Il.FToU => [.Local, .Float],
+        _ => [.Local],
+    }
+}
+
+fn Ssa.apply_rules(mut s: Ssa, op: RuleOp) -> u32 {
+    for rule in rule_list(op.k) {
+        let r = match rule {
+            Rule.Local => s.simplify(op.k, op.w, op.a, op.b, op.c, op.block, op.at),
+            Rule.Identity => s.rule_identity(op),
+            Rule.Terms => s.rule_terms(op),
+            Rule.PositiveDiv => s.rule_positive_div(op),
+            Rule.Collapse => s.rule_collapse(op),
+            Rule.Boolean => s.rule_boolean(op),
+            Rule.Float => s.rule_float(op),
+            Rule.Range => s.rule_range(op),
+            Rule.ThreeWay => s.three_way(op),
+            Rule.Overflow => s.rule_overflow(op),
+            Rule.SignTest => s.rule_sign_test(op),
+            Rule.Compare => s.rule_compare(op),
+            Rule.Division => s.rule_division(op),
+            Rule.Pieces => s.rule_pieces(op.k, op.w, op.a, op.b, op.c, op.block, op.at),
+            Rule.PullSub => s.pull_sub_multi(op),
+            Rule.Subflow => s.rule_subflow(op),
+            Rule.Bits => s.rule_bits(op),
+            Rule.ShiftMask => s.rule_shift_mask(op),
+            Rule.Shift => s.rule_shift(op),
+        }
+        if r != NIL { return s.pass_address(op.k, op.w, r, op.a, op.b) }
+    }
+    NIL
+}
+
+/// Descendant lists for function-local replacement. Stale edges through a
+/// forwarded value are harmless. Follow them too, since patterns can inspect
+/// several inputs deep and a rewrite there may enable a rule at the root.
+struct RulePool {
+    users: Vec<Vec<u32>>
+    todo: Vec<u32>
+    pending: Vec<u32>
+    queued: Vec<bool>
+    visited: Vec<u64>
+    epoch: u64
+    origin: Vec<u32>
+}
+
+fn RulePool.new() -> RulePool {
+    RulePool { users: [], todo: [], pending: [], queued: [], visited: [], epoch: 0, origin: [] }
+}
+
+priv fn RulePool.enqueue(mut p: RulePool, id: u32) {
+    if p.queued[id.to_u64()] { return }
+    p.queued[id.to_u64()] = true
+    p.todo.push(id)
+}
+
+fn RulePool.index(mut p: RulePool, s: Ssa, origin: u32) {
+    let start = p.users.len()
+    for i in start..s.nodes.len() {
+        p.users.push([]); p.queued.push(false); p.visited.push(0)
+        p.origin.push(if origin == NIL { i.to_u32() } else { origin })
+    }
+    for i in start..s.nodes.len() {
+        let n = s.nodes[i]
+        if n.to != NIL || n.tag != Tag.Phi && (n.tag != Tag.Op || n.a == NIL) { continue }
+        let id = i.to_u32()
+        if n.tag == Tag.Phi {
+            for a in n.args { p.users[s.real(a).to_u64()].push(id) }
+        } else {
+            for a in [n.a, n.b, n.c] { if a != NIL { p.users[s.real(a).to_u64()].push(id) } }
+        }
+        p.enqueue(id)
+    }
+}
+
+fn RulePool.replace(mut p: RulePool, id: u32, to: u32) {
+    // Follow the old name when another rule simplifies its replacement.
+    p.users[to.to_u64()].push(id)
+    p.pending.push(id)
+}
+
+/// Coalesce overlapping descendant walks. No rule reads a stale value while
+/// the wave drains, since rule_op resolves every operand through Ssa.real.
+fn RulePool.flush(mut p: RulePool) {
+    p.todo.truncate(0)
+    p.epoch += 1
+    for id in p.pending { p.visited[id.to_u64()] = p.epoch }
+    while p.pending.len() > 0 {
+        let x = (p.pending.pop() ?? NIL).to_u64()
+        for j in 0u64..p.users[x].len() {
+            let u = p.users[x][j]
+            if p.visited[u.to_u64()] == p.epoch { continue }
+            p.visited[u.to_u64()] = p.epoch
+            p.enqueue(u)
+            p.pending.push(u)
+        }
+    }
+}
+
+/// Funcdata::cseFindInBlock. The same incoming value gives a short list
+/// of candidates. Restrict this to the original instruction order and
+/// operations with no memory access, traps, or floating-point exceptions.
+fn RulePool.common(p: RulePool, s: Ssa, id: u32, op: RuleOp) -> u32 {
+    match op.k {
+        Il.Copy | Il.Sext | Il.Add | Il.Sub | Il.Mul | Il.MulHiS | Il.MulHiU |
+        Il.And | Il.Or | Il.Xor | Il.Shl | Il.Shr | Il.Sar |
+        Il.Eq | Il.Ne | Il.LtU | Il.LeU | Il.LtS | Il.LeS | Il.Carry | Il.OverAdd | Il.OverSub |
+        Il.Select | Il.Popcount | Il.Clz | Il.SwapBytes | Il.ReverseBits => {},
+        _ => return NIL,
+    }
+    let key = if op.b != NIL && p.users[op.b.to_u64()].len() < p.users[op.a.to_u64()].len() { op.b } else { op.a }
+    let candidates = p.users[key.to_u64()]
+    if candidates.len() > 64 { return NIL }
+    for prev in candidates {
+        if prev >= id { break }
+        let n = s.nodes[prev.to_u64()]
+        if n.to != NIL || n.tag != Tag.Op || n.k != op.k || n.w != op.w || n.block.to_u64() != op.block { continue }
+        if s.real(n.a) == op.a && s.real(n.b) == op.b && s.real(n.c) == op.c { return prev }
+    }
+    NIL
+}

@@ -1,0 +1,111 @@
+/// Serialize only parsed fields into the project. Child order and repeated
+/// names matter for unions, enums, register arguments and tree fragments.
+namespace sang
+
+priv fn ix_child(mut d: Document, src: [u8]) -> Option<xml.Token> fails { DocError } {
+    loop {
+        let t = d.next(src)? ?? fail DocError.InvalidXml
+        if t.kind == xml.TokenKind.EndTag { return .None }
+        if t.kind == xml.TokenKind.StartTag || t.kind == xml.TokenKind.EmptyTag { return .Some(t) }
+        if t.kind == xml.TokenKind.Comment { continue }
+        if t.kind != xml.TokenKind.Text || xml.decode(t.content(src)).trim() != "" { fail DocError.InvalidRecord }
+    }
+}
+
+priv fn ix_row_fields(mut out: std.bytes.Bytes, t: xml.Token, src: [u8], tag: str, typed: bool) fails { DocError } {
+    let count = 0u64
+    if typed {
+        let kind = std.text.lower(tag)
+        out.push_str("\"kind\":\"$kind\"")
+    }
+    for rule in std.text.split(ix_schema(tag), " ") {
+        if rule == "" { continue }
+        let key = ix_attr_name(rule)
+        let field = t.attr_qualified(src, key)
+        let .Some(a) = field else {
+            if !rule.ends_with("?") { fail DocError.InvalidRecord }
+            continue
+        }
+        let value = a.value(src)
+        if value == "" && (!rule.ends_with("?") || key == "SIZE") { fail DocError.InvalidRecord }
+        if typed || count != 0 { out.push_byte(',') }
+        let name = std.text.lower(key)
+        out.push_str("\"$name\":")
+        if ix_offset_field(key) { bw.push_json(mut out, ix_hex(ix_address(value)?)) }
+        else { bw.push_json(mut out, value) }
+        count += 1
+    }
+    let attrs = t.attrs(src)
+    while attrs.next(src) is .Some(_) {
+        if count == 0 { fail DocError.InvalidRecord }
+        count -= 1
+    }
+    if tag == "CODE_BLOCK" || tag == "ADDRESS_RANGE" {
+        ix_check_range(attr(t, src, "START"), attr(t, src, "END"))?
+    } else if tag == "REGISTER_VALUE_RANGE" {
+        ix_check_size(attr(t, src, "START_ADDRESS"), attr(t, src, "LENGTH"))?
+    } else if tag == "DEFINED_DATA" {
+        ix_check_size(attr(t, src, "ADDRESS"), attr(t, src, "SIZE"))?
+    }
+}
+
+fn ix_read_row(mut out: std.bytes.Bytes, mut d: Document, src: [u8], t: xml.Token, typed: bool) -> str fails { DocError } {
+    if d.depth > 32 || out.len() > 16777216 { fail DocError.InvalidSpec }
+    let tag = d.tag.clone()
+    out.push_byte('{')
+    let before = out.len()
+    ix_row_fields(mut out, t, src, tag, typed)?
+    let endian = ""
+    if ix_text_tag(tag) {
+        if out.len() != before { out.push_byte(',') }
+        out.push_str("\"text\":")
+        let value = if t.kind == xml.TokenKind.StartTag { ix_body(mut d, src)? } else { "" }
+        bw.push_json(mut out, value)
+    } else if t.kind == xml.TokenKind.StartTag {
+        let first = true
+        while ix_child(mut d, src)? is .Some(child) {
+            if !ix_accepts(tag, d.tag) { fail DocError.InvalidRecord }
+            if first {
+                if out.len() != before { out.push_byte(',') }
+                out.push_str("\"children\":[")
+                first = false
+            } else { out.push_byte(',') }
+            if tag == "DEFINED_DATA" && (d.tag == "DISPLAY_SETTINGS" || d.tag == "DISPLAY_SETTING") {
+                endian = attr(child, src, "ENDIAN")
+            }
+            let _ = ix_read_row(mut out, mut d, src, child, true)?
+        }
+        if !first { out.push_byte(']') }
+    }
+    out.push_byte('}')
+    move endian
+}
+
+fn ix_read_section(mut out: std.bytes.Bytes, mut d: Document, src: [u8], t: xml.Token,
+    mut strings: Vec<IxString>, mut records: Vec<ProjectRecord>) fails { DocError } {
+    if t.kind == xml.TokenKind.EmptyTag { return }
+    let group = d.tag.clone()
+    let first = true
+    while ix_child(mut d, src)? is .Some(child) {
+        if !ix_accepts(group, d.tag) { fail DocError.InvalidRecord }
+        // Ghidra reads legacy address properties as Note bookmarks. Give the
+        // workbench a single editable record and write it in the current form.
+        if group == "PROPERTIES" && std.text.lower(attr(child, src, "TYPE")) == "bookmarks" &&
+            child.attr_qualified(src, "ADDRESS") is .Some(addr) {
+            let category = attr(child, src, "NAME")
+            if category == "" { fail DocError.InvalidRecord }
+            if child.kind == xml.TokenKind.StartTag && ix_child(mut d, src)? is .Some(_) { fail DocError.InvalidRecord }
+            records.push(ProjectRecord { kind: "bookmark", typ: "Note", category: move category,
+                address: ix_hex(ix_address(addr.value(src))?), value: attr(child, src, "VALUE") })
+            continue
+        }
+        if first {
+            let key = ix_section_key(group)
+            out.push_str(",\"$key\":[")
+            first = false
+        } else { out.push_byte(',') }
+        let endian = ix_read_row(mut out, mut d, src, child, group == "DATATYPES")?
+        if group == "DATA" { ix_data(mut strings, src, child, endian)? }
+    }
+    if !first { out.push_byte(']') }
+}

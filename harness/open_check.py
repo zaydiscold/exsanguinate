@@ -1,4 +1,4 @@
-"""Check `sanguinate open` with small local AArch64 or x86-64 fixtures."""
+"""Check `exsanguinate open` with small local AArch64 or x86-64 fixtures."""
 
 import argparse
 import base64

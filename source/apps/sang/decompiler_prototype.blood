@@ -5,7 +5,7 @@ priv fn dt_identifier_byte(b: u8) -> bool {
     b == '_' || std.text.is_ascii_alnum(b)
 }
 
-priv fn dt_parameter_name(s: str) -> bool {
+fn dt_parameter_name(s: str) -> bool {
     if s.len == 0 || !std.text.is_ascii_alpha(s.byte(0)) || s.ends_with("_t") { return false }
     for b in std.bytes.of_str(s) { if !dt_identifier_byte(b) { return false } }
     match s {

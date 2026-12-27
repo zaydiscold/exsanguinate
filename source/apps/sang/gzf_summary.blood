@@ -1,0 +1,65 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0 (the "License").
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+// http://www.apache.org/licenses/LICENSE-2.0
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// MetadataManager and ProgramDB.getMetadata() from Ghidra 12.0.3.
+namespace sang
+
+fn gzf_db_string(b: [u8], at: u64) -> str fails { DocError } {
+    if at > b.len || b.len - at < 4 { fail DocError.InvalidRecord }
+    let n = std.bytes.load_u32_be(b, at).to_u64()
+    if n > b.len - at - 4 { fail DocError.InvalidRecord }
+    std.bytes.to_str(b[at + 4..at + 4 + n]) ?? fail DocError.InvalidRecord
+}
+
+// The Ghidra metadata table may contain filesystem paths and arbitrary options.
+// Only retain transfer-relevant fields with well-known meanings.
+priv fn gzf_summary_field(key: str) -> bool {
+    match key {
+        "Language ID" | "Compiler ID" | "Processor" | "Endian" | "Address Size" |
+        "Minimum Address" | "Maximum Address" | "# of Bytes" | "# of Memory Blocks" |
+        "# of Instructions" | "# of Defined Data" | "# of Functions" | "# of Symbols" |
+        "# of Data Types" | "# of Data Type Categories" | "Analyzed" |
+        "Created With Ghidra Version" | "Executable Format" => true,
+        _ => false,
+    }
+}
+
+fn gzf_summary(src: [u8], h: DbHeader, tables: Vec<DbTable>, language: str, mut out: std.bytes.Bytes) fails { DocError } {
+    let seen: Map<str, bool> = Map.new()
+    let format = "Ghidra Program"
+    out.push_str(",\"metadata\":{")
+    for t in tables {
+        if t.name != "Metadata" { continue }
+        if t.version != 0 || t.key_type != 3 || t.types.len() != 2 ||
+            t.types[0] != 4 || t.types[1] != 4 { fail DocError.InvalidSpec }
+        let rows = db_rows(src, h, t.root)?
+        if rows.len() != t.count.to_u64() { fail DocError.InvalidRecord }
+        for row in rows {
+            let bytes = db_record(src, h, row)?
+            let b = bytes.view_of()
+            let key = gzf_db_string(b, 0)?
+            if !gzf_summary_field(key) { continue }
+            let value = gzf_db_string(b, 4 + key.len)?
+            if b.len != 8 + key.len + value.len || seen.contains(key) { fail DocError.InvalidRecord }
+            if key == "Executable Format" { format = value.clone() }
+            if seen.len() != 0 { out.push_byte(',') }
+            bw.push_json(mut out, key)
+            out.push_byte(':')
+            bw.push_json(mut out, value)
+            seen.insert(move key, true)
+        }
+    }
+    out.push_str("},\"format\":")
+    bw.push_json(mut out, format)
+    out.push_str(",\"processor\":")
+    let end = std.text.find(language, ":") ?? fail DocError.InvalidRecord
+    bw.push_json(mut out, language[0..end])
+}

@@ -1,5 +1,51 @@
 namespace sang
 
+priv fn desk_references(refs: std.json.DocNode) fails { GraphError } {
+    if !refs.is_array() { fail GraphError.InvalidProject }
+    let rows = refs.elems()
+    while rows.next(refs) is .Some(row) {
+        let _ = graphio_address(graph_text(row, "at")?)?
+        let _ = graphio_address(graph_text(row, "to")?)?
+        let kind = graph_text(row, "kind")?
+        if kind.len > 256 { fail GraphError.TooLarge }
+    }
+}
+
+priv fn desk_optional_text(row: std.json.DocNode, key: str) fails { GraphError } {
+    if row.get(key) is .Some(field) {
+        let _ = field.as_str() ?? fail GraphError.InvalidProject
+    }
+}
+
+priv fn desk_annotations(root: std.json.DocNode, key: str) fails { GraphError } {
+    let .Some(items) = root.get(key) else { return }
+    if !items.is_array() { fail GraphError.InvalidProject }
+    let labels: Map<u64, u64> = Map.new()
+    let rows = items.elems()
+    while rows.next(items) is .Some(row) {
+        let addr = graphio_address(graph_text(row, "address")?)?
+        if key == "regions" { continue }
+        desk_optional_text(row, "type")?
+        if key == "comments" {
+            let _ = graph_text(row, "text")?
+        } else if key == "bookmarks" {
+            desk_optional_text(row, "category")?
+            desk_optional_text(row, "description")?
+        } else if key == "labels" {
+            let name = graph_text(row, "name")?
+            if name == "" { fail GraphError.InvalidProject }
+            desk_optional_text(row, "namespace")?
+            if row.get("exsanguinate_label") is .Some(flag) {
+                let editable = flag.as_bool() ?? fail GraphError.InvalidProject
+                if editable {
+                    if name.len > 1024 || labels.contains(addr) { fail GraphError.InvalidProject }
+                    labels.insert(addr, 1)
+                }
+            }
+        }
+    }
+}
+
 priv fn desk_validate(src: [u8]) fails { GraphError } {
     let doc = std.json.Doc.parse_bytes(src) ?? fail GraphError.InvalidProject
     let root = doc.root()
@@ -11,7 +57,7 @@ priv fn desk_validate(src: [u8]) fails { GraphError } {
         if !list.is_array() { fail GraphError.InvalidProject }
         let rows = list.elems()
         while rows.next(list) is .Some(row) {
-            let _ = graph_address(graph_text(row, "address")?)?
+            let _ = graphio_address(graph_text(row, "address")?)?
             let size = row.get("length") ?? fail GraphError.InvalidProject
             let n = size.as_u64() ?? fail GraphError.InvalidProject
             if n == 0 || n > 4294967295 { fail GraphError.InvalidProject }
@@ -24,10 +70,14 @@ priv fn desk_validate(src: [u8]) fails { GraphError } {
             }
         }
     }
+    if root.get("references") is .Some(global_refs) { desk_references(global_refs)? }
+    for key in ["labels", "comments", "bookmarks", "regions"] {
+        desk_annotations(root, key)?
+    }
     let seen: Map<u64, u64> = Map.new()
     let it = fs.elems()
     while it.next(fs) is .Some(f) {
-        let addr = graph_address(graph_text(f, "address")?)?
+        let addr = graphio_address(graph_text(f, "address")?)?
         if seen.contains(addr) { fail GraphError.AmbiguousFunction }
         seen.insert(addr, 1)
         let name = graph_text(f, "name")?
@@ -36,19 +86,24 @@ priv fn desk_validate(src: [u8]) fails { GraphError } {
             let readable = r.as_str() ?? fail GraphError.InvalidProject
             if readable.len > 65536 { fail GraphError.TooLarge }
         }
+        if f.get("original_name") is .Some(saved) {
+            let original = saved.as_str() ?? fail GraphError.InvalidProject
+            if original.len > 65536 { fail GraphError.TooLarge }
+            if f.get("original_readable") is .Some(r) {
+                let readable = r.as_str() ?? fail GraphError.InvalidProject
+                if readable.len > 65536 { fail GraphError.TooLarge }
+            }
+        }
+        if f.get("ranges") is .Some(ranges) {
+            if !ranges.is_array() { fail GraphError.InvalidProject }
+        }
         let flag = f.get("import") ?? fail GraphError.InvalidProject
         let stub = flag.as_bool() ?? fail GraphError.InvalidProject
         if !stub {
             let blocks = f.get("blocks") ?? fail GraphError.InvalidProject
             let refs = f.get("references") ?? fail GraphError.InvalidProject
-            if !blocks.is_array() || !refs.is_array() { fail GraphError.InvalidProject }
-            let rows = refs.elems()
-            while rows.next(refs) is .Some(row) {
-                let _ = graph_address(graph_text(row, "at")?)?
-                let _ = graph_address(graph_text(row, "to")?)?
-                let kind = graph_text(row, "kind")?
-                if kind.len > 256 { fail GraphError.TooLarge }
-            }
+            if !blocks.is_array() { fail GraphError.InvalidProject }
+            desk_references(refs)?
         }
     }
 }
@@ -61,6 +116,7 @@ fn desk_page(src: [u8]) -> std.bytes.Bytes fails { GraphError } {
     desk_core(mut script)
     script.push_str(desk_editor())
     script.push_str(desk_search())
+    script.push_str(desk_tree())
     script.push_str("\n")
     script.push_str(desk_program())
     script.push_str("\nstartDesk();")
@@ -69,7 +125,7 @@ fn desk_page(src: [u8]) -> std.bytes.Bytes fails { GraphError } {
     out.push_str("<!doctype html><html lang='en'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>")
     out.push_str("<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; script-src 'sha256-")
     out.push_str(std.enc.base64_str(digest[0..32], .Standard))
-    out.push_str("'\"><title>Sanguinate · Workbench</title><style>")
+    out.push_str("'\"><title>Exsanguinate · Workbench</title><style>")
     desk_style(mut out)
     out.push_str(desk_program_style())
     out.push_str("</style><body>")
@@ -84,10 +140,10 @@ fn desk_page(src: [u8]) -> std.bytes.Bytes fails { GraphError } {
 }
 
 fn desk_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
-    if args.len() != 2 { std.sys.Stdio.eprintln("usage: sanguinate workbench PROJECT.json"); return 2 }
+    if args.len() != 2 { std.sys.Stdio.eprintln("usage: exsanguinate workbench PROJECT.json"); return 2 }
     let data = std.sys.Fs.read_regular_bounded(args[1], 16777216)?
     let html = try { desk_page(data.view_of())? } catch {
-        err => { std.sys.Stdio.eprintln("sanguinate workbench: ${err}"); return 1 },
+        err => { std.sys.Stdio.eprintln("exsanguinate workbench: ${err}"); return 1 },
     }
     std.sys.Stdio.write_out(html)?
     0

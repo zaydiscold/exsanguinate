@@ -1,0 +1,74 @@
+/// RuleSborrow and RuleScarry. For a fixed argument, the overflowing
+/// results form one interval at a signed boundary. Compute its bound in
+/// the original width, including subtraction of INT_MIN.
+namespace bw
+
+@overflow(wrap)
+fn Ssa.rule_overflow(mut s: Ssa, op: RuleOp) -> u32 {
+    let m = mask_of(op.w)
+    let min = (m >> 1) + 1
+    let max = min - 1
+    let x = op.a
+    let below = false
+    let bound: u64 = 0
+    if op.k == Il.OverSub && op.a == op.b { return s.constant(0) }
+    if s.value(op.b) is .Some(v) {
+        let c = v & m
+        if c == 0 { return s.constant(0) }
+        below = (c >= min) == (op.k == Il.OverAdd)
+        let limit = if below { min } else { max }
+        bound = if op.k == Il.OverAdd { limit - c } else { limit + c }
+    } else if op.k == Il.OverSub && s.value(op.a) is .Some(v) {
+        let c = v & m
+        below = c < min
+        bound = if below { c - max } else { c - min }
+        x = op.b
+    } else { return NIL }
+    let k = s.constant(bound & m)
+    if below { return s.op(.LtS, op.w, x, k, NIL, op.block, op.at) }
+    s.op(.LtS, op.w, k, x, NIL, op.block, op.at)
+}
+
+/// RuleTestSign, RuleShiftCompare, RuleAndCompare. Check possible output
+/// bits first so no truncated constant can become a spurious equality.
+fn Ssa.rule_sign_test(mut s: Ssa, op: RuleOp) -> u32 {
+    let .Some(y) = s.value(op.b) else { return NIL }
+    let n = s.rule_op(op.a.to_u64())
+    if n.k != Il.And && n.k != Il.Shr && n.k != Il.Sar { return NIL }
+    let .Some(v) = s.value(n.b) else { return NIL }
+    let sign = n.w.to_u64() * 8 - 1
+    let top = 1u64 << sign
+    let m = mask_of(op.w)
+    let shifted = n.k != Il.And
+    if shifted && v == sign || n.k == Il.And && v == top && op.w >= n.w {
+        let set = if n.k == Il.Sar { mask_of(n.w) & m } else if shifted { 1u64 } else { top }
+        if y != 0 && y != set { return s.constant(if op.k == Il.Ne { 1 } else { 0 }) }
+        let zero = s.constant(0)
+        if (op.k == Il.Ne) == (y == 0) { return s.op(.LtS, n.w, n.a, zero, NIL, op.block, op.at) }
+        return s.op(.LeS, n.w, zero, n.a, NIL, op.block, op.at)
+    }
+    if n.w != op.w { return NIL }
+    if n.k == Il.And {
+        if y == 0 && v != 0 && v != m && ((m ^ v) & ((m ^ v) + 1)) == 0 {
+            if op.k == Il.Eq { return s.binary_rule(op, .LtU, n.a, (m ^ v) + 1) }
+            let limit = s.constant(m ^ v)
+            return s.op(.LtU, op.w, limit, n.a, NIL, op.block, op.at)
+        }
+        if s.has_width(n.a, Il.Shr, n.w) {
+            let shift = s.rule_op(n.a.to_u64())
+            let .Some(k) = s.value(shift.b) else { return NIL }
+            if k == 0 || k > sign || v > (m >> k) || (y & v) != y { return NIL }
+            let bits = s.binary_rule(op, Il.And, shift.a, v << k)
+            return s.binary_rule(op, op.k, bits, y << k)
+        }
+        return NIL
+    }
+    if n.k != Il.Shr || v == 0 || v > sign { return NIL }
+    if y > (m >> v) { return s.constant(if op.k == Il.Ne { 1 } else { 0 }) }
+    let step = 1u64 << v
+    if (s.nz_mask(n.a, 4) & (step - 1)) == 0 { return s.binary_rule(op, op.k, n.a, y << v) }
+    if y != 0 { return NIL }
+    if op.k == Il.Eq { return s.binary_rule(op, .LtU, n.a, step) }
+    let limit = s.constant(step - 1)
+    s.op(.LtU, op.w, limit, n.a, NIL, op.block, op.at)
+}

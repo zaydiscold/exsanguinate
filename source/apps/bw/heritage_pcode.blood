@@ -1,0 +1,92 @@
+/// Scalar p-code semantics over normalized byte ranges. Keep every result
+/// in a fresh temporary until the destination has been merged with any
+/// unaffected bytes of its containing register.
+namespace bw
+
+pub fn pcode_width(w: u32) -> bool { w == 1 || w == 2 || w == 4 || w == 8 }
+
+/// Offset of a subrange in bits, independent of byte order.
+pub fn pcode_shift(big: bool, size: u8, part: u8, offset: u64) -> u64 {
+    8 * (if big { size.to_u64() - part.to_u64() - offset } else { offset })
+}
+
+pub fn Lifted.read_piece(mut l: Lifted, arg: Arg, size: u8, part: u8, bits: u64) -> Arg {
+    let x = if bits == 0 { arg } else { l.get(.Shr, size, arg, .Const(bits)) }
+    l.get(.Copy, part, x, .None)
+}
+
+pub fn Lifted.write_piece(mut l: Lifted, slot: u32, size: u8, part: u8, bits: u64, value: Arg) {
+    if size == part { l.set(slot, .Copy, size, value, .None); return }
+    let low = l.get(.Copy, part, value, .None)
+    let new = if bits == 0 { low } else { l.get(.Shl, size, low, .Const(bits)) }
+    let mask = mask_of(size) ^ (mask_of(part) << bits)
+    let old = l.get(.And, size, .Slot(slot), .Const(mask))
+    l.set(slot, .Or, size, old, new)
+}
+
+/// CPUI_* numbers are from opcodes.hh. Input width, rather than output
+/// width, selects the sign bit of comparisons and overflow operations.
+pub fn Lifted.scalar_pcode(mut l: Lifted, code: u8, out: u8, w: u8, w2: u8, a: Arg, b: Arg, c: Arg) -> Option<Arg> {
+    if a == Arg.None { return .None }
+    let bits = w.to_u64() * 8
+    let sign = 1u64 << (bits - 1)
+    let k = match code {
+        1 | 17 | 64 => return .Some(l.get(.Copy, w, a, .None)),
+        18 => return .Some(l.get(.Sext, w, a, .None)),
+        11 => Il.Eq, 12 => Il.Ne, 13 => Il.LtS, 14 => Il.LeS, 15 => Il.LtU, 16 => Il.LeU,
+        19 | 66 => Il.Add, 20 => Il.Sub, 21 => Il.Carry, 22 => Il.OverAdd, 23 => Il.OverSub,
+        24 => return .Some(l.get(.Sub, w, .Const(0), a)),
+        25 => return .Some(l.get(.Xor, w, a, .Const(mask_of(w)))),
+        26 | 38 => Il.Xor, 27 | 39 => Il.And, 28 | 40 => Il.Or,
+        29 => Il.Shl, 30 => Il.Shr, 31 => Il.Sar, 32 => Il.Mul,
+        33 | 34 | 35 | 36 => {
+            let Arg.Const(d) = b else { return .None }
+            if d == 0 { return .None }
+            if code == 33 { Il.DivU } else if code == 34 { Il.DivS } else if code == 35 { Il.RemU } else { Il.RemS }
+        },
+        37 => return .Some(l.get(.Xor, w, a, .Const(1))),
+        41 => Il.FEq,
+        42 => {
+            if b == Arg.None { return .None }
+            let equal = l.get(.FEq, w, a, b)
+            return .Some(l.get(.Xor, 1, equal, .Const(1)))
+        },
+        43 => Il.FLt, 44 => Il.FLe,
+        46 => return .Some(l.get(.FUnordered, w, a, a)),
+        47 => Il.FAdd, 48 => Il.FDiv, 49 => Il.FMul, 50 => Il.FSub,
+        51 => return .Some(l.get(.Xor, w, a, .Const(sign))),
+        52 => return .Some(l.get(.And, w, a, .Const(sign - 1))),
+        53 => return .Some(l.get(.FSqrt, w, a, .None)),
+        54 | 55 => {
+            if w < 4 || out < 4 || code == 55 && w == out { return .None }
+            return .Some(l.get(if code == 54 { Il.FFromS } else { Il.FFromF }, out, a, .Const(w.to_u64())))
+        },
+        57 | 58 => return .Some(l.get(.FRound, w, a, .Const(if code == 57 { 1 } else { 2 }))),
+        62 => {
+            if w + w2 != out || b == Arg.None { return .None }
+            let high = l.get(.Shl, out, a, .Const(w2.to_u64() * 8))
+            return .Some(l.get(.Or, out, high, b))
+        },
+        63 => {
+            let Arg.Const(offset) = b else { return .None }
+            if out > w || offset > (w - out).to_u64() { return .None }
+            return .Some(l.read_piece(a, w, out, offset * 8))
+        },
+        65 => {
+            if b == Arg.None || c == Arg.None { return .None }
+            let delta = l.get(.Mul, out, b, c)
+            return .Some(l.get(.Add, out, a, delta))
+        },
+        72 => return .Some(l.get(.Popcount, w, a, .None)),
+        73 => return .Some(l.get(.Clz, w, a, .None)),
+        _ => return .None,
+    }
+    if b == Arg.None { return .None }
+    if code >= 29 && code <= 31 && w2 > w {
+        // P-code shift counts are not truncated to the left operand width.
+        let over = l.get(.LeU, w2, .Const(bits), b)
+        let count = l.get3(.Select, w2, over, .Const(bits), b)
+        return .Some(l.get(k, w, a, count))
+    }
+    .Some(l.get(k, w, a, b))
+}

@@ -1,15 +1,18 @@
-"""Run the Sanguinate regression suite and report coverage separately.
+"""Run the Exsanguinate regression suite and report coverage separately.
 
 Pass --gd the prepared Ghidra C++ engine directory containing stock-judge.
 The default suite uses installed Ghidra data files and offline Chromium.
 Use --headless to include Java comparisons. No Blood rebuild is performed.
 """
 import argparse
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+
+from slot import slot
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -45,6 +48,15 @@ def suite(gd, headless, extra):
     yield ('import_xml_check',)
     yield ('export_xml_check',)
     yield 'version_check', SAMPLE
+    yield ('transfer_check',)
+    yield ('build_check',)
+    yield ('graphio_check', *(['--ghidra', GHIDRA] if headless else []))
+    yield ('sourcemap_check',)
+    yield ('symmap_check', *(['--ghidra'] if headless else []))
+    yield ('hexfile_check', *(['--ghidra'] if headless else []))
+    yield ('batch_check', PROCESSORS, *(['--headless'] if headless else []))
+    yield ('cheader_check', *(['--all'] if headless else []))
+    yield ('cparse_check', *(['--headless'] if headless else []))
     yield 'typeview_check', '--all', '--runtime'
     yield 'raw_check', PROCESSORS, '--all'
     yield 'project_graph_check', SAMPLE
@@ -58,6 +70,11 @@ def suite(gd, headless, extra):
     yield 'stock_datatests', gd
     yield ('stripped_check', *(['--headless'] if headless else []))
     if headless:
+        yield ('archive_check',)
+        yield ('desk_headless', SAMPLE, '--tree')
+        yield ('export_xml_ghidra',)
+        yield ('gzf_annotations', '--reopen')
+        yield ('gzf_write_check',)
         yield ('export_headless_check',)
         yield 'db_check', *extra
         for name in ('types_check', 'gzf_check', 'packed_check', 'annotations_check', 'scalar_compare'):
@@ -68,9 +85,16 @@ def run(binary, name, *args):
     print(f'▶ {name}', flush=True)
     if name.endswith('.mjs'):
         cmd = ['node', HERE / name]
+    elif name == 'graphio_check':
+        cmd = ['uv', 'run', '--no-project', '--with', 'networkx', '--with', 'pydot',
+               'python', '-B', HERE / 'graphio_check.py']
     else:
         cmd = [sys.executable, '-B', HERE / (name + '.py')]
-    subprocess.run([*cmd, binary, *args], cwd=ROOT, check=True)
+    legacy_java = name in {'export_headless_check', 'db_check', 'types_check', 'gzf_check',
+                           'packed_check', 'annotations_check', 'scalar_compare'}
+    legacy_java |= name in {'stripped_check', 'stripped_variants'} and '--headless' in args
+    with slot('ghidra') if legacy_java else nullcontext():
+        subprocess.run([*cmd, binary, *args], cwd=ROOT, check=True)
 
 
 def main():

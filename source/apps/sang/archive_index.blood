@@ -1,0 +1,130 @@
+// Ghidra IndexedLocalFileSystem and IndexedV1LocalFileSystem. Logical names
+// never participate in host file access. Only validated storage IDs do.
+namespace sang
+
+struct ArchiveItem {
+    storage: str
+    id: str
+}
+
+struct ArchiveTree {
+    folders: Map<str, bool>
+    files: Map<str, ArchiveItem>
+}
+
+priv fn archive_path(path: str) -> bool {
+    if path.len < 2 || path.len > 4096 || !path.starts_with("/") || path.ends_with("/") ||
+        path.contains("//") || path.contains("/../") || path.contains("/./") ||
+        path.ends_with("/..") || path.ends_with("/.") || path.contains(":") { return false }
+    for c in std.bytes.of_str(path) { if c < 32 { return false } }
+    true
+}
+
+priv fn archive_insert(mut tree: ArchiveTree, path: str, storage: str, id: str) fails { ArchiveError } {
+    if !archive_path(path) || tree.files.contains(path) || tree.files.len() >= 8192 ||
+        !tree.folders.contains(std.path.parent(path) ?? fail ArchiveError.InvalidIndex) { fail ArchiveError.InvalidIndex }
+    if storage.len != 8 { fail ArchiveError.InvalidIndex }
+    for b in std.bytes.of_str(storage) {
+        if !(b >= '0' && b <= '9') && !(b >= 'a' && b <= 'f') { fail ArchiveError.InvalidIndex }
+    }
+    tree.files.insert(path.clone(), ArchiveItem { storage: storage.clone(), id: id.clone() })
+}
+
+priv fn archive_folder(mut tree: ArchiveTree, path: str) fails { ArchiveError } {
+    if !archive_path(path) || tree.folders.contains(path) || tree.folders.len() >= 8192 ||
+        !tree.folders.contains(std.path.parent(path) ?? fail ArchiveError.InvalidIndex) { fail ArchiveError.InvalidIndex }
+    tree.folders.insert(path.clone(), true)
+}
+
+fn archive_index(src: [u8]) -> ArchiveTree fails { ArchiveError } {
+    let text = std.bytes.to_str(src) ?? fail ArchiveError.InvalidIndex
+    if std.bytes.count_byte(src, 10) > 16388 { fail ArchiveError.SizeLimit }
+    let lines = std.text.lines(text)
+    let n = lines.len()
+    if n < 4 || lines[0] != "VERSION=1" { fail ArchiveError.UnsupportedIndex }
+    // Ghidra 12.0.3 calls digest(input) for every line, resetting the MD5
+    // state each time. The final digest() is always the empty-input value.
+    if lines[1] != "/" || lines[n - 1] != "MD5:d41d8cd98f00b204e9800998ecf8427e" ||
+        !lines[n - 2].starts_with("NEXT-ID:") { fail ArchiveError.InvalidIndex }
+    let tail = lines[n - 2]
+    let next = std.num.parse_u64_radix(tail[8..tail.len], 16) ?? fail ArchiveError.InvalidIndex
+    let tree = ArchiveTree { folders: Map.new(), files: Map.new() }
+    tree.folders.insert("/", true)
+    let folder = "/"
+    for i in 2u64..n - 2 {
+        let line = lines[i]
+        if line.len > 4096 { fail ArchiveError.SizeLimit }
+        if line.starts_with("/") {
+            archive_folder(mut tree, line)?
+            folder = line.clone()
+        } else {
+            if !line.starts_with("  ") { fail ArchiveError.InvalidIndex }
+            let parts = std.text.split(line[2..line.len].clone(), ":")
+            if (parts.len() != 2 && parts.len() != 3) || parts[1].contains("/") { fail ArchiveError.InvalidIndex }
+            let path = if folder == "/" { "/${parts[1]}" } else { "$folder/${parts[1]}" }
+            let id = if parts.len() == 3 { parts[2] } else { "" }
+            archive_insert(mut tree, path, parts[0], id)?
+            if (std.num.parse_u64_radix(parts[0], 16) ?? fail ArchiveError.InvalidIndex) >= next { fail ArchiveError.InvalidIndex }
+        }
+    }
+    move tree
+}
+
+// A moved folder carries its entire subtree, including empty descendants.
+priv fn archive_relocate(mut tree: ArchiveTree, old: str, dest: str) fails { ArchiveError } {
+    if !archive_path(old) || !tree.folders.contains(old) { fail ArchiveError.InvalidJournal }
+    let prefix = "$old/"
+    if dest != "" {
+        if dest.starts_with(prefix) { fail ArchiveError.InvalidJournal }
+        archive_folder(mut tree, dest)?
+    }
+    let _ = tree.folders.remove(old)
+    let folders = tree.folders.keys()
+    for key in folders {
+        if !key.starts_with(prefix) { continue }
+        let _ = tree.folders.remove(key)
+        if dest != "" {
+            let path = "$dest${key[old.len..key.len]}"
+            if path.len > 4096 || tree.folders.contains(path) { fail ArchiveError.InvalidJournal }
+            tree.folders.insert(move path, true)
+        }
+    }
+    let files = tree.files.keys()
+    for key in files {
+        if !key.starts_with(prefix) { continue }
+        let item = tree.files.remove(key) ?? fail ArchiveError.InvalidJournal
+        if dest != "" {
+            let path = "$dest${key[old.len..key.len]}"
+            archive_insert(mut tree, path, item.storage, item.id)?
+        }
+    }
+}
+
+fn archive_replay(mut tree: ArchiveTree, src: [u8]) fails { ArchiveError } {
+    if std.bytes.count_byte(src, 10) > 2048 { fail ArchiveError.SizeLimit }
+    let text = std.bytes.to_str(src) ?? fail ArchiveError.InvalidJournal
+    for line in std.text.lines(text) {
+        if line.len > 8192 { fail ArchiveError.SizeLimit }
+        let p = std.text.split(line, ":")
+        if p.len() < 2 || p[1] == "" { fail ArchiveError.InvalidJournal }
+        if p.len() == 2 {
+            match p[0] {
+                "FADD" => archive_folder(mut tree, p[1])?,
+                "FDEL" => archive_relocate(mut tree, p[1], "")?,
+                "IDEL" => { let _ = tree.files.remove(p[1]) ?? fail ArchiveError.InvalidJournal },
+                _ => fail ArchiveError.InvalidJournal,
+            }
+        } else if p.len() == 3 && p[2] != "" {
+            match p[0] {
+                "IADD" => archive_insert(mut tree, p[2], p[1], "")?,
+                "FMV" => archive_relocate(mut tree, p[1], p[2])?,
+                "IMV" | "IDSET" => {
+                    let item = tree.files.remove(p[1]) ?? fail ArchiveError.InvalidJournal
+                    if p[0] == "IMV" { archive_insert(mut tree, p[2], item.storage, item.id)? }
+                    else { archive_insert(mut tree, p[1], item.storage, p[2])? }
+                },
+                _ => fail ArchiveError.InvalidJournal,
+            }
+        } else { fail ArchiveError.InvalidJournal }
+    }
+}

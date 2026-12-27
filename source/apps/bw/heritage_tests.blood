@@ -1,0 +1,271 @@
+namespace bw
+
+priv fn heritage_block(i: u64, next: Vec<u64>) -> Block {
+    Block { start: i, end: i + 1, from: i, to: i + 1, next: next.clone() }
+}
+
+priv fn heritage_op(k: Il, out: u32, a: Arg, b: Arg) -> Op {
+    Op { k, w: 8, out, a, b, c: .None }
+}
+
+test "heritage places only the modified slot in a diamond, in predecessor order" {
+    let flow = Flow { entry: 0, temps: SLOT_TEMP, missed: 0, count: 4, at: [0,1,2,3],
+        blocks: [heritage_block(0, [1,2]), heritage_block(1, [3]), heritage_block(2, [3]), heritage_block(3, [])],
+        ops: [heritage_op(.CJump, SLOT_NONE, .Const(1), .Slot(1)),
+              heritage_op(.Copy, 0, .Const(17), .None), heritage_op(.Copy, 0, .Const(42), .None),
+              heritage_op(.Return, SLOT_NONE, .None, .None)] }
+    let s = build_ssa(.A64, flow)
+    s.settle()
+    assert s.blocks[3].phis.len() == 1
+    let id = s.blocks[3].phis[0]
+    let phi = s.nodes[id.to_u64()]
+    assert phi.args.len() == 2 && phi.x == 0 && phi.to == NIL
+    for j in 0u64..2 {
+        let pred = s.blocks[3].preds[j]
+        assert s.value(phi.args[j]) == .Some(if s.blocks[pred].start == 1 { 17 } else { 42 })
+    }
+    assert s.real(s.nodes[s.blocks[3].last.to_u64()].args[0]) == id
+}
+
+test "heritage retains the input and the loop carried definition" {
+    let flow = Flow { entry: 0, temps: SLOT_TEMP, missed: 0, count: 4, at: [0,1,2,3],
+        blocks: [heritage_block(0, [1]), heritage_block(1, [2]), heritage_block(2, [1,3]), heritage_block(3, [])],
+        ops: [heritage_op(.Copy, 0, .Const(7), .None), heritage_op(.Add, 0, .Slot(0), .Const(1)),
+              heritage_op(.CJump, SLOT_NONE, .Const(1), .Slot(1)), heritage_op(.Return, SLOT_NONE, .None, .None)] }
+    let s = build_ssa(.A64, flow)
+    s.settle()
+    assert s.blocks[1].phis.len() == 1
+    let id = s.blocks[1].phis[0]
+    let phi = s.nodes[id.to_u64()]
+    assert s.value(phi.args[0]) == .Some(7)
+    let step = s.real(phi.args[1])
+    assert s.is_op(step, .Add) && s.real(s.nodes[step.to_u64()].a) == id
+    assert s.real(s.nodes[s.blocks[3].last.to_u64()].args[0]) == step
+}
+
+test "conditional constants reach only the dominated low half and stop at the join" {
+    let low = Op { k: .Eq, w: 4, out: 2, a: .Slot(1), b: .Const(10), c: .None }
+    let write = Op { k: .Store, w: 4, out: SLOT_NONE, a: .Slot(0), b: .Slot(1), c: .None }
+    let flow = Flow { entry: 0, temps: SLOT_TEMP, missed: 0, count: 6, at: [0,1,2,3,4,5],
+        blocks: [heritage_block(0, [1]), heritage_block(1, [2,4]), heritage_block(2, [3]),
+                 heritage_block(3, [4]), heritage_block(4, [5]), heritage_block(5, [])],
+        ops: [low, heritage_op(.CJump, SLOT_NONE, .Const(2), .Slot(2)), write,
+              heritage_op(.Store, SLOT_NONE, .Slot(0), .Slot(1)), write, heritage_op(.Return, SLOT_NONE, .None, .None)] }
+    let s = build_ssa(.A64, flow)
+    s.settle()
+    assert s.memory.len() == 3
+    for (id, o) in s.memory {
+        let v = s.value(s.nodes[id.to_u64()].b)
+        if o == 2 { assert v == .Some(10) }
+        else { assert v is .None }
+    }
+}
+
+test "determined branches discard dead stores and remove the matching phi input" {
+    for cond in [0u64, 1u64] {
+        let flow = Flow { entry: 0, temps: SLOT_TEMP, missed: 0, count: 5, at: [0,1,2,3,4],
+            blocks: [heritage_block(0, [1,2]), heritage_block(1, [4]), heritage_block(2, [3]),
+                     heritage_block(3, [4]), heritage_block(4, [])],
+            ops: [heritage_op(.CJump, SLOT_NONE, .Const(1), .Const(cond)),
+                  heritage_op(.Copy, 0, .Const(11), .None), heritage_op(.Copy, 0, .Const(22), .None),
+                  heritage_op(.Store, SLOT_NONE, .Slot(1), .Slot(0)), heritage_op(.Return, SLOT_NONE, .None, .None)] }
+        let s = build_ssa(.A64, flow)
+        s.settle()
+        let p = s.pack()
+        let end = p.blocks.len() - 1
+        assert p.blocks[0].last == NIL && p.blocks[0].next.len() == 1
+        assert p.memory.len() == 1 - cond && end == 3 - cond
+        assert p.blocks[end].preds.len() == 1 && p.blocks[end].phis.len() == 0
+        assert p.value(p.nodes[p.blocks[end].last.to_u64()].args[0]) == .Some(if cond == 1 { 11 } else { 22 })
+    }
+}
+
+test "boolean diamond recovers the condition in either predecessor order" {
+    for invert in [0u64, 1u64] {
+        let flow = Flow { entry: 0, temps: SLOT_TEMP, missed: 0, count: 5, at: [0,1,2,3,4],
+            blocks: [heritage_block(0, [1]), heritage_block(1, [2,3]), heritage_block(2, [4]),
+                     heritage_block(3, [4]), heritage_block(4, [])],
+            ops: [heritage_op(.LtU, 2, .Slot(0), .Slot(1)), heritage_op(.CJump, SLOT_NONE, .Const(2), .Slot(2)),
+                  heritage_op(.Copy, 0, .Const(1 - invert), .None), heritage_op(.Copy, 0, .Const(invert), .None),
+                  heritage_op(.Return, SLOT_NONE, .None, .None)] }
+        let s = build_ssa(.A64, flow)
+        s.settle()
+        let ret = s.nodes[s.blocks[4].last.to_u64()].args[0]
+        assert s.rule_eval(ret, 2, 3) == 1 - invert && s.rule_eval(ret, 3, 2) == invert
+    }
+}
+
+test "raw heritage retains outer bytes of a register in either byte order" {
+    for big in [true, false] {
+        let l = Lifted.new()
+        l.set(0, .Copy, 8, .Const(0x0102030405060708), .None)
+        let shift = pcode_shift(big, 8, 2, 1)
+        l.write_piece(0, 8, 2, shift, .Const(0xaabb))
+        let read = l.read_piece(.Slot(0), 8, 2, shift)
+        l.set(1, .Copy, 2, read, .None)
+        let .Some(value) = l.scalar_pcode(29, 1, 1, 4, .Const(1), .Const(256), .None) else { assert false; continue }
+        l.set(2, .Copy, 1, value, .None)
+        l.act(.Return, 8, .None, .None)
+        let block = Block { start: 0, end: 4, from: 0, to: l.ops.len(), next: [] }
+        let flow = Flow { entry: 0, ops: l.ops.clone(), temps: l.temps, blocks: [move block],
+            at: std.Vec.filled(l.ops.len(), 0u64), missed: 0, count: 1 }
+        let s = build_pcode_ssa(flow, 3)
+        s.settle()
+        let expected: u64 = if big { 0x01aabb0405060708 } else { 0x0102030405aabb08 }
+        assert s.value(s.rule_arg(0)) == .Some(expected)
+        assert s.value(s.rule_arg(1)) == .Some(0xaabb)
+        assert s.value(s.rule_arg(2)) == .Some(0)
+    }
+}
+
+test "unsigned conversion requires both the sign guard and enough discarded bits for a sticky bit" {
+    for (width, precision) in [(8u8, 8u8), (8u8, 4u8), (4u8, 4u8), (4u8, 8u8)] {
+        for good in [true, false] {
+            let l = Lifted.new()
+            let x = Arg.Slot(0)
+            let size = Arg.Const(width.to_u64())
+            let sign = l.get(.LtS, width, if good { x } else { Arg.Slot(1) }, .Const(0))
+            l.act(.CJump, 8, .Const(2), sign)
+            let hi = l.get(.Shr, width, x, .Const(1))
+            let bit = l.get(.And, 4, x, .Const(1))
+            let sticky = l.get(.Or, width, hi, bit)
+            let half = l.get(.FFromS, precision, sticky, size)
+            l.set(2, .FAdd, precision, half, half)
+            l.set(2, .FFromS, precision, x, size)
+            l.act(.Return, 8, .None, .None)
+            let flow = Flow { entry: 0, ops: l.ops.clone(), temps: l.temps, count: 9, missed: 0,
+                at: std.Vec.filled(9, 0u64), blocks: [
+                Block { start: 0, end: 2, from: 0, to: 2, next: [1,2] },
+                Block { start: 2, end: 7, from: 2, to: 7, next: [3] },
+                heritage_block(7, [3]), heritage_block(8, [])] }
+            let s = build_ssa(.A64, flow)
+            s.settle()
+            let out = s.real(s.nodes[s.blocks[3].last.to_u64()].args[2])
+            let expect = good && width >= precision
+            assert s.is_op(out, Il.FFromU) == expect
+            if !expect { continue }
+            let signbit = 1u64 << (width.to_u64()*8-1)
+            for delta in 0u64..4096 {
+                for value in [delta, signbit + delta, mask_of(width) - delta] {
+                    let input = if value < signbit { value } else { value >> 1 | (value & 1) }
+                    let f = eval(.FFromS, precision, input, width.to_u64(), 0) ?? 0
+                    let want = if value < signbit { f } else { eval(.FAdd, precision, f, f, 0) ?? 0 }
+                    assert s.rule_eval(out, value, 0) == want
+                }
+            }
+        }
+    }
+}
+
+test "factor paired edge expressions and preserve the varying input order" {
+    let flow = Flow { entry: 0, temps: SLOT_TEMP, count: 4, missed: 0, at: [0,1,2,3],
+        blocks: [heritage_block(0,[1,2]),heritage_block(1,[3]),heritage_block(2,[3]),heritage_block(3,[])],
+        ops: [heritage_op(.CJump, SLOT_NONE, .Const(1), .Slot(2)),
+              heritage_op(.Mul, 3, .Slot(0), .Const(7)),
+              heritage_op(.Mul, 3, .Slot(1), .Const(7)),
+              heritage_op(.Return, SLOT_NONE, .None, .None)] }
+    let s = build_ssa(.A64, flow)
+    s.settle()
+    let out = s.real(s.nodes[s.blocks[3].last.to_u64()].args[3])
+    assert s.is_op(out, .Mul)
+    let op = s.rule_op(out.to_u64())
+    assert op.block == 3 && s.value(op.b) == .Some(7)
+    let join = s.nodes[op.a.to_u64()]
+    assert join.tag == Tag.Phi && join.args.len() == 2
+    for i in 0u64..2 {
+        let from = s.blocks[s.blocks[3].preds[i]].start
+        assert s.nodes[s.real(join.args[i]).to_u64()].x == from - 1
+    }
+}
+
+test "low merge projections ignore high pieces and keep live wide outputs" {
+    let l = Lifted.new()
+    l.act(.CJump, 8, .Const(1), .Slot(2))
+    l.set(3, .Or, 8, .Slot(0), .Const(0xaa00))
+    l.set(3, .Xor, 8, .Slot(0), .Const(0xbb00))
+    l.set(4, .Copy, 1, .Slot(3), .None)
+    l.act(.Return, 8, .None, .None)
+    let flow = Flow { entry: 0, temps: l.temps, count: 5, missed: 0, at: [0,1,2,3,4], ops: l.ops.clone(),
+        blocks: [heritage_block(0,[1,2]),heritage_block(1,[3]),heritage_block(2,[3]),heritage_block(3,[4]),heritage_block(4,[])] }
+    let s = build_ssa(.A64, flow)
+    s.settle()
+    let out = s.nodes[s.blocks[4].last.to_u64()]
+    assert s.nodes[s.real(out.args[3]).to_u64()].tag == Tag.Phi
+    let low = s.rule_op(s.real(out.args[4]).to_u64())
+    assert low.k == Il.Copy && low.w == 1 && low.a == s.real(out.args[0])
+}
+
+test "raw register ranges beyond the ABI slots merge independently of IL temporaries" {
+    let l = Lifted.new()
+    l.temps = pcode_temp_base(164)
+    let v = l.get(.Mul, 8, .Slot(112), .Const(3))
+    l.act(.CJump, 8, .Const(2), .Slot(163))
+    l.set(150, .Copy, 8, v, .None)
+    l.set(150, .Copy, 8, .Slot(104), .None)
+    l.act(.Return, 8, .None, .None)
+    let flow = Flow { entry: 0, temps: l.temps, count: 5, missed: 0, at: [0,1,2,3,4], ops: l.ops.clone(),
+        blocks: [heritage_block(0,[1]),heritage_block(1,[2,3]),heritage_block(2,[4]),heritage_block(3,[4]),heritage_block(4,[])] }
+    let s = build_pcode_ssa(flow, 164)
+    s.settle()
+    let out = s.nodes[s.blocks[4].last.to_u64()]
+    assert out.args.len() == 164
+    let join = s.nodes[s.real(out.args[150]).to_u64()]
+    assert join.tag == Tag.Phi && join.x == 150
+    for i in 0u64..2 {
+        let id = s.real(join.args[i])
+        if s.blocks[s.blocks[4].preds[i]].start == 2 {
+            assert s.is_op(id, Il.Mul) && s.real(s.nodes[id.to_u64()].a) == s.real(out.args[112])
+        } else { assert id == s.real(out.args[104]) }
+    }
+}
+
+test "loop back edges grow possible masks beyond the initial bits" {
+    for (limit, want) in [(255u64,255u64),(std.u64.MAX,std.u64.MAX)] {
+        let l = Lifted.new()
+        l.set(0, .Copy, 8, .Const(1), .None)
+        let more = l.get(.Shl, 8, .Slot(0), .Const(1))
+        l.set(0, .And, 8, more, .Const(limit))
+        l.act(.CJump, 8, .Const(1), .Slot(1))
+        l.set(2, .And, 8, .Slot(0), .Const(0x100))
+        l.act(.Return, 8, .None, .None)
+        let flow = Flow { entry: 0, temps: l.temps, count: 6, missed: 0, at: [0,1,2,3,4,5], ops: l.ops.clone(),
+            blocks: [heritage_block(0,[1]),Block { start: 1, end: 4, from: 1, to: 4, next: [1,2] },
+                    Block { start: 4, end: 6, from: 4, to: 6, next: [] }] }
+        let s = build_ssa(.A64, flow)
+        s.settle()
+        let phi = s.blocks[1].phis[0]
+        assert s.nz_mask(phi, 1) == want
+        let result = s.nodes[s.blocks[2].last.to_u64()].args[2]
+        if want == 255 { assert s.value(result) == .Some(0) }
+        else { assert s.value(result) is .None }
+    }
+}
+
+test "conditional facts propagate through earlier operations only on a proven edge" {
+    for k in [Il.And, Il.Or] {
+        let cmp = if k == Il.And { Il.Eq } else { Il.Ne }
+        let flow = Flow { entry: 0, temps: SLOT_TEMP, missed: 0, count: 10, at: [0,1,2,3,4,5,6,7,8,9],
+            blocks: [heritage_block(0, [1]), heritage_block(1, [2]), heritage_block(2, [3]),
+                heritage_block(3, [4]), heritage_block(4, [5]), heritage_block(5, [6,8]),
+                heritage_block(6, [7]), heritage_block(7, []), heritage_block(8, [9]), heritage_block(9, [])],
+            ops: [heritage_op(.Mul, 4, .Slot(0), .Const(3)),
+                  heritage_op(cmp, 2, .Slot(0), .Const(5)), heritage_op(cmp, 3, .Slot(1), .Const(42)),
+                  heritage_op(.Add, 6, .Slot(4), .Slot(1)), heritage_op(k, 5, .Slot(2), .Slot(3)),
+                  heritage_op(.CJump, SLOT_NONE, .Const(6), .Slot(5)),
+                  heritage_op(.Store, SLOT_NONE, .Slot(1), .Slot(4)), heritage_op(.Return, SLOT_NONE, .None, .None),
+                  heritage_op(.Store, SLOT_NONE, .Slot(1), .Slot(4)), heritage_op(.Return, SLOT_NONE, .None, .None)] }
+        let s = build_pcode_ssa(flow, 7)
+        s.settle()
+        assert s.memory.len() == 2
+        for (id, i) in s.memory {
+            let op = s.rule_op(id.to_u64())
+            let args = s.nodes[s.blocks[s.blocks[op.block].next[0]].last.to_u64()].args
+            if (i == 6) == (k == Il.And) {
+                assert s.value(op.a) == .Some(42) && s.value(op.b) == .Some(15)
+                assert s.value(args[0]) == .Some(5) && s.value(args[6]) == .Some(57)
+            } else {
+                assert s.value(op.a) is .None && s.value(op.b) is .None && s.value(args[0]) is .None && s.value(args[6]) is .None
+            }
+        }
+    }
+}

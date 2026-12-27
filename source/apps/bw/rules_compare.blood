@@ -1,0 +1,100 @@
+/// Comparisons over extensions, masks, shift pairs and boolean encodings.
+namespace bw
+
+priv fn unsigned_cmp(k: Il) -> Il {
+    if k == Il.LtS { Il.LtU } else if k == Il.LeS { Il.LeU } else { k }
+}
+
+priv fn Ssa.test_bit_group(mut s: Ssa, op: RuleOp) -> u32 {
+    if s.flag_bit(op.a, op.w) is .Some((x, _)) {
+        if op.k == Il.Ne { return x }
+        return s.negate(x, op.block, op.at)
+    }
+    let n = s.rule_op(op.a.to_u64())
+    if n.k == Il.Xor && n.w == op.w { return s.op(op.k, op.w, n.a, n.b, NIL, op.block, op.at) }
+    if n.k != Il.Or || n.w < op.w { return NIL }
+    // A shift is reversible in this test only if its source fits the
+    // surviving bits. For other expressions keep the zero test intact.
+    if s.flag_bit(n.a, op.w) is .None && s.flag_bit(n.b, op.w) is .None { return NIL }
+    let x = s.op(op.k, op.w, n.a, op.b, NIL, op.block, op.at)
+    let y = s.op(op.k, op.w, n.b, op.b, NIL, op.block, op.at)
+    s.op(if op.k == Il.Ne { Il.Or } else { Il.And }, 1, x, y, NIL, op.block, op.at)
+}
+
+priv fn Ssa.compare_extended(mut s: Ssa, op: RuleOp, arg: u32, other: u32, reverse: bool) -> u32 {
+    if !s.is_op(arg, Il.Sext) && !s.is_op(arg, Il.Copy) { return NIL }
+    let n = s.rule_op(arg.to_u64())
+    if n.w >= op.w { return NIL }
+    let .Some(v) = s.value(other) else { return NIL }
+    let y = v & mask_of(op.w)
+    let low = y & mask_of(n.w)
+    let signed = op.k == Il.LtS || op.k == Il.LeS
+    let equality = op.k == Il.Eq || op.k == Il.Ne
+    if n.k == Il.Sext {
+        if !equality && !signed { return NIL }
+        if (sext_to64(low, n.w).to_u64() & mask_of(op.w)) != y {
+            if equality { return s.constant(if op.k == Il.Ne { 1 } else { 0 }) }
+            let above = sext_to64(y, op.w) >= 0
+            return s.constant(if above != reverse { 1 } else { 0 })
+        }
+    } else if y != low {
+        if equality { return s.constant(if op.k == Il.Ne { 1 } else { 0 }) }
+        let above = !signed || sext_to64(y, op.w) >= 0
+        return s.constant(if above != reverse { 1 } else { 0 })
+    }
+    let k = if n.k == Il.Sext { op.k } else { unsigned_cmp(op.k) }
+    let value = s.constant(low)
+    if reverse { return s.op(k, n.w, value, n.a, NIL, op.block, op.at) }
+    s.op(k, n.w, n.a, value, NIL, op.block, op.at)
+}
+
+fn Ssa.rule_compare(mut s: Ssa, op: RuleOp) -> u32 {
+    let k = op.k; let w = op.w; let a = op.a; let b = op.b
+    let ca = s.value(a); let cb = s.value(b)
+    let equality = k == Il.Eq || k == Il.Ne
+    let signed = k == Il.LtS || k == Il.LeS
+    if equality && cb == .Some(0) && s.nodes[a.to_u64()].tag == Tag.Op {
+        let r = s.test_bit_group(op)
+        if r != NIL { return r }
+    }
+    let ra = s.compare_extended(op, a, b, false)
+    if ra != NIL { return ra }
+    let rb = s.compare_extended(op, b, a, true)
+    if rb != NIL { return rb }
+    let m = mask_of(w)
+    let bits = w.to_u64() * 8
+    if !equality {
+        let lo: u64 = if signed { 1u64 << (bits - 1) } else { 0 }
+        let hi = lo ^ m
+        let strict = k == Il.LtS || k == Il.LtU
+        if strict && (ca == .Some(hi) || cb == .Some(lo)) { return s.constant(0) }
+        if !strict && (ca == .Some(lo) || cb == .Some(hi)) { return s.constant(1) }
+        if strict && (ca == .Some(lo) || cb == .Some(hi)) { return s.op(Il.Ne, w, a, b, NIL, op.block, op.at) }
+        if !strict && (ca == .Some(hi) || cb == .Some(lo)) { return s.op(Il.Eq, w, a, b, NIL, op.block, op.at) }
+        if signed && s.width(a) < w && s.width(b) < w { return s.op(unsigned_cmp(k), w, a, b, NIL, op.block, op.at) }
+        if !strict && cb is .Some(y) && y != hi {
+            return s.binary_rule(op, if signed { Il.LtS } else { Il.LtU }, a, y.wrapping_add(1) & m)
+        }
+        // Keep the canonical nonnegative test for sign-bias recognition.
+        if !strict && ca is .Some(y) && y != 0 && (y & m) != lo {
+            let bound = s.constant(y.wrapping_sub(1) & m)
+            return s.op(if signed { Il.LtS } else { Il.LtU }, w, bound, b, NIL, op.block, op.at)
+        }
+        return NIL
+    }
+    let .Some(y) = cb else { return NIL }
+    if s.nodes[a.to_u64()].tag != Tag.Op { return NIL }
+    let n = s.rule_op(a.to_u64())
+    let .Some(value) = s.value(n.b) else { return NIL }
+    let impossible = if k == Il.Ne { 1u64 } else { 0u64 }
+    if n.k == Il.And && (y & value) != y { return s.constant(impossible) }
+    if n.k == Il.Or && (y & value & m) != (value & m) { return s.constant(impossible) }
+    if n.w != w { return NIL }
+    if n.k == Il.Xor { return s.binary_rule(op, k, n.a, y ^ value) }
+    if n.k == Il.Shl && value > 0 && value < bits {
+        if (y & ((1u64 << value) - 1)) != 0 { return s.constant(impossible) }
+        let x = s.binary_rule(op, Il.And, n.a, m >> value)
+        return s.binary_rule(op, k, x, y >> value)
+    }
+    NIL
+}

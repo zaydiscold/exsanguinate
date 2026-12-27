@@ -93,7 +93,7 @@ def compare(binary, folder, arch, headless):
     assert {int(f['address'], 16) for f in original} == truth, original
     rows = json.loads(run(binary, 'analyze', stripped))['functions']
     found = {int(f['address'], 16) for f in rows}
-    report('Sanguinate', found)
+    report('Exsanguinate', found)
     assert found == truth, rows
     assert {int(line.split()[0], 16) for line in run(binary, 'functions', stripped).splitlines()} == found
     for f in rows:
@@ -114,6 +114,6 @@ if __name__ == '__main__':
     parser.add_argument('binary')
     parser.add_argument('--headless', action='store_true')
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix='sanguinate-strip-') as tmp:
+    with tempfile.TemporaryDirectory(prefix='exsanguinate-strip-') as tmp:
         for arch in ['x86_64', 'aarch64']:
             compare(args.binary, Path(tmp), arch, args.headless)

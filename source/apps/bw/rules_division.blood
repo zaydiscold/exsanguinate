@@ -1,0 +1,319 @@
+/// RuleDivOpt, RuleDivChain, RuleSignDiv2, RuleSignMod2nOpt and RuleModOpt
+/// from ruleaction.cc, on the IL high-half operations.
+namespace bw
+
+/// Let P = 2^(bits+shift), e = multiplier*d - P. For unsigned x the
+/// required bound is x*e < P. For signed x, subtracting the sign mask
+/// makes the negative branch 1-ceil(abs(x)*multiplier/P). This requires
+/// e > 0 and allows equality at the single endpoint abs(INT_MIN).
+/// Scale both halves to 64 bits so all products fit two machine words.
+@overflow(wrap)
+fn rule_divisor(m: u64, w: u8, shift: u64, pre: u64, signed: bool) -> u64 {
+    let bits = w.to_u64() * 8
+    if (w != 8 && w != 4 && w != 2 && w != 1) || m <= 1 || m > mask_of(w) { return 0 }
+    if shift >= bits || pre >= bits || shift + pre >= bits || signed && (pre != 0 || shift >= bits - 1) { return 0 }
+    let factor = m << (64 - bits)
+    let target = 1u64 << shift
+    let lo: u64 = 2
+    let hi = mask_of(w) >> (if signed { 1 } else { pre })
+    while lo < hi {
+        let mid = lo + ((hi - lo) >> 1)
+        if factor.mul_hi(mid) < target { lo = mid + 1 } else { hi = mid }
+    }
+    if lo > hi || factor.mul_hi(lo) != target { return 0 }
+    let excess = (factor * lo) >> (64 - bits)
+    if signed && excess == 0 || excess > (1u64 << (shift + pre + (if signed { 1 } else { 0 }))) { return 0 }
+    lo << pre
+}
+
+fn Ssa.has_width(s: Ssa, x: u32, k: Il, w: u8) -> bool {
+    s.is_op(x, k) && s.nodes[x.to_u64()].w == w
+}
+
+priv fn Ssa.unsigned_product(s: Ssa, id: u32, w: u8, shift: u64) -> Option<(u32, u64)> {
+    if !s.has_width(id, Il.MulHiU, w) { return .None }
+    let n = s.nodes[id.to_u64()]
+    let .Some(m) = s.value(n.b) else { return .None }
+    let x = s.real(n.a)
+    if s.has_width(x, Il.Shr, w) {
+        let shr = s.nodes[x.to_u64()]
+        if s.value(shr.b) is .Some(pre) {
+            let d = rule_divisor(m, w, shift, pre, false)
+            if d > 0 { return .Some((s.real(shr.a), d)) }
+        }
+    }
+    let d = rule_divisor(m, w, shift, 0, false)
+    if d == 0 { .None } else { .Some((x, d)) }
+}
+
+/// An extra add of x turns a negative signed multiplier into its
+/// unsigned bit-pattern. No other addend or sign correction is valid.
+priv fn Ssa.signed_product(s: Ssa, id: u32, sign: u32, w: u8, add: bool) -> Option<(u32, u64)> {
+    let bits = w.to_u64() * 8
+    if !s.has_width(sign, if add { Il.Shr } else { Il.Sar }, w) { return .None }
+    let fix = s.nodes[sign.to_u64()]
+    if s.value(fix.b) != .Some(bits - 1) { return .None }
+    let high = id
+    let shift: u64 = 0
+    if s.has_width(id, Il.Sar, w) {
+        let n = s.nodes[id.to_u64()]
+        shift = s.value(n.b) ?? return .None
+        high = s.real(n.a)
+    }
+    let plus = NIL
+    let raw = high
+    if s.has_width(high, Il.Add, w) {
+        let sum = s.nodes[high.to_u64()]
+        raw = s.real(sum.a); plus = s.real(sum.b)
+        if !s.has_width(raw, Il.MulHiS, w) { raw = s.real(sum.b); plus = s.real(sum.a) }
+    }
+    if !s.has_width(raw, Il.MulHiS, w) { return .None }
+    let mul = s.nodes[raw.to_u64()]
+    let x = s.real(mul.a)
+    let .Some(m) = s.value(mul.b) else { return .None }
+    if (m >= 1u64 << (bits - 1)) != (plus != NIL) || plus != NIL && plus != x { return .None }
+    let from = s.real(fix.a)
+    if from != x && from != high && from != id { return .None }
+    let d = rule_divisor(m, w, shift, 0, true)
+    if d == 0 { .None } else { .Some((x, d)) }
+}
+
+/// Return the numerator and bias mask for (x s>> (bits-1)) >> (bits-n).
+priv fn Ssa.div_bias(s: Ssa, id: u32, w: u8) -> Option<(u32, u64)> {
+    let bits = w.to_u64() * 8
+    if !s.has_width(id, Il.Shr, w) { return .None }
+    let shr = s.nodes[id.to_u64()]
+    let .Some(shift) = s.value(shr.b) else { return .None }
+    if shift < 2 || shift >= bits { return .None }
+    let top = s.real(shr.a)
+    if shift == bits - 1 { return .Some((top, 1)) }
+    if !s.has_width(top, Il.Sar, w) { return .None }
+    let sign = s.nodes[top.to_u64()]
+    if s.value(sign.b) != .Some(bits - 1) { return .None }
+    .Some((s.real(sign.a), mask_of(w) >> shift))
+}
+
+priv fn Ssa.signed_power(s: Ssa, op: RuleOp) -> Option<(u32, u64)> {
+    if op.k == Il.Sar {
+        let .Some(shift) = s.value(op.b) else { return .None }
+        if shift == 0 || shift >= op.w.to_u64() * 8 - 1 { return .None }
+        let d = 1u64 << shift
+        let x = s.rounded_input(op.a, op.w, d - 1)
+        if x != NIL { return .Some((x, d)) }
+        return .None
+    }
+    if s.has_width(op.b, Il.And, op.w) {
+        let n = s.nodes[op.b.to_u64()]
+        if s.value(n.b) is .Some(m) {
+            let d = 0u64.wrapping_sub(m) & mask_of(op.w)
+            if d >= 2 && d <= mask_of(op.w) >> 1 && (d & (d - 1)) == 0 && s.rounded_input(s.real(n.a), op.w, d - 1) == op.a {
+                return .Some((op.a, d))
+            }
+        }
+    }
+    let .Some((x, mask)) = s.div_bias(op.b, op.w) else { return .None }
+    if !s.is_op(op.a, Il.And) { return .None }
+    let cut = s.nodes[op.a.to_u64()]
+    if s.value(cut.b) != .Some(mask) || mask > mask_of(cut.w) { return .None }
+    let sum = s.real(cut.a)
+    if !s.is_op(sum, Il.Add) { return .None }
+    let n = s.nodes[sum.to_u64()]
+    if mask > mask_of(n.w) { return .None }
+    let w = if n.w < cut.w { n.w } else { cut.w }
+    let a = s.narrow(s.real(n.a), w); let b = s.narrow(s.real(n.b), w)
+    let base = s.narrow(x, w); let bias = s.narrow(op.b, w)
+    if a == base && b == bias || b == base && a == bias { return .Some((x, mask + 1)) }
+    .None
+}
+
+/// RuleCollectTerms specialized to a single quotient. Work in the
+/// destination ring, accepting wider shift/add operations but never a
+/// narrowing step. Limit the traversal even on a deeply shared DAG.
+@overflow(wrap)
+priv fn Ssa.quotient_factor(s: Ssa, id: u32, w: u8, depth: u8) -> Option<(u32, u64)> {
+    if depth == 0 { return .None }
+    let x = s.narrow(id, w)
+    let n = s.nodes[x.to_u64()]
+    if n.tag != Tag.Op || n.w < w { return .None }
+    if (n.k == Il.DivU || n.k == Il.DivS) && n.w == w { return .Some((x, 1)) }
+    if n.k != Il.Mul && n.k != Il.Shl && n.k != Il.Add && n.k != Il.Sub { return .None }
+    let left = s.quotient_factor(s.real(n.a), w, depth - 1)?
+    let factor: u64 = 0
+    if n.k == Il.Mul || n.k == Il.Shl {
+        let value = s.value(n.b) ?? return .None
+        if n.k == Il.Shl && value >= w.to_u64() * 8 { return .None }
+        factor = if n.k == Il.Mul { left.1 * value } else { left.1 << value }
+    } else {
+        let right = s.quotient_factor(s.real(n.b), w, depth - 1)?
+        if left.0 != right.0 { return .None }
+        factor = if n.k == Il.Add { left.1 + right.1 } else { left.1 - right.1 }
+    }
+    .Some((left.0, factor & mask_of(w)))
+}
+
+priv fn Ssa.rule_remainder(mut s: Ssa, op: RuleOp, x: u32, product: u32) -> u32 {
+    let .Some((q, factor)) = s.quotient_factor(product, op.w, 10) else { return NIL }
+    let div = s.nodes[q.to_u64()]
+    if s.real(div.a) != x { return NIL }
+    let .Some(d) = s.value(div.b) else { return NIL }
+    let want = if op.k == Il.Sub { d } else { 0u64.wrapping_sub(d) & mask_of(op.w) }
+    if d < 2 || factor != want || div.k == Il.DivS && d > mask_of(op.w) >> 1 { return NIL }
+    let k = if div.k == Il.DivU { Il.RemU } else { Il.RemS }
+    s.binary_rule(op, k, x, d)
+}
+
+fn Ssa.rule_division(mut s: Ssa, op: RuleOp) -> u32 {
+    let k = op.k; let w = op.w; let a = op.a; let b = op.b
+    if k == Il.Select { return s.select_remainder(op) }
+    if k == Il.Sub || k == Il.Add {
+        if s.signed_product(a, b, w, k == Il.Add) is .Some((x, d)) { return s.binary_rule(op, Il.DivS, x, d) }
+        if s.extended_division(a, b, w, k == Il.Add) is .Some((x, d)) { return s.binary_rule(op, Il.DivS, x, d) }
+        if k == Il.Add {
+            if s.extended_division(b, a, w, true) is .Some((x, d)) { return s.binary_rule(op, Il.DivS, x, d) }
+            if s.signed_product(b, a, w, true) is .Some((x, d)) { return s.binary_rule(op, Il.DivS, x, d) }
+            let r = s.rule_remainder(op, b, a)
+            if r != NIL { return r }
+        } else if s.signed_power(op) is .Some((x, d)) { return s.binary_rule(op, Il.RemS, x, d) }
+        return s.rule_remainder(op, a, b)
+    }
+    if k == Il.Sar {
+        if s.signed_power(op) is .Some((x, d)) { return s.binary_rule(op, Il.DivS, x, d) }
+        return NIL
+    }
+    let .Some(y) = s.value(b) else { return NIL }
+    if k == Il.MulHiU {
+        if s.has_width(a, Il.Shr, w) {
+            let n = s.nodes[a.to_u64()]
+            if s.value(n.b) is .Some(pre) {
+                let d = rule_divisor(y, w, 0, pre, false)
+                let x = s.real(n.a)
+                if d > 0 { return s.binary_rule(op, Il.DivU, x, d) }
+            }
+        }
+        let d = rule_divisor(y, w, 0, 0, false)
+        if d > 0 { return s.binary_rule(op, Il.DivU, a, d) }
+        return NIL
+    }
+    if k == Il.Shr && w >= 2 && y == w.to_u64() * 4 {
+        let half = w / 2
+        if s.has_width(a, .Sext, half) {
+            let x = s.real(s.nodes[a.to_u64()].a)
+            let count = s.constant(y - 1)
+            return s.op(Il.Sar, half, x, count, NIL, op.block, op.at)
+        }
+        if s.has_width(a, .Mul, w) {
+            let product = s.rule_op(a.to_u64())
+            if s.width(product.a) <= half && s.width(product.b) <= half {
+                return s.op(Il.MulHiU, half, product.a, product.b, NIL, op.block, op.at)
+            }
+        }
+    }
+    if k == Il.Shr && y < w.to_u64() * 8 {
+        if s.unsigned_product(a, w, y) is .Some((x, d)) { return s.binary_rule(op, Il.DivU, x, d) }
+    }
+    if k == Il.Shr || k == Il.DivU || k == Il.DivS {
+        let kind = if k == Il.DivS { Il.DivS } else { Il.DivU }
+        if !s.has_width(a, kind, w) || y == 0 || k == Il.Shr && y >= w.to_u64() * 8 { return NIL }
+        let n = s.nodes[a.to_u64()]
+        let x = s.real(n.a)
+        let .Some(d) = s.value(n.b) else { return NIL }
+        let factor = if k == Il.Shr { 1u64 << y } else { y }
+        let limit = if kind == Il.DivS { mask_of(w) >> 1 } else { mask_of(w) }
+        if d > 0 && d <= limit / factor { return s.binary_rule(op, kind, x, d * factor) }
+    }
+    NIL
+}
+
+/// RuleDivOpt::findForm for a signed multiply carried out in a double
+/// register. A logical shift by exactly one half preserves the top word;
+/// any further shift must replicate the sign.
+priv fn Ssa.extended_division(s: Ssa, id: u32, correction: u32, w: u8, add_sign: bool) -> Option<(u32, u64)> {
+    if w > 4 || !s.is_op(correction, if add_sign { Il.Shr } else { Il.Sar }) { return .None }
+    let bits = w.to_u64() * 8
+    let high = id
+    let shift: u64 = 0
+    if s.has_width(id, Il.Sar, w) {
+        let n = s.nodes[id.to_u64()]
+        shift = s.value(n.b) ?? return .None
+        if shift >= bits { return .None }
+        high = s.real(n.a)
+    }
+    let part = high
+    let plus = NIL
+    if s.has_width(high, Il.Add, w) {
+        let add = s.nodes[high.to_u64()]
+        part = s.real(add.a); plus = s.real(add.b)
+        if !s.has_width(part, Il.Shr, w * 2) && !s.has_width(part, Il.Sar, w * 2) {
+            part = s.real(add.b); plus = s.real(add.a)
+        }
+    }
+    if !s.has_width(part, Il.Shr, w * 2) && !s.has_width(part, Il.Sar, w * 2) { return .None }
+    let extract = s.nodes[part.to_u64()]
+    let amount = s.value(extract.b) ?? return .None
+    if amount < bits || amount >= bits * 2 || amount != bits && (extract.k != Il.Sar || plus != NIL) { return .None }
+    let product = s.real(extract.a)
+    if !s.has_width(product, Il.Mul, w * 2) { return .None }
+    let mul = s.nodes[product.to_u64()]
+    let extended = s.real(mul.a)
+    if !s.has_width(extended, Il.Sext, w) { return .None }
+    let x = s.real(s.nodes[extended.to_u64()].a)
+    let m = s.value(mul.b) ?? return .None
+    if sext_to64(m, w).to_u64() & mask_of(w * 2) != m { return .None }
+    let negative = m > (mask_of(w) >> 1)
+    if negative != (plus != NIL) || negative && plus != x { return .None }
+    let fix = s.nodes[correction.to_u64()]
+    let source = s.real(fix.a)
+    if fix.w == w && s.value(fix.b) == .Some(bits - 1) {
+        if source != x && source != high && source != id { return .None }
+    } else if fix.w != w * 2 || negative || source != product || s.value(fix.b) != .Some(bits * 2 - 1) {
+        return .None
+    }
+    let d = rule_divisor(m & mask_of(w), w, shift + amount - bits, 0, true)
+    if d == 0 { .None } else { .Some((x, d)) }
+}
+
+/// The bias before a power-of-two signed divide can also be selected
+/// explicitly, with either polarity of the sign check.
+priv fn Ssa.rounded_input(s: Ssa, id: u32, w: u8, mask: u64) -> u32 {
+    if s.has_width(id, Il.Add, w) {
+        let sum = s.nodes[id.to_u64()]
+        for (x, bias) in [(s.real(sum.a), s.real(sum.b)), (s.real(sum.b), s.real(sum.a))] {
+            if s.div_bias(bias, w) is .Some((base, m)) && base == x && mask == m { return x }
+        }
+    }
+    if !s.has_width(id, Il.Select, w) { return NIL }
+    let sel = s.nodes[id.to_u64()]
+    let check = s.nodes[s.real(sel.a).to_u64()]
+    if check.tag != Tag.Op || check.w != w { return NIL }
+    let x = s.real(sel.c); let biased = s.real(sel.b)
+    if check.k == Il.LeS && s.value(check.a) == .Some(0) && s.real(check.b) == biased {
+        x = s.real(sel.b); biased = s.real(sel.c)
+    } else if check.k != Il.LtS || s.value(check.b) != .Some(0) || s.real(check.a) != x { return NIL }
+    if !s.has_width(biased, Il.Add, w) { return NIL }
+    let add = s.nodes[biased.to_u64()]
+    if s.real(add.a) == x && s.value(add.b) == .Some(mask) { x } else { NIL }
+}
+
+priv fn Ssa.select_remainder(mut s: Ssa, op: RuleOp) -> u32 {
+    if !s.has_width(op.b, Il.And, op.w) || !s.has_width(op.c, Il.Sub, op.w) { return NIL }
+    let pos = s.nodes[op.b.to_u64()]
+    let neg = s.nodes[op.c.to_u64()]
+    if s.value(neg.a) != .Some(0) { return NIL }
+    let x = s.real(pos.a)
+    let .Some(mask) = s.value(pos.b) else { return NIL }
+    if mask == 0 || mask >= mask_of(op.w) >> 1 || (mask & (mask + 1)) != 0 { return NIL }
+    let check = s.nodes[op.a.to_u64()]
+    if check.tag != Tag.Op || check.w != op.w { return NIL }
+    let y = s.real(neg.b)
+    if mask == 1 && y == op.b && check.k == Il.LeS && s.value(check.a) == .Some(0) && s.real(check.b) == x {
+        return s.binary_rule(op, Il.RemS, x, 2)
+    }
+    if !s.has_width(y, Il.And, op.w) { return NIL }
+    let cut = s.nodes[y.to_u64()]
+    if s.value(cut.b) != .Some(mask) { return NIL }
+    let inv = s.real(cut.a)
+    if !s.has_width(inv, Il.Sub, op.w) || check.k != Il.LtS || s.real(check.a) != inv || s.value(check.b) != .Some(0) { return NIL }
+    let minus = s.nodes[inv.to_u64()]
+    if s.value(minus.a) != .Some(0) || s.real(minus.b) != x { return NIL }
+    s.binary_rule(op, Il.RemS, x, mask + 1)
+}

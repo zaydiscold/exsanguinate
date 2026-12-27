@@ -1,0 +1,82 @@
+// Ghidra IndexedPropertyFile, LocalFolderItem and MetadataManager. The
+// property's NAME is the current project name. Metadata retains the program's
+// original name, even after a file is copied or renamed in the project tree.
+namespace sang
+
+struct ArchiveProperties {
+    content: str
+    file_id: str
+    read_only: bool
+}
+
+fn archive_properties(src: [u8], path: str, id: str) -> ArchiveProperties fails { ArchiveError } {
+    let doc = Document.open(src, "FILE_INFO")
+    let props: Map<str, str> = Map.new()
+    let basic = false
+    loop {
+        let token = (try { doc.next(src)? } catch { _ => fail ArchiveError.InvalidProperties }) ?? break
+        if token.kind != xml.TokenKind.StartTag && token.kind != xml.TokenKind.EmptyTag { continue }
+        if doc.depth == 0 { continue }
+        if doc.depth == 1 && doc.tag == "BASIC_INFO" && !basic { basic = true; continue }
+        if doc.depth != 2 || !basic || doc.tag != "STATE" { fail ArchiveError.InvalidProperties }
+        let name = attr(token, src, "NAME")
+        let kind = attr(token, src, "TYPE")
+        let value = attr(token, src, "VALUE")
+        if name == "" || props.contains(name) { fail ArchiveError.InvalidProperties }
+        if name == "CHECKOUT_ID" { fail ArchiveError.VersionedProject }
+        let expected = match name {
+            "FILE_TYPE" => "int",
+            "NAME" | "PARENT" | "FILE_ID" | "CONTENT_TYPE" => "string",
+            "READ_ONLY" => "boolean",
+            _ => continue,
+        }
+        if kind != expected || value == "" { fail ArchiveError.InvalidProperties }
+        props.insert(move name, move value)
+    }
+    if (props.get("NAME") ?? "") != (std.path.file_name(path) ?? fail ArchiveError.InvalidProperties) ||
+        (props.get("PARENT") ?? "") != (std.path.parent(path) ?? fail ArchiveError.InvalidProperties) { fail ArchiveError.InvalidProperties }
+    let file_id = props.get("FILE_ID") ?? fail ArchiveError.InvalidProperties
+    if id != "" && file_id != id { fail ArchiveError.InvalidProperties }
+    let content = props.get("CONTENT_TYPE") ?? fail ArchiveError.InvalidProperties
+    let ro = props.get("READ_ONLY") ?? "false"
+    if ro != "true" && ro != "false" { fail ArchiveError.InvalidProperties }
+    if (props.get("FILE_TYPE") ?? "") != "0" { fail ArchiveError.UnsupportedFileType }
+    ArchiveProperties { content: move content, file_id: move file_id, read_only: ro == "true" }
+}
+
+priv fn archive_pair(mut out: std.bytes.Bytes, b: [u8], mut keys: Map<str, bool>) fails { ArchiveError } {
+    if b.len < 8 || b.len > 1048576 { fail ArchiveError.MetadataSchema }
+    let split = 4 + std.bytes.load_u32_be(b, 0).to_u64()
+    if split > b.len - 4 { fail ArchiveError.MetadataSchema }
+    let key = std.bytes.to_str(b[4..split]) ?? fail ArchiveError.MetadataSchema
+    if keys.contains(key) { fail ArchiveError.MetadataSchema }
+    if keys.len() > 0 { out.push_byte(',') }
+    bw.push_json(mut out, key)
+    keys.insert(move key, true)
+    out.push_byte(':')
+    let len = std.bytes.load_u32_be(b, split)
+    if len == 0xffffffff && split + 4 == b.len { out.push_str("null"); return }
+    if len.to_u64() != b.len - split - 4 { fail ArchiveError.MetadataSchema }
+    let value = std.bytes.to_str(b[split + 4..b.len]) ?? fail ArchiveError.MetadataSchema
+    bw.push_json(mut out, value)
+}
+
+fn archive_metadata(mut out: std.bytes.Bytes, src: [u8]) fails { ArchiveError } {
+    let h = db_header(src) ?? fail ArchiveError.InvalidDatabase
+    out.push_byte('{')
+    let tables = db_tables(src, h) ?? fail ArchiveError.InvalidDatabase
+    for table in tables {
+        if table.name != "Metadata" { continue }
+        if table.version != 0 || table.key_type != 3 || table.types.len() != 2 ||
+            table.types[0] != 4 || table.types[1] != 4 || table.count > 8192 { fail ArchiveError.MetadataSchema }
+        let rows = db_rows(src, h, table.root) ?? fail ArchiveError.InvalidDatabase
+        if rows.len() != table.count.to_u64() { fail ArchiveError.MetadataSchema }
+        let keys: Map<str, bool> = Map.new()
+        for row in rows {
+            let bytes = db_record(src, h, row) ?? fail ArchiveError.InvalidDatabase
+            archive_pair(mut out, bytes.view_of(), mut keys)?
+            if out.len() > 16777216 { fail ArchiveError.SizeLimit }
+        }
+    }
+    out.push_byte('}')
+}

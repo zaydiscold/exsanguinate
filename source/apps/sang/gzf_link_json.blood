@@ -1,0 +1,82 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0 (the "License").
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+// http://www.apache.org/licenses/LICENSE-2.0
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// Ghidra 12.0.3 RefType, RefListFlagsV0 and SourceType.
+namespace sang
+
+priv fn gzf_ref_kind(typ: u8) -> str {
+    match typ {
+        0 => "fallthrough", 1 => "jump", 2 => "conditional jump", 3 => "call",
+        4 => "conditional call", 5 => "terminator", 6 => "computed jump",
+        7 => "conditional terminator", 8 => "computed call", 9 => "indirection",
+        10 => "call terminator", 11 => "jump terminator", 12 => "conditional computed jump",
+        13 => "conditional computed call", 14 => "conditional call terminator",
+        15 => "computed call terminator", 16 => "call override", 17 => "jump override",
+        18 => "callother call override", 19 => "callother jump override",
+        100 => "data", 101 => "read", 102 => "write", 103 => "read/write",
+        104 => "indirect read", 105 => "indirect write", 106 => "indirect read/write",
+        107 => "parameter", 114 => "indirect data", 127 => "thunk", 255 => "flow",
+        _ => "memory",
+    }
+}
+
+priv fn gzf_write_ref(r: GzfRef, mut out: std.bytes.Bytes) fails { DocError } {
+    let source = match ((r.flags & 0x60) >> 4) | (r.flags & 1) {
+        0 => "DEFAULT", 1 => "USER_DEFINED", 2 => "ANALYSIS", 3 => "IMPORTED", 4 => "AI",
+        _ => fail DocError.InvalidRecord,
+    }
+    out.push_str("{\"at\":\"${ix_hex(r.at)}\",\"to\":\"${ix_hex(r.to)}\",\"kind\":\"${gzf_ref_kind(r.typ)}\"")
+    out.push_str(",\"type_id\":${r.typ.to_i8()},\"operand\":${r.operand},\"source\":\"$source\",\"primary\":")
+    out.push_str(if (r.flags & 2) != 0 { "true" } else { "false" })
+    if (r.flags & 8) != 0 { out.push_str(",\"symbol_id\":\"${r.symbol}\"") }
+    if (r.flags & 4) != 0 { out.push_str(",\"offset\":\"${r.adjustment}\"") }
+    if (r.flags & 16) != 0 { out.push_str(",\"shift\":${r.adjustment}") }
+    out.push_byte('}')
+    if out.len() > 134217728 { fail DocError.InvalidSpec }
+}
+
+fn gzf_write_links(links: GzfLinks, mut out: std.bytes.Bytes) fails { DocError } {
+    out.push_str(",\"entry\":")
+    if links.entries.len() == 1 { bw.push_json(mut out, ix_hex(links.entries[0])) }
+    else { out.push_str("null") }
+    out.push_str(",\"entry_points\":[")
+    for i in 0u64..links.entries.len() {
+        if i > 0 { out.push_byte(',') }
+        bw.push_json(mut out, ix_hex(links.entries[i]))
+    }
+    out.push_str("],\"omitted_non_memory_references\":${links.omitted},\"references\":[")
+    for i in 0u64..links.refs.len() {
+        if i > 0 { out.push_byte(',') }
+        gzf_write_ref(links.refs[i], mut out)?
+    }
+    out.push_byte(']')
+}
+
+fn gzf_write_body(links: GzfLinks, id: u64, entry: u64, mut out: std.bytes.Bytes) fails { DocError } {
+    if links.bodies.get_view(id) is .Some(spans) {
+        if ix_span(spans, entry) is .None { fail DocError.InvalidRecord }
+        out.push_str(",\"ranges\":[")
+        for i in 0u64..spans.len() {
+            if i > 0 { out.push_byte(',') }
+            let s = spans[i]
+            out.push_str("{\"start\":\"${ix_hex(s.start)}\",\"end\":\"${ix_hex(s.end)}\"}")
+        }
+        out.push_str("],\"end\":\"${ix_hex(spans[spans.len() - 1].end)}\"")
+    }
+    out.push_str(",\"references\":[")
+    if links.outgoing.get_view(id) is .Some(indices) {
+        for i in 0u64..indices.len() {
+            if i > 0 { out.push_byte(',') }
+            gzf_write_ref(links.refs[indices[i]], mut out)?
+        }
+    }
+    out.push_byte(']')
+}

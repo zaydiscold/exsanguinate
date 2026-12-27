@@ -1,0 +1,155 @@
+/// Ghidra ImportSymbolsScript.py and LinuxSystemMapImportScript.java dialects.
+/// Saved projects carry evidence, so even explicit function hints only add labels.
+namespace sang
+
+struct SymMap {
+    seen: Map<str, bool>
+    rows: std.bytes.Bytes
+    exporting: bool
+    skipped: u64 = 0
+    added: u64 = 0
+}
+
+priv fn symmap_safe(name: str) -> bool {
+    if name == "" || name.starts_with("#") { return false }
+    for b in std.bytes.of_str(name) {
+        if b <= 32 || b >= 127 { return false }
+    }
+    true
+}
+
+priv fn SymMap.record(mut m: SymMap, addr: u64, name: str, existing: bool, kind: str) {
+    if !symmap_safe(name) { m.skipped += 1; return }
+    let address = ix_hex(addr)
+    let key = "$address $name"
+    if m.seen.contains(key) { return }
+    m.seen.insert(key, true)
+    if m.exporting {
+        m.rows.push_str("$name $address $kind\n")
+    } else if !existing {
+        if m.added > 0 { m.rows.push_byte(',') }
+        m.rows.push_str("{\"address\":\"$address\",\"name\":")
+        bw.push_json(mut m.rows, name)
+        m.rows.push_str(",\"namespace\":\"\",\"type\":\"global\",\"source\":\"IMPORTED\",\"primary\":false}")
+        m.added += 1
+    }
+}
+
+priv fn SymMap.load(mut m: SymMap, rows: std.json.DocNode, kind: str) fails { DocError } {
+    if !rows.is_array() { fail DocError.InvalidRecord }
+    let it = rows.elems()
+    loop {
+        let row = it.next(rows) ?? break
+        if row.get("namespace") is .Some(ns) {
+            if ns.as_str() != .Some("") { m.skipped += 1; continue }
+        }
+        let field = row.get("address") ?? fail DocError.InvalidRecord
+        let addr = if field.as_str() is .Some(s) { ix_address(s)? } else { field.as_u64() ?? fail DocError.InvalidRecord }
+        let n = row.get("name") ?? continue
+        let name = n.as_str() ?? fail DocError.InvalidRecord
+        m.record(addr, name, true, kind)
+    }
+}
+
+priv fn SymMap.parse(mut m: SymMap, mode: str, data: str) fails { DocError } {
+    let active = mode != "ld64"
+    let count = 0u64
+    for raw in std.text.split(data, "\n") {
+        let line = raw.trim()
+        if line == "" { continue }
+        if mode == "ld64" {
+            if line == "# Symbols:" { active = true; continue }
+            if line.starts_with("# Dead Stripped Symbols:") { break }
+        }
+        if !active || line.starts_with("#") { continue }
+        let w = std.text.split_whitespace(line)
+        let addr = ""
+        let name = ""
+        if mode == "ld64" {
+            let left = std.text.find(line, "[") ?? fail DocError.InvalidRecord
+            let right = std.text.find(line, "]") ?? fail DocError.InvalidRecord
+            if right <= left { fail DocError.InvalidRecord }
+            let prefix = std.text.split_whitespace(line[0..left].clone())
+            if prefix.len() != 2 || !prefix[0].starts_with("0x") || !prefix[1].starts_with("0x") { fail DocError.InvalidRecord }
+            let size = ix_address(prefix[1])?
+            let file = std.num.parse_u64(line[left + 1..right].trim()) ?? fail DocError.InvalidRecord
+            if file == 0 { continue }
+            if size > 0xffffffffffffffffu64 - ix_address(prefix[0])? { fail DocError.InvalidRecord }
+            addr = w[0].clone()
+            name = line[right + 1..line.len].trim().clone()
+        } else if mode == "system" {
+            if w.len() != 2 && w.len() != 3 { fail DocError.InvalidRecord }
+            addr = w[0].clone()
+            name = w[w.len() - 1].clone()
+            if w.len() == 3 {
+                if name.starts_with("[") && name.ends_with("]") { name = "${w[1]}__${w[2]}" }
+                else if w[1].len != 1 { fail DocError.InvalidRecord }
+            }
+        } else {
+            if w.len() != 2 && !(w.len() == 3 && (w[2] == "l" || w[2] == "f")) { fail DocError.InvalidRecord }
+            name = w[0].clone()
+            addr = w[1].clone()
+        }
+        m.record(ix_address(addr)?, name, false, "l")
+        count += 1
+    }
+    if mode == "ld64" && count == 0 { fail DocError.InvalidRecord }
+}
+
+priv fn symmap_run(src: [u8], mode: str, data: [u8]) -> std.bytes.Bytes needs { std.sys.Stdio } fails { DocError } {
+    let doc = std.json.Doc.parse_bytes(src) ?? fail DocError.InvalidRecord
+    let root = doc.root()
+    let version = root.get("bloodwork_project") ?? fail DocError.InvalidRecord
+    if version.as_u64() != .Some(1) { fail DocError.InvalidRecord }
+    let funcs = root.get("functions") ?? fail DocError.InvalidRecord
+    let m = SymMap { seen: Map.new(), rows: std.bytes.Bytes.new(), exporting: mode == "export" }
+    m.load(funcs, "f")?
+    if root.get("labels") is .Some(labels) { m.load(labels, "l")? }
+    if !m.exporting { m.parse(mode, std.bytes.to_str(data) ?? fail DocError.InvalidRecord)? }
+    if m.skipped > 0 { std.sys.Stdio.eprintln("symmap: skipped ${m.skipped} scoped or unrepresentable names") }
+    let out = std.bytes.Bytes.new()
+    if m.exporting { out.push_bytes(m.rows.view_of()); return move out }
+    if m.added == 0 { out.push_bytes(src); return move out }
+    out.push_byte('{')
+    let fields = root.fields()
+    let keys: Map<str, bool> = Map.new()
+    loop {
+        let field = fields.next(root) ?? break
+        let key = field.key_str()
+        if keys.contains(key) { fail DocError.InvalidRecord }
+        keys.insert(key.clone(), true)
+        if key == "labels" { continue }
+        bw.push_json(mut out, key)
+        out.push_byte(':')
+        out.push_bytes(field.value.raw_bytes())
+        out.push_byte(',')
+    }
+    out.push_str("\"labels\":[")
+    if root.get("labels") is .Some(labels) {
+        let it = labels.elems()
+        loop {
+            let row = it.next(labels) ?? break
+            out.push_bytes(row.raw_bytes())
+            out.push_byte(',')
+        }
+    }
+    out.push_bytes(m.rows.view_of())
+    out.push_str("]}\n")
+    move out
+}
+
+fn symmap_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let mode = "export"
+    let data = std.bytes.Bytes.new()
+    if args.len() == 5 && args[1] == "import" {
+        mode = args[3]
+        if mode != "ascii" && mode != "system" && mode != "ld64" { return usage() }
+        data = std.sys.Fs.read_regular_bounded(args[4], 16777216)?
+    } else if args.len() != 3 || args[1] != "export" { return usage() }
+    let file = std.sys.Fs.read_regular_bounded(args[2], 67108864)?
+    let out = try { symmap_run(file.view_of(), mode, data.view_of())? } catch {
+        _ => { std.sys.Stdio.eprintln("symmap: invalid v1 project or $mode map"); return 1 },
+    }
+    std.sys.Stdio.write_out(out)?
+    0
+}

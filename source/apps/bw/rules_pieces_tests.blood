@@ -1,0 +1,217 @@
+namespace bw
+
+priv fn piece_test_graph() -> Ssa {
+    let ret = Op { k: Il.Return, w: 8, out: SLOT_NONE, a: Arg.None, b: Arg.None, c: Arg.None }
+    let flow = Flow { entry: 0, ops: [ret], temps: SLOT_TEMP, blocks: [Block { start: 0, end: 4, from: 0, to: 1, next: [] }], at: [0], missed: 0, count: 1 }
+    build_ssa(Arch.A64, flow)
+}
+
+priv fn Ssa.piece_test_args(s: Ssa) -> (u32, u32) {
+    let ret = s.nodes[s.blocks[0].last.to_u64()]
+    (ret.args[0], ret.args[1])
+}
+
+priv fn Ssa.piece_test_join(mut s: Ssa, hi: u32, lo: u32, shift: u32) -> u32 {
+    let top = s.op(Il.Shl, 8, hi, shift, NIL, 0, 0)
+    s.rule_pieces(Il.Or, 8, top, lo, NIL, 0, 0)
+}
+
+priv fn Ssa.piece_test_value(s: Ssa, id: u32, x: u64, y: u64) -> u64 {
+    if id == NIL { return 0 }
+    let n = s.nodes[s.real(id).to_u64()]
+    if n.tag == Tag.Const { return n.x }
+    if n.tag == Tag.Param { return if n.x == 0 { x } else { y } }
+    assert n.tag == Tag.Op
+    let a = s.piece_test_value(n.a, x, y)
+    let b = s.piece_test_value(n.b, x, y)
+    let c = s.piece_test_value(n.c, x, y)
+    eval(n.k, n.w, a, b, c) ?? 0
+}
+
+test "piece rules cancel matching views and extract either half" {
+    let s = piece_test_graph()
+    let (x, y) = s.piece_test_args()
+    let shift = s.constant(32)
+    let hi = s.op(Il.Shr, 8, x, shift, NIL, 0, 0)
+    let lo = s.op(Il.Copy, 4, x, NIL, NIL, 0, 0)
+    assert s.piece_test_join(hi, lo, shift) == x
+    assert s.piece_test_join(hi, x, shift) == NIL
+    let top = s.op(Il.Shl, 8, y, shift, NIL, 0, 0)
+    let pair = s.op(Il.Or, 8, lo, top, NIL, 0, 0)
+    assert s.rule_pieces(Il.Copy, 4, pair, NIL, NIL, 0, 0) == lo
+    let cut = s.constant(31)
+    assert s.rule_pieces(Il.Shr, 8, pair, cut, NIL, 0, 0) == NIL
+    assert s.rule_pieces(Il.Copy, 0, pair, NIL, NIL, 0, 0) == NIL
+    let right = s.rule_pieces(Il.Shr, 8, pair, shift, NIL, 0, 0)
+    let arith = s.rule_pieces(Il.Sar, 8, pair, shift, NIL, 0, 0)
+    assert right != NIL && arith != NIL
+    assert s.piece_test_value(right, 7, 0x5566_7788_8000_0001) == 0x8000_0001
+    assert s.piece_test_value(arith, 7, 0x5566_7788_8000_0001) == 0xFFFF_FFFF_8000_0001
+    let sign = s.op(Il.Sar, 4, x, cut, NIL, 0, 0)
+    let extended = s.piece_test_join(sign, lo, shift)
+    assert extended != NIL
+    assert s.piece_test_value(extended, 0x8000_0000, 0) == 0xFFFF_FFFF_8000_0000
+}
+
+test "piece rules reunite logical operations and carry or borrow arithmetic" {
+    let s = piece_test_graph()
+    let (x, y) = s.piece_test_args()
+    let shift = s.constant(32)
+    let xh = s.op(Il.Shr, 8, x, shift, NIL, 0, 0)
+    let yh = s.op(Il.Shr, 8, y, shift, NIL, 0, 0)
+    for k in [Il.Xor, Il.Add, Il.Sub] {
+        let lo = s.op(k, 4, x, y, NIL, 0, 0)
+        let base = s.op(k, 4, xh, yh, NIL, 0, 0)
+        let hi = base
+        if k != Il.Xor {
+            let flag = s.op(if k == Il.Add { Il.Carry } else { Il.LtU }, 4, x, y, NIL, 0, 0)
+            hi = s.op(k, 4, base, flag, NIL, 0, 0)
+            assert s.piece_test_join(base, lo, shift) == NIL
+            if k == Il.Add {
+                let wrap = s.op(Il.LtU, 4, lo, y, NIL, 0, 0)
+                let wrap_hi = s.op(Il.Add, 4, wrap, base, NIL, 0, 0)
+                assert s.piece_test_join(wrap_hi, lo, shift) != NIL
+            }
+        }
+        let result = s.piece_test_join(hi, lo, shift)
+        assert result != NIL
+        assert s.nodes[result.to_u64()].k == k && s.nodes[result.to_u64()].w == 8
+        for a in [0u64, 1u64, 0x0000_0000_FFFF_FFFFu64, std.u64.MAX] {
+            for b in [0u64, 1u64, 0x1_0000_0001u64, std.u64.MAX] {
+                assert s.piece_test_value(result, a, b) == (eval(k, 8, a, b, 0) ?? 0)
+            }
+        }
+    }
+}
+
+test "piece rules reunite comparisons and complementary shifts" {
+    let s = piece_test_graph()
+    let (x, y) = s.piece_test_args()
+    let split = s.constant(32)
+    let xh = s.op(Il.Shr, 8, x, split, NIL, 0, 0)
+    let yh = s.op(Il.Shr, 8, y, split, NIL, 0, 0)
+    let he = s.op(Il.Eq, 4, xh, yh, NIL, 0, 0)
+    let le = s.op(Il.Eq, 4, y, x, NIL, 0, 0)
+    let equal = s.rule_pieces(Il.And, 1, le, he, NIL, 0, 0)
+    assert equal != NIL && s.nodes[equal.to_u64()].w == 8
+    assert s.piece_test_value(equal, 0x1_0000_0000, 0) == 0
+    assert s.piece_test_value(equal, 0x1_0000_0000, 0x1_0000_0000) == 1
+    let hl = s.op(Il.LtS, 4, xh, yh, NIL, 0, 0)
+    let ll = s.op(Il.LtU, 4, x, y, NIL, 0, 0)
+    let order = s.rule_pieces(Il.Select, 1, he, ll, hl, 0, 0)
+    assert order != NIL && s.nodes[order.to_u64()].k == Il.LtS
+    assert s.piece_test_value(order, 0x8000_0000_0000_0000, 0) == 1
+    assert s.piece_test_value(order, 0x8000_0000_0000_0001, 0x8000_0000_0000_0000) == 0
+    let backwards = s.op(Il.LtU, 4, y, x, NIL, 0, 0)
+    assert s.rule_pieces(Il.Select, 1, he, backwards, hl, 0, 0) == NIL
+
+    let amount = s.constant(5)
+    let complement = s.constant(27)
+    let low = s.op(Il.Shl, 4, x, amount, NIL, 0, 0)
+    let within = s.op(Il.Shl, 4, xh, amount, NIL, 0, 0)
+    let across = s.op(Il.Shr, 4, x, complement, NIL, 0, 0)
+    let high = s.op(Il.Or, 4, across, within, NIL, 0, 0)
+    let shifted = s.piece_test_join(high, low, split)
+    assert shifted != NIL && s.nodes[shifted.to_u64()].k == Il.Shl
+    assert s.piece_test_value(shifted, 0x13FF_FFFF, 0) == 0x2_7FFF_FFE0
+    let wrong = s.op(Il.Shr, 4, x, amount, NIL, 0, 0)
+    let bad = s.op(Il.Or, 4, within, wrong, NIL, 0, 0)
+    assert s.piece_test_join(bad, low, split) == NIL
+
+    let right_hi = s.op(Il.Sar, 4, xh, amount, NIL, 0, 0)
+    let right_lo = s.op(Il.Shr, 4, x, amount, NIL, 0, 0)
+    let right_cross = s.op(Il.Shl, 4, xh, complement, NIL, 0, 0)
+    let right_merge = s.op(Il.Or, 4, right_lo, right_cross, NIL, 0, 0)
+    let right = s.piece_test_join(right_hi, right_merge, split)
+    assert right != NIL && s.nodes[right.to_u64()].k == Il.Sar
+    assert s.piece_test_value(right, 0x8000_0001_0000_0000, 0) == 0xFC00_0000_0800_0000
+}
+
+test "double multiply uses both cross terms and an unsigned high product" {
+    let s = rule_graph()
+    let x = s.rule_arg(0); let y = s.rule_arg(1)
+    let bits = s.constant(32)
+    let xh = s.op(Il.Shr, 8, x, bits, NIL, 0, 0)
+    let yh = s.op(Il.Shr, 8, y, bits, NIL, 0, 0)
+    let lo = s.op(Il.Mul, 4, x, y, NIL, 0, 0)
+    let top = s.op(Il.MulHiU, 4, y, x, NIL, 0, 0)
+    let l = s.op(Il.Mul, 4, xh, y, NIL, 0, 0)
+    let r = s.op(Il.Mul, 4, yh, x, NIL, 0, 0)
+    let cross = s.op(Il.Add, 4, top, r, NIL, 0, 0)
+    let hi = s.op(Il.Add, 4, l, cross, NIL, 0, 0)
+    let got = s.piece_test_join(hi, lo, bits)
+    assert s.has_width(got, .Mul, 8)
+    let bad = s.op(Il.Add, 4, r, cross, NIL, 0, 0)
+    assert s.piece_test_join(bad, lo, bits) == NIL
+    for a in [0u64, 1u64, 0x100000001u64, 0x80000000ffffffffu64, std.u64.MAX] {
+        for b in [0u64, 27u64, 0xffffffff00000001u64, std.u64.MAX] {
+            let before = (s.rule_eval(hi, a, b) << 32) | s.rule_eval(lo, a, b)
+            assert s.rule_eval(got, a, b) == before
+        }
+    }
+}
+
+test "independent halves join after proving carries, borrows and dynamic shift bounds" {
+    let s = rule_graph()
+    let x = s.rule_arg(0); let y = s.rule_arg(1)
+    let split = s.constant(32)
+    let xh = s.op(.Shr, 8, x, split, NIL, 0, 0)
+    let yh = s.op(.Shr, 8, y, split, NIL, 0, 0)
+    for k in [Il.Add, Il.Sub] {
+        let low = s.op(k, 4, x, y, NIL, 0, 0)
+        let flag = s.op(if k == Il.Add { Il.Carry } else { Il.LtU }, 4, x, y, NIL, 0, 0)
+        let base = s.op(k, 4, yh, xh, NIL, 0, 0)
+        for top in [base, y] {
+            let high = s.op(k, 4, top, flag, NIL, 0, 0)
+            let got = s.piece_test_join(high, low, split)
+            assert s.has_width(got, k, 8)
+            for a in [0u64, 1u64, 0x100000001u64, std.u64.MAX] {
+                for b in [0u64, 1u64, 0x76543210ffffffffu64, std.u64.MAX] {
+                    let want = (s.rule_eval(high, a, b) << 32) | s.rule_eval(low, a, b)
+                    assert s.rule_eval(got, a, b) == want
+                }
+            }
+        }
+    }
+    let mask = s.constant(31)
+    let bounded = s.op(.And, 4, x, mask, NIL, 0, 0)
+    for count in [bounded, x] {
+        let complement = s.op(.Sub, 4, split, count, NIL, 0, 0)
+        let low = s.op(.Shl, 4, x, count, NIL, 0, 0)
+        let spill = s.op(.Shr, 4, x, complement, NIL, 0, 0)
+        let part = s.op(.Shl, 4, y, count, NIL, 0, 0)
+        let high = s.op(.Or, 4, part, spill, NIL, 0, 0)
+        let got = s.piece_test_join(high, low, split)
+        if count == x { assert got == NIL; continue }
+        assert s.has_width(got, .Shl, 8)
+        for i in 0u64..32 {
+            let a = i | 0xfedcba00
+            let b: u64 = 0x12345678
+            assert s.rule_eval(got, a, b) == (((b << 32) | a) << i)
+        }
+    }
+}
+
+test "lexicographic comparisons use signed high words and unsigned low words" {
+    let s = rule_graph()
+    let x = s.rule_arg(0); let y = s.rule_arg(1)
+    let split = s.constant(32)
+    let xh = s.op(.Sar, 8, x, split, NIL, 0, 0)
+    let yh = s.op(.Shr, 8, y, split, NIL, 0, 0)
+    for (outer, inner, k, mid) in [(Il.Or, Il.And, Il.LtS, Il.Eq), (Il.And, Il.Or, Il.LeS, Il.Ne)] {
+        let high = s.op(k, 4, xh, yh, NIL, 0, 0)
+        let tie = s.op(mid, 4, yh, xh, NIL, 0, 0)
+        for low in [Il.LtU, Il.LeU] {
+            let bottom = s.op(low, 4, x, y, NIL, 0, 0)
+            let both = s.op(inner, 1, bottom, tie, NIL, 0, 0)
+            let got = s.rule_pieces(outer, 1, both, high, NIL, 0, 0)
+            let expected = if low == Il.LtU { Il.LtS } else { Il.LeS }
+            assert s.has_width(got, expected, 8)
+            for a in [0u64, 1u64, 0x80000000u64, 0x8000000000000000u64, std.u64.MAX] {
+                for b in [0u64, 1u64, 0xffffffffu64, std.u64.MAX] {
+                    assert eval(expected, 8, a, b, 0) == .Some(s.rule_eval(got, a, b))
+                }
+            }
+        }
+    }
+}

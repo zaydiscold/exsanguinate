@@ -1,4 +1,4 @@
-/// Sanguinate: Ghidra in Blood.
+/// Exsanguinate: Ghidra in Blood.
 namespace sang
 
 @overflow(wrap)
@@ -111,27 +111,75 @@ priv fn fields(l: sleigh.Language) -> u8 needs { std.sys.Stdio } fails { std.sys
 }
 
 fn usage() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("usage: sanguinate [--arm64|--x86-64] info|symbols|strings|functions|disasm|lift|cfg|ssa|sigs|xrefs|decomp|analyze FILE [ADDRESS or NAME]\n       sanguinate packed info|db|tables|types|comments INPUT\n       sanguinate packed repack INPUT OUTPUT\n       sanguinate types ARCHIVE.gdt [NAME|/CATEGORY/NAME|--search TERM]\n       sanguinate program INPUT.gzf\n       sanguinate raw PROCESSORS_DIR LANGUAGE_ID CODE BASE [NAME=VALUE ...]\n       sanguinate snapshot PROGRAM PROCESSORS_DIR\n       sanguinate import-xml INPUT.xml [INPUT.bytes]\n       sanguinate export-xml PROJECT.json [INPUT.bytes]\n       sanguinate typeview ARCHIVE.gdt\n       sanguinate import-gzf PROGRAM.gzf\n       sanguinate compare BEFORE.json AFTER.json\n       sanguinate open PROGRAM PROCESSORS_DIR\n       sanguinate workbench PROJECT.json\n       sanguinate view PROJECT.json\n       sanguinate graph PROJECT.json FUNCTION_NAME_OR_ADDRESS\n       sanguinate project summary INPUT.xml\n       sanguinate project list INPUT.xml [ADDRESS]\n       sanguinate project diff BEFORE.xml AFTER.xml\n       sanguinate datatest image|script|trial TEST.xml\n       sanguinate datatest check TEST.xml OUTPUT.c\n       sanguinate languages PROCESSORS_DIR\n       sanguinate listing PROCESSORS_DIR LANGUAGE_ID CODE BASE [--fold]\n       sanguinate eval RECORDS\n       sanguinate annotations INPUT.xml OUTPUT.xml [comment|bookmark|label ADDRESS TYPE_OR_CATEGORY_OR_NAME VALUE]\n       sanguinate fields FILE.sla\n       sanguinate sweep|time FILE.sla CODE BASE [NAME=VALUE ...]")
+    std.sys.Stdio.eprintln("usage: exsanguinate [--arm64|--x86-64] info|symbols|strings|functions|disasm|lift|cfg|ssa|sigs|xrefs|decomp|analyze FILE [ADDRESS or NAME]")
+    std.sys.Stdio.eprintln("       exsanguinate packed info|db|tables|types|comments INPUT")
+    std.sys.Stdio.eprintln("       exsanguinate packed repack INPUT OUTPUT")
+    std.sys.Stdio.eprintln("       exsanguinate types ARCHIVE.gdt [NAME|/CATEGORY/NAME|--search TERM]")
+    std.sys.Stdio.eprintln("       exsanguinate program INPUT.gzf")
+    std.sys.Stdio.eprintln("       exsanguinate raw PROCESSORS_DIR LANGUAGE_ID CODE BASE [NAME=VALUE ...]")
+    std.sys.Stdio.eprintln("       exsanguinate snapshot PROGRAM PROCESSORS_DIR")
+    std.sys.Stdio.eprintln("       exsanguinate import-xml INPUT.xml [INPUT.bytes]")
+    std.sys.Stdio.eprintln("       exsanguinate import-hex INPUT NEW.bytes")
+    std.sys.Stdio.eprintln("       exsanguinate sourcemap IMAGE ADDRESS [ADDRESS ...]")
+    std.sys.Stdio.eprintln("       exsanguinate export-xml PROJECT.json [INPUT.bytes]")
+    std.sys.Stdio.eprintln("       exsanguinate typeview ARCHIVE.gdt")
+    std.sys.Stdio.eprintln("       exsanguinate import-gzf PROGRAM.gzf")
+    std.sys.Stdio.eprintln("       exsanguinate export-gzf ORIGINAL.gzf EDITED.json NEW.gzf")
+    std.sys.Stdio.eprintln("       exsanguinate compare BEFORE.json AFTER.json")
+    std.sys.Stdio.eprintln("       exsanguinate archive PROJECT.gar|PROJECT.gpr|PROJECT.rep")
+    std.sys.Stdio.eprintln("       exsanguinate export-c ARCHIVE.gdt [NAME|/CATEGORY/NAME]")
+    std.sys.Stdio.eprintln("       exsanguinate parse-c HEADER.h [--abi lp64|ilp32] [--html|--project PROJECT.json]")
+    std.sys.Stdio.eprintln("       exsanguinate symmap import PROJECT.json ascii|system|ld64 MAP")
+    std.sys.Stdio.eprintln("       exsanguinate symmap export PROJECT.json")
+    std.sys.Stdio.eprintln("       exsanguinate transfer BASE.json TARGET.json")
+    std.sys.Stdio.eprintln("       exsanguinate batch process NEW_DIR PROJECT.json [PROJECT.json ...]")
+    std.sys.Stdio.eprintln("       exsanguinate batch import NEW_DIR PROCESSORS_DIR PROGRAM [PROGRAM ...]")
+    std.sys.Stdio.eprintln("       exsanguinate open PROGRAM PROCESSORS_DIR")
+    std.sys.Stdio.eprintln("       exsanguinate workbench PROJECT.json")
+    std.sys.Stdio.eprintln("       exsanguinate view PROJECT.json")
+    std.sys.Stdio.eprintln("       exsanguinate graph PROJECT.json FUNCTION_NAME_OR_ADDRESS")
+    std.sys.Stdio.eprintln("       exsanguinate export-graph PROJECT.json graphml|dot [FUNCTION_NAME_OR_ADDRESS]")
+    std.sys.Stdio.eprintln("       exsanguinate project summary INPUT.xml")
+    std.sys.Stdio.eprintln("       exsanguinate project list INPUT.xml [ADDRESS]")
+    std.sys.Stdio.eprintln("       exsanguinate project diff BEFORE.xml AFTER.xml")
+    std.sys.Stdio.eprintln("       exsanguinate datatest image|script|trial TEST.xml")
+    std.sys.Stdio.eprintln("       exsanguinate datatest check TEST.xml OUTPUT.c")
+    std.sys.Stdio.eprintln("       exsanguinate languages PROCESSORS_DIR")
+    std.sys.Stdio.eprintln("       exsanguinate listing PROCESSORS_DIR LANGUAGE_ID CODE BASE [--fold]")
+    std.sys.Stdio.eprintln("       exsanguinate eval RECORDS")
+    std.sys.Stdio.eprintln("       exsanguinate annotations INPUT.xml OUTPUT.xml [comment|bookmark|label ADDRESS TYPE_OR_CATEGORY_OR_NAME VALUE]")
+    std.sys.Stdio.eprintln("       exsanguinate fields FILE.sla")
+    std.sys.Stdio.eprintln("       exsanguinate sweep|time|pcode-ssa FILE.sla CODE BASE [NAME=VALUE ...]")
     2
 }
 
 pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     if args.len() == 0 { return usage() }
     match args[0] {
-        "raw" => return try { raw_command(args)? } catch { e => { std.sys.Stdio.eprintln("sanguinate: ${e.kind.message()}"); 2 } },
-        "snapshot" => return try { open_command(args)? } catch { e => { std.sys.Stdio.eprintln("sanguinate: ${e.kind.message()}"); 2 } },
+        "raw" => return try { raw_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },
+        "snapshot" => return try { open_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },
         "import-xml" => return import_xml_command(args).to_u8(),
-        "export-xml" => return try { export_xml_command(args)? } catch { e => { std.sys.Stdio.eprintln("sanguinate: ${e.kind.message()}"); 2 } },
-        "typeview" => return try { typeview_command(args)? } catch { e => { std.sys.Stdio.eprintln("sanguinate: ${e.kind.message()}"); 2 } },
-        "import-gzf" => return try { import_gzf_command(args)? } catch { e => { std.sys.Stdio.eprintln("sanguinate: ${e.kind.message()}"); 2 } },
-        "compare" => return try { version_command(args)? } catch { e => { std.sys.Stdio.eprintln("sanguinate: ${e.kind.message()}"); 2 } },
-        "open" => return try { open_command(args)? } catch { e => { std.sys.Stdio.eprintln("sanguinate: ${e.kind.message()}"); 2 } },
-        "workbench" => return try { desk_command(args)? } catch { e => { std.sys.Stdio.eprintln("sanguinate: ${e.kind.message()}"); 2 } },
-        "program" => return try { gzf_command(args)? } catch { e => { std.sys.Stdio.eprintln("sanguinate: ${e.kind.message()}"); 2 } },
-        "types" => return try { dtm_command(args)? } catch { e => { std.sys.Stdio.eprintln("sanguinate: ${e.kind.message()}"); 2 } },
+        "import-hex" => return hexfile_command(args).to_u8(),
+        "sourcemap" => return try { sourcemap_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },
+        "export-xml" => return try { export_xml_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },
+        "typeview" => return try { typeview_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },
+        "import-gzf" => return try { import_gzf_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },
+        "export-gzf" => return try { gzf_write_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },
+        "compare" => return try { version_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },
+        "archive" => return archive_command(args),
+        "batch" => return batch_command(args),
+        "export-c" => return try { cheader_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },
+        "parse-c" => return try { cparse_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },
+        "transfer" => return try { transfer_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },
+        "symmap" => return try { symmap_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },
+        "open" => return try { open_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },
+        "workbench" => return try { desk_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },
+        "program" => return try { gzf_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },
+        "types" => return try { dtm_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },
         "project" => return project_command(args),
         "view" => return view_command(args),
         "graph" => return graph_command(args),
+        "export-graph" => return graphio_command(args),
         "datatest" => return decompiler_command(args),
         "--help" | "-h" => { let _ = usage(); return 0 },
         "--arm64" | "--x86-64" | "--json" | "info" | "symbols" | "strings" | "functions" | "disasm" | "lift" | "cfg" | "ssa" | "sigs" | "xrefs" | "decomp" | "analyze" => {
@@ -141,40 +189,41 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         _ => {},
     }
     if args.len() == 2 && args[0] == "eval" {
-        return try { eval_records(args[1])? } catch { e => { std.sys.Stdio.eprintln("sanguinate: ${e.kind.message()}"); 2 } }
+        return try { eval_records(args[1])? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } }
     }
     if args.len() > 0 && (args[0] == "languages" || args[0] == "listing") {
         return try { catalog_command(args)? } catch {
-            std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("sanguinate: ${kind.message()}"); 2 },
-            err => { std.sys.Stdio.eprintln("sanguinate: ${err}"); 1 },
+            std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("exsanguinate: ${kind.message()}"); 2 },
+            err => { std.sys.Stdio.eprintln("exsanguinate: ${err}"); 1 },
         }
     }
     if args.len() > 0 && args[0] == "packed" {
-        return try { packed_command(args)? } catch { e => { std.sys.Stdio.eprintln("sanguinate: ${e.kind.message()}"); 2 } }
+        return try { packed_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } }
     }
     if args.len() > 0 && args[0] == "annotations" {
-        return try { annotation_command(args)? } catch { e => { std.sys.Stdio.eprintln("sanguinate: ${e.kind.message()}"); 2 } }
+        return try { annotation_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } }
     }
     if args.len() == 2 && args[0] == "fields" {
-        return try { let file = std.sys.Fs.read(args[1])?; let l = try { sleigh.Language.read(file.view_of())? } catch { e => { std.sys.Stdio.eprintln("sanguinate: ${args[1]}: ${e}"); return 1 } }; fields(l)? } catch { e => { std.sys.Stdio.eprintln("sanguinate: ${e.kind.message()}"); 2 } }
+        return try { let file = std.sys.Fs.read(args[1])?; let l = try { sleigh.Language.read(file.view_of())? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${args[1]}: ${e}"); return 1 } }; fields(l)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } }
     }
-    if args.len() < 4 || (args[0] != "sweep" && args[0] != "time") { return usage() }
+    if args.len() < 4 || (args[0] != "sweep" && args[0] != "time" && args[0] != "pcode-ssa") { return usage() }
     try {
         let file = std.sys.Fs.read(args[1])?
         let code = std.sys.Fs.read(args[2])?
         let from = std.sys.Clock.now()
-        let l = try { sleigh.Language.read(file.view_of())? } catch { e => { std.sys.Stdio.eprintln("sanguinate: ${args[1]}: ${e}"); return 1 } }
-        let base = try { number(args[3])? } catch { _ => { std.sys.Stdio.eprintln("sanguinate: invalid base"); return 2 } }
-        if code.len() > std.u64.MAX - base { std.sys.Stdio.eprintln("sanguinate: address range overflow"); return 2 }
+        let l = try { sleigh.Language.read(file.view_of())? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${args[1]}: ${e}"); return 1 } }
+        let base = try { number(args[3])? } catch { _ => { std.sys.Stdio.eprintln("exsanguinate: invalid base"); return 2 } }
+        if code.len() > std.u64.MAX - base { std.sys.Stdio.eprintln("exsanguinate: address range overflow"); return 2 }
         let e = sleigh.Engine.new(l, move code, base)
         for i in 4u64..args.len() {
-            let pair: std.text.Pair = try { args[i].split_once("=")? } catch { _ => { std.sys.Stdio.eprintln("sanguinate: not NAME=VALUE: ${args[i]}"); return 2 } }
-            let value = try { std.num.parse_u32(pair.after)? } catch { _ => { std.sys.Stdio.eprintln("sanguinate: invalid context value"); return 2 } }
-            if !e.set_default(l, pair.before, value) { std.sys.Stdio.eprintln("sanguinate: invalid context setting ${args[i]}"); return 2 }
+            let pair: std.text.Pair = try { args[i].split_once("=")? } catch { _ => { std.sys.Stdio.eprintln("exsanguinate: not NAME=VALUE: ${args[i]}"); return 2 } }
+            let value = try { std.num.parse_u32(pair.after)? } catch { _ => { std.sys.Stdio.eprintln("exsanguinate: invalid context value"); return 2 } }
+            if !e.set_default(l, pair.before, value) { std.sys.Stdio.eprintln("exsanguinate: invalid context setting ${args[i]}"); return 2 }
         }
         let loaded = std.sys.Clock.now() - from
+        if args[0] == "pcode-ssa" { return pcode_ssa(l, mut e)? }
         if args[0] == "time" { timed(l, mut e, loaded)? } else { sweep(l, mut e, false)? }
-    } catch { e => { std.sys.Stdio.eprintln("sanguinate: ${e.kind.message()}"); 2 } }
+    } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } }
 }
 
 pub fn main() -> u8 {

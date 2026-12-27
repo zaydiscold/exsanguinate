@@ -1,0 +1,98 @@
+/// Local headless projects. Like Ghidra's HeadlessAnalyzer, distinguish import
+/// from processing saved programs and continue after a failed item.
+namespace sang
+
+/// Check the whole input list before creating any files. A missing input such
+/// as NEW_DIR/1.json must not become valid when an earlier item is written.
+priv fn batch_input(path: str, limit: u64) -> str needs { std.sys.Fs } {
+    let st = try { std.sys.Fs.stat(path)? } catch { e => return "read: ${e.kind.message()}" }
+    if st.kind != std.sys.FileKind.File { return "read: expected a regular file" }
+    if st.len > limit { return "read: exceeds $limit bytes" }
+    ""
+}
+
+priv fn batch_item(path: str, processors: str, limit: u64, snapshot: str, page: str) -> str
+    needs { std.sys.Fs, std.sys.Stdio } {
+    let input = try { std.sys.Fs.read_regular_bounded_nofollow(path, limit)? } catch {
+        e => return "read: ${e.kind.message()}",
+    }
+    let json = if processors == "" { move input } else {
+        let bytes = input.view_of()
+        let .Some(im) = bw.load(bytes, bw.Arch.Other) else { return "snapshot: unsupported executable" }
+        let id = match im.arch {
+            bw.Arch.A64 => "AARCH64:LE:64:v8A",
+            bw.Arch.X64 => "x86:LE:64:default",
+            bw.Arch.Other => return "snapshot: expected AArch64 or x86-64",
+        }
+        try { open_project(im, bytes, id, processors)? } catch {
+            std.sys.IoError { kind, .. } => return "snapshot: ${kind.message()}",
+            err => return "snapshot: $id: ${err}",
+        }
+    }
+    let html = try { desk_page(json.view_of())? } catch { err => return "workbench: ${err}" }
+    try { save_new(snapshot, json.view_of())? } catch { e => return "write snapshot: ${e.kind.message()}" }
+    try { save_new(page, html.view_of())? } catch {
+        e => {
+            try { std.sys.Fs.remove(snapshot)? } catch {
+                err => return "write workbench: ${e.kind.message()}, snapshot cleanup: ${err.kind.message()}",
+            }
+            return "write workbench: ${e.kind.message()}"
+        },
+    }
+    ""
+}
+
+priv fn batch_run(args: Vec<str>, first: u64, processors: str) -> u8
+    needs { std.sys.Fs, std.sys.Stdio } {
+    let dir = args[2]
+    let limit: u64 = if processors == "" { OPEN_MAX_JSON } else { 2 << 20 }
+    let checks: Vec<str> = []
+    for i in first..args.len() { checks.push(batch_input(args[i], limit)) }
+
+    // Reserve a private directory exclusively. Output names depend only on
+    // argument position, never on user-controlled paths or project contents.
+    try { std.sys.Fs.create_dir_mode(dir, 448u32)? } catch {
+        e => { std.sys.Stdio.eprintln("exsanguinate batch: cannot create new output directory: ${e.kind.message()}"); return 2 },
+    }
+    let index = std.bytes.Bytes.new()
+    index.push_str("{\"exsanguinate_batch\":1,\"mode\":")
+    bw.push_json(mut index, args[1])
+    index.push_str(",\"items\":[")
+    let succeeded: u64 = 0
+    for i in first..args.len() {
+        let n = i - first + 1
+        if n > 1 { index.push_byte(',') }
+        index.push_str("\n{\"id\":$n,\"input\":")
+        bw.push_json(mut index, args[i])
+        let error = if checks[i - first] == "" {
+            batch_item(args[i], processors, limit, "$dir/$n.json", "$dir/$n.html")
+        } else { checks[i - first].clone() }
+        if error == "" {
+            succeeded += 1
+            index.push_str(",\"ok\":true,\"snapshot\":\"$n.json\",\"workbench\":\"$n.html\",\"error\":null}")
+        } else {
+            index.push_str(",\"ok\":false,\"snapshot\":null,\"workbench\":null,\"error\":")
+            bw.push_json(mut index, error)
+            index.push_byte('}')
+        }
+    }
+    let total = args.len() - first
+    index.push_str("\n],\"total\":$total,\"succeeded\":$succeeded,\"failed\":${total - succeeded}}\n")
+    try { save_new("$dir/index.json", index.view_of())? } catch {
+        e => { std.sys.Stdio.eprintln("exsanguinate batch: cannot save index.json: ${e.kind.message()}"); return 2 },
+    }
+    try { std.sys.Stdio.write_out(index.view_of())? } catch {
+        e => { std.sys.Stdio.eprintln("exsanguinate batch: index.json saved, stdout failed: ${e.kind.message()}"); return 2 },
+    }
+    if succeeded == total { 0 } else { 1 }
+}
+
+fn batch_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let process = args.len() >= 4 && args[1] == "process"
+    let ingest = args.len() >= 5 && args[1] == "import" && args[3] != ""
+    if (!process && !ingest) || args[2] == "" {
+        std.sys.Stdio.eprintln("usage: exsanguinate batch process NEW_DIR PROJECT.json [PROJECT.json ...]\n       exsanguinate batch import NEW_DIR PROCESSORS_DIR PROGRAM [PROGRAM ...]")
+        return 2
+    }
+    if process { batch_run(args, 3, "") } else { batch_run(args, 4, args[3]) }
+}

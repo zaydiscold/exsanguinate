@@ -66,12 +66,12 @@ pub fn references_from(p: Program, bytes: [u8], i: u64, work: Work) -> Vec<Ref> 
 
 /// `bw xrefs FILE [PLACE]`: every reference, or only those to PLACE.
 pub fn xref_listing(im: Image, bytes: [u8], place: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
-    if im.arch == Arch.Other { std.sys.Stdio.eprintln("sanguinate: this processor is not supported"); return 2 }
+    if im.arch == Arch.Other { std.sys.Stdio.eprintln("exsanguinate: this processor is not supported"); return 2 }
     let p = Program.new(im, bytes)
     let only: Option<u64> = .None
     if place.len > 0 {
         only = im.find(place)
-        if only is .None { std.sys.Stdio.eprintln("sanguinate: no such symbol or address: $place"); return 2 }
+        if only is .None { std.sys.Stdio.eprintln("exsanguinate: no such symbol or address: $place"); return 2 }
     }
     let out = std.bytes.Bytes.with_capacity(1 << 16)
     for i in 0u64..p.funcs.len() {

@@ -1,0 +1,128 @@
+// Adapted from Ghidra 12.0.3 GraphServices' AbstractAttributedGraphExporter,
+// GraphMlGraphExporter and DotGraphExporter (Apache-2.0). See NOTICE.md.
+namespace sang
+
+/// One attributed directed multigraph, two encodings. Scope keys separately
+/// because the same spelling can occur on the graph, a vertex and an edge.
+struct GraphioWriter {
+    dot: bool
+    keys: std.bytes.Bytes = std.bytes.Bytes.new()
+    registered: Map<str, bool> = Map.new()
+    metadata: std.bytes.Bytes = std.bytes.Bytes.new()
+    nodes: std.bytes.Bytes = std.bytes.Bytes.new()
+    edges: std.bytes.Bytes = std.bytes.Bytes.new()
+    scope: str = "graph"
+}
+
+priv fn graphio_value(mut out: std.bytes.Bytes, dot: bool, value: str) fails { GraphError } {
+    // Reject characters that cannot round-trip in XML 1.0 in either format.
+    // Keep CR distinct from LF even after XML line-ending normalization.
+    for i in 0u64..value.len {
+        let b = value.byte(i)
+        if b < 32 && b != '\t' && b != '\n' && b != '\r' { fail GraphError.InvalidProject }
+        if b == 0xef && i + 2 < value.len && value.byte(i + 1) == 0xbf && value.byte(i + 2) >= 0xbe {
+            fail GraphError.InvalidProject
+        }
+        if dot {
+            if b == 0x5c { out.push_str("\\\\") }
+            else if b == '"' { out.push_str("\\\"") }
+            else if b == '\n' { out.push_str("\\n") }
+            else if b == '\r' { out.push_str("\\r") }
+            else if b == '\t' { out.push_str("\\t") }
+            else { out.push_byte(b) }
+        } else {
+            if b == '&' { out.push_str("&amp;") }
+            else if b == '<' { out.push_str("&lt;") }
+            else if b == '>' { out.push_str("&gt;") }
+            else if b == '\r' { out.push_str("&#13;") }
+            else { out.push_byte(b) }
+        }
+    }
+}
+
+priv fn graphio_data(mut out: std.bytes.Bytes, dot: bool, key: str, name: str, value: str) fails { GraphError } {
+    if dot {
+        let attr = if name == "Name" { "label" } else { name }
+        out.push_str(" $attr=\"")
+        graphio_value(mut out, true, value)?
+        out.push_byte('"')
+    } else {
+        out.push_str("<data key=\"$key\">")
+        graphio_value(mut out, false, value)?
+        out.push_str("</data>")
+    }
+}
+
+/// Attribute names are fixed by the exporter. Project text is only a value.
+fn GraphioWriter.attr(mut w: GraphioWriter, name: str, value: str) fails { GraphError } {
+    let key = "${w.scope}_$name"
+    if !w.dot && !w.registered.contains(key) {
+        w.keys.push_str("  <key id=\"$key\" for=\"${w.scope}\" attr.name=\"$name\" attr.type=\"string\"/>\n")
+        w.registered.insert(key.clone(), true)
+    }
+    if w.scope == "graph" { graphio_data(mut w.metadata, w.dot, key, name, value)? }
+    else if w.scope == "node" { graphio_data(mut w.nodes, w.dot, key, name, value)? }
+    else { graphio_data(mut w.edges, w.dot, key, name, value)? }
+    if w.nodes.len() + w.edges.len() + w.metadata.len() > 67108864 { fail GraphError.TooLarge }
+}
+
+struct GraphioVertex {
+    id: str
+    typ: str
+    name: str
+    address: str
+}
+
+struct GraphioEdge {
+    id: str
+    src: str
+    dst: str
+    kind: str
+}
+
+fn GraphioWriter.node(mut w: GraphioWriter, v: GraphioVertex) fails { GraphError } {
+    let id = v.id
+    w.scope = "node"
+    if w.dot { w.nodes.push_str("  \"$id\" [") }
+    else { w.nodes.push_str("    <node id=\"$id\">") }
+    w.attr("Name", v.name)?
+    w.attr("VertexType", v.typ)?
+    w.attr("address", v.address)?
+}
+
+fn GraphioWriter.edge(mut w: GraphioWriter, e: GraphioEdge) fails { GraphError } {
+    let id = e.id
+    let src = e.src
+    let dst = e.dst
+    w.scope = "edge"
+    if w.dot {
+        w.edges.push_str("  \"$src\" -> \"$dst\" [ id=\"$id\"")
+        w.attr("Name", e.kind)?
+    } else { w.edges.push_str("    <edge id=\"$id\" source=\"$src\" target=\"$dst\">") }
+    w.attr("EdgeType", e.kind)?
+}
+
+fn GraphioWriter.close(mut w: GraphioWriter) {
+    if w.scope == "node" { w.nodes.push_str(if w.dot { " ];\n" } else { "</node>\n" }) }
+    else { w.edges.push_str(if w.dot { " ];\n" } else { "</edge>\n" }) }
+    w.scope = "graph"
+}
+
+fn GraphioWriter.finish(w: GraphioWriter) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    if w.dot {
+        out.push_str("digraph \"Exsanguinate\" {\n  graph [")
+        out.push_bytes(w.metadata.view_of())
+        out.push_str(" ];\n")
+    } else {
+        out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<graphml xmlns=\"http://graphml.graphdrawing.org/xmlns\">\n")
+        out.push_bytes(w.keys.view_of())
+        out.push_str("  <graph id=\"Exsanguinate\" edgedefault=\"directed\">\n    ")
+        out.push_bytes(w.metadata.view_of())
+        out.push_byte('\n')
+    }
+    out.push_bytes(w.nodes.view_of())
+    out.push_bytes(w.edges.view_of())
+    out.push_str(if w.dot { "}\n" } else { "  </graph>\n</graphml>\n" })
+    move out
+}

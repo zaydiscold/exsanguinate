@@ -25,7 +25,7 @@ fn packed_payload(src: [u8], h: PackedHeader) -> Vec<u8> fails { DocError } {
     move data.bytes
 }
 
-priv fn packed_encode(h: PackedHeader, plain: [u8]) -> std.bytes.Bytes fails { DocError } {
+fn packed_encode(h: PackedHeader, plain: [u8]) -> std.bytes.Bytes fails { DocError } {
     let out = std.bytes.Bytes.new()
     packed_write_header(mut out, h)?
     let raw = std.compress.deflate.deflate(plain)
@@ -67,7 +67,7 @@ fn packed_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fail
             json.push_str(",\"file_type\":${h.file_type},\"length\":${h.length}}\n")
             move json
         }
-    } catch { err => { std.sys.Stdio.eprintln("sanguinate: invalid, unsupported or oversized packed file: ${err}"); return 1 } }
+    } catch { err => { std.sys.Stdio.eprintln("exsanguinate: invalid, unsupported or oversized packed file: ${err}"); return 1 } }
     if args[1] == "repack" { save_new(args[3], out.view_of())? } else { std.sys.Stdio.write_out(out)? }
     0
 }

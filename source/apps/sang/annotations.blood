@@ -105,11 +105,11 @@ fn annotation_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } 
     let parent = std.path.parent(args[1]) ?? "."
     let dest = std.path.parent(args[2]) ?? "."
     if parent != dest {
-        std.sys.Stdio.eprintln("sanguinate: keep XML beside the original .bytes file")
+        std.sys.Stdio.eprintln("exsanguinate: keep XML beside the original .bytes file")
         return 2
     }
     let data = std.sys.Fs.read(args[1])?
-    let f = try { annotations(data.view_of(), ed)? } catch { err => { std.sys.Stdio.eprintln("sanguinate: ${err}"); return 1 } }
+    let f = try { annotations(data.view_of(), ed)? } catch { err => { std.sys.Stdio.eprintln("exsanguinate: ${err}"); return 1 } }
     save_new(args[2], f.out.view_of())?
     std.sys.Stdio.eprintln("comments ${f.counts[0]} bookmarks ${f.counts[1]} labels ${f.counts[2]} edited ${f.changed}")
     0

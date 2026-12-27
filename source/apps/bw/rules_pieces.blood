@@ -1,0 +1,404 @@
+/// Ghidra 12.0.3 double.cc and ruleaction.cc piece rules over byte-aligned IL values.
+namespace bw
+
+priv fn piece_width(w: u8) -> bool { w == 1 || w == 2 || w == 4 || w == 8 }
+
+/// Proof that a value has no bits above the split. Avoid using width() for
+/// operations whose IL result is wider than their operand width.
+priv fn Ssa.piece_fits(s: Ssa, id: u32, w: u8) -> bool {
+    if id == NIL { return false }
+    let n = s.nodes[id.to_u64()]
+    if n.tag == Tag.Const { return n.x <= mask_of(w) }
+    if n.tag != Tag.Op || !piece_width(n.w) { return false }
+    if n.k == Il.And && (s.value(n.a) ?? std.u64.MAX) <= mask_of(w) { return true }
+    if n.k == Il.And && (s.value(n.b) ?? std.u64.MAX) <= mask_of(w) { return true }
+    if n.k == Il.Shr {
+        let bits = n.w.to_u64() * 8
+        if s.value(n.b) is .Some(amount) && amount < bits && bits - amount <= w.to_u64() * 8 { return true }
+    }
+    match n.k {
+        Il.Copy | Il.And | Il.Or | Il.Xor | Il.Add | Il.Sub | Il.Mul | Il.Shl | Il.Shr | Il.Sar | Il.Select => n.w <= w,
+        Il.Eq | Il.Ne | Il.LtU | Il.LeU | Il.LtS | Il.LeS | Il.Carry => true,
+        _ => false,
+    }
+}
+
+/// An exact PIECE encoding, with the high source still untruncated.
+priv fn Ssa.piece_parts(s: Ssa, w: u8, shifted: u32, low: u32) -> Option<(u8, u32, u32)> {
+    if !s.is_op(shifted, Il.Shl) { return .None }
+    let n = s.nodes[shifted.to_u64()]
+    if !piece_width(n.w) || n.w < w { return .None }
+    let .Some(bits) = s.value(n.b) else { return .None }
+    if bits == 0 || bits >= w.to_u64() * 8 || bits % 8 != 0 { return .None }
+    let split = (bits / 8).to_u8()
+    if !piece_width(split) || !piece_width(w - split) || !s.piece_fits(low, split) { return .None }
+    .Some((split, s.real(n.a), low))
+}
+
+priv fn Ssa.piece_join(s: Ssa, w: u8, a: u32, b: u32) -> Option<(u8, u32, u32)> {
+    if s.piece_parts(w, a, b) is .Some(parts) { return .Some(parts) }
+    s.piece_parts(w, b, a)
+}
+
+priv fn Ssa.piece_at(s: Ssa, id: u32, w: u8) -> Option<(u8, u32, u32)> {
+    if !s.is_op(id, Il.Or) { return .None }
+    let n = s.nodes[id.to_u64()]
+    if !piece_width(n.w) || n.w < w { return .None }
+    s.piece_join(w, s.real(n.a), s.real(n.b))
+}
+
+/// Both pieces are views of a single existing value. The low use implicitly
+/// truncates, so even a full-width input is a valid low operand here.
+priv fn Ssa.piece_whole(s: Ssa, hi: u32, lo: u32, half: u8) -> u32 {
+    if hi == NIL || lo == NIL { return NIL }
+    let high = s.narrow(hi, half)
+    if !s.is_op(high, Il.Shr) && !s.is_op(high, Il.Sar) { return NIL }
+    let n = s.nodes[high.to_u64()]
+    if !piece_width(n.w) || n.w < half * 2 || s.value(n.b) != .Some(half.to_u64() * 8) { return NIL }
+    let base = s.real(n.a)
+    if s.narrow(lo, half) == s.narrow(base, half) { base } else { NIL }
+}
+
+/// SplitVarnode::createJoinedWhole for inputs with independent storage.
+/// Only called after validating the carry, borrow or cross-word shift.
+priv fn Ssa.create_whole(mut s: Ssa, hi: u32, lo: u32, half: u8, block: u64, at: u64) -> u32 {
+    let whole = s.piece_whole(hi, lo, half)
+    if whole != NIL { return whole }
+    let low = s.op(Il.Copy, half, lo, NIL, NIL, block, at)
+    let bits = s.constant(half.to_u64() * 8)
+    let high = s.op(Il.Shl, half * 2, hi, bits, NIL, block, at)
+    s.op(Il.Or, half * 2, high, low, NIL, block, at)
+}
+
+priv fn Ssa.piece_inputs(s: Ssa, hi1: u32, hi2: u32, lo1: u32, lo2: u32, half: u8, swap: bool) -> Option<(u32, u32)> {
+    let a = s.piece_whole(hi1, lo1, half)
+    let b = s.piece_whole(hi2, lo2, half)
+    if a != NIL && b != NIL { return .Some((a, b)) }
+    if !swap { return .None }
+    let x = s.piece_whole(hi1, lo2, half)
+    let y = s.piece_whole(hi2, lo1, half)
+    if x != NIL && y != NIL { .Some((x, y)) } else { .None }
+}
+
+priv fn Ssa.piece_op(s: Ssa, id: u32, k: Il, w: u8) -> bool {
+    s.is_op(id, k) && s.nodes[id.to_u64()].w == w
+}
+
+/// AddForm accepts both INT_CARRY and an unsigned wraparound comparison.
+priv fn Ssa.piece_carry(s: Ssa, flag: u32, sum: u32, l: u32, r: u32, half: u8) -> bool {
+    if flag == NIL { return false }
+    let f = s.nodes[flag.to_u64()]
+    if f.tag != Tag.Op || f.w != half || f.k != Il.Carry && f.k != Il.LtU { return false }
+    let a = s.narrow(s.real(f.a), half); let b = s.narrow(s.real(f.b), half)
+    if f.k == Il.Carry { return a == l && b == r || a == r && b == l }
+    f.k == Il.LtU && a == sum && (b == l || b == r)
+}
+
+/// LogicalForm, AddForm and SubForm. Carry and borrow must use the same
+/// truncated operands as the low operation, in order for borrow.
+priv fn Ssa.piece_binary(mut s: Ssa, hi: u32, lo: u32, half: u8, block: u64, at: u64) -> u32 {
+    let low = s.nodes[lo.to_u64()]
+    if low.tag != Tag.Op || low.w != half { return NIL }
+    let k = low.k
+    let l = s.real(low.a); let r = s.real(low.b)
+    let h = s.narrow(hi, half)
+    if !s.piece_op(h, k, half) { return NIL }
+    let high = s.nodes[h.to_u64()]
+    let x = s.real(high.a); let y = s.real(high.b)
+    let core = h
+    match k {
+        Il.And | Il.Or | Il.Xor => {},
+        Il.Add | Il.Sub => {
+            core = x
+            let la = s.narrow(l, half); let lb = s.narrow(r, half)
+            if k == Il.Add {
+                if !s.piece_carry(y, lo, la, lb, half) {
+                    if !s.piece_carry(x, lo, la, lb, half) { return NIL }
+                    core = y
+                }
+            } else {
+                if !s.piece_op(y, Il.LtU, half) { return NIL }
+                let f = s.nodes[y.to_u64()]
+                if s.narrow(s.real(f.a), half) != la || s.narrow(s.real(f.b), half) != lb { return NIL }
+            }
+            if !s.piece_op(core, k, half) {
+                // The second high half is zero. A carry or borrow is still
+                // required even though the high arithmetic disappeared.
+                let zero = s.constant(0)
+                let a = s.create_whole(core, l, half, block, at)
+                let b = s.create_whole(zero, r, half, block, at)
+                return s.op(k, half * 2, a, b, NIL, block, at)
+            }
+        },
+        _ => { return NIL },
+    }
+    let n = s.nodes[core.to_u64()]
+    let left = s.real(n.a); let right = s.real(n.b)
+    if s.piece_inputs(left, right, l, r, half, k != Il.Sub) is .Some((a, b)) {
+        return s.op(k, half * 2, a, b, NIL, block, at)
+    }
+    if k != Il.Add && k != Il.Sub { return NIL }
+    let a = s.create_whole(left, l, half, block, at)
+    let b = s.create_whole(right, r, half, block, at)
+    s.op(k, half * 2, a, b, NIL, block, at)
+}
+
+/// ShiftForm. The cross-piece shift must be exactly complementary.
+priv fn Ssa.piece_shift(mut s: Ssa, hi: u32, lo: u32, half: u8, left: bool, block: u64, at: u64) -> u32 {
+    let straight = if left { lo } else { hi }
+    let joined = if left { hi } else { lo }
+    let n = s.nodes[straight.to_u64()]
+    if n.tag != Tag.Op || n.w != half { return NIL }
+    if left && n.k != Il.Shl || !left && n.k != Il.Shr && n.k != Il.Sar { return NIL }
+    let distance = s.real(n.b)
+    let bits = half.to_u64() * 8
+    if s.nz_mask(distance, 4) >= bits || !s.piece_op(joined, Il.Or, half) { return NIL }
+    let join = s.nodes[joined.to_u64()]
+    let within = s.real(join.a); let cross = s.real(join.b)
+    let within_op = if left { Il.Shl } else { Il.Shr }
+    if !s.piece_op(within, within_op, half) || s.real(s.nodes[within.to_u64()].b) != distance {
+        within = s.real(join.b); cross = s.real(join.a)
+    }
+    if !s.piece_op(within, within_op, half) || !s.piece_op(cross, if left { Il.Shr } else { Il.Shl }, half) { return NIL }
+    let v = s.nodes[within.to_u64()]; let c = s.nodes[cross.to_u64()]
+    if s.real(v.b) != distance { return NIL }
+    if s.value(distance) is .Some(amount) {
+        if s.value(c.b) != .Some(bits - amount) { return NIL }
+    } else {
+        let count = s.real(c.b)
+        if !s.is_op(count, .Sub) { return NIL }
+        let sub = s.rule_op(count.to_u64())
+        if sub.b != distance || s.value(sub.a) != .Some(bits) { return NIL }
+    }
+    let from = s.real(n.a); let other = s.real(v.a)
+    if s.narrow(s.real(c.a), half) != s.narrow(from, half) { return NIL }
+    let shift = n.k
+    let base = if left { s.create_whole(other, from, half, block, at) } else { s.create_whole(from, other, half, block, at) }
+    s.op(shift, half * 2, base, distance, NIL, block, at)
+}
+
+/// Equal2Form. High and low comparisons may occur in either order.
+priv fn Ssa.piece_equal(mut s: Ssa, cmp: Il, hi: u32, lo: u32, block: u64, at: u64) -> u32 {
+    if !s.is_op(hi, cmp) { return NIL }
+    let h = s.nodes[hi.to_u64()]
+    let half = h.w
+    if !piece_width(half) || half >= 8 || !s.piece_op(lo, cmp, half) { return NIL }
+    let l = s.nodes[lo.to_u64()]
+    let .Some((a, b)) = s.piece_inputs(s.real(h.a), s.real(h.b), s.real(l.a), s.real(l.b), half, true) else { return NIL }
+    s.op(cmp, half * 2, a, b, NIL, block, at)
+}
+
+/// LessThreeWay for a select: high equality chooses the unsigned low
+/// comparison. The ordering and signedness come from the high comparison.
+priv fn Ssa.piece_order(mut s: Ssa, a: u32, b: u32, c: u32, block: u64, at: u64) -> u32 {
+    if b == NIL || c == NIL { return NIL }
+    let eq = s.nodes[a.to_u64()]
+    let half = eq.w
+    if !piece_width(half) || half >= 8 { return NIL }
+    let hi = s.nodes[c.to_u64()]
+    if hi.tag != Tag.Op || hi.w != half { return NIL }
+    let signed = hi.k == Il.LtS || hi.k == Il.LeS
+    if !signed && hi.k != Il.LtU && hi.k != Il.LeU { return NIL }
+    let h1 = s.real(hi.a); let h2 = s.real(hi.b)
+    let e1 = s.real(eq.a); let e2 = s.real(eq.b)
+    if !(h1 == e1 && h2 == e2 || h1 == e2 && h2 == e1) { return NIL }
+    let lo = s.nodes[b.to_u64()]
+    if lo.tag != Tag.Op || lo.w != half || lo.k != Il.LtU && lo.k != Il.LeU { return NIL }
+    let .Some((x, y)) = s.piece_inputs(h1, h2, s.real(lo.a), s.real(lo.b), half, false) else { return NIL }
+    let cmp = if !signed { lo.k } else if lo.k == Il.LtU { Il.LtS } else { Il.LeS }
+    s.op(cmp, half * 2, x, y, NIL, block, at)
+}
+
+/// LessThreeWay over flags. For strict high comparison, equality gates
+/// the unsigned low test with AND. For inclusive high comparison the
+/// dual form is hi <= other && (hi != other || low_test).
+priv fn Ssa.piece_flags(mut s: Ssa, k: Il, a: u32, b: u32, block: u64, at: u64) -> u32 {
+    let join = if k == Il.Or { Il.And } else { Il.Or }
+    let eq = if k == Il.Or { Il.Eq } else { Il.Ne }
+    for (hi, rest) in [(a,b), (b,a)] {
+        if !s.is_op(rest, join) { continue }
+        if k == Il.Or {
+            if !s.is_op(hi, .LtS) && !s.is_op(hi, .LtU) { continue }
+        } else if !s.is_op(hi, .LeS) && !s.is_op(hi, .LeU) { continue }
+        let mid = s.rule_op(rest.to_u64())
+        if s.is_op(mid.a, eq) { return s.piece_order(mid.a, mid.b, hi, block, at) }
+        if s.is_op(mid.b, eq) { return s.piece_order(mid.b, mid.a, hi, block, at) }
+    }
+    NIL
+}
+
+/// Equal3Form and its dual zero test.
+priv fn Ssa.piece_equal_fill(mut s: Ssa, cmp: Il, half: u8, a: u32, b: u32, block: u64, at: u64) -> u32 {
+    if half >= 8 || b == NIL { return NIL }
+    let .Some(fill) = s.value(b) else { return NIL }
+    if fill != 0 && fill != mask_of(half) { return NIL }
+    let comb = if fill == 0 { Il.Or } else { Il.And }
+    if !s.piece_op(a, comb, half) { return NIL }
+    let n = s.nodes[a.to_u64()]
+    let x = s.real(n.a); let y = s.real(n.b)
+    let whole = s.piece_whole(x, y, half)
+    if whole == NIL { whole = s.piece_whole(y, x, half) }
+    if whole == NIL { return NIL }
+    let value = s.constant(if fill == 0 { 0 } else { mask_of(half * 2) })
+    s.op(cmp, half * 2, whole, value, NIL, block, at)
+}
+
+priv fn Ssa.piece_rejoin(mut s: Ssa, w: u8, hi: u32, lo: u32, block: u64, at: u64) -> u32 {
+    let half = w / 2
+    let whole = s.piece_whole(hi, lo, half)
+    if whole != NIL { return s.op(Il.Copy, w, whole, NIL, NIL, block, at) }
+    let high = s.narrow(hi, half)
+    let low = s.narrow(lo, half)
+    if s.piece_op(high, Il.Select, half) && s.piece_op(low, Il.Select, half) {
+        let h = s.nodes[high.to_u64()]; let l = s.nodes[low.to_u64()]
+        let cond = s.real(h.a)
+        if cond == s.real(l.a) {
+            let yes = s.piece_whole(s.real(h.b), s.real(l.b), half)
+            let no = s.piece_whole(s.real(h.c), s.real(l.c), half)
+            if yes != NIL && no != NIL { return s.op(Il.Select, w, cond, yes, no, block, at) }
+        }
+    }
+    if s.is_op(low, .Mul) { return s.piece_product(high, low, half, block, at) }
+    let r = s.piece_binary(high, low, half, block, at)
+    if r != NIL { return r }
+    let r = s.piece_shift(high, low, half, true, block, at)
+    if r != NIL { return r }
+    s.piece_shift(high, low, half, false, block, at)
+}
+
+/// Run after the ordinary simplifier. Replacements consume matched pieces and
+/// use the ordinary op builder, which does not call this pass.
+pub fn Ssa.rule_pieces(mut s: Ssa, k: Il, w: u8, a: u32, b: u32, c: u32, block: u64, at: u64) -> u32 {
+    if !piece_width(w) || a == NIL { return NIL }
+    match k {
+        Il.Copy => {
+            // Subpiece of a PIECE, or cancellation of a zero-extension/mask.
+            if s.is_op(a, Il.Or) {
+                let n = s.nodes[a.to_u64()]
+                if n.w > w && piece_width(n.w) {
+                    if s.piece_at(a, n.w) is .Some((split, _, lo)) && w <= split {
+                        return s.op(Il.Copy, w, lo, NIL, NIL, block, at)
+                    }
+                }
+            }
+            let low = s.narrow(a, w)
+            if low != a { return s.op(Il.Copy, w, low, NIL, NIL, block, at) }
+        },
+        Il.And | Il.Or => {
+            if b == NIL { return NIL }
+            if k == Il.Or && w > 1 {
+                if s.piece_join(w, a, b) is .Some((split, hi, lo)) {
+                    // RuleShiftPiece: a high piece filled with the low sign bit.
+                    let sign = s.narrow(hi, w - split)
+                    if w - split <= split && s.piece_op(sign, Il.Sar, split) {
+                        let n = s.nodes[sign.to_u64()]
+                        if s.value(n.b) == .Some(split.to_u64() * 8 - 1) && s.narrow(s.real(n.a), split) == s.narrow(lo, split) {
+                            let sext = s.op(Il.Sext, split, lo, NIL, NIL, block, at)
+                            return s.op(Il.Copy, w, sext, NIL, NIL, block, at)
+                        }
+                    }
+                    if split * 2 == w {
+                        let joined = s.piece_rejoin(w, hi, lo, block, at)
+                        if joined != NIL { return joined }
+                    }
+                }
+            }
+            if k == Il.And {
+                if s.piece_at(a, w) is .Some((split, _, lo)) {
+                    if s.value(b) is .Some(mask) && (mask & mask_of(w)) <= mask_of(split) {
+                        return s.op(Il.And, w, lo, b, NIL, block, at)
+                    }
+                }
+            }
+            // Comparisons produce one bit even when their input width exceeds w.
+            let cmp = if k == Il.And { Il.Eq } else { Il.Ne }
+            let r = s.piece_equal(cmp, a, b, block, at)
+            if r != NIL { return r }
+            let swapped = s.piece_equal(cmp, b, a, block, at)
+            if swapped != NIL { return swapped }
+            return s.piece_flags(k, a, b, block, at)
+        },
+        Il.Shr | Il.Sar => {
+            // RuleConcatShift. The shift must discard the entire low piece.
+            let .Some((split, hi, _)) = s.piece_at(a, w) else { return NIL }
+            let .Some(amount) = s.value(b) else { return NIL }
+            let bits = split.to_u64() * 8
+            if amount < bits || amount >= w.to_u64() * 8 { return NIL }
+            let part = s.op(if k == Il.Shr { Il.Copy } else { Il.Sext }, w - split, hi, NIL, NIL, block, at)
+            let remain = s.constant(amount - bits)
+            return s.op(k, w, part, remain, NIL, block, at)
+        },
+        Il.Eq | Il.Ne => {
+            if s.value(a) is .Some(_) { return s.piece_equal_fill(k, w, b, a, block, at) }
+            return s.piece_equal_fill(k, w, a, b, block, at)
+        },
+        Il.Select => {
+            if s.is_op(a, .Eq) { return s.piece_order(a, b, c, block, at) }
+            if s.is_op(a, .Ne) { return s.piece_order(a, c, b, block, at) }
+        },
+        _ => {},
+    }
+    NIL
+}
+
+/// MultForm::verifyLo. The high word of the low product can be a
+/// MULHI or a wide multiply of two zero extensions followed by a shift.
+priv fn Ssa.high_product(s: Ssa, id: u32, x: u32, y: u32, w: u8) -> bool {
+    let n = s.rule_op(id.to_u64())
+    let a = n.a; let b = n.b
+    if s.has_width(id, .Shr, w * 2) {
+        if s.value(b) != .Some(w.to_u64() * 8) || !s.has_width(a, .Mul, w * 2) { return false }
+        let mul = s.rule_op(a.to_u64())
+        if !s.piece_fits(mul.a, w) || !s.piece_fits(mul.b, w) { return false }
+        a = mul.a; b = mul.b
+    } else if !s.has_width(id, .MulHiU, w) { return false }
+    a = s.narrow(a, w); b = s.narrow(b, w)
+    a == x && b == y || a == y && b == x
+}
+
+priv fn Ssa.cross_product(s: Ssa, term: u32, low: u32, other: u32, w: u8) -> u32 {
+    if !s.has_width(term, .Mul, w) { return NIL }
+    let n = s.rule_op(term.to_u64())
+    if s.narrow(n.b, w) == other { return s.piece_whole(n.a, low, w) }
+    if s.narrow(n.a, w) == other { return s.piece_whole(n.b, low, w) }
+    NIL
+}
+
+/// (Xh:Yl) style cross products contribute only to the upper half.
+/// Require exactly one high product and each cross product once. A missing
+/// cross term is allowed only for a zero-extended operand.
+priv fn Ssa.piece_product(mut s: Ssa, hi: u32, lo: u32, half: u8, block: u64, at: u64) -> u32 {
+    if !s.has_width(lo, .Mul, half) { return NIL }
+    let product = s.rule_op(lo.to_u64())
+    let x = s.narrow(product.a, half); let y = s.narrow(product.b, half)
+    let terms: Vec<u32> = [hi]
+    let i: u64 = 0
+    let found = false
+    let cross: Vec<u32> = []
+    while i < terms.len() {
+        let term = terms[i]; i += 1
+        if s.has_width(term, .Add, half) {
+            if terms.len() >= 5 { return NIL }
+            let sum = s.rule_op(term.to_u64())
+            terms.push(sum.a); terms.push(sum.b)
+        } else if s.high_product(term, x, y, half) && !found { found = true }
+        else { cross.push(term) }
+    }
+    if !found || cross.len() > 2 { return NIL }
+    let a = NIL; let b = NIL
+    if cross.len() == 2 {
+        for j in 0u64..2 {
+            a = s.cross_product(cross[j], x, y, half)
+            b = s.cross_product(cross[1 - j], y, x, half)
+            if a != NIL && b != NIL { break }
+        }
+        if a == NIL || b == NIL { return NIL }
+    } else if cross.len() == 1 {
+        a = s.cross_product(cross[0], x, y, half)
+        if a == NIL { b = s.cross_product(cross[0], y, x, half) }
+        if a == NIL && b == NIL { return NIL }
+    }
+    if a == NIL { a = s.op(Il.Copy, half, x, NIL, NIL, block, at) }
+    if b == NIL { b = s.op(Il.Copy, half, y, NIL, NIL, block, at) }
+    s.op(Il.Mul, half * 2, a, b, NIL, block, at)
+}

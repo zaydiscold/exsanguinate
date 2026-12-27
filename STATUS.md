@@ -1,4 +1,4 @@
-> Historical results from the first prototype. For the current build and measurements, see [Sanguinate](README.md).
+> Historical results from the first prototype. For the current build and measurements, see [Exsanguinate](README.md).
 
 # Bloodwork status
 
@@ -187,8 +187,8 @@ Every output was compared before and after, on the 220 files and on `rg`, `nvim`
 From a Blood checkout at `49c5ff1` with `source/` copied over it:
 
 ```sh
-/Users/zaydk/Developer/blood-contributions/hunt/blood-dev build apps/bw -o /tmp/bw
-/Users/zaydk/Developer/blood-contributions/hunt/blood-dev test pkg/binfmt/
+blood-dev-head build apps/bw -o /tmp/bw
+blood-dev-head test pkg/binfmt/
 python3 harness/a64_diff.py /tmp/bw 1 800000
 ```
 

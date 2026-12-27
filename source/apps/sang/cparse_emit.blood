@@ -1,0 +1,196 @@
+namespace sang
+
+// Ghidra resolves a category-qualified name in the program before falling
+// back to builtins. A C typedef named "uint" must not shadow the four-byte
+// builtin, including when it appears underneath an array or pointer.
+priv fn cp_xml_namespace(t: CpType) -> str {
+    if t.kind == "builtin" { return "/" }
+    match t.name {
+        "bool" | "sbyte" | "uchar" | "ushort" | "uint" | "ulong" | "longlong" | "ulonglong" => "/C",
+        _ => "/",
+    }
+}
+
+priv fn cp_xml_reference(mut out: std.bytes.Bytes, p: CpParser, id: u64) {
+    let slot = id
+    while p.items[slot].kind == "pointer" || p.items[slot].kind == "array" { slot = p.items[slot].base }
+    let name = p.items[id].name
+    let root = p.items[slot]
+    if root.kind == "builtin" {
+        // XML input resolves "long" as four bytes even under x86-64 gcc.
+        let storage = match root.name {
+            "signed char" => "sbyte", "unsigned char" => "uchar", "_Bool" => "bool",
+            "unsigned short" => "ushort", "unsigned int" => "uint",
+            "long" => if root.size == 8 { "longlong" } else { "long" },
+            "unsigned long" => if root.size == 8 { "ulonglong" } else { "ulong" },
+            "long long" => "longlong", "unsigned long long" => "ulonglong",
+            _ => root.name.clone(),
+        }
+        ix_field(mut out, "datatype", "${storage}${name[root.name.len..name.len]}")
+    } else {
+        ix_field(mut out, "datatype", name)
+    }
+    ix_field(mut out, "datatype_namespace", cp_xml_namespace(root))
+}
+
+priv fn cp_project(p: CpParser, filename: str, abi: str) -> std.bytes.Bytes fails { CParseError } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"bloodwork_project\":1,\"source\":\"c_header\"")
+    ix_field(mut out, "name", filename)
+    ix_field(mut out, "abi", abi)
+    ix_field(mut out, "format", "C declarations")
+    ix_field(mut out, "processor", "x86")
+    ix_field(mut out, "language", "x86:LE:${p.word * 8}:default:gcc")
+    out.push_str(",\"endian\":\"little\",\"entry\":null,\"entry_points\":[],\"regions\":[],\"functions\":[],\"references\":[],\"strings\":[],\"labels\":[],\"comments\":[],\"bookmarks\":[]")
+    out.push_str(",\"data_types\":[")
+    for t in p.items {
+        if t.kind == "pointer" || t.kind == "array" || t.kind == "builtin" { continue }
+        if out.byte(out.len() - 1) != '[' { out.push_byte(',') }
+        let kind = match t.kind { "struct" => "structure", "typedef" => "type_def", _ => t.kind.clone() }
+        out.push_str("{\"kind\":\"$kind\"")
+        ix_field(mut out, "namespace", cp_xml_namespace(t))
+        ix_field(mut out, "name", t.name)
+        if t.kind == "typedef" {
+            cp_xml_reference(mut out, p, t.base)
+            out.push_byte('}')
+            continue
+        }
+        out.push_str(",\"size\":\"${t.size}\",\"children\":[")
+        let largest = 0u64
+        for f in t.fields {
+            if out.byte(out.len() - 1) != '[' { out.push_byte(',') }
+            let field = p.items[f.ty]
+            if field.size > largest { largest = field.size }
+            out.push_str("{\"kind\":\"member\",\"offset\":\"${f.offset}\",\"size\":\"${field.size}\"")
+            ix_field(mut out, "name", f.name)
+            cp_xml_reference(mut out, p, f.ty)
+            out.push_byte('}')
+            if out.len() > 16777216 { fail CParseError.TooLarge }
+        }
+        // XML input reconstructs a union from its largest member, ignoring
+        // SIZE. Preserve the ABI-rounded extent without adding a named field.
+        if t.kind == "union" && largest < t.size {
+            out.push_str(",{\"kind\":\"member\",\"offset\":\"0\",\"size\":\"${t.size}\",")
+            out.push_str("\"datatype\":\"uchar[${t.size}]\",\"datatype_namespace\":\"/\",")
+            out.push_str("\"children\":[{\"kind\":\"regular_cmt\",\"text\":\"ABI storage including union tail padding\"}]}")
+        }
+        for v in t.values {
+            if out.byte(out.len() - 1) != '[' { out.push_byte(',') }
+            out.push_str("{\"kind\":\"enum_entry\",\"value\":\"${v.value}\"")
+            ix_field(mut out, "name", v.name)
+            out.push_byte('}')
+        }
+        out.push_str("]}")
+    }
+    out.push_str("],\"c_layouts\":[")
+    for t in p.items {
+        if t.kind == "pointer" || t.kind == "array" || t.kind == "builtin" { continue }
+        if out.byte(out.len() - 1) != '[' { out.push_byte(',') }
+        out.push_str("{\"size\":${t.size},\"alignment\":${t.alignment}")
+        ix_field(mut out, "name", t.name)
+        out.push_byte('}')
+    }
+    out.push_str("]}\n")
+    if out.len() > 16777216 { fail CParseError.TooLarge }
+    move out
+}
+
+priv fn cp_catalog(p: CpParser, filename: str, abi: str) -> std.bytes.Bytes fails { CParseError } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"archive\":")
+    bw.push_json(mut out, "$filename · $abi")
+    out.push_str(",\"categories\":[{\"path\":\"/\",\"parent\":null}],\"types\":[")
+    for i in 0u64..p.items.len() {
+        let t = p.items[i]
+        let base: Option<u64> = .None
+        if t.kind == "pointer" || t.kind == "typedef" || t.kind == "array" { base = .Some(t.base + 1) }
+        let size = if t.size == 0 { -1i64 } else { t.size.to_i64() }
+        let alignment = if t.size == 0 { -1i64 } else { t.alignment.to_i64() }
+        typeview_entry(mut out, i + 1, t.name, "/", t.kind, size, alignment, "", base)
+        if out.len() > 16777216 { fail CParseError.TooLarge }
+    }
+    out.push_str("],\"members\":[")
+    for i in 0u64..p.items.len() {
+        let t = p.items[i]
+        for j in 0u64..t.fields.len() {
+            let f = t.fields[j]
+            let field = p.items[f.ty]
+            if out.byte(out.len() - 1) != '[' { out.push_byte(',') }
+            out.push_str("{\"parent\":")
+            typeview_id(mut out, i + 1)
+            out.push_str(",\"field\":{\"ordinal\":$j,\"offset\":${f.offset},\"length\":${field.size},\"comment\":\"\",\"type_id\":")
+            typeview_id(mut out, f.ty + 1)
+            ix_field(mut out, "name", f.name)
+            ix_field(mut out, "type", field.name)
+            out.push_str("}}")
+            if out.len() > 16777216 { fail CParseError.TooLarge }
+        }
+    }
+    out.push_str("],\"details\":[")
+    for i in 0u64..p.items.len() {
+        for v in p.items[i].values {
+            if out.byte(out.len() - 1) != '[' { out.push_byte(',') }
+            out.push_str("{\"parent\":")
+            typeview_id(mut out, i + 1)
+            ix_field(mut out, "name", v.name)
+            out.push_str(",\"value\":\"${v.value}\",\"comment\":\"\"}")
+        }
+    }
+    out.push_str("]}")
+    if out.len() > 16777216 { fail CParseError.TooLarge }
+    typeview_page(out.view_of())
+}
+
+fn cparse_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let usage = "usage: exsanguinate parse-c HEADER.h [--abi lp64|ilp32] [--html|--project PROJECT.json]"
+    if args.len() < 2 || args[1].starts_with("--") { std.sys.Stdio.eprintln(usage); return 2 }
+    let project = ""
+    let html = false
+    let abi = ""
+    let i = 2u64
+    while i < args.len() {
+        if args[i] == "--html" && !html && project == "" { html = true }
+        else if args[i] == "--project" && !html && project == "" && i + 1 < args.len() {
+            i += 1
+            if args[i] == "" { std.sys.Stdio.eprintln(usage); return 2 }
+            project = args[i].clone()
+        }
+        else if args[i] == "--abi" && abi == "" && i + 1 < args.len() {
+            i += 1
+            abi = args[i].clone()
+            if abi != "lp64" && abi != "ilp32" { std.sys.Stdio.eprintln(usage); return 2 }
+        } else { std.sys.Stdio.eprintln(usage); return 2 }
+        i += 1
+    }
+    if abi == "" { abi = "lp64" }
+    let path = args[1]
+    let filename = path[export_xml_basename(path)..path.len]
+    let src = std.sys.Fs.read_regular_bounded(path, 2097152)?
+    let p = CpParser { word: if abi == "ilp32" { 4 } else { 8 } }
+    try { cp_lex(mut p, src.view_of())? } catch {
+        err => {
+            std.sys.Stdio.eprintln("exsanguinate parse-c: $filename:${p.line}: ${err}")
+            return 1
+        },
+    }
+    let out = try {
+        cp_parse(mut p)?
+        if html { cp_catalog(p, filename, abi)? } else { cp_project(p, filename, abi)? }
+    } catch {
+        err => {
+            let line = if p.at < p.tokens.len() { p.tokens[p.at].line } else { p.line }
+            std.sys.Stdio.eprintln("exsanguinate parse-c: $filename:${line}: ${err}")
+            return 1
+        },
+    }
+    if project != "" {
+        let base = std.sys.Fs.read_regular_bounded(project, 16777216)?
+        let merged = try { cp_merge(base.view_of(), out.view_of(), abi)? } catch {
+            err => { std.sys.Stdio.eprintln("exsanguinate parse-c: $project: ${err}"); return 1 },
+        }
+        std.sys.Stdio.write_out(merged)?
+        return 0
+    }
+    std.sys.Stdio.write_out(out)?
+    0
+}

@@ -1,0 +1,71 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0 (the "License").
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+// http://www.apache.org/licenses/LICENSE-2.0
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// Ghidra 12.0.3 BookmarkTypeDBAdapter and BookmarkDBAdapterV3.
+namespace sang
+
+priv fn gzf_mark_types(src: [u8], h: DbHeader, tables: Vec<DbTable>) -> Map<u64, str> fails { DocError } {
+    let types: Map<u64, str> = Map.new()
+    for t in tables {
+        if t.name != "Bookmark Types" { continue }
+        if t.version != 0 || t.key_type != 3 || t.types.len() != 1 || t.types[0] != 4 {
+            fail DocError.InvalidSpec
+        }
+        let rows = db_rows(src, h, t.root)?
+        if rows.len() != t.count.to_u64() { fail DocError.InvalidRecord }
+        for row in rows {
+            let bytes = db_record(src, h, row)?
+            let name = gzf_db_string(bytes.view_of(), 0)?
+            if row.key > 65535 || name.len == 0 || name.len + 4 != bytes.len() { fail DocError.InvalidRecord }
+            types.insert(row.key, move name)
+        }
+    }
+    move types
+}
+
+fn gzf_bookmarks(src: [u8], h: DbHeader, tables: Vec<DbTable>, addresses: GzfAddresses, mut out: std.bytes.Bytes) fails { DocError } {
+    let types = gzf_mark_types(src, h, tables)?
+    let matched = 0u64
+    let first = true
+    out.push_str(",\"bookmarks\":[")
+    for t in tables {
+        if !t.name.starts_with("Bookmarks") { continue }
+        if t.name == "Bookmarks" && t.count == 0 { continue }
+        let id = std.num.parse_u64_radix(t.name[9..t.name.len], 10) ?? fail DocError.InvalidSpec
+        let typ = types.get_view(id) ?? fail DocError.InvalidRecord
+        if t.name != "Bookmarks${id}" || t.version != 3 || t.key_type != 3 || t.types.len() != 3 ||
+            t.types[0] != 3 || t.types[1] != 4 || t.types[2] != 4 { fail DocError.InvalidSpec }
+        matched += 1
+        let rows = db_rows(src, h, t.root)?
+        if rows.len() != t.count.to_u64() { fail DocError.InvalidRecord }
+        for row in rows {
+            let bytes = db_record(src, h, row)?
+            let b = bytes.view_of()
+            if b.len < 16 || (row.key >> 48) != id { fail DocError.InvalidRecord }
+            let address = gzf_address(addresses, std.bytes.load_u64_be(b, 0))?
+            let category = gzf_db_string(b, 8)?
+            let description = gzf_db_string(b, 12 + category.len)?
+            if 16 + category.len + description.len != b.len { fail DocError.InvalidRecord }
+            if !first { out.push_byte(',') }
+            first = false
+            out.push_str("{\"address\":\"$address\",\"type\":")
+            bw.push_json(mut out, typ)
+            out.push_str(",\"category\":")
+            bw.push_json(mut out, category)
+            out.push_str(",\"description\":")
+            bw.push_json(mut out, description)
+            out.push_byte('}')
+            if out.len() > 134217728 { fail DocError.InvalidSpec }
+        }
+    }
+    if matched != types.len() { fail DocError.InvalidRecord }
+    out.push_byte(']')
+}

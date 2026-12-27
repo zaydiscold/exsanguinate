@@ -1,0 +1,165 @@
+/// ActionConditionalConst. A fact holds on a particular edge. Beyond that
+/// edge a use must be dominated by its single-entry target. MULTIEQUAL
+/// arguments are uses on the corresponding predecessor, not at the join.
+namespace bw
+
+@derive(Copy)
+priv struct EdgeFact {
+    from: u64
+    to: u64
+    value: u32
+    width: u8
+    next: u32
+}
+
+priv struct BranchFacts {
+    first: Vec<u32>
+    facts: Vec<EdgeFact>
+}
+
+priv fn BranchFacts.record(mut f: BranchFacts, id: u32, from: u64, to: u64, value: u32, width: u8) {
+    let index = f.facts.len().to_u32()
+    f.facts.push(EdgeFact { from, to, value, width, next: f.first[id.to_u64()] })
+    f.first[id.to_u64()] = index
+}
+
+/// An AND is true only if both flags are true. An OR is false only if
+/// both are false. A shared subtree needs just one visit per edge.
+priv fn Ssa.branch_truth(mut s: Ssa, mut f: BranchFacts, cond: u32, from: u64, to: u64, truth: bool) {
+    let pending: Vec<(u32, bool)> = [(cond, truth)]
+    while pending.len() != 0 {
+        let (id, set) = pending.pop() ?? break
+        if s.value(id) is .Some(_) || !s.is_flag(id) { continue }
+        let head = f.first[id.to_u64()]
+        if head != NIL {
+            let prev = f.facts[head.to_u64()]
+            if prev.from == from && prev.to == to && prev.width == 8 { continue }
+        }
+        let val = s.constant(if set { 1 } else { 0 })
+        f.record(id, from, to, val, 8)
+        if s.nodes[id.to_u64()].tag != Tag.Op { continue }
+        let op = s.rule_op(id.to_u64())
+        if set && op.k == Il.And || !set && op.k == Il.Or {
+            if s.is_flag(op.a) && s.is_flag(op.b) {
+                pending.push((op.a, set)); pending.push((op.b, set))
+            }
+        } else if op.k == Il.Xor && s.value(op.b) == .Some(1) && s.is_flag(op.a) {
+            pending.push((op.a, !set))
+        } else if set && op.k == Il.Eq || !set && op.k == Il.Ne {
+            if s.value(op.b) is .None || s.value(op.a) is .Some(_) { continue }
+            let w: u8 = if s.width(op.a) <= op.w { 8 } else { op.w }
+            f.record(op.a, from, to, op.b, w)
+        }
+    }
+}
+
+/// ActionConditionalConst::pushConstant. A computation made before the
+/// test can have a known value after it. Carry that result along the same
+/// edge while keeping the original computation available on other paths.
+priv fn Ssa.push_constants(mut s: Ssa, mut f: BranchFacts) {
+    for i in 0u64..f.first.len() {
+        if s.nodes[i].tag != Tag.Op || s.nodes[i].to != NIL { continue }
+        let op = s.rule_op(i)
+        match op.k {
+            Il.Copy | Il.Sext | Il.Add | Il.Sub | Il.Mul | Il.MulHiU | Il.MulHiS |
+            Il.And | Il.Or | Il.Xor | Il.Shl | Il.Shr | Il.Sar | Il.Eq | Il.Ne |
+            Il.LtU | Il.LtS | Il.LeU | Il.LeS | Il.Carry | Il.OverAdd | Il.OverSub |
+            Il.Popcount | Il.Clz | Il.SwapBytes | Il.ReverseBits => {},
+            _ => continue,
+        }
+        let a = s.value(op.a); let b = s.value(op.b)
+        let input = if a is .None { op.a } else { op.b }
+        if input == NIL || input.to_u64() >= f.first.len() { continue }
+        let j = f.first[input.to_u64()]
+        while j != NIL {
+            let fact = f.facts[j.to_u64()]
+            j = fact.next
+            if op.w > fact.width { continue }
+            let .Some(x) = s.value(fact.value) else { continue }
+            let second = b ?? x
+            if b is .None && op.b != NIL && op.b != input {
+                let other = f.find(s, op.b, op.w, fact.from, fact.to)
+                second = s.value(other) ?? continue
+            }
+            let .Some(y) = eval(op.k, op.w, a ?? x, second, 0) else { continue }
+            f.record(i.to_u32(), fact.from, fact.to, s.constant(y), 8)
+        }
+    }
+}
+
+priv fn Ssa.collect_facts(mut s: Ssa) -> BranchFacts {
+    let f = BranchFacts { first: std.Vec.filled(s.nodes.len(), NIL), facts: [] }
+    for b in 0u64..s.blocks.len() {
+        let last = s.blocks[b].last
+        if last == NIL || s.blocks[b].next.len() != 2 || !s.is_op(last, .CJump) { continue }
+        let yes = s.blocks[b].next[0]; let no = s.blocks[b].next[1]
+        let cond = s.real(s.nodes[last.to_u64()].b)
+        if yes == no || cond == NIL || s.value(cond) is .Some(_) { continue }
+        s.branch_truth(mut f, cond, b, yes, true)
+        s.branch_truth(mut f, cond, b, no, false)
+    }
+    if f.facts.len() != 0 { s.push_constants(mut f) }
+    move f
+}
+
+priv fn BranchFacts.find(f: BranchFacts, s: Ssa, arg: u32, width: u8, block: u64, edge: u64) -> u32 {
+    let id = s.real(arg)
+    if id == NIL || id.to_u64() >= f.first.len() { return NIL }
+    let i = f.first[id.to_u64()]
+    if i == NIL && width < 8 {
+        let base = s.narrow(id, width)
+        if base != id { return f.find(s, base, width, block, edge) }
+    }
+    while i != NIL {
+        let fact = f.facts[i.to_u64()]
+        i = fact.next
+        if width > fact.width { continue }
+        if block == fact.from && edge == fact.to { return fact.value }
+        if fact.to == 0 || s.blocks[fact.to].preds.len() != 1 { continue }
+        let x = block
+        while x > fact.to { x = s.blocks[x].idom }
+        if x == fact.to { return fact.value }
+    }
+    NIL
+}
+
+fn Ssa.propagate_conditions(mut s: Ssa) -> bool {
+    if s.blocks.len() < 2 { return false }
+    let f = s.collect_facts()
+    if f.facts.len() == 0 { return false }
+    let changed = false
+    for i in 0u64..s.nodes.len() {
+        if s.nodes[i].to != NIL { continue }
+        let tag = s.nodes[i].tag
+        let block = s.nodes[i].block.to_u64()
+        if tag == Tag.Phi {
+            for j in 0u64..s.nodes[i].args.len() {
+                let pred = s.blocks[block].preds[j]
+                let r = f.find(s, s.nodes[i].args[j], 8, pred, block)
+                if r != NIL { s.nodes[i].args[j] = r; changed = true }
+            }
+            continue
+        }
+        if tag != Tag.Op { continue }
+        if s.arch == Arch.Other && s.nodes[i].k == Il.Return {
+            for j in 0u64..s.nodes[i].args.len() {
+                let r = f.find(s, s.nodes[i].args[j], 8, block, NO_BLOCK)
+                if r != NIL { s.nodes[i].args[j] = r; changed = true }
+            }
+        }
+        let op = s.rule_op(i)
+        let w = match op.k {
+            Il.Unknown | Il.Jump | Il.Return | Il.Trap | Il.Load => continue,
+            Il.FFromS | Il.FFromU | Il.FFromF | Il.FToS | Il.FToU | Il.FToX | Il.CJump => 8,
+            _ => op.w,
+        }
+        let first: u8 = if op.k == Il.Store || op.k == Il.Select { 8 } else { w }
+        let a = f.find(s, op.a, first, block, NO_BLOCK)
+        let b = f.find(s, op.b, w, block, NO_BLOCK)
+        let c = f.find(s, op.c, w, block, NO_BLOCK)
+        if a != NIL { s.nodes[i].a = a; changed = true }
+        if b != NIL { s.nodes[i].b = b; changed = true }
+        if c != NIL { s.nodes[i].c = c; changed = true }
+    }
+    changed
+}

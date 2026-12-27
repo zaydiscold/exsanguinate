@@ -78,7 +78,7 @@ priv fn raw_style(mut out: std.bytes.Bytes) {
 }
 
 priv fn raw_shell(mut out: std.bytes.Bytes) {
-    out.push_str("<header><strong>Sanguinate</strong><span>Raw workbench</span><span id=\"meta\"></span><span class=\"local\">Offline · Read only</span></header>\n")
+    out.push_str("<header><strong>Exsanguinate</strong><span>Raw workbench</span><span id=\"meta\"></span><span class=\"local\">Offline · Read only</span></header>\n")
     out.push_str("<main><section><h1 id=\"title\"></h1><div id=\"defaults\"></div><div id=\"origin\" role=\"status\"></div></section>\n")
     out.push_str("<div class=\"bar\"><input type=\"search\" id=\"query\" placeholder=\"Instruction or 0x address    /\" aria-label=\"Find an instruction or address\"><button id=\"find\">Find next</button><span id=\"match\" role=\"status\"></span></div>\n")
     out.push_str("<div id=\"assembly\" tabindex=\"-1\">\n")
@@ -103,7 +103,7 @@ priv fn raw_page(src: [u8]) -> std.bytes.Bytes fails { GraphError } {
     out.push_str("<!doctype html><html lang='en'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>")
     out.push_str("<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; script-src 'sha256-")
     out.push_str(std.enc.base64_str(digest[0..32], .Standard))
-    out.push_str("'\"><title>Sanguinate · Raw workbench</title><style>")
+    out.push_str("'\"><title>Exsanguinate · Raw workbench</title><style>")
     desk_style(mut out)
     out.push_str(desk_program_style())
     raw_style(mut out)

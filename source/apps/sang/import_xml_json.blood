@@ -12,22 +12,32 @@ priv fn ix_field(mut out: std.bytes.Bytes, key: str, value: str) {
     bw.push_json(mut out, value)
 }
 
-priv fn ix_records(mut out: std.bytes.Bytes, records: Vec<ProjectRecord>, kind: str) fails { DocError } {
+priv fn ix_records(mut out: std.bytes.Bytes, records: Vec<ProjectRecord>, kind: str, mangled: Vec<str>) fails { DocError } {
     out.push_str(",\"${kind}s\":[")
     let first = true
+    let label = 0u64
     for r in records {
         if r.kind != kind { continue }
         let address = ix_address(r.address)?
         if !first { out.push_byte(',') }
         first = false
         out.push_str("{\"address\":\"${ix_hex(address)}\"")
-        ix_field(mut out, "type", r.typ)
+        ix_field(mut out, "type", if kind == "bookmark" && r.typ == "" { "Note" } else { r.typ })
         if kind == "label" {
             ix_field(mut out, "name", r.value)
             ix_field(mut out, "namespace", r.scope)
             ix_field(mut out, "source", r.source)
-            out.push_str(",\"primary\":")
-            out.push_str(if r.primary == "y" || r.primary == "true" { "true" } else { "false" })
+            if label >= mangled.len() { fail DocError.InvalidRecord }
+            if mangled[label] != "" { ix_field(mut out, "mangled", mangled[label]) }
+            label += 1
+            if r.primary != "" {
+                out.push_str(",\"primary\":")
+                match std.text.lower(r.primary) {
+                    "y" | "true" => out.push_str("true"),
+                    "n" | "false" => out.push_str("false"),
+                    _ => fail DocError.InvalidRecord,
+                }
+            }
         } else if kind == "bookmark" {
             ix_field(mut out, "category", r.category)
             ix_field(mut out, "description", r.value)
@@ -39,13 +49,15 @@ priv fn ix_records(mut out: std.bytes.Bytes, records: Vec<ProjectRecord>, kind: 
     out.push_byte(']')
 }
 
-priv fn ix_refs(mut out: std.bytes.Bytes, refs: Vec<IxRef>) {
+priv fn ix_refs(mut out: std.bytes.Bytes, refs: Vec<IxRef>, fields: Vec<str>) {
     out.push_str(",\"references\":[")
     let first = true
     for r in refs {
         if !first { out.push_byte(',') }
         first = false
-        out.push_str("{\"at\":\"${ix_hex(r.at)}\",\"to\":\"${ix_hex(r.to)}\",\"kind\":\"memory\"}")
+        out.push_str("{\"at\":\"${ix_hex(r.at)}\",\"to\":\"${ix_hex(r.to)}\",\"kind\":\"memory\"")
+        out.push_str(fields[r.index])
+        out.push_byte('}')
     }
     out.push_byte(']')
 }
@@ -72,7 +84,18 @@ priv fn ix_functions(mut out: std.bytes.Bytes, p: IxProject) fails { DocError } 
         }
         ix_field(mut out, "name", f.name)
         if f.prototype != "" { ix_field(mut out, "prototype", f.prototype) }
-        ix_refs(mut out, f.refs)
+        if f.library != "" { ix_field(mut out, "library_function", f.library) }
+        if f.return_type != "" { out.push_str(",\"return_type\":"); out.push_str(f.return_type) }
+        if f.stack_frame != "" { out.push_str(",\"stack_frame\":"); out.push_str(f.stack_frame) }
+        if f.register_vars.len() != 0 {
+            out.push_str(",\"register_vars\":[")
+            for i in 0u64..f.register_vars.len() {
+                if i != 0 { out.push_byte(',') }
+                out.push_str(f.register_vars[i])
+            }
+            out.push_byte(']')
+        }
+        ix_refs(mut out, f.refs, p.ref_fields)
         out.push_byte('}')
         if out.len() > 16777216 { fail DocError.InvalidSpec }
     }
@@ -110,6 +133,8 @@ fn ix_project(p: IxProject, records: Vec<ProjectRecord>, data: [u8]) -> std.byte
     let out = std.bytes.Bytes.new()
     out.push_str("{\"bloodwork_project\":1,\"source\":\"ghidra_xml\"")
     ix_field(mut out, "name", p.name)
+    if p.exe_path != "" { ix_field(mut out, "exe_path", p.exe_path) }
+    out.push_str(p.extra)
     ix_field(mut out, "format", p.format)
     ix_field(mut out, "processor", p.processor)
     ix_field(mut out, "language", p.language)
@@ -132,7 +157,13 @@ fn ix_project(p: IxProject, records: Vec<ProjectRecord>, data: [u8]) -> std.byte
         out.push_u64(r.size)
         ix_field(mut out, "name", r.name)
         ix_field(mut out, "permissions", r.permissions)
-        ix_mappings(mut out, p.chunks, r.start, r.start + r.size)
+        if r.comment != "" { ix_field(mut out, "comment", r.comment) }
+        if r.is_volatile != "" { ix_field(mut out, "volatile", r.is_volatile) }
+        if r.artificial != "" { ix_field(mut out, "artificial", r.artificial) }
+        if r.mapping != "" {
+            ix_field(mut out, "mapping", r.mapping)
+            ix_field(mut out, "mapped_from", r.mapped_from)
+        } else { ix_mappings(mut out, p.chunks, r.start, r.start + r.size) }
         out.push_str(",\"code\":")
         out.push_str(if r.permissions.contains("x") { "true" } else { "false" })
         out.push_str(",\"writable\":")
@@ -142,10 +173,10 @@ fn ix_project(p: IxProject, records: Vec<ProjectRecord>, data: [u8]) -> std.byte
     out.push_byte(']')
     if p.chunks.len() != 0 { ix_field(mut out, "sidecar_sha256", ix_digest(data)) }
     ix_functions(mut out, p)?
-    ix_refs(mut out, p.refs)
-    ix_records(mut out, records, "label")?
-    ix_records(mut out, records, "comment")?
-    ix_records(mut out, records, "bookmark")?
+    ix_refs(mut out, p.refs, p.ref_fields)
+    ix_records(mut out, records, "label", p.label_mangled)?
+    ix_records(mut out, records, "comment", p.label_mangled)?
+    ix_records(mut out, records, "bookmark", p.label_mangled)?
     ix_strings(mut out, p, data)?
     out.push_str("}\n")
     if out.len() > 16777216 { fail DocError.InvalidSpec }

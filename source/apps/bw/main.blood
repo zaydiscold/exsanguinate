@@ -271,7 +271,7 @@ priv fn raw_words(command: str, path: str) -> u8 needs { std.sys.Fs, std.sys.Std
         else { list_x86(data.view_of(), 0, mut out) }
         std.sys.Stdio.write_out(out)?
         0
-    } catch { e => { std.sys.Stdio.eprintln("sanguinate: ${e.kind.message()}: ${path}"); 2 } }
+    } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}: ${path}"); 2 } }
 }
 
 pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
@@ -282,13 +282,13 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         if a == "--json" { json = true } else if a == "--arm64" { want = Arch.A64 } else if a == "--x86-64" { want = Arch.X64 } else { rest.push(a.clone()) }
     }
     if rest.len() < 2 {
-        std.sys.Stdio.eprintln("usage: sanguinate [--json] [--arm64|--x86-64] info|symbols|strings|functions|disasm|lift|cfg|ssa|sigs|xrefs|decomp|analyze FILE [ADDRESS or NAME]")
+        std.sys.Stdio.eprintln("usage: exsanguinate [--json] [--arm64|--x86-64] info|symbols|strings|functions|disasm|lift|cfg|ssa|sigs|xrefs|decomp|analyze FILE [ADDRESS or NAME]")
         return 2
     }
     let command: str = rest[0].clone()
     let path: str = rest[1].clone()
     if command == "a64-words" || command == "x86-slots" || command == "x86-raw" || command == "isa-len" || command == "lift-check" || command == "names" { return raw_words(command, path) }
-    let data: Vec<u8> = try { std.sys.Fs.read(path)? } catch { e => { std.sys.Stdio.eprintln("sanguinate: ${e.kind.message()}: ${path}"); return 2 } }
+    let data: Vec<u8> = try { std.sys.Fs.read(path)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}: ${path}"); return 2 } }
     let bytes: [u8] = data.view_of()
     try {
         match command {
@@ -298,10 +298,10 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
             },
             "strings" => print_strings(bytes, 4)?,
             "functions" | "disasm" | "lift" | "cfg" | "ssa" | "sigs" | "xrefs" | "decomp" | "analyze" => {
-                let .Some(im) = load(bytes, want) else { std.sys.Stdio.eprintln("sanguinate: not a program this tool can read: ${path}"); return 2 }
+                let .Some(im) = load(bytes, want) else { std.sys.Stdio.eprintln("exsanguinate: not a program this tool can read: ${path}"); return 2 }
                 let place = if rest.len() > 2 { rest[2].clone() } else { "" }
                 if command == "analyze" {
-                    if im.arch == Arch.Other { std.sys.Stdio.eprintln("sanguinate: this processor is not supported"); return 2 }
+                    if im.arch == Arch.Other { std.sys.Stdio.eprintln("exsanguinate: this processor is not supported"); return 2 }
                     std.sys.Stdio.write_out(project(im, bytes))?
                     return 0
                 }
@@ -312,10 +312,10 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
                 if command == "ssa" { return ssa_listing(im, bytes, place)? }
                 if command == "functions" { print_functions(im, bytes)? } else if command == "lift" { return lift_listing(im, bytes, place)? } else { return disasm(im, bytes, place)? }
             },
-            _ => { std.sys.Stdio.eprintln("sanguinate: unknown command: ${command}"); return 2 },
+            _ => { std.sys.Stdio.eprintln("exsanguinate: unknown command: ${command}"); return 2 },
         }
         0
-    } catch { e => { std.sys.Stdio.eprintln("sanguinate: ${e.kind.message()}"); 2 } }
+    } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } }
 }
 
 pub fn main() -> u8 {

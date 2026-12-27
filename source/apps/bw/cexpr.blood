@@ -291,7 +291,7 @@ pub fn body_expr(p: Program, s: Ssa, mut cx: Cx, id: u32) -> Ex {
         },
         Il.Clz | Il.Popcount | Il.ReverseBits | Il.SwapBytes => { let bits = w.to_u64() * 8; let name = match n.k { Il.Clz => "clz", Il.Popcount => "popcount", Il.ReverseBits => "reverse_bits", _ => "swap_bytes" }; call1(p, s, mut cx, "$name$bits", n, uint(w), uint(w)) },
         Il.DivWideU | Il.DivWideS | Il.RemWideU | Il.RemWideS => { let bits = w.to_u64() * 8; let name = match n.k { Il.DivWideU => "div_wide_u", Il.DivWideS => "div_wide_s", Il.RemWideU => "rem_wide_u", _ => "rem_wide_s" }; call1(p, s, mut cx, "$name$bits", n, uint(w), uint(w)) },
-        Il.Load => { let t = if cx.real[id.to_u64()] != 0 { real(w) } else { uint(w) }; let a = place(p, s, mut cx, n.a, t); ex(a, t, 14) },
+        Il.Load => { let t = if cx.real[id.to_u64()] != 0 { real(w) } else { uint(w) }; let a = mapped_place(p, s, mut cx, n.a, t, false); ex(a, t, 14) },
         Il.FAdd | Il.FSub | Il.FMul | Il.FDiv => {
             let (op, prec): (str, u8) = match n.k { Il.FAdd => ("+", 12), Il.FSub => ("-", 12), Il.FMul => ("*", 13), _ => ("/", 13) }
             let a = arg_as(p, s, mut cx, n.a, real(w), false, prec); let b = arg_as(p, s, mut cx, n.b, real(w), false, prec + 1)

@@ -1,0 +1,100 @@
+/// RuleCollectTerms and the additive part of RulePtrArith. Walk equal-width
+/// sums in the operation's modular ring. A different width, a load, or an
+/// operation without a constant multiplier is a leaf. A bounded traversal
+/// keeps shared subtrees from causing exponential work.
+namespace bw
+
+priv struct AddTree {
+    terms: Vec<(u32, u64)>
+    constant: u64
+    has_literal: bool
+    merged: bool
+    visited: u64
+    cost: u64
+    w: u8
+}
+
+@overflow(wrap)
+priv fn AddTree.collect(mut tree: AddTree, s: Ssa, id: u32, coeff: u64) -> bool {
+    tree.visited += 1
+    if tree.visited > 48 { return false }
+    let n = s.nodes[id.to_u64()]
+    let mask = mask_of(tree.w)
+    if n.tag == Tag.Const {
+        if s.is_address(id) { return false }
+        if tree.has_literal { tree.merged = true }
+        tree.has_literal = true
+        tree.constant = (tree.constant + n.x * coeff) & mask
+        return true
+    }
+    // Treat a frame-relative address as one atom. Separating the displacement
+    // would expose the incoming stack pointer as an ordinary integer use.
+    if s.is_spacebase(id) { return false }
+    if n.tag == Tag.Op && n.w == tree.w && s.stack_offset(id) is .None {
+        let a = s.real(n.a); let b = s.real(n.b)
+        if n.k == Il.Add || n.k == Il.Sub {
+            tree.cost += 1
+            if !tree.collect(s, a, coeff) { return false }
+            return tree.collect(s, b, if n.k == Il.Add { coeff } else { (0 - coeff) & mask })
+        }
+        if n.k == Il.Mul || n.k == Il.Shl {
+            if s.value(b) is .Some(value) && !s.is_address(b) {
+                if n.k == Il.Shl && value >= tree.w.to_u64() * 8 { return false }
+                let factor = if n.k == Il.Mul { value } else { 1u64 << value }
+                tree.cost += 1
+                return tree.collect(s, a, (coeff * factor) & mask)
+            }
+        }
+    }
+    for i in 0u64..tree.terms.len() {
+        if tree.terms[i].0 != id { continue }
+        tree.terms[i] = (id, (tree.terms[i].1 + coeff) & mask)
+        tree.merged = true
+        return true
+    }
+    tree.terms.push((id, coeff))
+    true
+}
+
+priv fn AddTree.emit(tree: AddTree, mut s: Ssa, op: RuleOp) -> u32 {
+    let mask = mask_of(op.w)
+    let cost: u64 = 0
+    let first = true
+    for (_, c) in tree.terms {
+        if c == 0 { continue }
+        if !first { cost += 1 }
+        if c != 1 && (first || c != mask) { cost += 1 }
+        first = false
+    }
+    if tree.constant != 0 && !first { cost += 1 }
+    if cost > tree.cost { return NIL }
+    let sum = NIL
+    for (id, c) in tree.terms {
+        if c == 0 { continue }
+        if sum != NIL && c == mask {
+            sum = s.op(Il.Sub, op.w, sum, id, NIL, op.block, op.at)
+            continue
+        }
+        let v = if c == 1 { id } else { s.binary_rule(op, .Mul, id, c) }
+        sum = if sum == NIL { v } else { s.op(Il.Add, op.w, sum, v, NIL, op.block, op.at) }
+    }
+    if sum == NIL { return s.constant(tree.constant) }
+    if tree.constant != 0 { return s.binary_rule(op, .Add, sum, tree.constant) }
+    s.low(op, sum)
+}
+
+fn Ssa.rule_terms(mut s: Ssa, op: RuleOp) -> u32 {
+    let tree = AddTree { terms: [], constant: 0, has_literal: false, merged: false, visited: 0, cost: 1, w: op.w }
+    if !tree.collect(s, op.a, 1) || !tree.collect(s, op.b, if op.k == Il.Add { 1 } else { mask_of(op.w) }) { return NIL }
+    if !tree.merged { return NIL }
+    tree.emit(mut s, op)
+}
+
+/// RulePositiveDiv. Signed and unsigned division agree only if both
+/// operands are known to have their sign bit clear at this width.
+fn Ssa.rule_positive_div(mut s: Ssa, op: RuleOp) -> u32 {
+    let sign = 1u64 << (op.w.to_u64() * 8 - 1)
+    if ((s.nz_mask(op.a, 4) | s.nz_mask(op.b, 4)) & sign) != 0 { return NIL }
+    let k = if op.k == Il.DivS { Il.DivU } else { Il.RemU }
+    s.op(k, op.w, op.a, op.b, NIL, op.block, op.at)
+}

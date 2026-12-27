@@ -253,7 +253,13 @@ priv fn return_text(p: Program, s: Ssa, mut cx: Cx, n: Node) -> str {
 /// The statements of block `b`, without its jump.
 priv fn straight(p: Program, s: Ssa, mut cx: Cx, mut h: Shape, b: u64, mut out: Vec<u32>) {
     let ids: Vec<u32> = h.list[b].clone()
-    for id in ids {
+    let next: u64 = 0
+    for index in 0u64..ids.len() {
+        if index < next { continue }
+        if constant_store_line(p, s, mut cx, ids, index) is .Some((stop, text)) {
+            out.push(h.add(Sk.Line, text)); next = stop; continue
+        }
+        let id = ids[index]
         let n = s.nodes[id.to_u64()].clone()
         if n.tag == Tag.Call {
             let c = call_text(p, s, mut cx, id)
@@ -276,7 +282,7 @@ priv fn straight(p: Program, s: Ssa, mut cx: Cx, mut h: Shape, b: u64, mut out: 
         } else if n.k == Il.Store && n.tag == Tag.Op {
             let v = s.real(n.b).to_u64()
             let t = if cx.real[v] == n.w { real(n.w) } else { uint(n.w) }
-            let a = place(p, s, mut cx, n.a, t)
+            let a = mapped_place(p, s, mut cx, n.a, t, true)
             let e = cast(expr(p, s, mut cx, n.b), t, true)
             out.push(h.add(Sk.Line, "$a = ${e.t};"))
         } else if n.k == Il.Unknown && n.tag == Tag.Op { cx.bad = "has an instruction with no translation" }
@@ -527,6 +533,7 @@ pub fn decompile(p: Program, bytes: [u8], sigs: Vec<Sig>, i: u64) -> (str, str) 
 /// The same for a function that `analyse` has already been through.
 pub fn decompile_from(p: Program, bytes: [u8], sigs: Vec<Sig>, i: u64, work: Work) -> (str, str) {
     let s = promoted(p, bytes, work.flow, sigs)
+    s.globals = work.ssa.globals.clone()
     if s.blocks.len() == 0 { return ("", "has no code") }
     let own = sigs[i].clone()
     trim(p, bytes, mut s, sigs, own.ret, own.pair)
@@ -617,12 +624,12 @@ pub fn header(p: Program, s: Ssa, cx: Cx, i: u64) -> str {
 
 /// `bw decomp FILE [PLACE]`.
 pub fn decomp_listing(im: Image, bytes: [u8], place: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
-    if im.arch == Arch.Other { std.sys.Stdio.eprintln("sanguinate: this processor is not supported"); return 2 }
+    if im.arch == Arch.Other { std.sys.Stdio.eprintln("exsanguinate: this processor is not supported"); return 2 }
     let p = Program.new(im, bytes)
     let which: Option<u64> = .None
     if place.len > 0 {
-        let .Some(addr) = im.find(place) else { std.sys.Stdio.eprintln("sanguinate: no such symbol or address: $place"); return 2 }
-        let .Some(i) = p.function_at(addr) else { std.sys.Stdio.eprintln("sanguinate: no function starts at $place"); return 2 }
+        let .Some(addr) = im.find(place) else { std.sys.Stdio.eprintln("exsanguinate: no such symbol or address: $place"); return 2 }
+        let .Some(i) = p.function_at(addr) else { std.sys.Stdio.eprintln("exsanguinate: no function starts at $place"); return 2 }
         which = .Some(i)
     }
     let sigs = signatures(p, bytes)

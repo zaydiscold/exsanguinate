@@ -181,7 +181,8 @@ priv fn version_pair(mut out: std.bytes.Bytes, before: VersionProject, after: Ve
         else if body == "unchanged" && calls != "uncertain" { "unchanged" }
         else { "uncertain" }
     let moved = if f.address != g.address { "true" } else { "false" }
-    let renamed = if f.symbol != g.symbol { "true" } else { "false" }
+    let automatic = version_generated(f.name) && version_generated(g.name)
+    let renamed = if f.name != g.name && !automatic { "true" } else { "false" }
     out.push_str("{\"before\":")
     version_identity(mut out, f)
     out.push_str(",\"after\":")
@@ -239,10 +240,10 @@ fn version_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fai
     let before = std.sys.Fs.read_regular_bounded(args[1], 16777216)?
     let after = std.sys.Fs.read_regular_bounded(args[2], 16777216)?
     let a = try { version_project(before.view_of())? } catch {
-        err => { std.sys.Stdio.eprintln("sanguinate compare: before: $err"); return 1 },
+        err => { std.sys.Stdio.eprintln("exsanguinate compare: before: $err"); return 1 },
     }
     let b = try { version_project(after.view_of())? } catch {
-        err => { std.sys.Stdio.eprintln("sanguinate compare: after: $err"); return 1 },
+        err => { std.sys.Stdio.eprintln("exsanguinate compare: after: $err"); return 1 },
     }
     std.sys.Stdio.write_out(version_compare(a, b))?
     0

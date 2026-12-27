@@ -1,0 +1,82 @@
+/// Write structured, explicitly declared PROGRAM records. Never promote
+/// a string scan, an inferred prototype or a block list into a declaration.
+namespace sang
+
+priv fn export_xml_indent(mut out: std.bytes.Bytes, depth: u64) {
+    for _ in 0u64..depth { out.push_str("  ") }
+}
+
+priv fn export_xml_fields(mut out: std.bytes.Bytes, row: std.json.DocNode, tag: str) -> u64 fails { DocError } {
+    let count = 0u64
+    for rule in std.text.split(ix_schema(tag), " ") {
+        if rule == "" { continue }
+        let key = ix_attr_name(rule)
+        let .Some(field) = row.get(std.text.lower(key)) else {
+            if !rule.ends_with("?") { fail DocError.InvalidRecord }
+            continue
+        }
+        let value = field.as_str() ?? fail DocError.InvalidRecord
+        if value == "" && (!rule.ends_with("?") || key == "SIZE") { fail DocError.InvalidRecord }
+        if ix_offset_field(key) {
+            export_xml_addr_attr(mut out, key, ix_hex(ix_address(value)?))
+        } else { export_xml_attr(mut out, key, value) }
+        count += 1
+    }
+    if tag == "CODE_BLOCK" || tag == "ADDRESS_RANGE" {
+        ix_check_range(export_xml_text(row, "start"), export_xml_text(row, "end"))?
+    } else if tag == "REGISTER_VALUE_RANGE" {
+        ix_check_size(export_xml_text(row, "start_address"), export_xml_text(row, "length"))?
+    } else if tag == "DEFINED_DATA" {
+        ix_check_size(export_xml_text(row, "address"), export_xml_text(row, "size"))?
+    }
+    count
+}
+
+fn export_xml_row(mut out: std.bytes.Bytes, row: std.json.DocNode, parent: str, fixed: str, depth: u64) fails { DocError } {
+    if !row.is_object() || depth > 32 || out.len() > 67108864 { fail DocError.InvalidRecord }
+    let tag = fixed.clone()
+    if fixed == "" {
+        tag = std.text.ascii_upper_str(export_xml_text(row, "kind"))
+        if !ix_accepts(parent, tag) { fail DocError.InvalidRecord }
+    }
+    export_xml_indent(mut out, depth)
+    out.push_str("<$tag")
+    let count = export_xml_fields(mut out, row, tag)?
+    if fixed == "" { count += 1 }
+    if ix_text_tag(tag) {
+        let field = row.get("text") ?? fail DocError.InvalidRecord
+        out.push_byte('>')
+        export_xml_escape(mut out, field.as_str() ?? fail DocError.InvalidRecord)
+        out.push_str("</$tag>\n")
+        count += 1
+    } else if export_xml_array(row, "children")? is .Some(children) {
+        if ix_children(tag) == "" { fail DocError.InvalidRecord }
+        out.push_str(">\n")
+        let it = children.elems()
+        while it.next(children) is .Some(child) {
+            export_xml_row(mut out, child, tag, "", depth + 1)?
+        }
+        export_xml_indent(mut out, depth)
+        out.push_str("</$tag>\n")
+        count += 1
+    } else { out.push_str("/>\n") }
+    if count != row.len() { fail DocError.InvalidRecord }
+}
+
+fn export_xml_single(mut out: std.bytes.Bytes, owner: std.json.DocNode, tag: str, depth: u64) fails { DocError } {
+    if owner.get(std.text.lower(tag)) is .Some(row) {
+        export_xml_row(mut out, row, "", tag, depth)?
+    }
+}
+
+fn export_xml_section(mut out: std.bytes.Bytes, root: std.json.DocNode, group: str) fails { DocError } {
+    let .Some(rows) = export_xml_array(root, ix_section_key(group))? else { return }
+    if rows.len() == 0 { return }
+    let fixed = if group == "DATATYPES" { "" } else { ix_children(group) }
+    out.push_str("  <$group>\n")
+    let it = rows.elems()
+    while it.next(rows) is .Some(row) {
+        export_xml_row(mut out, row, group, fixed, 2)?
+    }
+    out.push_str("  </$group>\n")
+}

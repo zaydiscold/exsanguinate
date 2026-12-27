@@ -1,0 +1,78 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0. See LICENSE.
+// Adapted from Ghidra 12.0.3 CParser.StructOrUnionSpecifier and EnumSpecifier.
+namespace sang
+
+priv fn cp_spec(mut p: CpParser, definition: bool) -> u64 fails { CParseError } {
+    cp_qualifiers(mut p)
+    let kind = cp_word(p)
+    if kind != "enum" && kind != "struct" && kind != "union" {
+        let base = cp_primitive(mut p)?
+        cp_qualifiers(mut p)
+        return base
+    }
+    p.at += 1
+    let name = if cp_word(p) == "{" { "" } else { cp_name(mut p)? }
+    let slot = p.items.len()
+    if p.tags.lookup(name) is .Some(prior) {
+        if p.items[prior].kind != kind { fail CParseError.DuplicateName }
+        slot = prior
+    } else {
+        if name != "" {
+            if p.names.contains(name) { fail CParseError.DuplicateName }
+            p.tags.insert(name.clone(), slot)
+        }
+        p.items.push(CpType { name: name.clone(), kind: kind.clone() })
+    }
+    if cp_take(mut p, "{") {
+        if !definition { fail CParseError.UnsupportedDeclaration }
+        if p.items[slot].size != 0 { fail CParseError.DuplicateName }
+        if kind == "enum" { cp_enum(mut p, slot)? }
+        else { cp_composite(mut p, slot)? }
+        if name == "" {
+            let alias = cp_word(p)
+            if alias == "" || alias == "*" || alias == ";" { fail CParseError.UnsupportedDeclaration }
+            p.items[slot].name = move alias
+        }
+    }
+    cp_qualifiers(mut p)
+    slot
+}
+
+priv fn cp_parse(mut p: CpParser) fails { CParseError } {
+    let records = false
+    while p.at < p.tokens.len() {
+        if cp_take(mut p, ";") { continue }
+        let alias = cp_take(mut p, "typedef")
+        let base = cp_spec(mut p, true)?
+        if alias {
+            loop {
+                let (name, ty) = cp_declarator(mut p, base)?
+                if p.enums.contains(name) || p.names.contains(name) { fail CParseError.DuplicateName }
+                if p.tags.lookup(name) is .Some(tag) {
+                    if tag != ty { fail CParseError.DuplicateName }
+                }
+                if p.items[ty].name == name {
+                    p.names.insert(move name, ty)
+                } else {
+                    let item = CpType { kind: "typedef", name: name.clone(), base: ty,
+                        size: p.items[ty].size, alignment: p.items[ty].alignment }
+                    p.names.insert(move name, p.items.len())
+                    p.items.push(move item)
+                }
+                if !cp_take(mut p, ",") { break }
+            }
+        } else if p.items[base].kind == "builtin" || p.items[base].kind == "typedef" {
+            fail CParseError.UnsupportedDeclaration
+        }
+        cp_expect(mut p, ";")?
+    }
+    for i in 0u64..p.items.len() {
+        cp_refresh(mut p, i)
+        let item = p.items[i]
+        if item.kind == "builtin" || item.kind == "pointer" || item.kind == "array" { continue }
+        if item.size == 0 { fail CParseError.IncompleteType }
+        records = true
+    }
+    if !records { fail CParseError.EmptyHeader }
+}

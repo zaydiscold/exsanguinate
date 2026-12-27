@@ -139,15 +139,15 @@ fn dt_native(image: DtImage, script: DtScript) -> str needs { std.sys.Stdio } fa
         program.external = explicit.clone()
         let sigs = bw.signatures_with(program, bytes.view_of(), explicit)
         if sigs[i].stub {
-            std.sys.Stdio.eprintln("sanguinate: function at ${addr} is a stub")
+            std.sys.Stdio.eprintln("exsanguinate: function at ${addr} is a stub")
             fail DocError.InvalidSpec
         }
         // A void result makes caller-save register values dead at the return.
         if is_void { sigs[i].ret = bw.Ret.Nothing; sigs[i].pair = false }
-        let (text, bad) = bw.decompile(program, bytes.view_of(), sigs, i)
+        let (text, bad) = dt_decompile_div(program, bytes.view_of(), sigs, i, script, index, calls)
         if bad != "" || text == "" {
             let reason = if bad != "" { bad } else { "emitted no C" }
-            std.sys.Stdio.eprintln("sanguinate: function at ${addr} ${reason}")
+            std.sys.Stdio.eprintln("exsanguinate: function at ${addr} ${reason}")
             fail DocError.InvalidSpec
         }
         let named = dt_named_trial(calls, program, addr, sigs[i], text)

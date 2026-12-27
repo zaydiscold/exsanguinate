@@ -1,0 +1,164 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0. See LICENSE.
+// Adapted from Ghidra CParser's declaration specifiers and declarator lists.
+// The two supported ABIs use x86 System V alignment, without packing.
+namespace sang
+
+priv fn cp_qualifiers(mut p: CpParser) {
+    while cp_take(mut p, "const") || cp_take(mut p, "volatile") {}
+}
+
+// A forward declaration can have a distinct typedef before its definition.
+priv fn cp_refresh(mut p: CpParser, slot: u64) {
+    if p.items[slot].kind != "typedef" || p.items[slot].size != 0 { return }
+    let base = p.items[slot].base
+    while p.items[base].kind == "typedef" { base = p.items[base].base }
+    let size = p.items[base].size
+    let align = p.items[base].alignment
+    p.items[slot].size = size
+    p.items[slot].alignment = align
+}
+
+priv fn cp_primitive(mut p: CpParser) -> u64 fails { CParseError } {
+    let first = cp_word(p)
+    if p.names.lookup(first) is .Some(alias) {
+        p.at += 1
+        cp_refresh(mut p, alias)
+        return alias
+    }
+    let spelling = ""
+    let parts = " signed unsigned int long short char float double void _Bool "
+    while p.at < p.tokens.len() && parts.contains(" ${p.tokens[p.at].text} ") {
+        if spelling.len > 24 { fail CParseError.UnsupportedDeclaration }
+        if spelling != "" { spelling = "$spelling " }
+        spelling = "${spelling}${p.tokens[p.at].text}"
+        p.at += 1
+        cp_qualifiers(mut p)
+    }
+    if spelling == "" { spelling = first.clone(); p.at += 1 }
+    let (name, size): (str, u64) = match spelling {
+        "void" => ("void", 0),
+        "char" => ("char", 1),
+        "signed char" | "int8_t" => ("signed char", 1),
+        "unsigned char" | "uint8_t" => ("unsigned char", 1),
+        "_Bool" => ("_Bool", 1),
+        "short" | "short int" | "signed short" | "signed short int" | "int16_t" => ("short", 2),
+        "unsigned short" | "unsigned short int" | "uint16_t" => ("unsigned short", 2),
+        "signed" | "signed int" | "int" | "int32_t" => ("int", 4),
+        "unsigned" | "unsigned int" | "uint32_t" => ("unsigned int", 4),
+        "long" | "long int" | "signed long" | "signed long int" | "intptr_t" |
+        "ptrdiff_t" => ("long", p.word),
+        "unsigned long" | "unsigned long int" | "uintptr_t" | "size_t" => ("unsigned long", p.word),
+        "long long" | "long long int" | "signed long long" | "signed long long int" |
+        "int64_t" => ("long long", 8),
+        "unsigned long long" | "unsigned long long int" | "uint64_t" => ("unsigned long long", 8),
+        "float" => ("float", 4),
+        "double" => ("double", 8),
+        _ => fail CParseError.UnknownType,
+    }
+    if p.builtins.lookup(name) is .Some(prior) { return prior }
+    let align = if size == 0 { 1u64 } else if size > p.word { p.word } else { size }
+    let slot = p.items.len()
+    p.builtins.insert(name.clone(), slot)
+    p.items.push(CpType { name: move name, kind: "builtin", size, alignment: align })
+    slot
+}
+
+priv fn cp_pointer(mut p: CpParser, base: u64) -> u64 fails { CParseError } {
+    if p.pointers.lookup(base) is .Some(prior) { return prior }
+    let label = "${p.items[base].name} *"
+    if label.len > 512 { fail CParseError.TooLarge }
+    let index = p.items.len()
+    p.pointers.insert(base, index)
+    p.items.push(CpType { kind: "pointer", name: move label, base, size: p.word, alignment: p.word })
+    index
+}
+
+priv fn cp_declarator(mut p: CpParser, base: u64) -> (str, u64) fails { CParseError } {
+    let ty = base
+    while cp_take(mut p, "*") {
+        ty = cp_pointer(mut p, ty)?
+        cp_qualifiers(mut p)
+    }
+    let name = cp_name(mut p)?
+    let dimensions = ""
+    let count = 1u64
+    while cp_take(mut p, "[") {
+        let dim = cp_number(mut p)?
+        if dim <= 0 || dim > 2147483647 || count > 2147483647 / dim.to_u64() {
+            fail CParseError.InvalidNumber
+        }
+        count *= dim.to_u64()
+        cp_expect(mut p, "]")?
+        dimensions = "${dimensions}[$dim]"
+        if p.items[ty].name.len + dimensions.len > 512 { fail CParseError.TooLarge }
+    }
+    if dimensions != "" {
+        if p.items[ty].size == 0 { fail CParseError.IncompleteType }
+        if p.items[ty].size > 2147483647 / count { fail CParseError.TooLarge }
+        // A display name may also be a typedef. Preserve the base slot and
+        // every dimension, including different shapes with the same extent.
+        let key = "${ty}${dimensions}"
+        if p.arrays.lookup(key) is .Some(prior) { return (move name, prior) }
+        let array = CpType { kind: "array", name: "${p.items[ty].name}${dimensions}", base: ty,
+            size: p.items[ty].size * count, alignment: p.items[ty].alignment }
+        ty = p.items.len()
+        p.arrays.insert(move key, ty)
+        p.items.push(move array)
+    }
+    (move name, ty)
+}
+
+priv fn cp_round(n: u64, align: u64) -> u64 {
+    ((n + align - 1) / align) * align
+}
+
+priv fn cp_composite(mut p: CpParser, slot: u64) fails { CParseError } {
+    let union = p.items[slot].kind == "union"
+    let fields: Vec<CpField> = []
+    let used: Map<str, bool> = Map.new()
+    let size = 0u64
+    let align = 1u64
+    while !cp_take(mut p, "}") {
+        let base = cp_spec(mut p, false)?
+        loop {
+            let (name, ty) = cp_declarator(mut p, base)?
+            if used.contains(name) { fail CParseError.DuplicateName }
+            used.insert(name.clone(), true)
+            let item = p.items[ty]
+            if item.size == 0 { fail CParseError.IncompleteType }
+            let offset = if union { 0u64 } else { cp_round(size, item.alignment) }
+            if offset + item.size > 2147483647 { fail CParseError.TooLarge }
+            if item.alignment > align { align = item.alignment }
+            if offset + item.size > size { size = offset + item.size }
+            fields.push(CpField { name: move name, ty, offset })
+            if !cp_take(mut p, ",") { break }
+        }
+        cp_expect(mut p, ";")?
+    }
+    if fields.len() == 0 { fail CParseError.IncompleteType }
+    size = cp_round(size, align)
+    if size > 2147483647 { fail CParseError.TooLarge }
+    p.items[slot].fields = move fields
+    p.items[slot].size = size
+    p.items[slot].alignment = align
+}
+
+priv fn cp_enum(mut p: CpParser, slot: u64) fails { CParseError } {
+    let values: Vec<CpValue> = []
+    let n = 0i64
+    loop {
+        let name = cp_name(mut p)?
+        if p.enums.contains(name) || p.names.contains(name) { fail CParseError.DuplicateName }
+        if cp_take(mut p, "=") { n = cp_number(mut p)? }
+        if n < -2147483648 || n > 2147483647 { fail CParseError.InvalidNumber }
+        p.enums.insert(name.clone(), n)
+        values.push(CpValue { name: move name, value: n })
+        n += 1
+        if !cp_take(mut p, ",") || cp_word(p) == "}" { break }
+    }
+    cp_expect(mut p, "}")?
+    p.items[slot].values = move values
+    p.items[slot].size = 4
+    p.items[slot].alignment = 4
+}

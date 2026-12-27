@@ -2,7 +2,7 @@ namespace sang
 
 priv fn export_xml_comment_type(value: str) -> str {
     match std.text.lower(value) {
-        "eol" => "end-of-line",
+        "eol" | "end-of-line" => "end-of-line",
         "pre" => "pre",
         "post" => "post",
         "plate" => "plate",
@@ -18,9 +18,11 @@ priv fn export_xml_annotation(mut out: std.bytes.Bytes, row: std.json.DocNode, t
     out.push_str("    <$tag")
     export_xml_addr_attr(mut out, "ADDRESS", address)
     if tag == "COMMENT" {
-        export_xml_optional(mut out, "TYPE", export_xml_comment_type(typ))
+        if typ == "" { fail DocError.InvalidRecord }
+        export_xml_attr(mut out, "TYPE", export_xml_comment_type(typ))
         out.push_byte('>')
-        export_xml_escape(mut out, export_xml_text(row, "text"))
+        let field = row.get("text") ?? fail DocError.InvalidRecord
+        export_xml_escape(mut out, field.as_str() ?? fail DocError.InvalidRecord)
         out.push_str("</COMMENT>\n")
         return
     }
@@ -31,6 +33,7 @@ priv fn export_xml_annotation(mut out: std.bytes.Bytes, row: std.json.DocNode, t
         export_xml_attr(mut out, "NAME", name)
         export_xml_optional(mut out, "NAMESPACE", export_xml_text(row, "namespace"))
         export_xml_optional(mut out, "SOURCE_TYPE", export_xml_text(row, "source"))
+        export_xml_optional(mut out, "MANGLED", export_xml_text(row, "mangled"))
         if row.get("primary") is .Some(p) {
             if p.as_bool() is .Some(primary) {
                 export_xml_attr(mut out, "PRIMARY", if primary { "y" } else { "n" })
@@ -84,7 +87,8 @@ fn export_xml_function_comments(root: std.json.DocNode) -> Map<str, str> fails {
         let address = export_xml_address(row, "address")
         if address == "" { fail DocError.InvalidRecord }
         let key = export_xml_comment_key(address, typ)
-        let value = export_xml_text(row, "text")
+        let field = row.get("text") ?? fail DocError.InvalidRecord
+        let value = field.as_str() ?? fail DocError.InvalidRecord
         if comments.get_cloned(key) is .Some(prior) {
             comments.insert(key, "$prior\n\n$value")
         } else { comments.insert(key, value) }
@@ -92,43 +96,9 @@ fn export_xml_function_comments(root: std.json.DocNode) -> Map<str, str> fails {
     move comments
 }
 
-fn export_xml_function_comment(mut out: std.bytes.Bytes, comments: Map<str, str>, address: str, typ: str, tag: str) {
-    let value = comments.get_cloned(export_xml_comment_key(address, typ)) ?? return
+fn export_xml_function_comment(mut out: std.bytes.Bytes, mut comments: Map<str, str>, address: str, typ: str, tag: str) {
+    let value = comments.remove(export_xml_comment_key(address, typ)) ?? return
     out.push_str("      <$tag>")
     export_xml_escape(mut out, value)
     out.push_str("</$tag>\n")
-}
-
-priv fn export_xml_ref_rows(mut out: std.bytes.Bytes, rows: std.json.DocNode, mut seen: Map<str, bool>) fails { DocError } {
-    let it = rows.elems()
-    while it.next(rows) is .Some(row) {
-        let at = export_xml_address(row, "at")
-        let to = export_xml_address(row, "to")
-        if at == "" || to == "" { fail DocError.InvalidRecord }
-        // Ghidra infers the reference type from the source instruction if available.
-        let key = "${at.len}:$at$to"
-        if seen.contains(key) { continue }
-        if seen.len() == 0 { out.push_str("  <MARKUP>\n") }
-        seen.insert(key, true)
-        out.push_str("    <MEMORY_REFERENCE")
-        export_xml_addr_attr(mut out, "ADDRESS", at)
-        export_xml_addr_attr(mut out, "TO_ADDRESS", to)
-        out.push_str("/>\n")
-    }
-}
-
-fn export_xml_references(mut out: std.bytes.Bytes, root: std.json.DocNode, functions: std.json.DocNode) fails { DocError } {
-    let seen: Map<str, bool> = Map.new()
-    let global_refs = export_xml_array(root, "references")?
-    if global_refs is .Some(rows) {
-        export_xml_ref_rows(mut out, rows, mut seen)?
-    }
-    let it = functions.elems()
-    while it.next(functions) is .Some(f) {
-        let local_refs = export_xml_array(f, "references")?
-        if local_refs is .Some(rows) {
-            export_xml_ref_rows(mut out, rows, mut seen)?
-        }
-    }
-    if seen.len() > 0 { out.push_str("  </MARKUP>\n") }
 }

@@ -1,0 +1,125 @@
+/// The memory object and element strides explicitly supplied to RulePtrArith.
+/// Strides are in bytes, outermost dimension first.
+namespace bw
+
+pub struct ObjectRange {
+    pub name: str
+    pub addr: u64
+    pub extent: u64
+    pub element: Ct
+    pub strides: Vec<u64>
+    pub param: u32 = NIL
+}
+
+priv struct AddressSum {
+    base: u64
+    terms: Vec<(u32, u64)>
+}
+
+/// Recover a base plus scaled terms without widening narrow arithmetic,
+/// substituting a named computation, or duplicating an index.
+priv fn AddressSum.collect(mut sum: AddressSum, s: Ssa, cx: Cx, id: u32, scale: u64, depth: u8) -> bool {
+    if depth == 0 || sum.terms.len() >= 8 || scale == 0 { return false }
+    if s.value(id) is .Some(value) {
+        if value > (std.u64.MAX - sum.base) / scale { return false }
+        sum.base += value * scale
+        return true
+    }
+    let node = s.nodes[id.to_u64()]
+    if node.tag == Tag.Op && node.w == 8 && !cx.named[id.to_u64()] {
+        let a = s.real(node.a); let b = s.real(node.b)
+        if node.k == Il.Add {
+            return sum.collect(s, cx, a, scale, depth - 1) && sum.collect(s, cx, b, scale, depth - 1)
+        }
+        if node.k == Il.Mul || node.k == Il.Shl {
+            let factor = s.value(b) ?? return false
+            if node.k == Il.Shl {
+                if factor >= 64 { return false }
+                factor = 1u64 << factor
+            }
+            if factor == 0 || factor > std.u64.MAX / scale { return false }
+            return sum.collect(s, cx, a, scale * factor, depth - 1)
+        }
+    }
+    sum.terms.push((id, scale))
+    true
+}
+
+priv fn Ssa.mapped_index(s: Ssa, p: Program, mut cx: Cx, id: u32) -> str {
+    let n = s.nodes[id.to_u64()]
+    if !cx.named[id.to_u64()] && n.tag == Tag.Op && n.k == Il.Sext {
+        let src = s.real(n.a)
+        if !cx.named[src.to_u64()] && s.has_width(src, Il.Load, n.w) {
+            if s.value(s.nodes[src.to_u64()].a) is .Some(addr) {
+                for obj in s.globals {
+                    if obj.param == NIL && obj.addr == addr && obj.strides.len() == 0 && obj.element == sint(n.w) { return obj.name.clone() }
+                }
+            }
+        }
+        return cast(expr(p, s, mut cx, src), sint(n.w), false).t
+    }
+    cast(expr(p, s, mut cx, id), uint(8), true).t
+}
+
+priv fn Ssa.array_place(s: Ssa, p: Program, mut cx: Cx, addr: u32, t: Ct, store: bool) -> Option<str> {
+    let sum = AddressSum { base: 0, terms: [] }
+    if !sum.collect(s, cx, s.real(addr), 1, 12) { return .None }
+    for obj in s.globals {
+        if obj.param != NIL || obj.addr != sum.base || obj.element.w != t.w || obj.element.real != t.real || obj.strides.len() != sum.terms.len() { continue }
+        let indices: Vec<u32> = []
+        for stride in obj.strides {
+            let index = NIL
+            for (id, factor) in sum.terms {
+                if stride != factor { continue }
+                if index != NIL { return .None }
+                index = id
+            }
+            if index == NIL { return .None }
+            indices.push(index)
+        }
+        let out = std.bytes.Bytes.new()
+        // A load in IL is a bit pattern. Keep the zero-extension that a
+        // signed C lvalue on its own would lose on a subsequent widening.
+        if !store && obj.element != t {
+            out.push_byte('('); out.push_str(type_name(t)); out.push_byte(')')
+        }
+        out.push_str(obj.name)
+        for id in indices {
+            out.push_byte('['); out.push_str(s.mapped_index(p, mut cx, id)); out.push_byte(']')
+        }
+        return .Some(out.to_str() ?? return .None)
+    }
+    .None
+}
+
+priv fn Ssa.parameter_place(s: Ssa, cx: Cx, addr: u32, t: Ct, store: bool) -> Option<str> {
+    let base = s.real(addr)
+    let offset: u64 = 0
+    if s.has_width(base, Il.Add, 8) {
+        if cx.named[base.to_u64()] { return .None }
+        let n = s.rule_op(base.to_u64())
+        offset = s.value(n.b) ?? return .None
+        base = n.a
+    }
+    let value = s.nodes[base.to_u64()]
+    if value.tag != Tag.Param || t.real || offset > 0x7fff_ffff || offset % t.w.to_u64() != 0 { return .None }
+    for r in s.globals {
+        if r.param == NIL || r.param.to_u64() >= cx.own.ints || r.element.w != t.w || arg_slot(s.arch, r.param.to_u64()).to_u64() != value.x { continue }
+        let ty = type_name(r.element)
+        let ordinal = r.param.to_u64() + 1
+        let index = offset / t.w.to_u64()
+        let cast = "(($ty *)a$ordinal)"
+        let place = if index == 0 { "*$cast" } else { "$cast[$index]" }
+        if !store && r.element != t { let raw = type_name(t); return .Some("($raw)$place") }
+        return .Some(move place)
+    }
+    .None
+}
+
+fn mapped_place(p: Program, s: Ssa, mut cx: Cx, addr: u32, t: Ct, store: bool) -> str {
+    if s.globals.len() > 0 {
+        if s.parameter_place(cx, addr, t, store) is .Some(name) { return move name }
+        if s.array_place(p, mut cx, addr, t, store) is .Some(name) { return move name }
+    }
+    place(p, s, mut cx, addr, t)
+}
