@@ -3,7 +3,7 @@ namespace dinfer
 
 fn Types.high_type(t: Types, id: u32) -> u32 { t.high.lookup(id) ?? t.current[id.to_u64()] }
 
-fn Types.facing(t: Types, f: dcore.Funcdata, op: u32, slot: i32) -> u32 {
+pub fn Types.facing(t: Types, f: dcore.Funcdata, op: u32, slot: i32) -> u32 {
     let ct = t.high_type(node(f, op, slot))
     let dt = t.factory.get(ct)
     if !dt.has(dtypes.NEEDS_RESOLUTION) { return ct }

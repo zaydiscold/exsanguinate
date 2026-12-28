@@ -1,6 +1,33 @@
 /// ParamActive and the call-site state shared by heritage.cc, fspec.cc and coreaction.cc.
 namespace dpool
 
+/// Heritage::guardCalls marks a possible return value by leaving the creation flag
+/// off the placeholder input of its INDIRECT.
+fn State.output_trials(mut s: State, f: dcore.Funcdata, index: u64) {
+    if !s.specs[index].output_active { return }
+    let site = f.calls[index]
+    let found: Vec<dproto.StorageRange> = []
+    let id = f.ops[site.op.to_u64()].prev
+    while id != dcore.NIL && f.ops[id.to_u64()].code == dcore.CPUI_INDIRECT {
+        let p = f.ops[id.to_u64()]
+        if (p.flags & dcore.OP_INDIRECT_CREATION) != 0 &&
+            (f.vars[f.input(id, 0).to_u64()].flags & dcore.VN_INDIRECT_CREATION) == 0 {
+            let v = f.vars[p.out.to_u64()]
+            let stack = v.space == dcore.STACK_SPACE
+            let offset = if stack { v.offset.wrapping_sub(site.stack_offset ?? 0) & dcore.calc_mask(f.stack_pointer.size) }
+                else { v.offset }
+            found.push(dproto.StorageRange { space: if stack { s.arch.stack_space } else { v.space },
+                offset: offset, size: v.size.to_i32() })
+        }
+        id = p.prev
+    }
+    for i in 0u64..found.len() {
+        let range = found[found.len() - 1 - i]
+        if s.specs[index].output.which_trial(range) != dcore.NIL { continue }
+        let _ = s.specs[index].output.register_trial(range, range.space == s.arch.stack_space)
+    }
+}
+
 fn State.trials(mut s: State, f: dcore.Funcdata, first: bool) fails { drules.Unsupported } {
     for i in 0u64..s.specs.len() {
         let site = f.calls[i]
@@ -12,6 +39,7 @@ fn State.trials(mut s: State, f: dcore.Funcdata, first: bool) fails { drules.Uns
             s.specs[i].input.free_placeholder()
         }
         s.specs[i].placeholder_slot = site.placeholder.to_i32()
+        s.output_trials(f, i)
         if !first && !s.specs[i].input_active { continue }
         for slot in 1u32..f.ops[site.op.to_u64()].n_ins {
             if site.placeholder == slot {

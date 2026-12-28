@@ -94,6 +94,9 @@ def inputs(path, name, tree, code_path, *, aligned=False):
             fn = re.match(r'extern\s+(.+?)\b([\w:]+)\s*\((.*)\)\s*;', line)
             if fn:
                 decls[fn[2]] = declaration(fn[1], fn[3])
+    # A named relative pointer has the storage of any other pointer.
+    relative = {w[2] for w in map(str.split, commands) if w[:2] == ['pointer', 'setting']}
+    decls = {k: ':'.join('*' if part in relative else part for part in v.split(':')) for k, v in decls.items()}
     entry = symbols[name]
     chunks = [(int(c.get('offset'), 0), bytes.fromhex(c.text), c.get('readonly') == 'true')
               for c in image.iter('bytechunk')]

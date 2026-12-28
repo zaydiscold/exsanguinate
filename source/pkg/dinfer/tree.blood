@@ -190,7 +190,7 @@ fn combine(mut f: dcore.Funcdata, op: u32, vn: u32, prior: u32) -> u32 {
 }
 
 @overflow(wrap)
-fn AddTreeState.build(s: AddTreeState, mut f: dcore.Funcdata) {
+fn AddTreeState.build(s: AddTreeState, mut f: dcore.Funcdata) -> u32 {
     let n = if s.scale == 0 { 0u64 } else { (signed(s.sum, s.width) / s.scale).to_u64() & s.mask }
     let index = if n == 0 { NIL } else { f.new_constant(s.width, n) }
     for (vn, coeff) in s.multiples {
@@ -213,22 +213,36 @@ fn AddTreeState.build(s: AddTreeState, mut f: dcore.Funcdata) {
         extra = combine(mut f, s.op, c, extra)
     }
     let result = s.ptr
+    let first = NIL
     if index != NIL {
         let scale = f.new_constant(s.width, s.scale.to_u64())
         result = before(mut f, s.op, dcore.CPUI_PTRADD, result, index, scale)
+        first = f.vars[result.to_u64()].def
     }
     if s.subtype {
         let off = f.new_constant(s.width, s.offset)
         result = before(mut f, s.op, dcore.CPUI_PTRSUB, result, off, NIL)
         let def = f.vars[result.to_u64()].def
+        if first == NIL { first = def }
         if s.scale != 0 { f.ops[def.to_u64()].addl |= dcore.OA_STOP_TYPE_PROPAGATION }
     }
     if extra != NIL { result = before(mut f, s.op, dcore.CPUI_INT_ADD, result, extra, NIL) }
-    if result == s.ptr { return }
+    if result == s.ptr { return first }
     let def = f.vars[result.to_u64()].def
     let out = output(f, s.op)
     f.op_set_output(def, out)
     f.op_destroy(s.op)
+    first
+}
+
+/// Funcdata::inheritResolution. The first pointer operation reads the original pointer.
+fn Types.inherit_resolution(mut t: Types, op: u32, old: u32, slot: i32) {
+    if t.resolutions.lookup(flow_key(old, slot)) is .Some(result) { t.resolutions.insert(flow_key(op, 0), result) }
+}
+
+fn Types.build_tree(mut t: Types, s: AddTreeState, mut f: dcore.Funcdata, slot: u32) {
+    let first = s.build(mut f)
+    if first != NIL { t.inherit_resolution(first, s.op, slot.to_i32()) }
 }
 
 @overflow(wrap)
@@ -272,7 +286,7 @@ pub fn Types.ptr_arith(mut t: Types, mut f: dcore.Funcdata, op: u32) -> u32 fail
         let first = t.pointer_slot(f, prior)
         if first != NIL && t.evaluate(f, prior, first) == 1 { return 0 }
     }
-    let ct = t.current[ptr.to_u64()]
+    let ct = t.facing(f, op, slot.to_i32())
     let width = arg(f, op, slot).size
     let mask = dcore.calc_mask(width)
     let word = t.factory.get(ct).word_size.to_i64()
@@ -301,7 +315,7 @@ pub fn Types.ptr_arith(mut t: Types, mut f: dcore.Funcdata, op: u32) -> u32 fail
                 if s.distribute != NIL && !s.used { s.prevent = true; continue }
                 s.calculate(mut t.factory, ct)?
                 if !s.valid { break }
-                if s.distribute == NIL { s.build(mut f); return 1 }
+                if s.distribute == NIL { t.build_tree(s, mut f, slot); return 1 }
                 if !distribute(mut f, s.distribute) { return 1 }
                 changed = true
             }

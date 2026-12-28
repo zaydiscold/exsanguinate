@@ -94,3 +94,9 @@ active parameters, dead-code elimination and the pre-pool preparation.
 These stops exercise the real loop decisions. The first differing event,
 token and surrounding operands are reported even if a later rewrite would
 erase the difference.
+
+`fullloop.blood` runs the outer loop: likely trash, empty blocks, switch labels, return splitting,
+unjustified parameters, the start of type recovery and call returns, then more laps of the main loop
+until nothing changes. `pointerproto.blood` gives a prototype reached through a function pointer its
+storage. It refuses a union passed by value there, because that needs a common layout of the union's
+fields and no fixture reaches it.

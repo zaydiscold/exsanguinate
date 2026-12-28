@@ -77,6 +77,7 @@ fn Schedule.before_rules(mut s: Schedule, mut f: dcore.Funcdata, l: sleigh.Langu
             5 => {
                 changes += s.state.restructure(mut f, l)?
                 s.before_pool(mut f)
+                s.state.infer(mut f)?
             },
             _ => fail drules.Unsupported.UnknownRule,
         }
@@ -96,7 +97,9 @@ fn stats(pool: drules.Action, mut out: std.bytes.Bytes) {
 fn Schedule.continue_mainloop(mut s: Schedule, mut f: dcore.Funcdata, l: sleigh.Language, e: sleigh.Engine,
     through: u32, record: bool, mut out: std.bytes.Bytes) -> i64 fails { drules.Unsupported } {
     let total = 0i64
-    for lap in 2u32..129 {
+    for _ in 0u32..128 {
+        s.lap += 1
+        let lap = s.lap
         let count = s.before_rules(mut f, l, e, std.num.min(through - CONDCONST, 6u32), record, mut out)?
         if through < LAP_TWO { return count }
         count += s.run(mut f)?
@@ -122,5 +125,5 @@ fn Schedule.continue_mainloop(mut s: Schedule, mut f: dcore.Funcdata, l: sleigh.
 fn Schedule.next_pass(mut s: Schedule, mut f: dcore.Funcdata, l: sleigh.Language, e: sleigh.Engine, through: u32,
     mut out: std.bytes.Bytes) fails { drules.Unsupported } {
     s.trace = false
-    let _ = s.continue_mainloop(mut f, l, e, through, true, mut out)?
+    s.continue_fullloop(mut f, l, e, through, true, mut out)?
 }

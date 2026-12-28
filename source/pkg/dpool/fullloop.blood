@@ -1,0 +1,312 @@
+/// The fullloop group after mainloop, and type recovery inside it, from
+/// ActionDatabase::universalAction, ActionInferTypes and ActionConstantPtr in coreaction.cc.
+namespace dpool
+
+pub const TAIL: u32 = 24
+pub const FULLLOOP: u32 = 25
+const TAIL_STEPS: u32 = 7
+const MAX_TABLE: u64 = 1024
+
+fn metatype(meta: dtypes.Meta) -> dproto.Metatype {
+    match meta {
+        .PartialUnion => .PartialUnion, .PartialStruct => .PartialStruct, .PartialEnum => .UInt,
+        .Union => .Union, .Struct => .Struct, .EnumInt => .EnumInt, .EnumUint => .EnumUInt,
+        .Array => .Array, .PtrRel => .Pointer, .Ptr => .Pointer, .Float => .Float, .Code => .Code,
+        .Bool => .Bool, .Uint => .UInt, .Int => .Int, .Unknown => .Unknown,
+        .Spacebase => .Spacebase, .Void => .Void,
+    }
+}
+
+fn State.param_type(s: State, id: u32) -> dcall.ParamType {
+    dcall.ParamType { meta: metatype(s.types.factory.get(id).meta), identity: id.to_u64() + 1 }
+}
+
+fn State.declared(s: State, name: str) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0u64..s.declarations.len() { if s.declarations[i].name == name { found = .Some(i) } }
+    found
+}
+
+/// Parameter types follow storage order. A hidden return pointer precedes the declared parameters.
+fn State.type_prototype(mut s: State, mut p: dcall.FuncProto, index: u64) fails { dtypes.TypeError } {
+    let hidden_type = if p.inputs.len() > s.declarations[index].parameters.len() {
+        s.types.factory.get_type_pointer(p.inputs[0].range.size, s.declarations[index].type_id, 1)?
+    } else { dcore.NIL }
+    let d = s.declarations[index]
+    let hidden = if p.inputs.len() > d.parameters.len() { p.inputs.len() - d.parameters.len() } else { 0u64 }
+    for i in hidden..p.inputs.len() { p.inputs[i].datatype = s.param_type(d.parameters[i - hidden].type_id) }
+    if hidden_type != dcore.NIL { p.inputs[0].datatype = s.param_type(hidden_type) }
+    if hidden == 0 && d.type_id != dcore.NIL { p.output.datatype = s.param_type(d.type_id) }
+}
+
+fn State.call_types(mut s: State, f: dcore.Funcdata) {
+    s.types.return_locked = f.output_locked
+    s.types.calls.clear()
+    s.types.input_active.clear()
+    s.types.output_active.clear()
+    s.types.input_locked.clear()
+    for i in 0u64..s.specs.len() {
+        let spec = s.specs[i]
+        let proto = dtypes.Prototype {}
+        for param in spec.prototype.inputs {
+            let known = spec.prototype.is_input_locked() && param.datatype.identity != 0
+            proto.inputs.push(if known { (param.datatype.identity - 1).to_u32() } else { dcore.NIL })
+        }
+        if spec.prototype.output.locked && spec.prototype.output.datatype.identity != 0 {
+            proto.output = (spec.prototype.output.datatype.identity - 1).to_u32()
+        }
+        s.types.calls.insert(spec.op, move proto)
+        s.types.input_active.insert(spec.op, spec.input_active)
+        s.types.output_active.insert(spec.op, spec.output_active)
+        s.types.input_locked.insert(spec.op, spec.prototype.is_input_locked())
+    }
+}
+
+/// ActionPrototypeTypes, with the declarations already mapped to storage.
+fn State.start_prototypes(mut s: State, mut f: dcore.Funcdata) fails { dtypes.TypeError } {
+    for i in 0u64..s.specs.len() {
+        let name = s.specs[i].name.clone()
+        if s.declared(name) is .Some(k) {
+            let p = s.specs[i].prototype.duplicate()
+            s.type_prototype(mut p, k)?
+            s.specs[i].prototype = move p
+        }
+    }
+    for i in 0u64..s.targets.len() {
+        if s.declared(s.targets[i].name) is .Some(k) {
+            let p = s.targets[i].prototype.duplicate()
+            s.type_prototype(mut p, k)?
+            s.targets[i].prototype = move p
+        }
+    }
+    let here = f.find_symbol(f.entry)
+    if here == dcore.NIL { return }
+    let .Some(k) = s.declared(f.symbols[here.to_u64()].name) else { return }
+    let p = s.current.duplicate()
+    s.type_prototype(mut p, k)?
+    s.current = move p
+    if s.current.output.locked && s.current.output.datatype.identity != 0 {
+        s.types.return_type = (s.current.output.datatype.identity - 1).to_u32()
+    }
+    if !s.current.is_input_locked() { return }
+    for i in 0u64..s.current.inputs.len() {
+        let param = s.current.inputs[i]
+        if param.datatype.identity == 0 { continue }
+        let space = if param.range.space == s.arch.stack_space { dcore.STACK_SPACE }
+            else if param.range.space == dproto.JOIN_SPACE { dcore.JOIN_SPACE } else { param.range.space }
+        let entry = dmerge.SymbolEntry { space: space, offset: param.range.offset, size: param.range.size.to_u32() }
+        let known = for sym in s.scope.symbols {
+            if !sym.removed && sym.category == 0 && sym.index == i.to_u32() { break true }
+        } else { false }
+        if known { continue }
+        s.scope.symbols.push(dmerge.Symbol { name: "", type_id: (param.datatype.identity - 1).to_u32(),
+            flags: dcore.VN_TYPELOCK | dcore.VN_NAMELOCK | (if space == dcore.STACK_SPACE { dcore.VN_ADDRTIED } else { 0u32 }), category: 0, index: i.to_u32(), undefined: false,
+            entries: [move entry] })
+    }
+    s.seed_symbols(mut f, 0)?
+}
+
+fn State.spacebase_pointer(mut s: State, space: u32, frame: Option<dtypes.Frame>) -> u32 fails { dtypes.TypeError } {
+    let sp = s.arch.spaces[space.to_u64()]
+    let id = if space == s.arch.stack_space { dcore.STACK_SPACE } else { space }
+    let base = s.types.factory.get_type_spacebase(id, sp.name, frame)?
+    s.types.factory.get_type_pointer(sp.address_size, base, sp.word_size.to_u32())?
+}
+
+fn State.bind_spacebases(mut s: State, mut f: dcore.Funcdata) fails { dtypes.TypeError } {
+    s.types.sync(f)?
+    for i in 0u64..f.vars.len() {
+        let .Some(space) = s.types.bases.lookup(i.to_u32()) else { continue }
+        if s.types.factory.get(s.types.current[i]).meta == .Ptr && (f.vars[i].flags & dcore.VN_TYPELOCK) != 0 { continue }
+        let id = if space == dcore.STACK_SPACE { s.arch.stack_space } else { space }
+        s.types.current[i] = s.spacebase_pointer(id, .Some(dtypes.Frame { space: f.code_space, offset: f.entry }))?
+        f.vars[i].flags |= dcore.VN_TYPELOCK
+    }
+}
+
+/// TypeSpacebase resolves through the current symbol map.
+fn State.layouts(mut s: State) fails { dtypes.TypeError } {
+    for i in 0u64..s.types.factory.len() {
+        let id = i.to_u32()
+        if s.types.factory.get(id).meta != .Spacebase { continue }
+        let space = s.types.factory.get(id).space
+        let word = if space.to_u64() < s.arch.spaces.len() { s.arch.spaces[space.to_u64()].word_size } else { 1u64 }
+        let data = dtypes.SpacebaseLayout { word_size: word.to_u32(), entries: [] }
+        for sym in s.scope.symbols {
+            if sym.removed || sym.type_id == dcore.NIL { continue }
+            for e in sym.entries {
+                if e.space != space || e.size == 0 { continue }
+                data.entries.push(dtypes.SpacebaseEntry { address: e.offset / word, size: e.size.to_i32(),
+                    symbol_offset: e.part.to_i32(), type_id: sym.type_id })
+            }
+        }
+        s.types.factory.set_spacebase_layout(id, move data)?
+    }
+}
+
+/// Earlier rules read these two type properties from the node itself.
+fn State.type_flags(s: State, mut f: dcore.Funcdata) {
+    for i in 0u64..f.vars.len() {
+        if f.vars[i].gone { continue }
+        let id = s.types.current[i]
+        f.vars[i].partial_struct = s.types.factory.get(id).meta == .PartialStruct
+        f.vars[i].primitive_whole = .Some(primitive(s.types.factory, id))
+    }
+}
+
+pub fn State.infer(mut s: State, mut f: dcore.Funcdata) fails { drules.Unsupported } {
+    if !s.types_started { return }
+    s.types.configure_spaces(f, s.arch)
+    s.call_types(f)
+    try {
+        s.bind_spacebases(mut f)?
+        s.layouts()?
+        let _ = s.types.infer(mut f)?
+    } catch { _ => fail drules.Unsupported.Types }
+    s.type_flags(mut f)
+}
+
+fn State.pointer_spaces(s: State) -> Vec<dcall.PointerSpace> {
+    let list: Vec<dcall.PointerSpace> = []
+    for i in 0u32..2 {
+        let id = if i == 0 { s.arch.data_space } else { s.arch.code_space }
+        if (i == 1 && id == s.arch.data_space) || s.arch.spaces[id.to_u64()].delay == 0 { continue }
+        let sp = s.arch.spaces[id.to_u64()]
+        let edge = if sp.address_size < 3 { 0x100u64 } else { 0x1000u64 }
+        list.push(dcall.PointerSpace { space: id, lower: edge, upper: sp.highest - edge })
+    }
+    list
+}
+
+fn State.constant_pointers(mut s: State, mut f: dcore.Funcdata) -> u32 fails { dtypes.TypeError } {
+    if !s.types_started { return 0 }
+    s.types.sync(f)?
+    let ctx = dcall.ConstantPtrContext { spaces: s.pointer_spaces(), types_started: true, passes: s.pointer_passes }
+    for id in s.types.current {
+        let t = s.types.factory.get(id)
+        ctx.types.push(dcall.PointerType { meta: metatype(t.meta), space: t.space })
+    }
+    let ids: Vec<u32> = []
+    for sym in s.scope.symbols {
+        if sym.removed || !sym.global || sym.type_id == dcore.NIL { continue }
+        let t = s.types.factory.get(sym.type_id)
+        let chars = t.meta == .Array && s.types.factory.get(t.component).is_char_print()
+        for e in sym.entries {
+            ctx.globals.push(dcall.GlobalPointerSymbol { space: e.space, first: e.offset,
+                last: e.offset + (e.size - 1).to_u64(), character_array: chars,
+                type_locked: (sym.flags & dcore.VN_TYPELOCK) != 0, pointee: s.param_type(sym.type_id) })
+            ids.push(sym.type_id)
+        }
+    }
+    let code = s.types.factory.get_type_code()?
+    for sym in f.symbols {
+        if sym.override_site { continue }
+        ctx.globals.push(dcall.GlobalPointerSymbol { space: f.code_space, first: sym.addr, last: sym.addr,
+            type_locked: true, pointee: s.param_type(code) })
+        ids.push(code)
+    }
+    let made: Vec<dcall.PointerBinding> = []
+    let changes = dcall.action_constant_ptr(mut f, mut ctx, s.current, s.arch, s.specs, mut made,
+        |_space: u32, value: u64, _size: u32, _pc: u64| -> Option<dcall.ResolvedPointer> {
+            .Some(dcall.ResolvedPointer { offset: value, encoding: value })
+        })
+    s.pointer_passes = ctx.passes
+    s.types.sync(f)?
+    for b in made {
+        let typ = if b.symbol == dcore.NIL { s.spacebase_pointer(b.space, .None)? } else {
+            let sp = s.arch.spaces[b.space.to_u64()]
+            s.types.factory.get_type_pointer_strip_array(sp.address_size, ids[b.symbol.to_u64()], sp.word_size.to_u32())?
+        }
+        s.types.current[b.node.to_u64()] = typ
+    }
+    if changes != 0 { s.layouts()?; s.type_flags(mut f) }
+    changes
+}
+
+fn State.switches(mut s: State, mut f: dcore.Funcdata) -> u32 fails { dcall.JumpError } {
+    let changes = 0u32
+    for i in 0u64..f.tables.len() {
+        if i == s.tables.len() {
+            s.tables.push(dcall.SwitchState { op: f.tables[i].op, addresses: f.tables[i].addresses.clone() })
+        }
+        let model = if s.tables[i].labels.is_empty() {
+            dcall.discover_jump_model(f, s.tables[i].op, [], s.tables[i].addresses.len(), MAX_TABLE)?
+        } else { dcall.JumpModel { normal: dcore.NIL, path: [], values: [] } }
+        let folded = false
+        changes += dcall.action_switch_norm(mut f, mut s.tables[i], model, mut folded, mut s.warnings)?
+        if folded {
+            // Folding a guard renumbers the blocks these flags are indexed by.
+            s.control_flow.flags.clear()
+            s.control_flow.invalidate_structure = true
+        }
+        f.tables[i].addresses = s.tables[i].addresses.clone()
+        f.tables[i].labelled = true
+        f.tables[i].consume = s.tables[i].consume
+        let op = s.tables[i].op
+        s.defaults.retain(|d: (u32, u32)| -> bool { d.0 != op })
+        s.defaults.push((op, s.tables[i].default_block))
+    }
+    changes
+}
+
+fn State.tail(mut s: State, mut f: dcore.Funcdata, l: sleigh.Language, index: u32) -> u32 fails { drules.Unsupported } {
+    match index {
+        0 => {
+            let n = try { dcall.action_likely_trash(mut f, s.current, s.arch)? } catch { _ => fail drules.Unsupported.Prototype }
+            dcall.action_direct_write(mut f, true)
+            dcore.action_dead_code(mut f, l)
+            n
+        },
+        1 => {
+            let total = 0u32
+            loop {
+                let n = try { dact.action_do_nothing(mut f, mut s.control_flow)? } catch { _ => fail drules.Unsupported.Record }
+                if n == 0 { break }
+                total += n
+            }
+            total
+        },
+        2 => try { s.switches(mut f)? } catch { _ => fail drules.Unsupported.Record },
+        3 => try { dact.action_return_split(mut f, mut s.control_flow)? } catch { _ => fail drules.Unsupported.Record },
+        4 => try { dcall.action_unjustified_params(mut f, s.current, s.arch)? } catch { _ => fail drules.Unsupported.Prototype },
+        5 => {
+            if s.types_started { return 0 }
+            s.types_started = true
+            s.types.started = true
+            try { s.start_prototypes(mut f)? } catch { _ => fail drules.Unsupported.Types }
+            1
+        },
+        6 => {
+            let n = try { dcall.action_active_return(mut f, mut s.specs, s.arch, true)? } catch { _ => fail drules.Unsupported.Prototype }
+            for i in 0u64..f.calls.len() { f.calls[i].output_active = s.specs[i].output_active }
+            n
+        },
+        _ => fail drules.Unsupported.UnknownRule,
+    }
+}
+
+fn Schedule.continue_fullloop(mut s: Schedule, mut f: dcore.Funcdata, l: sleigh.Language, e: sleigh.Engine,
+    through: u32, record: bool, mut out: std.bytes.Bytes) fails { drules.Unsupported } {
+    let changes = s.continue_mainloop(mut f, l, e, through, record, mut out)?
+    if through < TAIL { return }
+    for _ in 0u32..128 {
+        for index in 0u32..TAIL_STEPS {
+            changes += s.state.tail(mut f, l, index)?.to_i64()
+            if !record || index == TAIL_STEPS - 1 { continue }
+            verified(f)?
+            out.push_str("|D$index")
+            drules.dump_state(f, true, mut out)
+        }
+        if through == TAIL { return }
+        if changes == 0 {
+            if record {
+                verified(f)?
+                out.push_str("|E")
+                drules.dump_state(f, true, mut out)
+            }
+            return
+        }
+        changes = s.continue_mainloop(mut f, l, e, through, record, mut out)?
+    }
+    fail drules.Unsupported.NonConvergent
+}

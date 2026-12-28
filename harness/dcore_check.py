@@ -127,6 +127,8 @@ def type_info(decl, ptr, records):
 def records_and_declarations(commands, ptr):
     records, declarations = {}, {}
     for cmd in commands:
+        if cmd.startswith('pointer setting '):
+            records[cmd.split()[2]] = ptr
         if not cmd.startswith('parse line '):
             continue
         decl = cmd[11:]

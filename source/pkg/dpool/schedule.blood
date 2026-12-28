@@ -10,6 +10,7 @@ pub struct Schedule {
     pub state: State
     pub through: u32 = CONDCONST
     pub trace: bool = false
+    lap: u32 = 1
     pub events: std.bytes.Bytes
 }
 

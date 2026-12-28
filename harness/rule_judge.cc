@@ -630,8 +630,8 @@ void fixture(const string &path, int through, bool snapshot) {
       if (!rule) throw runtime_error("missing rule statistics");
       cout << ' ' << rule->getNumTests() << ':' << rule->getNumApply();
     };
-    for (int lap = 2; ; ++lap) {
-      if (lap > 128) throw runtime_error("mainloop did not converge");
+    for (int lap = 2, start = 2; ; ++lap) {
+      if (lap > start + 128) throw runtime_error("mainloop did not converge");
       for (int i = 0; i < min(through - 15, 6); ++i) {
         auto target = root->getSubAction(stops[i]);
         if (!target || !root->setBreakPoint(Action::tmpbreak_start, stops[i]) ||
@@ -654,7 +654,28 @@ void fixture(const string &path, int through, bool snapshot) {
       if (finish->getStatus() == Action::status_breakstarthit) {
         root->clearBreakPoints();
         cout << "|F" << lap;
-        break;
+        if (through == 23) break;
+        // The remaining children of fullloop. Its last child is observed at the next
+        // group start or, when nothing changed, at the action following the loop.
+        const char *tail[] = {"donothing", "switchnorm", "returnsplit", "unjustparams", "starttypes", "activereturn"};
+        for (int i = 0; i < 6; ++i) {
+          auto target = root->getSubAction(tail[i]);
+          if (!target || !root->setBreakPoint(Action::tmpbreak_start, tail[i]) ||
+              root->perform(*next.fd) != -1 || target->getStatus() != Action::status_breakstarthit)
+            throw runtime_error(string("missed ") + tail[i]);
+          snapshotAt("D" + to_string(i));
+        }
+        if (through == 24) break;
+        auto after = root->getSubAction("mapped_local_sync");
+        if (!after || !root->setBreakPoint(Action::tmpbreak_start, "mapped_local_sync") ||
+            !root->setBreakPoint(Action::tmpbreak_start, "mainloop:varnodeprops") ||
+            root->perform(*next.fd) != -1) throw runtime_error("missed fullloop exit");
+        if (after->getStatus() == Action::status_breakstarthit) {
+          root->clearBreakPoints();
+          snapshotAt("E");
+          break;
+        }
+        start = lap + 1;
       }
     }
   }

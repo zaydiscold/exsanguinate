@@ -1,0 +1,91 @@
+/// Prototypes carried by function pointers, from ActionDeindirect in coreaction.cc,
+/// FuncProto::updateAllTypes in fspec.cc and PrimitiveExtractor in modelrules.cc.
+namespace dpool
+
+const MAX_PRIMITIVES: u64 = 64
+
+/// PrimitiveExtractor::extract. A union needs a common refinement of its fields, so it is refused.
+fn primitives(types: dtypes.TypeFactory, id: u32, offset: i32, mut out: Vec<dproto.Primitive>) -> bool
+    fails { dtypes.TypeError } {
+    let t = types.get(id)
+    match t.meta {
+        .Array => {
+            let step = types.get(t.component).align_size
+            for i in 0i32..t.count {
+                if !primitives(types, t.component, offset + i * step, mut out)? { return false }
+            }
+            true
+        },
+        .Struct => {
+            for field in t.fields {
+                if !primitives(types, field.type_id, offset + field.offset, mut out)? { return false }
+            }
+            true
+        },
+        .Union => fail dtypes.TypeError.InvalidType,
+        .Int | .Uint | .Bool | .Code | .Float | .Ptr | .PtrRel | .Unknown => {
+            if out.len() >= MAX_PRIMITIVES { return false }
+            out.push(dproto.Primitive { offset: offset, size: t.size, alignment: t.alignment,
+                metatype: metatype(t.meta), aligned_size: t.align_size, identity: id + 1 })
+            true
+        },
+        _ => false,
+    }
+}
+
+fn descriptor(types: dtypes.TypeFactory, id: u32) -> dproto.TypeDescriptor fails { dtypes.TypeError } {
+    let t = types.get(id)
+    let d = dproto.TypeDescriptor { size: t.size, alignment: t.alignment, metatype: metatype(t.meta),
+        aligned_size: t.align_size }
+    if t.meta == .Array || t.meta == .Struct || t.meta == .Union {
+        let parts: Vec<dproto.Primitive> = []
+        d.valid_primitives = primitives(types, id, 0, mut parts)?
+        d.primitives = move parts
+    }
+    d
+}
+
+/// Give a code type's prototype its storage under the default model.
+fn State.pointer_prototype(mut s: State, code: u32) -> Option<dcall.FuncProto> fails { dtypes.TypeError, drules.Unsupported } {
+    let .Some(proto) = s.types.factory.get(code).prototype else { return .None }
+    if proto.output == dcore.NIL { return .None }
+    let output = proto.output
+    let inputs = proto.inputs.clone()
+    let named = s.arch.model_index(proto.model)
+    let model = if named == dproto.NIL { s.arch.default_model } else { named }
+    let pieces = dproto.Prototype { output: descriptor(s.types.factory, output)? }
+    for id in inputs { pieces.inputs.push(descriptor(s.types.factory, id)?) }
+    let storage = try { s.arch.assign_parameter_storage(model, pieces, false)? }
+        catch { _ => fail drules.Unsupported.Prototype }
+    let p = dcall.FuncProto { model_locked: true, void_input_locked: inputs.is_empty() }
+    p.set_model(model, s.arch)
+    p.output = dcall.ProtoParameter { range: storage[0].range, datatype: s.param_type(output), locked: true }
+    let hidden = storage.len() - 1 - inputs.len()
+    for i in 1u64..storage.len() {
+        let id = if i > hidden { inputs[i - 1 - hidden] } else {
+            s.types.factory.get_type_pointer(storage[i].range.size, output, 1)?
+        }
+        p.inputs.push(dcall.ProtoParameter { range: storage[i].range, datatype: s.param_type(id), locked: true,
+            hidden_return: storage[i].hidden_return })
+    }
+    .Some(move p)
+}
+
+fn State.function_pointers(mut s: State, f: dcore.Funcdata) -> Vec<dcall.FunctionPointer>
+    fails { dtypes.TypeError, drules.Unsupported } {
+    let found: Vec<dcall.FunctionPointer> = []
+    if !s.types_started { return found }
+    s.types.sync(f)?
+    for i in 0u64..s.specs.len() {
+        let op = s.specs[i].op
+        if f.ops[op.to_u64()].code != dcore.CPUI_CALLIND || s.specs[i].prototype.is_input_locked() { continue }
+        let pointer = s.types.facing(f, op, 0)
+        if pointer == dcore.NIL { continue }
+        let t = s.types.factory.get(pointer)
+        if t.meta != .Ptr && t.meta != .PtrRel { continue }
+        let code = t.component
+        if s.types.factory.get(code).meta != .Code { continue }
+        if s.pointer_prototype(code)? is .Some(p) { found.push(dcall.FunctionPointer { call: op, prototype: move p }) }
+    }
+    found
+}

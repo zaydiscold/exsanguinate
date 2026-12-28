@@ -23,6 +23,9 @@ pub struct State {
     pub restrictions: Vec<dcall.LocalRestriction> = []
     pub bindings: Vec<dcall.SpacebaseBinding> = []
     pub defaults: Vec<(u32, u32)> = []
+    pub tables: Vec<dcall.SwitchState> = []
+    pub warnings: Vec<dcall.PrototypeWarning> = []
+    pointer_passes: u32 = 0
 }
 
 pub fn State.new() -> State {
@@ -61,10 +64,10 @@ pub fn State.apply(mut state: State, mut f: dcore.Funcdata, name: str) -> u32 fa
         "multicse" => dcall.action_multi_cse(mut f),
         "shadowvar" => dcall.action_shadow_var(mut f),
         "deindirect" => {
-            if state.types_started { fail drules.Unsupported.Types }
             let align = f.funcptr_align
+            let pointers = try { state.function_pointers(f)? } catch { _ => fail drules.Unsupported.Types }
             let changes = try {
-                dcall.action_deindirect(mut f, mut state.specs, state.arch, state.targets, [], align, false,
+                dcall.action_deindirect(mut f, mut state.specs, state.arch, state.targets, pointers, align, state.types_started,
                     mut state.overrides)?
             } catch { _ => fail drules.Unsupported.Prototype }
             for i in 0u64..state.specs.len() {
@@ -82,8 +85,7 @@ pub fn State.apply(mut state: State, mut f: dcore.Funcdata, name: str) -> u32 fa
             catch { _ => fail drules.Unsupported.Record },
         "blockstructure" => try { state.structure(mut f)? } catch { _ => fail drules.Unsupported.Record },
         "constantptr" => {
-            if state.types_started { fail drules.Unsupported.Types }
-            0
+            try { state.constant_pointers(mut f)? } catch { _ => fail drules.Unsupported.Types }
         },
         "determinedbranch" => try { dact.action_determined_branch(mut f, mut state.control_flow)? }
             catch { _ => fail drules.Unsupported.Record },

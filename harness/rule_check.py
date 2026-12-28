@@ -496,7 +496,8 @@ POOL = ROOT / 'build/lanes/dpool/run'
 STOPS = ('oppool1', 'lanedivide', 'multicse', 'shadowvar', 'deindirect', 'stackptrflow',
          'stackstall', 'redundbranch', 'blockstructure', 'constantptr', 'oppool2',
          'determinedbranch', 'unreachable', 'nodejoin', 'conditionalexe', 'condconst',
-         'varnodeprops2', 'heritage2', 'directwrite2', 'activeparam2', 'deadcode2', 'beforepool2', 'lap2', 'mainloop')
+         'varnodeprops2', 'heritage2', 'directwrite2', 'activeparam2', 'deadcode2', 'beforepool2', 'lap2', 'mainloop',
+         'fulltail', 'fullloop')
 
 
 def first_pool():
