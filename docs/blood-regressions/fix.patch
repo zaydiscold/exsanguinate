@@ -1,0 +1,130 @@
+diff --git a/compiler/lint/rules.blood b/compiler/lint/rules.blood
+index c932c63..0faa072 100644
+--- a/compiler/lint/rules.blood
++++ b/compiler/lint/rules.blood
+@@ -105,12 +105,13 @@ priv fn run_flat_scan(subject: LintSubject, expr_len: u64, mask: ScanMask, mut o
+     let has_time_sleep = false
+     let coalesce_spines: Option<Vec<bool>> = .None
+     let pattern_roots: Option<Map<u32, str>> = .None
++    let empty_returns: Option<Set<u32>> = .None
+     for i in 0..expr_len {
+         match subject.def.exprs[i] {
+             std.meta.ExprNode.Quote { .. } => { hq = true }
+             std.meta.ExprNode.Try { arms, .. } => {
+                 if mask.swallow || mask.silent {
+-                    check_try_arms(subject, arms, mask.swallow, mask.silent, mut out)
++                    check_try_arms(subject, arms, mask.swallow, mask.silent, mut empty_returns, mut out)
+                 }
+                 if mask.dup_match && arms.len() != 0 {
+                     check_match_duplicates(subject, arms, ArmContext.Catch, mut out)
+diff --git a/compiler/lint/rules/silent_catch.blood b/compiler/lint/rules/silent_catch.blood
+index 92c5852..325d3dc 100644
+--- a/compiler/lint/rules/silent_catch.blood
++++ b/compiler/lint/rules/silent_catch.blood
+@@ -400,8 +400,40 @@ priv fn sc_call_is_std_report(subject: LintSubject, expr_id: u32, callee: std.me
+     }
+ }
+
++/// `propagate_shaped` switches on the operand and rebuilds the empty variant at the
++/// `?` span. A Result return carries a payload, and a failing call has no such switch.
++priv fn sc_collect_empty_returns(g: blood.cfg.Cfg, depth: u64, mut spans: Set<u32>) {
++    if depth >= MAX_LINT_DEPTH { return }
++    for block in g.blocks.rows {
++        let .Some(span) = block.term_span else { continue }
++        let .Switch { arms, .. } = block.term else { continue }
++        for arm in arms {
++            if blood.Ordinal.index(arm.to) >= g.blocks.rows.len() { continue }
++            for op in g.block_view(arm.to).ops {
++                if g.op_span(op) != .Some(span) || blood.Ordinal.index(op) >= g.ops.rows.len() { continue }
++                if g.op_view(op) is .Make { shape: .Enum { variant }, parts, .. } && parts.len() == 0 && variant.to_u64() == arm.tag {
++                    let _ = spans.insert(span)
++                }
++            }
++        }
++    }
++    for ci in 0..g.closures.rows.len() {
++        sc_collect_empty_returns(g.closures.rows[ci].body, depth + 1, mut spans)
++    }
++}
++
++priv fn sc_returns_empty(subject: LintSubject, id: u32, mut empty_returns: Option<Set<u32>>) -> bool {
++    let .Some(checked) = subject.checked else { return false }
++    if empty_returns is .None {
++        let spans = Set.new<u32>()
++        each_checked_cfg(checked, { g => sc_collect_empty_returns(g, 0, mut spans) })
++        empty_returns = .Some(spans)
++    }
++    empty_returns is .Some(found) && found.contains(id)
++}
++
+ /// Whether evaluating `e` keeps the failure visible. Iterative and O(arm size) on DAGs/cycles.
+-priv fn sc_keeps_failure(subject: LintSubject, e: std.meta.Expr, mut scratch: Vec<u32>) -> bool {
++priv fn sc_keeps_failure(subject: LintSubject, e: std.meta.Expr, mut empty_returns: Option<Set<u32>>, mut scratch: Vec<u32>) -> bool {
+     let en = subject.def.exprs.len()
+     if e.id >= en || e.id > std.u32.MAX.to_u64() { return false }
+     let base = scratch.len()
+@@ -413,9 +445,11 @@ priv fn sc_keeps_failure(subject: LintSubject, e: std.meta.Expr, mut scratch: Ve
+         let cur = cur_u.to_u64()
+         if cur >= en || !seen.insert(cur_u) { continue }
+         match subject.def.exprs[cur] {
+-            std.meta.ExprNode.Fail { .. }
+-            | std.meta.ExprNode.Propagate { .. }
+-            | std.meta.ExprNode.Assert { .. } => break true
++            std.meta.ExprNode.Propagate { value } => {
++                if !sc_returns_empty(subject, cur_u, mut empty_returns) { break true }
++                blood.push_expr_id(mut scratch, value)
++            }
++            std.meta.ExprNode.Fail { .. } | std.meta.ExprNode.Assert { .. } => break true
+             std.meta.ExprNode.Closure { .. } => continue
+             std.meta.ExprNode.Call { callee, has_member, member, args }
+                 if call_parts_reports(subject, callee, has_member, member) || sc_call_is_std_report(subject, cur_u, callee, has_member, member) || call_parts_is_err(subject, cur_u, callee, has_member, member, args.len()) => break true
+@@ -432,7 +466,7 @@ priv fn sc_keeps_failure(subject: LintSubject, e: std.meta.Expr, mut scratch: Ve
+
+ /// Judge the `catch` arms of one `Try` node for both catch rules (`EmptyCatchSwallow` and
+ /// `SilentCatch`). Called from the single flat `def.exprs` pass in `rules.blood`.
+-priv fn check_try_arms(subject: LintSubject, arms: Vec<std.meta.MatchArm>, swallow: bool, silent: bool, mut out: LintReport) {
++priv fn check_try_arms(subject: LintSubject, arms: Vec<std.meta.MatchArm>, swallow: bool, silent: bool, mut empty_returns: Option<Set<u32>>, mut out: LintReport) {
+     let scratch: Vec<u32> = []
+     for arm in arms {
+         let site = blood.Site.Expr { id: arm.body.id.to_u32() }
+@@ -445,7 +479,7 @@ priv fn check_try_arms(subject: LintSubject, arms: Vec<std.meta.MatchArm>, swall
+                 "`catch` arm silently swallows failure by returning `$swallowed`",
+                 "propagate with `?`, re-fail, log/handle explicitly, or return a meaningful fallback",
+             )
+-        } else if silent && sc_is_catch_all(subject, arm, mut scratch) && !sc_keeps_failure(subject, arm.body, mut scratch) {
++        } else if silent && sc_is_catch_all(subject, arm, mut scratch) && !sc_keeps_failure(subject, arm.body, mut empty_returns, mut scratch) {
+             flag_finding(
+                 mut out,
+                 RuleId.SilentCatch,
+diff --git a/compiler/lint/silent_catch_tests.blood b/compiler/lint/silent_catch_tests.blood
+index 5133b3f..f746ae7 100644
+--- a/compiler/lint/silent_catch_tests.blood
++++ b/compiler/lint/silent_catch_tests.blood
+@@ -47,6 +47,27 @@ priv fn sc_draft_count(src: str, target: u32, rule: RuleId) -> u64 fails { blood
+     LintReport.count_rule(lint(snippet_draft_subject(src, target)?, LintConfig.empty()), rule)
+ }
+
++test "landmine SilentCatch flags Option propagation like an explicit empty return" {
++    let pre = "namespace std; @derive(Copy) enum Option<T> { None, Some(T) }\n${SC_LOAD}"
++    let body = "${pre}fn caller(fallback: std.Option<u64>) -> std.Option<u64> { let n = try { load()? } catch { "
++    let opt = "${body}_ => { let x = fallback?; return .Some(x) } }; .Some(n) }"
++    let explicit = "${body}_ => { let x = fallback ?? return .None; return .Some(x) } }; .Some(n) }"
++    let typed = "${body}Boom { .. } => { let x = fallback?; return .Some(x) } }; .Some(n) }"
++    assert sc_both_count(explicit, 3)? == (1, 1)
++    assert sc_both_count(typed, 3)? == (0, 0)
++    assert sc_both_count(opt, 3)? == (1, 1)
++    assert landmine_parsed_count(opt, 3, RuleId.SilentCatch)? == 0
++}
++
++test "landmine SilentCatch keeps failure and Result propagation" {
++    let retry = "${SC_LOAD}fn caller() -> u64 fails { Boom } { try { load()? } catch { _ => load()? } }"
++    let rethrow = "${SC_LOAD}fn caller() -> u64 fails { Boom } { try { load()? } catch { e => fail e } }"
++    let result = "${SC_RES}fn caller(r: std.Result<u64, str>) -> std.Result<u64, str> { try { load()?; .Ok(1u64) } catch { _ => .Ok(r?) } }"
++    assert sc_both_count(retry, 2)? == (0, 0)
++    assert sc_both_count(rethrow, 2)? == (0, 0)
++    assert sc_both_count(result, 3)? == (0, 0)
++}
++
+ test "landmine SilentCatch recognizes positional .Err and Result.Err alongside struct-form" {
+     assert landmine_count("${SC_RES_CALL}std.Result.Err { error: \"boom\" } } }", 3, RuleId.SilentCatch)? == 0
+     assert landmine_count("${SC_RES_CALL}.Err(\"boom\") } }", 3, RuleId.SilentCatch)? == 0

@@ -1,0 +1,16 @@
+namespace probe
+
+fn decode(bytes: [u8], fallback: Option<u64>) -> Option<u64> {
+    let name = try { std.text.from_utf8_slice(bytes)? } catch {
+        _ => { let n = fallback?; return .Some(n) },
+    }
+    .Some(name.len)
+}
+
+pub fn main() -> u8 {
+    let bad: Vec<u8> = [255]
+    let good: Vec<u8> = [97]
+    if decode(bad.view_of(), .None) == .None &&
+        decode(bad.view_of(), .Some(7)) == .Some(7) &&
+        decode(good.view_of(), .Some(7)) == .Some(1) { 0 } else { 1 }
+}
