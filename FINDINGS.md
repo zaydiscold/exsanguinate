@@ -8,7 +8,7 @@ Reports filed on Blood while building this and other programs, from [the public 
 
 | Reported | Fixed | Open | Declined |
 |---:|---:|---:|---:|
-| **124** | **71** | 52 | 1 |
+| **125** | **71** | 53 | 1 |
 
 One bug in Ghidra itself also came out of comparing the two engines: [two neighbouring operations can get the same order number](https://github.com/NationalSecurityAgency/ghidra/issues/10668).
 
