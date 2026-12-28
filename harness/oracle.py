@@ -1,6 +1,6 @@
 """Ask Ghidra's own decompiler what a function looks like at any pass, or which rules fired.
 
-    python3 -I harness/oracle.py FIXTURE.xml FUNCTION raw [ACTION ...]    # state before heritage, or after each ACTION
+    python3 -I harness/oracle.py FIXTURE.xml FUNCTION raw [ACTION ...]    # state before heritage, or after the first run of each ACTION
     python3 -I harness/oracle.py FIXTURE.xml FUNCTION trace               # every rule and action that changed the function
     python3 -I harness/oracle.py FIXTURE.xml FUNCTION c                   # final C
 
@@ -9,6 +9,7 @@ Build the judge once with harness/oracle_build.sh.
 """
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -64,6 +65,32 @@ def run(fixture, function, commands):
     return parts
 
 
+def following(fixture, function, action):
+    """The pass that runs right after ACTION, as PARENT:NAME. `break action` is no use here: it only
+    stops when the pass counted a change, and heritage never counts one."""
+    listed = [line for name, lines in run(fixture, function, ['list action']) if name == 'list action' for line in lines]
+    rows, path = [], []
+    for line in listed:
+        m = re.match(r'(\d+ (?:repeat| {6})[ !]*?)(\w+)\s*$', line)
+        if m:
+            depth = len(m[1])
+            if depth % 5 != 2:  # rules are indented apart from actions; they belong to the pool above
+                depth = next(d for d, name in reversed(path) if d % 5 == 2) + 5
+            path = [row for row in path if row[0] < depth] + [(depth, m[2])]
+            rows.append([name for _, name in path])
+    want = action.split(':')
+    found = [i for i, row in enumerate(rows) if row[-len(want):] == want]
+    if not found:
+        raise SystemExit(f'No pass named {action}')
+    here = rows[found[0]]
+    for row in rows[found[0] + 1:]:
+        if len(row) < len(here):
+            break
+        if len(row) == len(here):
+            return ':'.join(row[-2:])
+    raise SystemExit(f'{action} is the last pass of {here[-2]}, so the pass after it depends on the loop')
+
+
 def main():
     if len(sys.argv) < 4 or sys.argv[3] not in ('raw', 'trace', 'c'):
         raise SystemExit(__doc__)
@@ -72,16 +99,22 @@ def main():
         commands = ['decompile', 'print C']
     elif mode == 'trace':
         commands = ['trace enable', 'trace address', 'decompile']
-    elif not actions:
-        commands = ['break start heritage', 'decompile', 'print raw']
     else:
-        commands = [f'break action {actions[0]}', 'decompile', 'print raw']
-        for action in actions[1:]:
-            commands += [f'break action {action}', 'continue', 'print raw']
-    wanted = {'c': ('print C',), 'trace': ('decompile',), 'raw': ('print raw',)}[mode]
-    seen = set(commands)
-    for name, lines in run(fixture, function, commands):
-        if name in wanted and name in seen:
+        stops = ['mainloop:heritage'] if not actions else [following(fixture, function, a) for a in actions]
+        commands = []
+        for i, stop in enumerate(stops):
+            commands += [f'break start {stop}', 'continue' if i else 'decompile', 'print raw']
+    parts = run(fixture, function, commands)[-len(commands) - 1:-1]
+    if [name for name, _ in parts] != commands:
+        raise SystemExit('The judge did not run every command')
+    stop = None
+    for name, lines in parts:
+        if name.startswith('break start '):
+            stop = name[12:]
+        elif stop and name in ('decompile', 'continue') and not any(
+                line.startswith('Break at ') and line.endswith(f':{stop} start') for line in lines):
+            raise SystemExit(f'The judge never stopped before {stop}: ' + ' '.join(lines))
+        if name == {'c': 'print C', 'trace': 'decompile', 'raw': 'print raw'}[mode]:
             print('\n'.join(lines))
 
 
