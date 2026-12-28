@@ -1,10 +1,10 @@
 # Exsanguinate
 
-**A Ghidra rewrite in [Blood](https://github.com/anomalyco/blood).** Inspect a program, follow its control flow and carry your annotations across builds. The native command writes an offline workbench you can open in a browser.
+**A Ghidra rewrite in [Blood](https://github.com/anomalyco/blood).** Inspect a program, follow its control flow and carry your annotations across builds. The native command writes an offline workbench that opens in your browser.
+
+[![Exsanguinate. A bat spreads its wings over a city of spires beneath a blood moon.](docs/assets/hero.svg)](docs/design.md)
 
 [Build](#build) · [Try the demo](#try-it) · [Progress](docs/progress.md) · [Benchmarks](docs/compatibility.md) · [Roadmap](PLAN.md) · [Blood issues](FINDINGS.md) · [Contribute](CONTRIBUTING.md)
-
-![The offline Exsanguinate workbench showing the four basic blocks of the demo GCD function, a call and the function list](docs/assets/workbench.png)
 
 ## Where the port stands
 
@@ -41,6 +41,8 @@ build/exsanguinate --help
 To use a separate compiler and matching source checkout, pass `--compiler PATH` and the source directory to [build.py](harness/build.py). Set `EXSANGUINATE_STORE` to an external directory to select a separate cache. The default build writes `build/exsanguinate` and creates the `sanguinate` and `sang` aliases in the same directory. Older setups can still use `SANGUINATE_STORE` to select the cache. Add the absolute path to `build/` to `PATH` to use `exsanguinate` from another directory.
 
 ## Try it
+
+![The offline Exsanguinate workbench showing the four basic blocks of the demo GCD function, a call and the function list](docs/assets/workbench.png)
 
 The basic executable reader works without Ghidra. Use a local example from this repository.
 

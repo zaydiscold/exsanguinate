@@ -15,30 +15,47 @@ def paired_chart(data, version):
             for x in data['archive_benchmarks'] if x['passes'] == 1]
     rows += [(x['arch'] + ' decode', 'C++', x['blood_ms'], x['cpp_ms'])
              for x in data['benchmarks'] if x['arch'] in ('x86-64', 'ARM64')]
-    height = 114 + 64 * len(rows)
-    svg = [f'<svg xmlns="http://www.w3.org/2000/svg" width="940" height="{height}" viewBox="0 0 940 {height}" role="img" aria-labelledby="title desc">',
-           '<title id="title">Median elapsed time on matching workloads</title>',
-           '<desc id="desc">Each pair has its own scale. See the progress report for the underlying numbers.</desc>',
-           f'<rect width="940" height="{height}" rx="14" fill="#132c3d"/>',
-           '<g font-family="Helvetica, Arial, sans-serif" fill="#f2f8fb">',
-           '<path fill="#f27b72" d="M28 23h5v26h-5z"/>',
-           '<text x="46" y="44" font-size="23" font-weight="bold">Matched workloads</text>',
-           '<g font-size="15" fill="#c4d6e1">',
-           f'<text x="915" y="42" text-anchor="end">Apple silicon  ·  Ghidra {escape(version)}  ·  Median time in ms</text>',
-           '<text x="28" y="78">Workload</text><text x="341" y="78" text-anchor="end" fill="#8ce2cb">Blood</text>',
-           '<text x="772" y="78" text-anchor="end">Ghidra</text><text x="914" y="78" text-anchor="end">Time saved</text></g>']
+    row_height = 210
+    height = 78 + row_height * ((len(rows) + 1) // 2)
+    svg = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="{height * 3 // 2}" '
+        f'viewBox="0 0 800 {height}" role="img" aria-labelledby="title desc">',
+        '<title id="title">Median time on matched workloads, in milliseconds</title>',
+        '<desc id="desc">Each pair has its own scale. Shorter bars mean less time. '
+        'The progress report lists all measurements.</desc>',
+        '<defs><linearGradient id="blood"><stop stop-color="#f51230"/>'
+        '<stop offset="1" stop-color="#ff7067"/></linearGradient></defs>',
+        f'<rect width="800" height="{height}" fill="#0c0811"/>',
+        '<g font-family="sans-serif" fill="#fff3e3" font-size="26">',
+        '<path fill="#fff3e3" d="M24 21l11 7-5 20zM56 21l-11 7 5 20z"/>',
+        '<path fill="#ff494e" d="M40 28C39 36 34 44 34 48a6 6 0 0 0 12 0C46 44 41 36 40 28Z"/>',
+        '<text x="74" y="49" font-size="32" font-weight="bold">Median time</text>',
+        f'<text x="774" y="47" text-anchor="end" fill="#d6b9bb">Apple silicon · Ghidra {escape(version)}</text>',
+        '<path d="M0 77H800" stroke="#a12a3c" stroke-width="2"/>',
+        f'<path d="M400 78V{height}" stroke="#482535"/>',
+    ]
     for i, (label, impl, blood, ref) in enumerate(rows):
-        y = 119 + i * 64
-        size = 252 / max(blood, ref)
-        color = '#8ce2cb' if blood <= ref else '#ffac8d'
-        svg.extend([f'<g transform="translate(0 {y})" font-size="18">',
-                    '<path d="M28 -25H914" stroke="#305062"/>',
-                    f'<text x="28" y="11">{escape(label)}</text>',
-                    f'<text x="341" y="11" text-anchor="end" fill="#8ce2cb">{blood:.2f}</text>',
-                    f'<rect x="366" y="-10" width="{blood*size:.2f}" height="10" rx="3" fill="#8ce2cb"/>',
-                    f'<rect x="366" y="7" width="{ref*size:.2f}" height="10" rx="3" fill="#9eb5ca"/>',
-                    f'<text x="772" y="11" text-anchor="end" fill="#c4d6e1">{ref:.2f}  ·  {impl}</text>',
-                    f'<text x="914" y="11" text-anchor="end" font-weight="bold" fill="{color}">{100*(1-blood/ref):.1f}%</text></g>'])
+        x = 26 + 400 * (i % 2)
+        y = 78 + row_height * (i // 2)
+        scale = 348 / max(blood, ref)
+        delta = 100 * (1 - blood / ref)
+        change = f'Blood took {abs(delta):.1f}% {"less" if delta >= 0 else "more"} time'
+        if abs(delta) < 0.05:
+            change = 'Same time to 0.1%'
+        if i and i % 2 == 0:
+            svg.append(f'<path d="M0 {y}H800" stroke="#482535"/>')
+        svg.append(f'<g transform="translate({x} {y})">')
+        svg.append(f'<text y="40" font-weight="bold" font-size="28">{escape(label)}</text>')
+        for name, ms, color, fill, baseline in [
+                ('Blood', blood, '#ff7067', 'url(#blood)', 84),
+                ('Ghidra · ' + impl, ref, '#eee0d6', '#c7a6ab', 139)]:
+            svg.extend([
+                f'<g transform="translate(0 {baseline})" fill="{color}">',
+                f'<text>{name}</text>',
+                f'<text x="348" text-anchor="end" font-weight="bold">{ms:.2f} ms</text>',
+                f'<rect y="10" width="{ms * scale:.2f}" height="9" fill="{fill}"/></g>',
+            ])
+        svg.append(f'<text y="192" fill="#d6b9bb" font-size="24">{change}</text></g>')
     return '\n'.join(svg + ['</g>', '</svg>', ''])
 
 

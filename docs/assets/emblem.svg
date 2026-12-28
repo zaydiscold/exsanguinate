@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="-256 -256 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">Exsanguinate</title>
+  <desc id="desc">A fanged bat frames a scarlet drop against a red moon.</desc>
+  <defs>
+    <linearGradient id="moon" x2="0" y2="1">
+      <stop stop-color="#ffac81" />
+      <stop offset=".36" stop-color="#ff5850" />
+      <stop offset="1" stop-color="#f51230" />
+    </linearGradient>
+    <linearGradient id="bone" x2="0" y2="1">
+      <stop stop-color="#fff8e9" />
+      <stop offset=".5" stop-color="#ffedda" />
+      <stop offset="1" stop-color="#eac2bb" />
+    </linearGradient>
+    <linearGradient id="iris" x2="0" y2="1">
+      <stop stop-color="#f51230" />
+      <stop offset="1" stop-color="#ff7067" />
+    </linearGradient>
+    <linearGradient id="wing" x2="0.8" y2="0.7">
+      <stop stop-color="#9a1129" />
+      <stop offset="1" stop-color="#230b1c" />
+    </linearGradient>
+  </defs>
+  <rect x="-256" y="-256" width="512" height="512" fill="#0c0811" />
+  <circle r="241" fill="none" stroke="#7d1c2e" stroke-width="2" />
+  <circle r="224" fill="url(#moon)" stroke="#ff9977" stroke-width="2" />
+  <path fill="#0c0811" d="M0 -37L38 -81 31 -16Q78 -18 134 -121L130 -78Q179 -98 246 -158Q203 -63 212 24Q158 5 136 89Q89 68 72 143Q35 136 19 140Q13 148 0 155Z" />
+  <path fill="url(#wing)" d="M50 -13Q87 -36 123 -92L119 -57Q159 -72 213 -119Q172 -53 183 -11Q143 -10 127 42Q98 19 83 23Q89 -11 101 -37Z M52 42L76 22 67 41Q69 69 64 83Q57 75 45 73Z" />
+  <path fill="#0c0811" d="M73 8L107 -37 94 -7 98 29Z M111 -33Q147 -54 187 -91Q153 -53 137 -17Q135 -35 111 -33Z" />
+  <path fill="#ff3942" d="M19 16L67 -7 41 22Z M55 47L84 6 72 32Z M62 -19Q91 -45 128 -111L112 -74Q99 -48 62 -19Z M130 -78Q178 -100 246 -158L205 -116Q145 -73 130 -78Z M103 -36L160 -69 139 -53Z" />
+  <path fill="url(#bone)" d="M15 42L55 22Q47 102 28 163Q32 85 15 42Z" />
+  <g transform="scale(-1 1)">
+    <path fill="#0c0811" d="M0 -37L38 -81 31 -16Q78 -18 134 -121L130 -78Q179 -98 246 -158Q203 -63 212 24Q158 5 136 89Q89 68 72 143Q35 136 19 140Q13 148 0 155Z" />
+    <path fill="url(#wing)" d="M50 -13Q87 -36 123 -92L119 -57Q159 -72 213 -119Q172 -53 183 -11Q143 -10 127 42Q98 19 83 23Q89 -11 101 -37Z M52 42L76 22 67 41Q69 69 64 83Q57 75 45 73Z" />
+    <path fill="#0c0811" d="M73 8L107 -37 94 -7 98 29Z M111 -33Q147 -54 187 -91Q153 -53 137 -17Q135 -35 111 -33Z" />
+    <path fill="#ff3942" d="M19 16L67 -7 41 22Z M55 47L84 6 72 32Z M62 -19Q91 -45 128 -111L112 -74Q99 -48 62 -19Z M130 -78Q178 -100 246 -158L205 -116Q145 -73 130 -78Z M103 -36L160 -69 139 -53Z" />
+    <path fill="url(#bone)" d="M15 42L55 22Q47 102 28 163Q32 85 15 42Z" />
+  </g>
+  <path fill="#0c0811" d="M0 -38L27 -66 9 -5 0 22 -9 -5 -27 -66Z" />
+  <path fill="url(#iris)" d="M0 -22L9 -3 0 16 -9 -3Z M0 48C-2 95 -21 126 -21 150A21 21 0 0 0 21 150C21 126 2 95 0 48Z" stroke="#0c0811" stroke-width="3" stroke-linejoin="round" />
+  <path fill="#ffecd5" d="M0 94Q-2 122 -10 149Q-17 143 0 94Z" />
+  <path fill="#0c0811" d="M0 187L6 198 0 209 -6 198Z" />
+</svg>

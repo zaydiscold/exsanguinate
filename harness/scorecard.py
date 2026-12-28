@@ -9,16 +9,16 @@ ROOT = Path(__file__).resolve().parents[1]
 
 STYLE = """
 *{box-sizing:border-box}
-:root{--ink:#132c3d;--muted:#506679;--line:#d5e0e7;--teal:#087565;--amber:#995000}
-body{margin:0;background:#f3f6f9;color:var(--ink);font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+:root{--ink:#0c0811;--muted:#685361;--line:#e4dadd;--accent:#9c1535;--amber:#995000}
+body{margin:0;background:#faf7f6;color:var(--ink);font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 main,nav{width:min(1220px,94%);margin:auto}
-header{background:var(--ink);color:white}
+header{background:var(--ink);color:#fff3e3}
 nav,.row,.tools{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 nav{padding:17px 0}
-nav strong{border-left:4px solid #ef776d;padding-left:10px;font-size:21px;letter-spacing:-.6px;margin-right:auto}
+nav strong::before{content:'';display:inline-block;width:1.58em;height:1em;vertical-align:-.16em;margin-right:.32em;background:#ff7067;clip-path:polygon(0 0,41% 32%,43% 14%,50% 30%,57% 14%,59% 32%,100% 0,87% 36%,86% 59%,73% 54%,64% 73%,58% 69%,50% 100%,42% 69%,36% 73%,27% 54%,14% 59%,13% 36%)}nav strong{padding-left:10px;font-size:21px;letter-spacing:-.6px;margin-right:auto}
 a{color:inherit;text-decoration:none}
-nav a{color:#cfe3ec;font-size:14px}
-nav a:last-child{background:#b1f0df;color:var(--ink);padding:7px 12px;border-radius:6px;font-weight:650}
+nav a{color:#f2dcda;font-size:14px}
+nav a:last-child{background:#ffaaa3;color:var(--ink);padding:7px 12px;border-radius:6px;font-weight:650}
 a:hover{text-decoration:underline}
 main{padding:32px 0 60px}
 h1,h2,h3,p{margin:0}
@@ -27,7 +27,7 @@ h2{font-size:21px;letter-spacing:-.025em}
 h3{font-size:16px}
 small,p,li{color:var(--muted)}
 small{display:block;font-size:13px}
-.tag,.area{font:700 12px/1.5 ui-monospace,monospace;text-transform:uppercase;letter-spacing:.075em;color:var(--teal)}
+.tag,.area{font:700 12px/1.5 ui-monospace,monospace;text-transform:uppercase;letter-spacing:.075em;color:var(--accent)}
 .split{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(340px,1fr);gap:18px;margin-top:24px;align-items:start}
 section{border-radius:12px;border:1px solid var(--line);background:white;padding:22px;box-shadow:0 2px 5px #132c3d05}
 section+section,#map{margin-top:18px}
@@ -36,10 +36,10 @@ section>small{margin-top:4px}
 .gate,.timing,.branch{border-top:1px solid var(--line);margin-top:15px;padding-top:15px}
 .gate h3{margin:2px 0 7px}
 .gate small{margin-top:7px}
-.rate{font-weight:700;color:var(--teal)}
+.rate{font-weight:700;color:var(--accent)}
 .partial .rate,.partial .area,#gaps .tag{color:var(--amber)}
-.track{height:7px;background:#e8eff3;border-radius:5px;overflow:hidden}
-.track i{height:100%;display:block;background:var(--teal)}
+.track{height:7px;background:#f1e7e9;border-radius:5px;overflow:hidden}
+.track i{height:100%;display:block;background:var(--accent)}
 .partial i{background:#d8892f}
 .bar{display:grid;grid-template-columns:50px 1fr 92px;gap:8px;align-items:center;font-size:13px;margin:7px 0}
 .bar b{text-align:right}
@@ -50,36 +50,36 @@ section>small{margin-top:4px}
 #workflows td,#workflows th{text-align:right;padding:6px 0;border-bottom:1px solid var(--line)}
 #workflows td:first-child,#workflows th:first-child{text-align:left}
 .bar .track{height:12px}
-.cpp i{background:#647e96}
+.cpp i{background:#806475}
 ul{margin:12px 0 0;padding-left:18px}
 li+li{margin-top:7px}
 li::marker{color:#d8892f}
-.kpis{display:grid;grid-template-columns:repeat(5,1fr);background:#edf4f7;border-radius:8px;margin:18px 0}
+.kpis{display:grid;grid-template-columns:repeat(5,1fr);background:#f3eaec;border-radius:8px;margin:18px 0}
 .kpis div{padding:14px 18px}
 .kpis b{display:block;font-size:25px;letter-spacing:-.04em}
 .tools{gap:6px}
-.tools a{color:var(--teal);font-size:14px;font-weight:600;border:1px solid var(--line);padding:7px 11px;border-radius:6px}
-.tools a:hover{background:#edf8f6}
+.tools a{color:var(--accent);font-size:14px;font-weight:600;border:1px solid var(--line);padding:7px 11px;border-radius:6px}
+.tools a:hover{background:#ffeeea}
 h2+.tools{margin-top:12px}
-button,input{font:inherit;font-size:14px;border-radius:6px;border:1px solid #c6d5df;padding:7px 11px;color:inherit;background:white}
+button,input{font:inherit;font-size:14px;border-radius:6px;border:1px solid #d9cbcf;padding:7px 11px;color:inherit;background:white}
 input{flex:1;min-width:min(210px,100%)}
 button,summary{cursor:pointer}
-button:hover,summary:hover{background:#edf4f7}
+button:hover,summary:hover{background:#f3eaec}
 button[aria-pressed=true]{color:white;background:var(--ink);border-color:var(--ink)}
-:focus-visible{outline:3px solid #1488bd;outline-offset:2px}
+:focus-visible{outline:3px solid #c01f4a;outline-offset:2px}
 #count{margin:12px 0}
 .branch{display:grid;grid-template-columns:145px 1fr;gap:14px}
-.modules{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(175px,100%),1fr));gap:6px;align-items:start;border-left:2px solid #a8cfc9;padding-left:14px}
+.modules{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(175px,100%),1fr));gap:6px;align-items:start;border-left:2px solid #ebb0b1;padding-left:14px}
 details{font-size:13px;border-radius:5px;border:1px solid var(--line)}
 summary{font-weight:600;padding:8px}
 summary small{display:inline;margin-left:10px;color:var(--muted);font-weight:500}
-details a{display:block;color:var(--teal);padding:4px 8px;text-decoration:underline}
-.gate:target{background:#edf8f6;outline:4px solid #edf8f6}
-#measured{flex:0 0 auto;min-width:0;accent-color:var(--teal)}
+details a{display:block;color:var(--accent);padding:4px 8px;text-decoration:underline}
+.gate:target{background:#ffeeea;outline:4px solid #ffeeea}
+#measured{flex:0 0 auto;min-width:0;accent-color:var(--accent)}
 label{font-size:14px}
-details[open]{grid-column:1/-1;background:#f4fbfa;border-color:#8bbcb4}
+details[open]{grid-column:1/-1;background:#fff8f6;border-color:#db93a5}
 details p{padding:0 8px 9px}
-code{display:block;color:var(--teal);margin-bottom:6px}
+code{display:block;color:var(--accent);margin-bottom:6px}
 footer{margin-top:16px}
 [hidden]{display:none!important}
 @media(max-width:850px){.split,.branch{grid-template-columns:1fr}.kpis{grid-template-columns:repeat(2,1fr)}section{padding:15px}nav strong{width:100%}}
@@ -160,7 +160,7 @@ def timing(run):
         raise ValueError('Expected positive, finite decode times')
     delta = 100 * (blood - cpp) / cpp
     change = f'{abs(delta):.1f}% {"less" if delta < 0 else "more"} time' if delta else 'Equal time'
-    color = 'var(--amber)' if delta > 0 else 'var(--teal)'
+    color = 'var(--amber)' if delta > 0 else 'var(--accent)'
     scale = max(blood, cpp)
     memory = ''
     if 'blood_rss' in run and 'cpp_rss' in run:

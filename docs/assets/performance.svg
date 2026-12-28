@@ -1,45 +1,59 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="940" height="370" viewBox="0 0 940 370" role="img" aria-labelledby="title desc">
-<title id="title">Median elapsed time on matching workloads</title>
-<desc id="desc">Each pair has its own scale. See the progress report for the underlying numbers.</desc>
-<rect width="940" height="370" rx="14" fill="#132c3d"/>
-<g font-family="Helvetica, Arial, sans-serif" fill="#f2f8fb">
-<path fill="#f27b72" d="M28 23h5v26h-5z"/>
-<text x="46" y="44" font-size="23" font-weight="bold">Matched workloads</text>
-<g font-size="15" fill="#c4d6e1">
-<text x="915" y="42" text-anchor="end">Apple silicon  ·  Ghidra 12.0.3  ·  Median time in ms</text>
-<text x="28" y="78">Workload</text><text x="341" y="78" text-anchor="end" fill="#8ce2cb">Blood</text>
-<text x="772" y="78" text-anchor="end">Ghidra</text><text x="914" y="78" text-anchor="end">Time saved</text></g>
-<g transform="translate(0 119)" font-size="18">
-<path d="M28 -25H914" stroke="#305062"/>
-<text x="28" y="11">32 database reports</text>
-<text x="341" y="11" text-anchor="end" fill="#8ce2cb">241.69</text>
-<rect x="366" y="-10" width="122.33" height="10" rx="3" fill="#8ce2cb"/>
-<rect x="366" y="7" width="252.00" height="10" rx="3" fill="#9eb5ca"/>
-<text x="772" y="11" text-anchor="end" fill="#c4d6e1">497.89  ·  Java</text>
-<text x="914" y="11" text-anchor="end" font-weight="bold" fill="#8ce2cb">51.5%</text></g>
-<g transform="translate(0 183)" font-size="18">
-<path d="M28 -25H914" stroke="#305062"/>
-<text x="28" y="11">16,806 type records</text>
-<text x="341" y="11" text-anchor="end" fill="#8ce2cb">126.17</text>
-<rect x="366" y="-10" width="59.67" height="10" rx="3" fill="#8ce2cb"/>
-<rect x="366" y="7" width="252.00" height="10" rx="3" fill="#9eb5ca"/>
-<text x="772" y="11" text-anchor="end" fill="#c4d6e1">532.79  ·  Java</text>
-<text x="914" y="11" text-anchor="end" font-weight="bold" fill="#8ce2cb">76.3%</text></g>
-<g transform="translate(0 247)" font-size="18">
-<path d="M28 -25H914" stroke="#305062"/>
-<text x="28" y="11">x86-64 decode</text>
-<text x="341" y="11" text-anchor="end" fill="#8ce2cb">29.31</text>
-<rect x="366" y="-10" width="155.66" height="10" rx="3" fill="#8ce2cb"/>
-<rect x="366" y="7" width="252.00" height="10" rx="3" fill="#9eb5ca"/>
-<text x="772" y="11" text-anchor="end" fill="#c4d6e1">47.45  ·  C++</text>
-<text x="914" y="11" text-anchor="end" font-weight="bold" fill="#8ce2cb">38.2%</text></g>
-<g transform="translate(0 311)" font-size="18">
-<path d="M28 -25H914" stroke="#305062"/>
-<text x="28" y="11">ARM64 decode</text>
-<text x="341" y="11" text-anchor="end" fill="#8ce2cb">39.25</text>
-<rect x="366" y="-10" width="188.56" height="10" rx="3" fill="#8ce2cb"/>
-<rect x="366" y="7" width="252.00" height="10" rx="3" fill="#9eb5ca"/>
-<text x="772" y="11" text-anchor="end" fill="#c4d6e1">52.45  ·  C++</text>
-<text x="914" y="11" text-anchor="end" font-weight="bold" fill="#8ce2cb">25.2%</text></g>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="747" viewBox="0 0 800 498" role="img" aria-labelledby="title desc">
+<title id="title">Median time on matched workloads, in milliseconds</title>
+<desc id="desc">Each pair has its own scale. Shorter bars mean less time. The progress report lists all measurements.</desc>
+<defs><linearGradient id="blood"><stop stop-color="#f51230"/><stop offset="1" stop-color="#ff7067"/></linearGradient></defs>
+<rect width="800" height="498" fill="#0c0811"/>
+<g font-family="sans-serif" fill="#fff3e3" font-size="26">
+<path fill="#fff3e3" d="M24 21l11 7-5 20zM56 21l-11 7 5 20z"/>
+<path fill="#ff494e" d="M40 28C39 36 34 44 34 48a6 6 0 0 0 12 0C46 44 41 36 40 28Z"/>
+<text x="74" y="49" font-size="32" font-weight="bold">Median time</text>
+<text x="774" y="47" text-anchor="end" fill="#d6b9bb">Apple silicon · Ghidra 12.0.3</text>
+<path d="M0 77H800" stroke="#a12a3c" stroke-width="2"/>
+<path d="M400 78V498" stroke="#482535"/>
+<g transform="translate(26 78)">
+<text y="40" font-weight="bold" font-size="28">32 database reports</text>
+<g transform="translate(0 84)" fill="#ff7067">
+<text>Blood</text>
+<text x="348" text-anchor="end" font-weight="bold">241.69 ms</text>
+<rect y="10" width="168.93" height="9" fill="url(#blood)"/></g>
+<g transform="translate(0 139)" fill="#eee0d6">
+<text>Ghidra · Java</text>
+<text x="348" text-anchor="end" font-weight="bold">497.89 ms</text>
+<rect y="10" width="348.00" height="9" fill="#c7a6ab"/></g>
+<text y="192" fill="#d6b9bb" font-size="24">Blood took 51.5% less time</text></g>
+<g transform="translate(426 78)">
+<text y="40" font-weight="bold" font-size="28">16,806 type records</text>
+<g transform="translate(0 84)" fill="#ff7067">
+<text>Blood</text>
+<text x="348" text-anchor="end" font-weight="bold">126.17 ms</text>
+<rect y="10" width="82.41" height="9" fill="url(#blood)"/></g>
+<g transform="translate(0 139)" fill="#eee0d6">
+<text>Ghidra · Java</text>
+<text x="348" text-anchor="end" font-weight="bold">532.79 ms</text>
+<rect y="10" width="348.00" height="9" fill="#c7a6ab"/></g>
+<text y="192" fill="#d6b9bb" font-size="24">Blood took 76.3% less time</text></g>
+<path d="M0 288H800" stroke="#482535"/>
+<g transform="translate(26 288)">
+<text y="40" font-weight="bold" font-size="28">x86-64 decode</text>
+<g transform="translate(0 84)" fill="#ff7067">
+<text>Blood</text>
+<text x="348" text-anchor="end" font-weight="bold">29.31 ms</text>
+<rect y="10" width="214.96" height="9" fill="url(#blood)"/></g>
+<g transform="translate(0 139)" fill="#eee0d6">
+<text>Ghidra · C++</text>
+<text x="348" text-anchor="end" font-weight="bold">47.45 ms</text>
+<rect y="10" width="348.00" height="9" fill="#c7a6ab"/></g>
+<text y="192" fill="#d6b9bb" font-size="24">Blood took 38.2% less time</text></g>
+<g transform="translate(426 288)">
+<text y="40" font-weight="bold" font-size="28">ARM64 decode</text>
+<g transform="translate(0 84)" fill="#ff7067">
+<text>Blood</text>
+<text x="348" text-anchor="end" font-weight="bold">39.25 ms</text>
+<rect y="10" width="260.40" height="9" fill="url(#blood)"/></g>
+<g transform="translate(0 139)" fill="#eee0d6">
+<text>Ghidra · C++</text>
+<text x="348" text-anchor="end" font-weight="bold">52.45 ms</text>
+<rect y="10" width="348.00" height="9" fill="#c7a6ab"/></g>
+<text y="192" fill="#d6b9bb" font-size="24">Blood took 25.2% less time</text></g>
 </g>
 </svg>
