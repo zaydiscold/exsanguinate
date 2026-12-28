@@ -79,6 +79,7 @@ fn Types.insert_cast(mut t: Types, mut f: dcore.Funcdata, op: u32, slot: u32, sr
     t.sync(f)?
     t.current[out.to_u64()] = ty
     if t.resolutions.lookup(flow_key(op, slot.to_i32())) is .Some(res) { t.resolutions.insert(flow_key(cast, 0), res) }
+    t.copy_picks(flow_key(cast, 0), flow_key(op, slot.to_i32()))
     if t.factory.get(ty).has(dtypes.NEEDS_RESOLUTION) { t.resolutions.insert(flow_key(cast, -1), ty) }
     cast
 }
@@ -100,6 +101,7 @@ fn Types.resolve_union(mut t: Types, mut f: dcore.Funcdata, op: u32, slot: u32) 
         if t.standard(req, ty, dtypes.CastOptions { care_signedness: true, care_ptr_uint: true }) != NIL { return 0 }
         let cast = t.insert_cast(mut f, op, slot, id, req, true)?
         t.resolutions.insert(flow_key(cast, -1), ty)
+        t.copy_picks(flow_key(cast, -1), key)
     } else if (v.flags & dcore.VN_IMPLIED) != 0 {
         if v.def != NIL && (t.resolutions.lookup(flow_key(v.def, -1)) ?? NIL) == ty { return 0 }
         f.vars[id.to_u64()].addl |= dcore.VA_HAS_IMPLIED_FIELD
@@ -168,6 +170,10 @@ fn Types.cast_output(mut t: Types, mut f: dcore.Funcdata, op: u32) -> u32 fails 
         if t.factory.get(high).has(dtypes.NEEDS_RESOLUTION) { t.resolutions.insert(flow_key(op, -1), high) }
         return 0
     }
+    if high != t.current[id.to_u64()] && t.factory.get(high).has(dtypes.NEEDS_RESOLUTION) {
+        let result = t.resolve(f, op, -1, high)?
+        t.resolutions.insert(flow_key(op, -1), result)
+    }
     let ct = t.facing(f, op, -1)
     let force = false
     if (v.flags & dcore.VN_IMPLIED) != 0 {
@@ -201,6 +207,7 @@ fn Types.cast_output(mut t: Types, mut f: dcore.Funcdata, op: u32) -> u32 fails 
     t.current[temp.to_u64()] = token
     if t.factory.get(token).has(dtypes.NEEDS_RESOLUTION) { t.resolutions.insert(flow_key(cast, 0), token) }
     if t.resolutions.lookup(flow_key(op, -1)) is .Some(res) { t.resolutions.insert(flow_key(cast, -1), res) }
+    t.copy_picks(flow_key(cast, -1), flow_key(op, -1))
     1
 }
 

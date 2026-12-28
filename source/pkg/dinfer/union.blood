@@ -213,7 +213,7 @@ fn ScoreUnionFields.visit(mut s: ScoreUnionFields, mut t: Types, f: dcore.Funcda
     }
 }
 
-fn ScoreUnionFields.run(mut s: ScoreUnionFields, mut t: Types, f: dcore.Funcdata) -> u32 fails { dtypes.TypeError } {
+fn ScoreUnionFields.run(mut s: ScoreUnionFields, mut t: Types, f: dcore.Funcdata) -> u64 fails { dtypes.TypeError } {
     let total = 0u32
     for pass in 0u32..6 {
         if s.trials.is_empty() || total > 256 { break }
@@ -226,7 +226,7 @@ fn ScoreUnionFields.run(mut s: ScoreUnionFields, mut t: Types, f: dcore.Funcdata
     }
     let best = 0u64
     for i in 1..s.scores.len() { if s.scores[i] > s.scores[best] { best = i } }
-    s.fields[best]
+    best
 }
 
 fn Types.score_union(mut t: Types, f: dcore.Funcdata, op: u32, slot: i32, ct: u32, offset: Option<i64>) -> u32 fails { dtypes.TypeError } {
@@ -263,7 +263,14 @@ fn Types.score_union(mut t: Types, f: dcore.Funcdata, op: u32, slot: i32, ct: u3
         s.seen.insert((vn, i), true)
     }
     if offset is .Some(_) && s.trials.len() <= 1 { s.trials.clear() }
-    s.run(mut t, f)?
+    let best = s.run(mut t, f)?
+    t.set_pick(flow_key(op, slot), parent, ptr, if best == 0 { NIL } else { (best - 1).to_u32() })
+    if f.ops[op.to_u64()].code == 60 && slot >= 0 {
+        for j in 0u32..f.ops[op.to_u64()].n_ins {
+            if f.input(op, j) == vn { t.copy_picks(flow_key(op, j.to_i32()), flow_key(op, slot)) }
+        }
+    }
+    s.fields[best]
 }
 
 fn Types.partial_union(mut t: Types, f: dcore.Funcdata, op: u32, slot: i32, ct: u32) -> u32 fails { dtypes.TypeError } {
@@ -272,16 +279,47 @@ fn Types.partial_union(mut t: Types, f: dcore.Funcdata, op: u32, slot: i32, ct: 
     let field = t.factory.get(ct).parent
     while field != NIL && t.factory.get(field).size > size {
         if t.factory.get(field).meta == .Union {
-            let best = t.score_union(f, op, slot, field, .Some(off))?
-            if best == field { break }
-            for item in t.factory.get(field).fields {
-                if item.type_id == best { off -= item.offset.to_i64(); break }
-            }
-            field = best
+            let key = flow_key(op, slot)
+            if t.pick(key, field, false).is_none() { let _ = t.score_union(f, op, slot, field, .Some(off))? }
+            let k = t.pick(key, field, false) ?? NIL
+            if k == NIL { field = NIL; break }
+            let item = t.factory.get(field).fields[k.to_u64()]
+            off -= item.offset.to_i64()
+            field = item.type_id
         } else {
             let sub = t.factory.get_sub_type(field, off)?
             field = sub.type_id
             off = sub.offset
+        }
+    }
+    if field != NIL && t.factory.get(field).size == size { field } else { t.factory.strip(ct) }
+}
+
+/// TypePartialUnion::findResolve. No scoring, only what was already decided.
+fn Types.partial_facing(t: Types, key: u64, ct: u32) -> u32 {
+    let size = t.factory.get(ct).size
+    let off = t.factory.get(ct).offset.to_i64()
+    let field = t.factory.get(ct).parent
+    while field != NIL && t.factory.get(field).size > size {
+        if t.factory.get(field).meta == .Union {
+            let k = t.pick(key, field, false) ?? NIL
+            if k == NIL { field = NIL; break }
+            // Ghidra keeps the offset here, and every union member starts at zero.
+            field = t.factory.get(field).fields[k.to_u64()].type_id
+        } else {
+            let whole = t.factory.get(field)
+            let next = NIL
+            if whole.meta == .Array {
+                next = whole.component
+                let stride = t.factory.get(next).align_size.to_i64()
+                if stride != 0 { off %= stride }
+            } else {
+                for item in whole.fields {
+                    let inner = off - item.offset.to_i64()
+                    if inner >= 0 && inner < t.factory.get(item.type_id).size.to_i64() { next = item.type_id; off = inner; break }
+                }
+            }
+            field = next
         }
     }
     if field != NIL && t.factory.get(field).size == size { field } else { t.factory.strip(ct) }

@@ -8,6 +8,7 @@ fn partial_resolutions(f: dcore.Funcdata, mut t: dinfer.Types) fails { dtypes.Ty
         for j in 0u32..(op.n_ins+1) {
             let key = (i << 32) | j.to_u64()
             let .Some(res) = t.resolutions.lookup(key) else { continue }
+            if t.picks.get_view(key) is .Some(_) { continue }
             let id = if j == 0 { op.out } else { f.input(i.to_u32(),j-1) }
             if id == NIL { continue }
             let x = t.factory.get(t.current[id.to_u64()])

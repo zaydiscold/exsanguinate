@@ -7,6 +7,7 @@ pub fn Types.facing(t: Types, f: dcore.Funcdata, op: u32, slot: i32) -> u32 {
     let ct = t.high_type(node(f, op, slot))
     let dt = t.factory.get(ct)
     if !dt.has(dtypes.NEEDS_RESOLUTION) { return ct }
+    if dt.meta == .PartialUnion && t.picks.get_view(flow_key(op, slot)) is .Some(_) { return t.partial_facing(flow_key(op, slot), ct) }
     if t.resolutions.lookup(flow_key(op, slot)) is .Some(result) { return result }
     if dt.meta == .Array || dt.meta == .Struct { return t.factory.get_depend(ct, 0) }
     ct

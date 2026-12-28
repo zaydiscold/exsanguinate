@@ -321,6 +321,14 @@ fn ScopeLocal.link_symbol(mut s: ScopeLocal, f: dcore.Funcdata, mut m: Merge, v:
     }
     m.highs[h].symbol = sym
     m.nodes[v.to_u64()].symbol = sym
+    let ty = s.symbols[sym.to_u64()].type_id.to_u64()
+    if ty < s.types.len() {
+        let meta = s.types[ty].meta
+        if meta == dtypes.Meta.Struct.order().to_u32() || meta == dtypes.Meta.Union.order().to_u32() {
+            m.nodes[v.to_u64()].aggregate = true
+            m.highs[h].dirty |= TYPE
+        }
+    }
     sym
 }
 

@@ -129,6 +129,33 @@ fn Context.value(c: Context, f: dcore.Funcdata, m: dmerge.Merge, s: dmerge.Scope
     y
 }
 
+/// The member each edge uses, for the union its value has in the end.
+fn Context.union_fields(mut c: Context, f: dcore.Funcdata, t: dinfer.Types) {
+    for i in 0..f.ops.len() {
+        if f.ops[i].gone { continue }
+        for j in 0u32..(f.ops[i].n_ins + 1) {
+            let key = (i << 32) | j.to_u64()
+            let .Some(list) = t.picks.get_view(key) else { continue }
+            let id = if j == 0 { f.ops[i].out } else { f.input(i.to_u32(), j - 1) }
+            if id == NIL { continue }
+            let whole = t.high.lookup(id) ?? t.current[id.to_u64()]
+            let ty = t.factory.get(whole)
+            let pointer = ty.meta == .Ptr || ty.meta == .PtrRel
+            let parent = if pointer { ty.component } else if ty.meta == .PartialUnion { ty.parent } else { whole }
+            let field = NIL
+            let exact = false
+            for p in list {
+                if p.pointer != pointer { continue }
+                if p.parent == parent { field = p.field; exact = true; break }
+                if field == NIL { field = p.field }
+            }
+            if exact || field != NIL {
+                if field == NIL { c.fields.remove(key) } else { c.fields.insert(key, field) }
+            }
+        }
+    }
+}
+
 fn Context.operations(c: Context, mut p: dprint.PrintInput, f: dcore.Funcdata, m: dmerge.Merge,
     s: dmerge.ScopeLocal, t: dinfer.Types) {
     p.ops.clear()

@@ -184,6 +184,8 @@ pub fn finish(mut f: dcore.Funcdata, mut state: dpool.State, mut t: dinfer.Types
     for i in 0..m.nodes.len() {
         let node = m.nodes[i]
         if node.symbol != NIL {
+            let meta = t.factory.get(s.symbols[node.symbol.to_u64()].type_id).meta
+            if meta == .Struct || meta == .Union { m.nodes[i].aggregate = true }
             t.symbols.insert(i.to_u32(),(s.symbols[node.symbol.to_u64()].type_id,std.num.max(0,node.symbol_offset)))
         }
     }
@@ -196,6 +198,7 @@ pub fn finish(mut f: dcore.Funcdata, mut state: dpool.State, mut t: dinfer.Types
     t.sync(f)?
     c.structure(mut state.tree)?
     c.builtins(f,mut p,mut t)?
+    c.union_fields(f,t)
     c.operations(mut p,f,m,s,t)
     c.blocks(mut p,f,state)?
     transform(mut p,mut f)
@@ -256,6 +259,7 @@ pub fn finish(mut f: dcore.Funcdata, mut state: dpool.State, mut t: dinfer.Types
     step = "print input"
     t.sync(f)?
     types(mut p,t.factory)
+    c.union_fields(f,t)
     c.operations(mut p,f,m,s,t)
     c.declarations(mut p,s,proto)
     c.refresh(mut p,f,state)

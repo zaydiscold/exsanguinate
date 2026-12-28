@@ -238,6 +238,7 @@ fn AddTreeState.build(s: AddTreeState, mut f: dcore.Funcdata) -> u32 {
 /// Funcdata::inheritResolution. The first pointer operation reads the original pointer.
 fn Types.inherit_resolution(mut t: Types, op: u32, old: u32, slot: i32) {
     if t.resolutions.lookup(flow_key(old, slot)) is .Some(result) { t.resolutions.insert(flow_key(op, 0), result) }
+    t.copy_picks(flow_key(op, 0), flow_key(old, slot))
 }
 
 fn Types.build_tree(mut t: Types, s: AddTreeState, mut f: dcore.Funcdata, slot: u32) {

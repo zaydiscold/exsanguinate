@@ -123,6 +123,7 @@ fn Types.convert_zext(mut t: Types, mut f: dcore.Funcdata, op: u32, ct: u32, off
     f.op_set_opcode(op, 62)
     f.op_insert_input(op, c, 0)
     if t.resolutions.lookup(flow_key(op, 0)) is .Some(res) { t.resolutions.insert(flow_key(op, 1), res) }
+    t.copy_picks(flow_key(op, 1), flow_key(op, 0))
     1
 }
 

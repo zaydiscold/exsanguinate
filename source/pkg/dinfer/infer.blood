@@ -51,7 +51,19 @@ pub fn Types.write_back(mut t: Types, f: dcore.Funcdata, order: [u32]) -> bool {
 fn Types.resolve(mut t: Types, f: dcore.Funcdata, op: u32, slot: i32, ct: u32) -> u32 fails { dtypes.TypeError } {
     let dt = t.factory.get(ct)
     if !dt.has(dtypes.NEEDS_RESOLUTION) { return ct }
-    if t.resolutions.lookup(flow_key(op, slot)) is .Some(res) { return res }
+    let key = flow_key(op, slot)
+    let pointer = dt.meta == .Ptr
+    let union = if pointer { dt.component } else { ct }
+    if t.picks.get_view(key) is .Some(_) && dt.meta != .Array && dt.meta != .Struct {
+        if dt.meta != .PartialUnion && t.pick(key, union, pointer) is .Some(k) {
+            if k == NIL { return ct }
+            let field = t.factory.get_depend(union, k.to_u64())
+            if !pointer { return field }
+            let word = t.factory.get(ct).word_size
+            let size = t.factory.get(ct).size
+            return t.factory.get_type_pointer_strip_array(size, field, word)?
+        }
+    } else if t.resolutions.lookup(key) is .Some(res) { return res }
     let opc = code(f, op)
     if dt.meta == .Array || dt.meta == .Struct {
         if opc == 1 || opc == 61 {
@@ -118,14 +130,15 @@ fn start(f: dcore.Funcdata, id: u32) -> PropagationState {
 }
 
 fn Types.edge(mut t: Types, f: dcore.Funcdata, s: PropagationState) -> u32 fails { dtypes.TypeError } {
+    // The incoming type is resolved even when it goes no further.
+    let original = t.temp[s.id.to_u64()]
+    let ct = t.resolve(f, s.op, s.src, original)?
     if s.src == s.dst { return NIL }
     let id = node(f, s.op, s.dst)
     if id == NIL { return NIL }
     let v = f.vars[id.to_u64()]
     if locked(v) || (v.flags & dcore.VN_ANNOTATION) != 0 { return NIL }
     if s.dst >= 0 && (v.addl & dcore.VA_STOP_UPPROPAGATION) != 0 { return NIL }
-    let original = t.temp[s.id.to_u64()]
-    let ct = t.resolve(f, s.op, s.src, original)?
     if t.factory.get(ct).meta == .Bool && v.nzmask > 1 { return NIL }
     let next = t.propagate_type(f, s.op, s.src, s.dst, ct)?
     if next == NIL || t.factory.compare(next, t.temp[id.to_u64()], 10) >= 0 { return NIL }
