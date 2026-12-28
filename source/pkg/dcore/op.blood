@@ -29,7 +29,8 @@ pub fn Funcdata.new_op(mut f: Funcdata, n_ins: u32, pc: u64) -> u32 {
     let id = f.ops.len().to_u32()
     let start = f.inputs.len().to_u32()
     for _ in 0u32..n_ins { f.inputs.push(NIL) }
-    f.ops.push(PcodeOp { seq: SeqNum { pc: pc, time: id }, n_ins: n_ins, ins: start })
+    f.input_starts.push(start)
+    f.ops.push(PcodeOp { seq: SeqNum { pc: pc, time: id }, n_ins: n_ins })
     f.append_bank(id, false)
     id
 }
@@ -170,8 +171,13 @@ pub fn Funcdata.op_destroy(mut f: Funcdata, op: u32) {
 pub fn Funcdata.destroy_dead(mut f: Funcdata) {
     while f.dead.first != NIL {
         let op = f.dead.first
-        f.remove_code(op)
-        f.remove_bank(op)
-        f.ops[op.to_u64()].gone = true
+        f.op_dead_and_gone(op)
     }
+}
+
+pub fn Funcdata.op_dead_and_gone(mut f: Funcdata, op: u32) {
+    if f.ops[op.to_u64()].gone || (f.ops[op.to_u64()].flags & OP_DEAD) == 0 { return }
+    f.remove_code(op)
+    f.remove_bank(op)
+    f.ops[op.to_u64()].gone = true
 }

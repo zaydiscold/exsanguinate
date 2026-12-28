@@ -1,0 +1,318 @@
+/// Calling convention specification decoding from Ghidra fspec.cc.
+namespace dproto
+
+fn ParamEntry.resolve_groups(mut e: ParamEntry, list: ParamList) fails { SpecError } {
+    e.first_in_class = list.entries.is_empty() || list.entries[list.entries.len() - 1].storage_class != e.storage_class
+    let groups: Vec<i32> = []
+    if e.range.space == JOIN_SPACE {
+        for i in 0..e.pieces.len() {
+            let piece = e.pieces[i]
+            let j = list.entries.len()
+            while j > 0 {
+                j -= 1
+                let previous = list.entries[j]
+                if piece == previous.range {
+                    for group in previous.groups { groups.push(group) }
+                    if i == 0 { e.check_low = true } else { e.check_high = true }
+                    break
+                }
+            }
+        }
+        if groups.is_empty() {
+            fail SpecError.Invalid { reason: "<pentry> join must overlap at least one previous entry" }
+        }
+    } else {
+        for previous in list.entries {
+            if !previous.intersects(e.range) { continue }
+            if !e.contains(previous) { fail SpecError.Invalid { reason: "Illegal overlap of <pentry> in compiler spec" } }
+            if previous.overlap { continue }
+            for group in previous.groups { groups.push(group) }
+            let check_low = (e.range.offset == previous.range.offset) == e.big_endian
+            if check_low { e.check_low = true } else { e.check_high = true }
+        }
+    }
+    if !groups.is_empty() {
+        groups.sort()
+        e.groups = move groups
+        e.overlap = true
+    }
+}
+
+fn check_group(previous: ParamEntry, e: ParamEntry) fails { SpecError } {
+    if e.min_size > previous.range.size || previous.min_size > e.range.size { return }
+    if e.storage_class == previous.storage_class {
+        fail SpecError.Invalid { reason: "<pentry> tags within a group must be distinguished by size or type" }
+    }
+    if previous.storage_class == GENERAL {
+        fail SpecError.Invalid { reason: "<pentry> tags with a specific type must come before the general type" }
+    }
+}
+
+priv fn Architecture.decode_entry(mut a: Architecture, doc: SpecDocument, node: SpecNode, list: ParamList,
+    group: i32, grouped: bool, normal: bool) -> ParamEntry fails { SpecError } {
+    let minimum: i32 = -1
+    let maximum: i32 = -1
+    let alignment: i32 = 0
+    let cls = GENERAL
+    let extension = Extension.None
+    for attr in node.attrs {
+        match attr.name {
+            "minsize" => minimum = parse_integer(attr.value)?.to_i32(),
+            "maxsize" => maximum = parse_integer(attr.value)?.to_i32(),
+            "size" | "align" => alignment = parse_integer(attr.value)?.to_i32(),
+            "storage" | "metatype" => cls = storage_class(attr.value)?,
+            "extension" => {
+                extension = match attr.value {
+                    "none" => Extension.None,
+                    "sign" => Extension.Sign,
+                    "zero" => Extension.Zero,
+                    "inttype" => Extension.IntType,
+                    "float" => Extension.Float,
+                    _ => fail SpecError.Invalid { reason: "Bad extension attribute" },
+                }
+            },
+            _ => fail SpecError.Invalid { reason: "Unknown <pentry> attribute" },
+        }
+    }
+    if minimum < 0 || maximum < minimum || alignment < 0 || node.children.is_empty() {
+        fail SpecError.Invalid { reason: "ParamEntry not fully specified" }
+    }
+    if alignment == maximum { alignment = 0 }
+    if !normal && alignment != 0 && maximum % alignment != 0 {
+        fail SpecError.Invalid { reason: "For positive stack growth, <pentry> size must match alignment" }
+    }
+    let (range, pieces) = a.read_storage(doc.nodes[node.children[0].to_u64()])?
+    let big = a.big_endian
+    let force_left = false
+    if range.space != NIL && range.space != JOIN_SPACE {
+        let space = a.spaces[range.space.to_u64()]
+        big = space.big_endian
+        force_left = space.reverse_justify
+    }
+    if force_left && !big {
+        fail SpecError.Invalid { reason: "No support for right justification in little endian encoding" }
+    }
+    range.size = maximum
+    let entry = ParamEntry { range: range, min_size: minimum, alignment: alignment,
+        slots: if alignment == 0 { 1 } else { maximum / alignment }, storage_class: cls, groups: [group],
+        pieces: move pieces, big_endian: big,
+        join_manager: range.space == JOIN_SPACE || (range.space != NIL && a.spaces[range.space.to_u64()].backing_space != NIL),
+        force_left: force_left, reverse_stack: !normal,
+        grouped: grouped, extension: extension }
+    entry.resolve_groups(list)?
+    entry
+}
+
+priv fn Architecture.add_entry(mut a: Architecture, doc: SpecDocument, node: SpecNode, mut p: ParamList,
+    mut effects: Vec<EffectRecord>, group: i32, grouped: bool, normal: bool, separate: bool, killed: bool) fails { SpecError } {
+    let last_class = if p.entries.is_empty() { 103 } else {
+        let previous = p.entries[p.entries.len() - 1]
+        if previous.grouped { GENERAL } else { previous.storage_class }
+    }
+    let entry = a.decode_entry(doc, node, p, group, grouped, normal)?
+    let class = if grouped { GENERAL } else { entry.storage_class }
+    if separate && class != last_class {
+        if last_class < class { fail SpecError.Invalid { reason: "parameter list entries must be ordered by storage class" } }
+        p.resource_start.push(group)
+    }
+    let storage = entry.range.space
+    if storage != NIL && storage != JOIN_SPACE {
+        p.max_delay = std.num.max(p.max_delay, a.spaces[storage.to_u64()].delay)
+    }
+    if storage != NIL && storage != JOIN_SPACE && a.spaces[storage.to_u64()].backing_space != NIL {
+        p.stack_space = storage
+    } else if killed {
+        effects.push(EffectRecord { range: entry.range, effect: Effect.KilledByCall })
+    }
+    let max_group = entry.groups[entry.groups.len() - 1] + 1
+    if max_group > p.group_count { p.group_count = max_group }
+    p.entries.push(move entry)
+}
+
+fn Architecture.decode_list(mut a: Architecture, doc: SpecDocument, node: SpecNode, kind: ListKind,
+    normal: bool, mut effects: Vec<EffectRecord>) -> ParamList fails { SpecError } {
+    let p = ParamList { kind: kind, pointer_max: node.integer("pointermax", 0)?,
+        this_before_ret_pointer: node.boolean("thisbeforeretpointer", false) }
+    let separate = node.boolean("separatefloat", true)
+    let killed = node.boolean("killedbycall", false)
+    let saw_rule = false
+    for id in node.children {
+        let item = doc.nodes[id.to_u64()]
+        if item.name == "rule" {
+            saw_rule = true
+            let rule = doc.rule(item, p, a.big_endian)?
+            p.rules.push(move rule)
+            continue
+        }
+        if saw_rule { fail SpecError.Invalid { reason: "<pentry> and <group> elements must come before any <modelrule>" } }
+        let group = p.group_count
+        if item.name == "pentry" {
+            a.add_entry(doc, item, mut p, mut effects, group, false, normal, separate, killed)?
+        } else if item.name == "group" {
+            let first = p.entries.len()
+            for child in item.children {
+                let pen = doc.nodes[child.to_u64()]
+                a.add_entry(doc, pen, mut p, mut effects, group, true, normal, separate, killed)?
+                let last = p.entries.len() - 1
+                let entry = p.entries[last]
+                if entry.range.space == JOIN_SPACE {
+                    fail SpecError.Invalid { reason: "<pentry> in the join space not allowed in <group> tag" }
+                }
+                if last > first { check_group(p.entries[last - 1], entry)? }
+                if last > first + 1 { check_group(p.entries[last - 2], entry)? }
+            }
+        } else {
+            fail SpecError.Invalid { reason: "Unknown element in parameter list: ${item.name}" }
+        }
+    }
+    p.resource_start.push(p.group_count)
+    p.auto_killed_by_call = killed
+    if kind == ListKind.StandardOut || kind == ListKind.RegisterOut {
+        let fallback = for rule in p.rules {
+            if rule.action.affects_output() { break false }
+        } else { true }
+        if fallback { p.auto_killed_by_call = true }
+    }
+    p
+}
+
+fn Architecture.decode_model(mut a: Architecture, doc: SpecDocument, node: SpecNode) -> ProtoModel fails { SpecError } {
+    if node.name == "resolveprototype" { return a.decode_merged(doc, node)? }
+    let name = node.attr("name")
+    let m = ProtoModel { name: move name }
+    let uses_register = node.attr("strategy") == "register"
+    for attr in node.attrs {
+        match attr.name {
+            "name" | "stackshift" => {},
+            "extrapop" => {
+                m.extrapop = if attr.value == "unknown" { EXTRAPOP_UNKNOWN } else { parse_integer(attr.value)?.to_i32() }
+            },
+            "strategy" => {
+                if !attr.value.is_empty() && attr.value != "standard" && !uses_register {
+                    fail SpecError.Invalid { reason: "Unknown strategy type: ${attr.value}" }
+                }
+            },
+            "hasthis" => m.has_this = node.boolean("hasthis", false),
+            "constructor" => m.constructor = node.boolean("constructor", false),
+            _ => fail SpecError.Invalid { reason: "Unknown prototype attribute" },
+        }
+    }
+    if !node.has("extrapop") || m.extrapop == -300 { fail SpecError.Invalid { reason: "Missing prototype attributes" } }
+    if m.name == "__thiscall" { m.has_this = true }
+    let stack = a.stack_space
+    if stack != NIL { m.stack_grows_negative = a.spaces[stack.to_u64()].grows_negative }
+    let has_local = false
+    let has_param = false
+    let has_return = false
+    for id in node.children {
+        let child = doc.nodes[id.to_u64()]
+        match child.name {
+            "input" => {
+                let kind = if uses_register { ListKind.Register } else { ListKind.Standard }
+                m.input = a.decode_list(doc, child, kind, m.stack_grows_negative, mut m.effects)?
+                for entry in m.input.entries {
+                    if stack != NIL && entry.range.space == stack {
+                        insert_scope(mut m.param_ranges, ScopeRange { space: stack, first: entry.range.offset, last: entry.range.last() })
+                        has_param = true
+                    }
+                }
+            },
+            "output" => {
+                let kind = if uses_register { ListKind.RegisterOut } else { ListKind.StandardOut }
+                m.output = a.decode_list(doc, child, kind, m.stack_grows_negative, mut m.effects)?
+            },
+            "unaffected" | "killedbycall" | "returnaddress" => {
+                let effect = if child.name == "unaffected" { Effect.Unaffected }
+                    else if child.name == "killedbycall" { Effect.KilledByCall }
+                    else { has_return = true; Effect.ReturnAddress }
+                for k in child.children {
+                    let (range, _) = a.read_storage(doc.nodes[k.to_u64()])?
+                    m.effects.push(EffectRecord { range: range, effect: effect })
+                }
+            },
+            "likelytrash" | "internal_storage" => {
+                for k in child.children {
+                    let (range, _) = a.read_storage(doc.nodes[k.to_u64()])?
+                    if child.name == "likelytrash" { m.likely_trash.push(range) }
+                    else { m.internal_storage.push(range) }
+                }
+            },
+            "localrange" | "paramrange" => {
+                if child.name == "localrange" { has_local = true } else { has_param = true }
+                for k in child.children {
+                    let range = a.read_scope(doc.nodes[k.to_u64()])?
+                    if child.name == "localrange" { insert_scope(mut m.local_ranges, range) }
+                    else { insert_scope(mut m.param_ranges, range) }
+                }
+            },
+            "pcode" => {
+                if child.attr("inject") == "uponentry" { m.inject_entry = id }
+                else { m.inject_return = id }
+            },
+            _ => fail SpecError.Invalid { reason: "Unknown element in prototype" },
+        }
+    }
+    if !has_return && a.default_return.space != NIL {
+        m.effects.push(EffectRecord { range: a.default_return, effect: Effect.ReturnAddress })
+    }
+    m.effects.sort_by { x, y => x.range.compare_address(y.range) }
+    m.likely_trash.sort_by { x, y => x.compare(y) }
+    m.internal_storage.sort_by { x, y => x.compare(y) }
+    if stack != NIL {
+        let space = a.spaces[stack.to_u64()]
+        if !has_local {
+            let length: u64 = if space.address_size >= 4 { 999999 } else if space.address_size >= 2 { 9999 } else { 99 }
+            let first = if m.stack_grows_negative { space.highest - length } else { 0 }
+            m.local_ranges.push(ScopeRange { space: stack, first: first, last: first + length })
+        }
+        if !has_param {
+            let length: u64 = if space.address_size >= 4 { 511 } else if space.address_size >= 2 { 255 } else { 15 }
+            let first = if m.stack_grows_negative { 0 } else { space.highest - length }
+            m.param_ranges.push(ScopeRange { space: stack, first: first, last: first + length })
+        }
+    }
+    m
+}
+
+fn Architecture.decode_merged(a: Architecture, doc: SpecDocument, node: SpecNode) -> ProtoModel fails { SpecError } {
+    let m = ProtoModel { name: node.attr("name"), input: ParamList { kind: ListKind.Merged } }
+    for child in node.children {
+        let name = doc.nodes[child.to_u64()].attr("name")
+        let id = a.model_index(name)
+        if id == NIL { fail SpecError.Invalid { reason: "Missing prototype model: $name" } }
+        let model = a.models[id.to_u64()]
+        if model.input.kind != ListKind.Standard && model.input.kind != ListKind.Register {
+            fail SpecError.Invalid { reason: "Can only resolve between standard prototype models" }
+        }
+        m.input.fold_in(model.input)?
+        if m.members.is_empty() {
+            m.output = model.output.duplicate()
+            m.extrapop = model.extrapop
+            m.effects = model.effects.slice(0, model.effects.len())
+            m.likely_trash = model.likely_trash.slice(0, model.likely_trash.len())
+            m.local_ranges = model.local_ranges.slice(0, model.local_ranges.len())
+            m.param_ranges = model.param_ranges.slice(0, model.param_ranges.len())
+            m.inject_entry = model.inject_entry
+            m.inject_return = model.inject_return
+        } else {
+            if m.extrapop != model.extrapop { m.extrapop = EXTRAPOP_UNKNOWN }
+            if m.inject_entry != model.inject_entry || m.inject_return != model.inject_return {
+                fail SpecError.Invalid { reason: "Cannot merge prototype models with different inject ids" }
+            }
+            let effects: Vec<EffectRecord> = []
+            for e in m.effects {
+                if model.effects.contains(e) { effects.push(e) }
+            }
+            m.effects = move effects
+            let trash: Vec<StorageRange> = []
+            for range in m.likely_trash {
+                if model.likely_trash.contains(range) { trash.push(range) }
+            }
+            m.likely_trash = move trash
+            for range in model.local_ranges { insert_scope(mut m.local_ranges, range) }
+            for range in model.param_ranges { insert_scope(mut m.param_ranges, range) }
+        }
+        m.members.push(id)
+    }
+    m
+}

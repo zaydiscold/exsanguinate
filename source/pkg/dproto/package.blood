@@ -1,0 +1,6 @@
+Package {
+    name: "dproto"
+    src: "."
+    caps: [.Fs, .Env, .Stdio]
+    deps: [Dep { name: "sleigh", caps: [] }, Dep { name: "xml", caps: [] }]
+}

@@ -1,0 +1,278 @@
+/// Differential driver for Ghidra fspec.cc storage queries.
+namespace dproto
+
+fn push_bit(mut out: std.bytes.Bytes, value: bool) {
+    out.push_byte(if value { '1' } else { '0' })
+}
+
+fn push_range(mut out: std.bytes.Bytes, a: Architecture, range: StorageRange) {
+    out.push_str(a.space_name(range.space))
+    out.push_byte(':')
+    out.push_u64(if range.space == NIL { 0 } else { range.offset })
+    out.push_byte(':')
+    out.push_i64(range.size.to_i64())
+}
+
+fn containment_code(c: Containment) -> u8 {
+    match c {
+        Containment.None => '0',
+        Containment.Unjustified => '1',
+        Containment.Justified => '2',
+        Containment.ContainedBy => '3',
+    }
+}
+
+fn effect_code(e: Effect) -> u8 {
+    match e {
+        Effect.Unaffected => '1',
+        Effect.KilledByCall => '2',
+        Effect.ReturnAddress => '3',
+        Effect.Unknown => '4',
+    }
+}
+
+fn read_query_range(a: Architecture, words: Vec<str>, at: u64) -> StorageRange {
+    StorageRange { space: a.space_index(words[at]), offset: std.num.parse_u64(words[at + 1]) ?? 0,
+        size: (std.num.parse_i64(words[at + 2]) ?? 0).to_i32() }
+}
+
+fn read_query_type(a: Architecture, words: Vec<str>, at: u64) -> TypeDescriptor {
+    let kind = words[at]
+    let width = (std.num.parse_i64(words[at + 1]) ?? 0).to_i32()
+    let align = a.type_alignment(width)
+    if kind == "n" {
+        return TypeDescriptor { size: width, alignment: align, metatype: Metatype.Union, contains_union: true,
+            primitives: [Primitive { offset: 0, size: width, alignment: align, metatype: Metatype.UInt }] }
+    }
+    if kind == "s" {
+        return TypeDescriptor {
+            size: width * 2, alignment: align, metatype: Metatype.Struct,
+            primitives: [Primitive { offset: 0, size: width, alignment: align, metatype: Metatype.Float },
+                Primitive { offset: width, size: width, alignment: align, metatype: Metatype.UInt }],
+        }
+    }
+    if kind == "a" || kind == "b" {
+        let size: i32 = if kind == "a" { 4 } else { 8 }
+        let alignment = a.type_alignment(size)
+        let stride = (size + alignment - 1) / alignment * alignment
+        let member: Vec<Primitive> = []
+        for i in 0..width {
+            member.push(Primitive { offset: i * stride, size: size, alignment: alignment, metatype: Metatype.Float })
+        }
+        return TypeDescriptor { size: width * stride, alignment: alignment, metatype: Metatype.Array, primitives: move member }
+    }
+    let meta = match kind {
+        "v" => Metatype.Void,
+        "p" => Metatype.Pointer,
+        "f" => Metatype.Float,
+        "u" => Metatype.UInt,
+        _ => Metatype.Int,
+    }
+    TypeDescriptor.scalar(width, align, meta)
+}
+
+fn write_assignment(mut out: std.bytes.Bytes, a: Architecture, m: ProtoModel, words: Vec<str>, ctx: AssignmentContext) {
+    let prototype = Prototype { output: read_query_type(a, words, 3),
+        first_vararg: (std.num.parse_i64(words[2]) ?? -1).to_i32() }
+    let i: u64 = 5
+    while i + 1 < words.len() {
+        prototype.inputs.push(read_query_type(a, words, i))
+        i += 2
+    }
+    let result = try { m.assign_parameter_storage(prototype, ctx, false)? } catch {
+        AssignError.Merged => { out.push_str("P invalid\n"); return },
+        AssignError.Output | AssignError.ReturnPointer | AssignError.HiddenReturn | AssignError.Input { .. } |
+            AssignError.Model => { out.push_str("P error\n"); return },
+    }
+    out.push_byte('P')
+    for item in result {
+        let flags: u64 = (if item.this_pointer { 1u64 } else { 0 }) +
+            (if item.hidden_return { 2u64 } else { 0 }) + (if item.indirect { 4u64 } else { 0 })
+        out.push_byte(' ')
+        out.push_u64(flags)
+        out.push_byte('@')
+        if item.range.space != JOIN_SPACE { push_range(mut out, a, item.range) }
+        else {
+            out.push_str("join")
+            if item.join_delta != 0 { out.push_byte('+'); out.push_u64(item.join_delta) }
+            out.push_byte(':')
+            out.push_i64(item.range.size.to_i64())
+            for piece in item.pieces {
+                out.push_byte(',')
+                push_range(mut out, a, piece)
+            }
+        }
+    }
+    out.push_byte('\n')
+}
+
+fn write_containment(mut out: std.bytes.Bytes, a: Architecture, m: ProtoModel, words: Vec<str>) {
+    let range = read_query_range(a, words, 2)
+    let low = read_query_range(a, words, 5)
+    let split = (std.num.parse_i64(words[8]) ?? 0).to_i32()
+    let (slot, span) = m.input.possible_param_with_slot(range) ?? (-1i32, -1i32)
+    out.push_str("C ")
+    out.push_byte(containment_code(m.characterize_as_input_param(range)))
+    out.push_byte(' ')
+    out.push_byte(containment_code(m.characterize_as_output_param(range)))
+    out.push_byte(' ')
+    push_bit(mut out, m.possible_input_param(range))
+    out.push_byte(' ')
+    push_bit(mut out, m.possible_output_param(range))
+    out.push_byte(' ')
+    out.push_i64(slot.to_i64())
+    out.push_byte(' ')
+    out.push_i64(span.to_i64())
+    out.push_byte(' ')
+    push_bit(mut out, split > 0 && m.check_input_split(range, split))
+    out.push_byte(' ')
+    push_bit(mut out, m.check_input_join(range, low))
+    out.push_byte(' ')
+    if m.input.unjustified_container(range) is .Some(container) {
+        if container.space == NIL { out.push_byte('?') } else { push_range(mut out, a, container) }
+    }
+    else { out.push_byte('-') }
+    out.push_byte('\n')
+}
+
+fn write_trials(mut out: std.bytes.Bytes, a: Architecture, list: ParamList, words: Vec<str>) {
+    let active = ParamActive { recover_subcall: words[3] == "1" }
+    let i: u64 = 4
+    while i + 3 < words.len() {
+        let range = read_query_range(a, words, i)
+        let spacebase = range.space.to_u64() < a.spaces.len() && a.spaces[range.space.to_u64()].backing_space != NIL
+        let index = active.register_trial(range, spacebase)
+        let flags = (std.num.parse_u64(words[i + 3]) ?? 0).to_u32()
+        match flags & 3 {
+            0u32 => active.trials[index].mark_active(),
+            1u32 => active.trials[index].mark_inactive(),
+            2u32 => active.trials[index].mark_no_use(),
+            _ => {},
+        }
+        if (flags & 4) != 0 { active.trials[index].flags |= TRIAL_REMAINDER }
+        if (flags & 8) != 0 { active.trials[index].flags |= TRIAL_INDIRECT }
+        if (flags & 16) != 0 { active.trials[index].flags |= TRIAL_REALISTIC }
+        if (flags & 32) != 0 { active.trials[index].flags |= TRIAL_SOLID }
+        i += 4
+    }
+    try { list.fillin_map(mut active)? } catch {
+        TrialError.Placeholder | TrialError.SizeMismatch | TrialError.Index | TrialError.MissingEntries |
+            TrialError.Merged => { out.push_str("T error\n"); return },
+    }
+    out.push_str("T ")
+    push_bit(mut out, active.join_reverse)
+    for trial in active.trials {
+        out.push_byte(' ')
+        out.push_i64(trial.slot.to_i64())
+        out.push_byte(':')
+        out.push_i64(trial.offset.to_i64())
+        out.push_byte(':')
+        push_bit(mut out, trial.is_used())
+        push_bit(mut out, trial.is_active())
+        push_bit(mut out, trial.is_no_use())
+        push_bit(mut out, (trial.flags & TRIAL_UNREFERENCED) != 0)
+        push_bit(mut out, (trial.flags & TRIAL_CHECKED) != 0)
+        out.push_byte('@')
+        push_range(mut out, a, trial.range)
+        if trial.entry != NIL {
+            out.push_byte('#')
+            let e = list.entries[trial.entry.to_u64()]
+            out.push_i64(e.group().to_i64())
+            out.push_byte(':')
+            if e.range.space == JOIN_SPACE {
+                out.push_str("join")
+                for piece in e.pieces {
+                    out.push_byte(',')
+                    push_range(mut out, a, piece)
+                }
+            } else { push_range(mut out, a, e.range) }
+            out.push_byte(':')
+            out.push_i64(e.storage_class.to_i64())
+            out.push_byte(':')
+            out.push_i64(e.min_size.to_i64())
+        }
+    }
+    out.push_byte('\n')
+}
+
+fn run_queries(a: Architecture, queries: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("OK\n")
+    let names: Vec<str> = []
+    for model in a.models { names.push(model.name.clone()) }
+    names.sort()
+    let current: u32 = NIL
+    let ctx = a.assignment_context()
+    let all = queries.lines()
+    let index: u64 = 0
+    for name in names {
+        current = a.model_index(name)
+        let model = a.models[current.to_u64()]
+        out.push_str("M $name ${model.extrapop} ")
+        push_bit(mut out, model.has_this)
+        out.push_byte(' ')
+        push_bit(mut out, model.constructor)
+        out.push_byte(' ')
+        push_bit(mut out, model.input.kind == ListKind.Merged)
+        out.push_byte('\n')
+        while index < all.len() {
+            let line = all[index]
+            if line.is_empty() { index += 1; continue }
+            let words = line.split(" ")
+            if words.len() < 2 || words[1] != name { break }
+            index += 1
+            match words[0] {
+                "E" => {
+                    out.push_str("E ")
+                    out.push_byte(effect_code(model.has_effect(read_query_range(a, words, 2), a.unique_space)))
+                    out.push_byte('\n')
+                },
+                "C" => write_containment(mut out, a, model, words),
+                "P" => write_assignment(mut out, a, model, words, ctx),
+                "S" => {
+                    let ranges: Vec<StorageRange> = []
+                    let i: u64 = 2
+                    while i + 2 < words.len() { ranges.push(read_query_range(a, words, i)); i += 3 }
+                    let id = model.select_model(a.models, ranges)
+                    if id == NIL { out.push_str("S error\n") }
+                    else { out.push_str("S ${a.models[id.to_u64()].name}\n") }
+                },
+                "T" => {
+                    if words[2] == "1" { write_trials(mut out, a, model.output, words) }
+                    else { write_trials(mut out, a, model.input, words) }
+                },
+                _ => {},
+            }
+        }
+    }
+    if index < all.len() { out.push_str("ERR unconsumed queries\n") }
+    out
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() < 4 { return 2 }
+        let sla = std.sys.Fs.read(args[0])?
+        let proc = std.sys.Fs.read(args[1])?
+        let compiler = std.sys.Fs.read(args[2])?
+        let truncations: Vec<SpaceTruncation> = []
+        let i: u64 = 4
+        while i + 1 < args.len() {
+            truncations.push(SpaceTruncation { name: args[i].clone(),
+                address_size: (std.num.parse_i64(args[i + 1]) ?? 0).to_i32() })
+            i += 2
+        }
+        let lang = try { sleigh.Language.read(sla.view_of())? } catch {
+            err => { std.sys.Stdio.write_out(std.bytes.of_str("ERR SLEIGH: $err\n"))?; return 0 },
+        }
+        let arch = try { Architecture.read_with_truncations(lang, proc.view_of(), compiler.view_of(), truncations)? } catch {
+            SpecError.Invalid { reason } => { std.sys.Stdio.write_out(std.bytes.of_str("ERR $reason\n"))?; return 0 },
+            SpecError.Xml { offset } => { std.sys.Stdio.write_out(std.bytes.of_str("ERR XML at $offset\n"))?; return 0 },
+        }
+        let queries = if std.sys.Fs.exists(args[3])? { std.sys.Fs.read_text(args[3])? } else { "" }
+        let result = run_queries(arch, queries)
+        std.sys.Stdio.write_out(result.view_of())?
+    }
+    0
+}

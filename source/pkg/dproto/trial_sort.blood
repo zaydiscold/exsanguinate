@@ -1,0 +1,136 @@
+/// Trial order from Ghidra fspec.cc. Comparator-equivalent trials follow libc++ introsort.
+namespace dproto
+
+priv fn ParamList.trial_less(p: ParamList, a: ParamTrial, b: ParamTrial, fixed: bool) -> bool {
+    if fixed && (a.fixed_position != -1 || b.fixed_position != -1) {
+        return a.fixed_position != -1 && (b.fixed_position == -1 || a.fixed_position < b.fixed_position)
+    }
+    p.compare_trials(a, b) == Ordering.Less
+}
+
+fn exchange_trials(mut t: Vec<ParamTrial>, i: u64, j: u64) {
+    let save = t[i]
+    t[i] = t[j]
+    t[j] = save
+}
+
+priv fn ParamList.order_three(p: ParamList, mut t: Vec<ParamTrial>, i: u64, j: u64, k: u64, fixed: bool) {
+    if p.trial_less(t[j], t[i], fixed) { exchange_trials(mut t, i, j) }
+    if p.trial_less(t[k], t[j], fixed) {
+        exchange_trials(mut t, j, k)
+        if p.trial_less(t[j], t[i], fixed) { exchange_trials(mut t, i, j) }
+    }
+}
+
+priv fn ParamList.insertion_trials(p: ParamList, mut t: Vec<ParamTrial>, from: u64, to: u64,
+    fixed: bool, limited: bool) -> bool {
+    if to - from <= 1 { return true }
+    let start = from + 1
+    if limited && to - from >= 3 {
+        p.order_three(mut t, from, from + 1, from + 2, fixed)
+        start = from + 3
+    }
+    let moves: u32 = 0
+    for i in start..to {
+        let item = t[i]
+        let j = i
+        while j > from && p.trial_less(item, t[j - 1], fixed) {
+            t[j] = t[j - 1]
+            j -= 1
+        }
+        if i != j {
+            t[j] = item
+            moves += 1
+            if limited && to - from > 5 && moves == 8 { return i + 1 == to }
+        }
+    }
+    true
+}
+
+priv fn ParamList.partition_trials(p: ParamList, mut t: Vec<ParamTrial>, from: u64, to: u64,
+    fixed: bool, equals_left: bool) -> (u64, bool) {
+    let pivot = t[from]
+    let low = from + 1
+    let high = to
+    let already = true
+    while true {
+        while low < high && p.before_partition(t[low], pivot, fixed, equals_left) { low += 1 }
+        while high > low && !p.before_partition(t[high - 1], pivot, fixed, equals_left) { high -= 1 }
+        if low >= high { break }
+        exchange_trials(mut t, low, high - 1)
+        low += 1
+        high -= 1
+        already = false
+    }
+    let position = low - 1
+    if position != from { t[from] = t[position] }
+    t[position] = pivot
+    (position, already)
+}
+
+priv fn ParamList.before_partition(p: ParamList, value: ParamTrial, pivot: ParamTrial, fixed: bool, equals_left: bool) -> bool {
+    if equals_left { return !p.trial_less(pivot, value, fixed) }
+    p.trial_less(value, pivot, fixed)
+}
+
+priv fn ParamList.sift_trial(p: ParamList, mut t: Vec<ParamTrial>, from: u64, count: u64, start: u64, fixed: bool) {
+    let at = start
+    while at < count / 2 {
+        let index = at * 2 + 1
+        if index + 1 < count && !p.trial_less(t[from + index + 1], t[from + index], fixed) { index += 1 }
+        if p.trial_less(t[from + index], t[from + at], fixed) { return }
+        exchange_trials(mut t, from + at, from + index)
+        at = index
+    }
+}
+
+priv fn ParamList.heap_trials(p: ParamList, mut t: Vec<ParamTrial>, from: u64, to: u64, fixed: bool) {
+    let len = to - from
+    let parent = len / 2
+    while parent > 0 {
+        parent -= 1
+        p.sift_trial(mut t, from, len, parent, fixed)
+    }
+    let end = len
+    while end > 1 {
+        end -= 1
+        exchange_trials(mut t, from, from + end)
+        p.sift_trial(mut t, from, end, 0, fixed)
+    }
+}
+
+priv fn ParamList.sort_trial_range(p: ParamList, mut t: Vec<ParamTrial>, from: u64, to: u64, fixed: bool,
+    depth_limit: u64, is_leftmost: bool) {
+    let len = to - from
+    if len < 24 {
+        let _ = p.insertion_trials(mut t, from, to, fixed, false)
+        return
+    }
+    if depth_limit == 0 { p.heap_trials(mut t, from, to, fixed); return }
+    let mid = from + len / 2
+    if len > 128 {
+        p.order_three(mut t, from, mid, to - 1, fixed)
+        p.order_three(mut t, from + 1, mid - 1, to - 2, fixed)
+        p.order_three(mut t, from + 2, mid + 1, to - 3, fixed)
+        p.order_three(mut t, mid - 1, mid, mid + 1, fixed)
+        exchange_trials(mut t, from, mid)
+    } else { p.order_three(mut t, mid, from, to - 1, fixed) }
+    let equals_left = !is_leftmost && !p.trial_less(t[from - 1], t[from], fixed)
+    let (split, already) = p.partition_trials(mut t, from, to, fixed, equals_left)
+    let left_done = equals_left
+    let right_done = false
+    if !equals_left && already {
+        left_done = p.insertion_trials(mut t, from, split, fixed, true)
+        right_done = p.insertion_trials(mut t, split + 1, to, fixed, true)
+    }
+    if !left_done { p.sort_trial_range(mut t, from, split, fixed, depth_limit - 1, is_leftmost) }
+    if !right_done { p.sort_trial_range(mut t, split + 1, to, fixed, depth_limit - 1, false) }
+}
+
+pub fn ParamList.sort_trials(p: ParamList, mut active: ParamActive, fixed: bool) {
+    let len = active.trials.len()
+    let n = len / 2
+    let depth: u64 = 0
+    while n > 0 { n /= 2; depth += 2 }
+    p.sort_trial_range(mut active.trials, 0, len, fixed, depth, true)
+}

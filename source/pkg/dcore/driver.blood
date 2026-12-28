@@ -24,6 +24,9 @@ fn run_dump(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { st
     }
     if args.len() > 4 && args[4] == "deadcode" {
         out.push_str("===deadcode===\n")
+        action_direct_write(mut f, l.big, true)
+        action_active_param(mut f, l.big)
+        action_return_recovery(mut f, l.big)
         action_dead_code(mut f, l)
         f.print_raw(l, mut out)
     }
@@ -71,7 +74,13 @@ fn configure(mut f: Funcdata, l: sleigh.Language, mut e: sleigh.Engine, args: Ve
                     "returnaddress" => Effect.ReturnAddress, _ => fail Unsupported.InvalidSpec,
                 }
                 let reg = register(l, a[2])?
-                f.effects.push(CallEffect { kind: kind, loc: reg })
+                let item = CallEffect { kind: kind, loc: reg }
+                if a.len() > 3 {
+                    item.min_size = number(a[3])?.to_u32()
+                    item.storage_class = number(a[4])?.to_u32()
+                    item.secondary = a[5] == "1"
+                }
+                f.effects.push(item)
             },
             "ra" => f.return_address = .Some(register(l, a[1])?),
             "varargs" => { let k = f.symbols.len() - 1; f.symbols[k].varargs = true },

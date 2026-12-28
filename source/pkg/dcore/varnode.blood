@@ -66,7 +66,7 @@ pub fn Funcdata.definition_order(f: Funcdata) -> Vec<u32> { f.node_order(false) 
 
 pub fn Funcdata.input(f: Funcdata, op: u32, slot: u32) -> u32 {
     let p = f.ops[op.to_u64()]
-    if slot >= p.n_ins { NIL } else { f.inputs[(p.ins + slot).to_u64()] }
+    if slot >= p.n_ins { NIL } else { f.inputs[(f.input_starts[op.to_u64()] + slot).to_u64()] }
 }
 
 pub fn Funcdata.get_slot(f: Funcdata, op: u32, vn: u32) -> u32 {
@@ -105,7 +105,7 @@ pub fn Funcdata.op_unset_input(mut f: Funcdata, op: u32, slot: u32) {
     if next == NIL { f.vars[at].last_use = prev }
     f.uses[id.to_u64()] = Use { op: NIL }
     f.vars[at].flags |= VN_COVERDIRTY
-    let i = f.ops[op.to_u64()].ins + slot
+    let i = f.input_starts[op.to_u64()] + slot
     f.inputs[i.to_u64()] = NIL
 }
 
@@ -122,12 +122,12 @@ pub fn Funcdata.op_set_input(mut f: Funcdata, op: u32, vn: u32, slot: u32) {
     if last == NIL { f.vars[at].first_use = id } else { f.uses[last.to_u64()].next = id }
     f.vars[at].last_use = id
     f.vars[at].flags |= VN_COVERDIRTY
-    let i = f.ops[op.to_u64()].ins + slot
+    let i = f.input_starts[op.to_u64()] + slot
     f.inputs[i.to_u64()] = at.to_u32()
 }
 
 pub fn Funcdata.op_swap_input(mut f: Funcdata, op: u32, a: u32, b: u32) {
-    let start = f.ops[op.to_u64()].ins
+    let start = f.input_starts[op.to_u64()]
     let left = f.input(op, a)
     f.inputs[(start + a).to_u64()] = f.input(op, b)
     f.inputs[(start + b).to_u64()] = left
@@ -137,7 +137,7 @@ pub fn Funcdata.op_remove_input(mut f: Funcdata, op: u32, slot: u32) {
     f.op_unset_input(op, slot)
     let p = f.ops[op.to_u64()]
     for i in (slot + 1)..p.n_ins {
-        let j = (p.ins + i).to_u64()
+        let j = (f.input_starts[op.to_u64()] + i).to_u64()
         f.inputs[j - 1] = f.inputs[j]
     }
     f.ops[op.to_u64()].n_ins -= 1
@@ -150,7 +150,7 @@ pub fn Funcdata.op_insert_input(mut f: Funcdata, op: u32, vn: u32, slot: u32) {
         let value = if i == slot { NIL } else if i < slot { f.input(op, i) } else { f.input(op, i - 1) }
         f.inputs.push(value)
     }
-    f.ops[op.to_u64()].ins = start
+    f.input_starts[op.to_u64()] = start
     f.ops[op.to_u64()].n_ins += 1
     f.op_set_input(op, vn, slot)
 }
@@ -195,6 +195,24 @@ pub fn Funcdata.set_input_varnode(mut f: Funcdata, vn: u32) -> u32 {
             return i.to_u32()
         }
     }
+    let effect = f.effect(v.storage())
+    if effect == Effect.Unaffected || effect == Effect.ReturnAddress { f.vars[vn.to_u64()].flags |= VN_UNAFFECTED }
+    if effect == Effect.ReturnAddress { f.vars[vn.to_u64()].flags |= VN_RETURN_ADDRESS }
+    if v.space == f.code_space { f.vars[vn.to_u64()].flags |= VN_PERSIST | VN_ADDRTIED }
+    if v.space == f.stack_pointer.space && v.offset == f.stack_pointer.offset && v.size == f.stack_pointer.size {
+        f.vars[vn.to_u64()].flags |= VN_SPACEBASE
+    }
     f.vars[vn.to_u64()].flags |= VN_INPUT | VN_INSERT | VN_COVERDIRTY
     vn
+}
+
+pub fn Funcdata.op_set_all_input(mut f: Funcdata, op: u32, values: Vec<u32>) {
+    let n = f.ops[op.to_u64()].n_ins
+    for slot in 0u32..n { f.op_unset_input(op, slot) }
+    if values.len() > n.to_u64() {
+        f.input_starts[op.to_u64()] = f.inputs.len().to_u32()
+        for _ in values { f.inputs.push(NIL) }
+    }
+    f.ops[op.to_u64()].n_ins = values.len().to_u32()
+    for i in 0u64..values.len() { f.op_set_input(op, values[i], i.to_u32()) }
 }

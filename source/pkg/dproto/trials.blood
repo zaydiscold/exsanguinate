@@ -1,0 +1,529 @@
+/// Parameter trials and recovery from Ghidra fspec.cc and modelrules.cc.
+namespace dproto
+
+pub const TRIAL_CHECKED: u32 = 1
+pub const TRIAL_USED: u32 = 2
+pub const TRIAL_NO_USE: u32 = 4
+pub const TRIAL_ACTIVE: u32 = 8
+pub const TRIAL_UNREFERENCED: u32 = 16
+pub const TRIAL_KILLED_BY_CALL: u32 = 32
+pub const TRIAL_REMAINDER: u32 = 64
+pub const TRIAL_INDIRECT: u32 = 128
+pub const TRIAL_CONDITIONAL: u32 = 256
+pub const TRIAL_REALISTIC: u32 = 512
+pub const TRIAL_SOLID: u32 = 1024
+
+@derive(Copy)
+pub struct ParamTrial {
+    pub range: StorageRange
+    pub slot: i32
+    pub flags: u32 = 0
+    pub entry: u32 = NIL
+    pub offset: i32 = -1
+    pub fixed_position: i32 = -1
+}
+
+pub fn ParamTrial.is_active(t: ParamTrial) -> bool { (t.flags & TRIAL_ACTIVE) != 0 }
+pub fn ParamTrial.is_used(t: ParamTrial) -> bool { (t.flags & TRIAL_USED) != 0 }
+pub fn ParamTrial.is_no_use(t: ParamTrial) -> bool { (t.flags & TRIAL_NO_USE) != 0 }
+
+pub fn ParamTrial.mark_active(mut t: ParamTrial) { t.flags |= TRIAL_ACTIVE | TRIAL_CHECKED }
+pub fn ParamTrial.mark_inactive(mut t: ParamTrial) { t.flags = (t.flags & ~TRIAL_ACTIVE) | TRIAL_CHECKED }
+pub fn ParamTrial.mark_no_use(mut t: ParamTrial) {
+    t.flags = (t.flags & ~(TRIAL_ACTIVE | TRIAL_USED)) | TRIAL_CHECKED | TRIAL_NO_USE
+}
+
+fn ParamTrial.mark_unreferenced(mut t: ParamTrial) {
+    t.flags |= TRIAL_UNREFERENCED | TRIAL_CHECKED
+    t.slot = -1
+}
+
+@overflow(wrap)
+pub fn ParamTrial.test_shrink(t: ParamTrial, range: StorageRange, big: bool) -> bool {
+    let offset = if big { t.range.offset + (t.range.size - range.size).to_u64() } else { t.range.offset }
+    t.entry == NIL && t.range.space == range.space && offset == range.offset
+}
+
+pub struct ParamActive {
+    pub trials: Vec<ParamTrial> = []
+    pub next_slot: i32 = 1
+    pub placeholder: i32 = -1
+    pub passes: i32 = 0
+    pub max_pass: i32 = 0
+    pub fully_checked: bool = false
+    pub needs_final_check: bool = false
+    pub recover_subcall: bool = false
+    pub join_reverse: bool = false
+}
+
+pub fn ParamActive.clear(mut a: ParamActive) {
+    a.trials.clear()
+    a.next_slot = 1
+    a.placeholder = -1
+    a.passes = 0
+    a.fully_checked = false
+    a.join_reverse = false
+}
+
+pub fn ParamActive.register_trial(mut a: ParamActive, range: StorageRange, spacebase: bool) -> u64 {
+    let i = a.trials.len()
+    a.trials.push(ParamTrial { range: range, slot: a.next_slot, flags: if spacebase { 0 } else { TRIAL_KILLED_BY_CALL } })
+    a.next_slot += 1
+    i
+}
+
+pub fn ParamActive.set_placeholder(mut a: ParamActive) {
+    a.placeholder = a.next_slot
+    a.next_slot += 1
+}
+
+pub fn ParamActive.free_placeholder(mut a: ParamActive) {
+    for i in 0..a.trials.len() {
+        if a.trials[i].slot > a.placeholder { a.trials[i].slot -= 1 }
+    }
+    a.placeholder = -2
+    a.next_slot -= 1
+    a.max_pass = 0
+}
+
+pub fn ParamActive.which_trial(a: ParamActive, range: StorageRange) -> u32 {
+    for i in 0..a.trials.len() {
+        let ref = a.trials[i].range
+        if ref.contains(StorageRange { space: range.space, offset: range.offset, size: 1 }) { return i.to_u32() }
+        if range.size <= 1 { return NIL }
+        if ref.contains(StorageRange { space: range.space, offset: range.last(), size: 1 }) { return i.to_u32() }
+    }
+    NIL
+}
+
+pub fn ParamActive.num_used(a: ParamActive) -> u64 {
+    for i in 0..a.trials.len() {
+        if !a.trials[i].is_used() { return i }
+    }
+    a.trials.len()
+}
+
+pub fn ParamActive.delete_unused(mut a: ParamActive) {
+    let trials: Vec<ParamTrial> = []
+    for item in a.trials {
+        if item.is_used() {
+            let trial = item
+            trial.slot = trials.len().to_i32() + 1
+            trials.push(trial)
+        }
+    }
+    a.trials = move trials
+}
+
+@derive(Eq, Copy, Show)
+pub enum TrialError { Placeholder, SizeMismatch, Index, MissingEntries, Merged }
+
+@overflow(wrap)
+pub fn ParamActive.split_trial(mut a: ParamActive, index: u64, size: i32) fails { TrialError } {
+    if a.placeholder >= 0 { fail TrialError.Placeholder }
+    if index >= a.trials.len() { fail TrialError.Index }
+    let trial = a.trials[index]
+    if size <= 0 || size >= trial.range.size { fail TrialError.SizeMismatch }
+    let result: Vec<ParamTrial> = []
+    for i in 0..a.trials.len() {
+        let item = a.trials[i]
+        if i == index {
+            result.push(ParamTrial { range: StorageRange { space: item.range.space, offset: item.range.offset, size: size },
+                slot: item.slot, flags: item.flags })
+            result.push(ParamTrial { range: StorageRange { space: item.range.space, offset: item.range.offset + size.to_u64(),
+                size: item.range.size - size }, slot: item.slot + 1, flags: item.flags })
+        } else {
+            if item.slot > trial.slot { item.slot += 1 }
+            result.push(item)
+        }
+    }
+    a.trials = move result
+    a.next_slot += 1
+}
+
+pub fn ParamActive.join_trial(mut a: ParamActive, slot: i32, range: StorageRange) fails { TrialError } {
+    if a.placeholder >= 0 { fail TrialError.Placeholder }
+    let result: Vec<ParamTrial> = []
+    let size: i32 = 0
+    for item in a.trials {
+        let trial = item
+        if trial.slot == slot || trial.slot == slot + 1 {
+            size += trial.range.size
+            if trial.slot == slot { result.push(ParamTrial { range: range, slot: slot,
+                flags: TRIAL_USED | TRIAL_ACTIVE | TRIAL_CHECKED }) }
+        } else {
+            if trial.slot > slot { trial.slot -= 1 }
+            result.push(trial)
+        }
+    }
+    if size != range.size { fail TrialError.SizeMismatch }
+    a.trials = move result
+    a.next_slot -= 1
+}
+
+fn compare_int(a: i32, b: i32) -> Ordering {
+    if a < b { return Ordering.Less }
+    if a > b { return Ordering.Greater }
+    Ordering.Equal
+}
+
+fn ParamList.compare_trials(p: ParamList, a: ParamTrial, b: ParamTrial) -> Ordering {
+    if a.entry == NIL { return if b.entry == NIL { Ordering.Equal } else { Ordering.Greater } }
+    if b.entry == NIL { return Ordering.Less }
+    let ae = p.entries[a.entry.to_u64()]
+    let be = p.entries[b.entry.to_u64()]
+    if ae.group() != be.group() { return compare_int(ae.group(), be.group()) }
+    if a.entry != b.entry { return compare_int(a.entry.to_i32(), b.entry.to_i32()) }
+    if ae.exclusion() { return compare_int(a.offset, b.offset) }
+    let c = if ae.reverse_stack { b.range.compare_address(a.range) } else { a.range.compare_address(b.range) }
+    if c == Ordering.Equal { return compare_int(a.range.size, b.range.size) }
+    c
+}
+
+fn ParamList.select_unreferenced_entry(p: ParamList, group: i32, preferred: i32) -> u32 {
+    let best = NIL
+    for i in 0..p.entries.len() {
+        let e = p.entries[i]
+        if e.group() != group { continue }
+        if e.storage_class == preferred { return i.to_u32() }
+        if best == NIL { best = i.to_u32() }
+    }
+    best
+}
+
+fn ParamList.insert_unreferenced(p: ParamList, mut active: ParamActive, entry: u32, slot: i32) {
+    let e = p.entries[entry.to_u64()]
+    let size = if e.exclusion() { e.range.size } else { e.alignment }
+    let next = slot
+    let range = e.get_addr_by_slot(mut next, size, 1, !e.left_justified())
+    let i = active.register_trial(range, range.space == p.stack_space)
+    active.trials[i].mark_unreferenced()
+    active.trials[i].entry = entry
+    active.trials[i].offset = 0
+}
+
+fn ParamList.build_trial_map(p: ParamList, mut active: ParamActive) {
+    let hits: Vec<u32> = []
+    let floats: i32 = 0
+    let ints: i32 = 0
+    for i in 0..active.trials.len() {
+        let trial = active.trials[i]
+        let match_id = p.find_entry(trial.range, true)
+        if match_id == NIL {
+            active.trials[i].mark_no_use()
+            continue
+        }
+        active.trials[i].entry = match_id
+        active.trials[i].offset = 0
+        let e = p.entries[match_id.to_u64()]
+        if trial.is_active() {
+            if e.storage_class == FLOAT { floats += 1 } else { ints += 1 }
+        }
+        let group = e.group().to_u64()
+        if hits.len() <= group {
+            hits.reserve(group + 1 - hits.len())
+            while hits.len() <= group { hits.push(NIL) }
+        }
+        if hits[group] == NIL { hits[group] = match_id }
+    }
+    for group in 0..hits.len() {
+        let hit = hits[group]
+        if hit == NIL {
+            let chosen = p.select_unreferenced_entry(group.to_i32(), if floats > ints { FLOAT } else { GENERAL })
+            if chosen != NIL { p.insert_unreferenced(mut active, chosen, 0) }
+        } else {
+            let e = p.entries[hit.to_u64()]
+            if e.exclusion() { continue }
+            let slots: Vec<bool> = []
+            for t in active.trials {
+                if t.entry != hit { continue }
+                let first = e.get_slot(t.range.offset, 0) - e.group()
+                let last = e.get_slot(t.range.offset, t.range.size - 1) - e.group()
+                let lo = std.num.min(first, last).to_u64()
+                let hi = std.num.max(first, last).to_u64()
+                if slots.len() <= hi {
+                    slots.reserve(hi + 1 - slots.len())
+                    while slots.len() <= hi { slots.push(false) }
+                }
+                for i in lo..=hi { slots[i] = true }
+            }
+            for i in 0..slots.len() {
+                if !slots[i] { p.insert_unreferenced(mut active, hit, i.to_i32()) }
+            }
+        }
+    }
+    p.sort_trials(mut active, false)
+}
+
+fn ParamList.mark_group_no_use(p: ParamList, mut a: ParamActive, active: u64, start: u64) {
+    let entry = p.entries[a.trials[active].entry.to_u64()]
+    for i in start..a.trials.len() {
+        if i == active || a.trials[i].is_no_use() { continue }
+        let other = a.trials[i].entry
+        if other == NIL || !p.entries[other.to_u64()].group_overlap(entry) { break }
+        a.trials[i].mark_no_use()
+    }
+}
+
+fn ParamList.mark_best_inactive(p: ParamList, mut a: ParamActive, group: i32, start: u64) {
+    let best: i64 = -1
+    let best_score: i32 = -1
+    for i in start..a.trials.len() {
+        let trial = a.trials[i]
+        if trial.is_no_use() { continue }
+        if trial.entry == NIL { break }
+        let entry = p.entries[trial.entry.to_u64()]
+        if entry.group() != group { break }
+        if entry.groups.len() > 1 { continue }
+        let score: i32 = if entry.storage_class == GENERAL { 1 } else { 0 }
+        if (trial.flags & TRIAL_REALISTIC) != 0 {
+            score += 5
+            if (trial.flags & TRIAL_SOLID) != 0 { score += 5 }
+        }
+        if score > best_score { best = i.to_i64(); best_score = score }
+    }
+    if best >= 0 { p.mark_group_no_use(mut a, best.to_u64(), start) }
+}
+
+fn ParamList.force_exclusion_group(p: ParamList, mut a: ParamActive) {
+    let group: i32 = -1
+    let start: u64 = 0
+    let inactive: i32 = 0
+    for i in 0..a.trials.len() {
+        let trial = a.trials[i]
+        if trial.is_no_use() || trial.entry == NIL { continue }
+        let entry = p.entries[trial.entry.to_u64()]
+        if !entry.exclusion() { continue }
+        if entry.group() != group {
+            if inactive > 1 { p.mark_best_inactive(mut a, group, start) }
+            group = entry.group()
+            start = i
+            inactive = 0
+        }
+        if trial.is_active() { p.mark_group_no_use(mut a, i, start) }
+        else { inactive += 1 }
+    }
+    if inactive > 1 { p.mark_best_inactive(mut a, group, start) }
+}
+
+fn ParamList.force_no_use(p: ParamList, mut a: ParamActive, start: u64, stop: u64) {
+    let seen = false
+    let current: i32 = -1
+    let all_no_use = false
+    for i in start..stop {
+        let t = a.trials[i]
+        if t.entry == NIL { continue }
+        let e = p.entries[t.entry.to_u64()]
+        if e.group() <= current && e.exclusion() {
+            if !t.is_no_use() { all_no_use = false }
+        } else {
+            if all_no_use { seen = true }
+            all_no_use = t.is_no_use()
+            current = e.group()
+        }
+        if seen { a.trials[i].mark_inactive() }
+    }
+}
+
+fn ParamList.slot_group(p: ParamList, t: ParamTrial) -> i32 {
+    if t.entry == NIL { return -1 }
+    p.entries[t.entry.to_u64()].get_slot(t.range.offset, t.range.size - 1)
+}
+
+fn ParamList.force_inactive_chain(p: ParamList, mut a: ParamActive, start: u64, stop: u64, group: i32) {
+    let seen = false
+    let chain: i32 = 0
+    let last: i64 = -1
+    for i in start..stop {
+        let t = a.trials[i]
+        if t.is_no_use() || t.entry == NIL { continue }
+        if t.is_active() {
+            chain = 0
+            if !seen { last = i.to_i64() }
+        } else {
+            if (t.flags & TRIAL_UNREFERENCED) != 0 && a.recover_subcall && t.range.space == p.stack_space { seen = true }
+            let before = if i == start { group - 1 } else { p.slot_group(a.trials[i - 1]) }
+            chain += p.slot_group(t) - before
+            if chain > 2 { seen = true }
+        }
+        if seen { a.trials[i].mark_inactive() }
+    }
+    if last >= 0 {
+        for i in start..=last.to_u64() {
+            if !a.trials[i].is_no_use() && !a.trials[i].is_active() { a.trials[i].mark_active() }
+        }
+    }
+}
+
+pub fn ParamList.fillin_map(p: ParamList, mut a: ParamActive) fails { TrialError } {
+    if p.kind == ListKind.Merged { fail TrialError.Merged }
+    if a.trials.is_empty() { return }
+    if p.kind == ListKind.StandardOut || p.kind == ListKind.RegisterOut { p.fillin_output_map(mut a); return }
+    if p.kind == ListKind.Register {
+        for i in 0..a.trials.len() {
+            let entry = p.find_entry(a.trials[i].range, true)
+            if entry == NIL { a.trials[i].mark_no_use() }
+            else {
+                a.trials[i].entry = entry
+                a.trials[i].offset = 0
+                if a.trials[i].is_active() { a.trials[i].flags |= TRIAL_USED }
+            }
+        }
+        p.sort_trials(mut a, false)
+        return
+    }
+    if p.entries.is_empty() { fail TrialError.MissingEntries }
+    p.build_trial_map(mut a)
+    p.force_exclusion_group(mut a)
+    let sections: Vec<u64> = [0]
+    let next: u64 = 1
+    for i in 0..a.trials.len() {
+        let entry = a.trials[i].entry
+        if entry != NIL && next < p.resource_start.len() &&
+            p.entries[entry.to_u64()].group() >= p.resource_start[next] {
+            sections.push(i)
+            next += 1
+        }
+    }
+    sections.push(a.trials.len())
+    for i in 0..sections.len() - 1 { p.force_no_use(mut a, sections[i], sections[i + 1]) }
+    for i in 0..sections.len() - 1 {
+        let start = if i < p.resource_start.len() { p.resource_start[i] } else { 0 }
+        p.force_inactive_chain(mut a, sections[i], sections[i + 1], start)
+    }
+    for i in 0..a.trials.len() {
+        if a.trials[i].is_active() { a.trials[i].flags |= TRIAL_USED }
+    }
+}
+
+fn ParamList.fillin_output_map(p: ParamList, mut a: ParamActive) {
+    let fallback = for rule in p.rules {
+        if rule.action.affects_output() { break false }
+    } else { true }
+    if fallback { p.fillin_output_fallback(mut a, false); return }
+    for i in 0..a.trials.len() {
+        a.trials[i].entry = NIL
+        a.trials[i].offset = 0
+        let trial = a.trials[i]
+        if !trial.is_active() { continue }
+        let id = p.find_entry(trial.range, false)
+        if id == NIL { a.trials[i].mark_no_use(); continue }
+        let entry = p.entries[id.to_u64()]
+        if (trial.flags & (TRIAL_REMAINDER | TRIAL_INDIRECT)) != 0 && !entry.first_in_class {
+            a.trials[i].mark_no_use()
+            continue
+        }
+        a.trials[i].entry = id
+        a.trials[i].offset = entry.justified_contain(trial.range)
+    }
+    p.sort_trials(mut a, false)
+    for rule in p.rules {
+        if !rule.action.match_output(p, mut a) { continue }
+        for i in 0..a.trials.len() {
+            if a.trials[i].is_active() { a.trials[i].flags |= TRIAL_USED }
+            else {
+                a.trials[i].mark_no_use()
+                a.trials[i].entry = NIL
+                a.trials[i].offset = 0
+            }
+        }
+        return
+    }
+    p.fillin_output_fallback(mut a, true)
+}
+
+fn ParamList.fillin_output_fallback(p: ParamList, mut a: ParamActive, first_only: bool) {
+    let best = NIL
+    let best_cover: i32 = 0
+    let best_class = PTR
+    for i in 0..p.entries.len() {
+        let entry = p.entries[i]
+        if first_only && !entry.first_in_class && entry.exclusion() && entry.groups.len() == 1 { continue }
+        let present = false
+        for j in 0..a.trials.len() {
+            let trial = a.trials[j]
+            let offset = if trial.is_active() { entry.justified_contain(trial.range) } else { -1 }
+            a.trials[j].entry = if offset >= 0 { i.to_u32() } else { NIL }
+            a.trials[j].offset = if offset >= 0 { offset } else { 0 }
+            if offset >= 0 { present = true }
+        }
+        if !present { continue }
+        p.sort_trials(mut a, false)
+        let cover: i32 = 0
+        let full = for trial in a.trials {
+            if trial.entry == NIL { continue }
+            let extra = if cover == 0 { entry.check_low } else { entry.check_high }
+            if trial.offset != cover || (extra && (trial.flags & (TRIAL_REMAINDER | TRIAL_INDIRECT)) != 0) {
+                break false
+            }
+            cover += trial.range.size
+        } else { true }
+        if full && cover >= entry.min_size && (entry.storage_class < best_class || cover > best_cover) {
+            best = i.to_u32()
+            best_cover = cover
+            best_class = entry.storage_class
+        }
+    }
+    for j in 0..a.trials.len() {
+        if best == NIL { a.trials[j].mark_no_use(); continue }
+        let trial = a.trials[j]
+        let offset = if trial.is_active() { p.entries[best.to_u64()].justified_contain(trial.range) } else { -1 }
+        if offset >= 0 {
+            a.trials[j].flags |= TRIAL_USED
+            a.trials[j].entry = best
+            a.trials[j].offset = offset
+        } else {
+            a.trials[j].mark_no_use()
+            a.trials[j].entry = NIL
+            a.trials[j].offset = 0
+        }
+    }
+    if best != NIL { p.sort_trials(mut a, false) }
+}
+
+fn AssignAction.match_output(action: AssignAction, p: ParamList, mut a: ParamActive) -> bool {
+    if !action.affects_output() { return false }
+    let count: u64 = 0
+    let group: i32 = -1
+    let partial: i64 = -1
+    let cls = action.storage_class
+    let stack = if action.kind == ActionKind.GoToStack { p.stack_entry() } else { NIL }
+    for i in 0..a.trials.len() {
+        let trial = a.trials[i]
+        if trial.entry == NIL { break }
+        let e = p.entries[trial.entry.to_u64()]
+        if action.kind == ActionKind.GoToStack {
+            if trial.entry != stack || count > 0 { return false }
+            count += 1
+            continue
+        }
+        if count == 0 && action.kind == ActionKind.JoinDualClass && e.storage_class == action.alternate_class {
+            cls = e.storage_class
+        }
+        if e.storage_class != cls { return false }
+        if count == 0 {
+            if !e.first_in_class { return false }
+        } else if e.group() != group + 1 || action.kind == ActionKind.Consume { return false }
+        group = e.group()
+        if action.kind == ActionKind.Consume || action.kind == ActionKind.JoinPerPrimitive {
+            if trial.offset != 0 { return false }
+        } else if trial.range.size != e.range.size {
+            if partial >= 0 { return false }
+            partial = i.to_i64()
+        }
+        count += 1
+    }
+    if partial >= 0 {
+        let index = partial.to_u64()
+        if index != (if action.justify_right { 0u64 } else { count - 1 }) { return false }
+        let trial = a.trials[index]
+        if action.justify_right == action.most_significant_first {
+            if trial.offset != 0 { return false }
+        } else if trial.offset + trial.range.size != p.entries[trial.entry.to_u64()].range.size { return false }
+    }
+    if count == 0 { return false }
+    if action.most_significant_first && action.kind != ActionKind.Consume && action.kind != ActionKind.GoToStack {
+        a.join_reverse = true
+    }
+    true
+}

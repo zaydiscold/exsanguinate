@@ -1,0 +1,291 @@
+/// XML input for Ghidra architecture.cc, fspec.cc and modelrules.cc.
+namespace dproto
+
+@derive(Show)
+pub enum SpecError {
+    Xml { offset: u64 },
+    Invalid { reason: str },
+}
+
+pub struct SpecAttribute {
+    pub name: str
+    pub value: str
+}
+
+pub struct SpecNode {
+    pub name: str
+    pub attrs: Vec<SpecAttribute> = []
+    pub children: Vec<u32> = []
+    pub text: str = ""
+}
+
+pub struct SpecDocument {
+    pub nodes: Vec<SpecNode>
+}
+
+pub fn SpecNode.attr(node: SpecNode, name: str) -> str {
+    for attr in node.attrs {
+        if attr.name == name { return attr.value.clone() }
+    }
+    ""
+}
+
+pub fn SpecNode.has(node: SpecNode, name: str) -> bool {
+    for attr in node.attrs {
+        if attr.name == name { return true }
+    }
+    false
+}
+
+fn SpecNode.number(node: SpecNode, name: str, default: u64) -> u64 fails { SpecError } {
+    if !node.has(name) { return default }
+    let value = node.attr(name)
+    parse_integer(value)?
+}
+
+fn SpecNode.integer(node: SpecNode, name: str, default: i32) -> i32 fails { SpecError } {
+    if !node.has(name) { return default }
+    node.number(name, 0)?.to_i32()
+}
+
+fn SpecNode.boolean(node: SpecNode, name: str, default: bool) -> bool {
+    if !node.has(name) { return default }
+    let value = node.attr(name)
+    value == "true" || value == "1" || value == "yes"
+}
+
+@overflow(wrap)
+fn parse_integer(text: str) -> u64 fails { SpecError } {
+    let at: u64 = 0
+    let negative = text.starts_with("-")
+    if negative || text.starts_with("+") { at += 1 }
+    let base: u64 = 10
+    if text.len() > at + 1 && text.byte(at) == '0' {
+        if text.byte(at + 1) == 'x' || text.byte(at + 1) == 'X' {
+            base = 16
+            at += 2
+        } else { base = 8 }
+    }
+    if at == text.len() { fail SpecError.Invalid { reason: "Bad integer: $text" } }
+    let value: u64 = 0
+    while at < text.len() {
+        let c = text.byte(at)
+        let n = if c >= '0' && c <= '9' { c - '0' }
+            else if c >= 'a' && c <= 'f' { c - 'a' + 10 }
+            else if c >= 'A' && c <= 'F' { c - 'A' + 10 }
+            else { 255u8 }
+        if n.to_u64() >= base || value > (std.u64.MAX - n.to_u64()) / base {
+            fail SpecError.Invalid { reason: "Bad integer: $text" }
+        }
+        value = value * base + n.to_u64()
+        at += 1
+    }
+    if negative { 0u64 - value } else { value }
+}
+
+pub fn SpecDocument.read(source: [u8]) -> SpecDocument fails { SpecError } {
+    let scan = xml.Scanner.new()
+    try { scan.try_push(source)? } catch { _ => fail SpecError.Xml { offset: 0 } }
+    scan.finish()
+    let nodes: Vec<SpecNode> = []
+    let parents: Vec<u32> = []
+    while true {
+        let at = scan.offset()
+        let step = try { scan.next()? } catch { _ => fail SpecError.Xml { offset: at } }
+        match step {
+            xml.Step.Eof => break,
+            xml.Step.NeedMore => fail SpecError.Xml { offset: at },
+            xml.Step.Token { token } => {
+                let buf = scan.buffer()
+                match token.kind {
+                    xml.TokenKind.StartTag | xml.TokenKind.EmptyTag => {
+                        if nodes.len() != 0 && parents.is_empty() { fail SpecError.Xml { offset: at } }
+                        let name = try { std.text.from_utf8_slice(token.qualified(buf))? }
+                            catch { _ => fail SpecError.Xml { offset: at } }
+                        let attrs: Vec<SpecAttribute> = []
+                        let items = token.attrs(buf)
+                        while items.next(buf) is .Some(item) {
+                            let key = try { std.text.from_utf8_slice(item.qualified(buf))? }
+                                catch { _ => fail SpecError.Xml { offset: at } }
+                            attrs.push(SpecAttribute { name: move key, value: item.value(buf) })
+                        }
+                        let index = nodes.len().to_u32()
+                        if !parents.is_empty() { nodes[parents[parents.len() - 1].to_u64()].children.push(index) }
+                        nodes.push(SpecNode { name: move name, attrs: move attrs })
+                        if token.kind == xml.TokenKind.StartTag { parents.push(index) }
+                    },
+                    xml.TokenKind.EndTag => {
+                        let id = try { parents.pop()? } catch { _ => fail SpecError.Xml { offset: at } }
+                        if !token.named(buf, nodes[id.to_u64()].name) { fail SpecError.Xml { offset: at } }
+                    },
+                    xml.TokenKind.Text | xml.TokenKind.Cdata => {
+                        if !parents.is_empty() {
+                            let index = parents[parents.len() - 1].to_u64()
+                            let payload = if token.kind == xml.TokenKind.Cdata {
+                                try { std.text.from_utf8_slice(token.content(buf))? }
+                                    catch { _ => fail SpecError.Xml { offset: at } }
+                            } else { xml.decode(token.content(buf)) }
+                            nodes[index].text.push(payload)
+                        }
+                    },
+                    _ => {},
+                }
+            },
+        }
+    }
+    if nodes.is_empty() || !parents.is_empty() { fail SpecError.Xml { offset: source.len() } }
+    SpecDocument { nodes: move nodes }
+}
+
+fn storage_class(name: str) -> i32 fails { SpecError } {
+    match name {
+        "general" | "unknown" => GENERAL,
+        "float" => FLOAT,
+        "ptr" | "pointer" => PTR,
+        "hiddenret" => HIDDENRET,
+        "vector" => VECTOR,
+        "class1" => 100,
+        "class2" => 101,
+        "class3" => 102,
+        "class4" => 103,
+        _ => fail SpecError.Invalid { reason: "Unknown data-type class: $name" },
+    }
+}
+
+fn metatype(name: str) -> Metatype fails { SpecError } {
+    match name {
+        "any" => Metatype.Any,
+        "void" => Metatype.Void,
+        "struct" => Metatype.Struct,
+        "array" => Metatype.Array,
+        "union" => Metatype.Union,
+        "spacebase" => Metatype.Spacebase,
+        "unknown" => Metatype.Unknown,
+        "uint" => Metatype.UInt,
+        "int" => Metatype.Int,
+        "bool" => Metatype.Bool,
+        "float" => Metatype.Float,
+        "code" => Metatype.Code,
+        "ptr" => Metatype.Pointer,
+        "ptrrel" => Metatype.PointerRel,
+        "partstruct" => Metatype.PartialStruct,
+        "partunion" => Metatype.PartialUnion,
+        "enum_int" => Metatype.EnumInt,
+        "enum_uint" => Metatype.EnumUInt,
+        _ => fail SpecError.Invalid { reason: "Unknown metatype: $name" },
+    }
+}
+
+fn SpecNode.datatype(node: SpecNode) -> DatatypeFilter fails { SpecError } {
+    let name = node.attr("name")
+    if node.name != "datatype" { fail SpecError.Invalid { reason: "Expecting datatype filter" } }
+    let hom = name == "homogeneous-float-aggregate"
+    let meta = if hom { Metatype.Float } else { metatype(name)? }
+    let sizes: Vec<i32> = []
+    if node.has("sizes") {
+        if node.has("minsize") || node.has("maxsize") {
+            fail SpecError.Invalid { reason: "Mixing \"sizes\" with \"minsize\" and \"maxsize\"" }
+        }
+        for part in node.attr("sizes").replace(",", " ").split(" ") {
+            if !part.is_empty() { sizes.push(parse_integer(part)?.to_i32()) }
+        }
+    }
+    let min = node.integer("minsize", 0)?
+    let max = node.integer("maxsize", 0)?
+    let primitives = node.number("maxprimitives", 4)?
+    DatatypeFilter { meta: meta, homogeneous_float: hom, sizes: move sizes, min: min,
+        max: if max == 0 { 2147483647 } else { max }, max_primitives: if primitives == 0 { 4 } else { primitives } }
+}
+
+fn SpecNode.action(node: SpecNode, list: ParamList, big: bool) -> AssignAction fails { SpecError } {
+    let kind = match node.name {
+        "goto_stack" => ActionKind.GoToStack,
+        "convert_to_ptr" => ActionKind.ConvertToPointer,
+        "join" => ActionKind.Join,
+        "join_per_primitive" => ActionKind.JoinPerPrimitive,
+        "join_dual_class" => ActionKind.JoinDualClass,
+        "consume" => ActionKind.Consume,
+        "hidden_return" => ActionKind.HiddenReturn,
+        "consume_extra" => ActionKind.ConsumeExtra,
+        "consume_remaining" => ActionKind.ConsumeRemaining,
+        "extra_stack" => ActionKind.ExtraStack,
+        _ => fail SpecError.Invalid { reason: "Expecting model rule action" },
+    }
+    let cls = GENERAL
+    let alt = FLOAT
+    let hidden = Assignment.HiddenSpecial
+    for attr in node.attrs {
+        match attr.name {
+            "storage" | "a" | "afterstorage" => cls = storage_class(attr.value)?,
+            "b" => alt = storage_class(attr.value)?,
+            "voidlock" if kind == ActionKind.HiddenReturn => hidden = Assignment.HiddenVoid,
+            "strategy" if kind == ActionKind.HiddenReturn => {
+                hidden = match attr.value {
+                    "normalparam" => Assignment.HiddenNormal,
+                    "special" => Assignment.HiddenSpecial,
+                    _ => fail SpecError.Invalid { reason: "Bad <hidden_return> strategy: ${attr.value}" },
+                }
+            },
+            _ => {},
+        }
+    }
+    let spill = if kind == ActionKind.Join {
+        node.boolean("stackspill", list.kind != ListKind.StandardOut && list.kind != ListKind.RegisterOut)
+    } else { kind == ActionKind.JoinDualClass && node.boolean("stackspill", false) }
+    if (spill || kind == ActionKind.GoToStack || kind == ActionKind.ExtraStack) && list.stack_entry() == NIL {
+        fail SpecError.Invalid { reason: "Cannot find matching <pentry> for action: ${node.name}" }
+    }
+    if kind == ActionKind.Join || kind == ActionKind.JoinDualClass || kind == ActionKind.ConsumeExtra ||
+        kind == ActionKind.ConsumeRemaining {
+        let tiles = list.tiles(cls)
+        let other: Vec<u32> = if kind == ActionKind.JoinDualClass { list.tiles(alt) } else { [] }
+        if tiles.is_empty() || (kind == ActionKind.JoinDualClass && other.is_empty()) {
+            fail SpecError.Invalid { reason: "Could not find matching resources for action: ${node.name}" }
+        }
+        if kind == ActionKind.JoinDualClass &&
+            list.entries[tiles[0].to_u64()].range.size != list.entries[other[0].to_u64()].range.size {
+            fail SpecError.Invalid { reason: "Storage class register sizes do not match for action: join_dual_class" }
+        }
+    }
+    AssignAction { kind: kind, storage_class: cls, alternate_class: alt, stack_spill: spill,
+        big_endian: big, most_significant_first: big != node.boolean("reversesignif", false),
+        justify_right: big != node.boolean("reversejustify", false), enforce_alignment: node.boolean("align", false),
+        fill_alternate: node.boolean("fillalternate", false), match_size: node.boolean("matchsize", true),
+        after_bytes: node.integer("afterbytes", 0)?, hidden: hidden }
+}
+
+fn SpecDocument.rule(d: SpecDocument, node: SpecNode, list: ParamList, big: bool) -> ModelRule fails { SpecError } {
+    if node.children.is_empty() { fail SpecError.Invalid { reason: "Expecting datatype filter" } }
+    let datatype = d.nodes[node.children[0].to_u64()].datatype()?
+    let qualifiers: Vec<Qualifier> = []
+    let preconditions: Vec<AssignAction> = []
+    let side_effects: Vec<AssignAction> = []
+    let action = AssignAction { kind: ActionKind.Consume }
+    let has_action = false
+    for i in 1..node.children.len() {
+        let item = d.nodes[node.children[i].to_u64()]
+        if has_action {
+            if item.name != "consume_extra" && item.name != "consume_remaining" && item.name != "extra_stack" {
+                fail SpecError.Invalid { reason: "Expecting model rule sideeffect" }
+            }
+            side_effects.push(item.action(list, big)?)
+            continue
+        }
+        match item.name {
+            "position" => qualifiers.push(Qualifier { kind: QualifierKind.Position, first: item.integer("index", -1)? }),
+            "varargs" => qualifiers.push(Qualifier { kind: QualifierKind.VarArgs,
+                first: item.integer("first", -2147483648)?, last: item.integer("last", 2147483647)? }),
+            "datatype_at" => {
+                if item.children.len() != 1 { fail SpecError.Invalid { reason: "Expecting datatype filter" } }
+                qualifiers.push(Qualifier { kind: QualifierKind.DatatypeAt, first: item.integer("index", -1)?,
+                    datatype: d.nodes[item.children[0].to_u64()].datatype()? })
+            },
+            "consume_extra" => preconditions.push(item.action(list, big)?),
+            "consume_remaining" | "extra_stack" => fail SpecError.Invalid { reason: "Expecting model rule action" },
+            _ => { action = item.action(list, big)?; has_action = true },
+        }
+    }
+    if !has_action { fail SpecError.Invalid { reason: "Expecting model rule action" } }
+    ModelRule { datatype: move datatype, qualifiers: move qualifiers, preconditions: move preconditions,
+        action: action, side_effects: move side_effects }
+}

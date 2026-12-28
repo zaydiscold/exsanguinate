@@ -5,7 +5,13 @@ namespace dcore
 pub enum Effect { Unknown, Unaffected, Killed, ReturnAddress, Input, Output }
 
 @derive(Copy)
-pub struct CallEffect { pub loc: sleigh.Var, pub kind: Effect }
+pub struct CallEffect {
+    pub loc: sleigh.Var
+    pub kind: Effect
+    pub min_size: u32 = 1
+    pub storage_class: u32 = 0
+    pub secondary: bool = false
+}
 
 fn contains(outer: sleigh.Var, inner: sleigh.Var) -> bool {
     outer.space == inner.space && outer.size >= inner.size && outer.offset <= inner.offset &&

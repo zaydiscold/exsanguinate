@@ -1,0 +1,504 @@
+/// Data type filters, qualifier filters and rule actions from Ghidra modelrules.cc.
+namespace dproto
+
+@derive(Eq, Copy)
+pub enum Metatype {
+    Any, Void, Spacebase, Unknown, Int, UInt, Bool, Code, Float, Pointer, PointerRel,
+    Array, Struct, Union, PartialStruct, PartialUnion, EnumInt, EnumUInt,
+}
+
+@derive(Eq, Copy)
+pub struct Primitive {
+    pub offset: i32
+    pub size: i32
+    pub alignment: i32
+    pub metatype: Metatype
+    pub aligned_size: i32 = 0
+    /// Stable caller-supplied identity for comparing primitives in homogeneous aggregates.
+    pub identity: u32 = 0
+}
+
+pub struct TypeDescriptor {
+    pub size: i32
+    pub alignment: i32
+    pub metatype: Metatype
+    pub primitives: Vec<Primitive> = []
+    pub aligned_size: i32 = 0
+    pub valid_primitives: bool = true
+    pub contains_union: bool = false
+}
+
+pub fn TypeDescriptor.scalar(size: i32, alignment: i32, meta: Metatype) -> TypeDescriptor {
+    TypeDescriptor { size: size, alignment: alignment, metatype: meta }
+}
+
+fn TypeDescriptor.primitive_count(t: TypeDescriptor) -> u64 {
+    if t.metatype == Metatype.Struct || t.metatype == Metatype.Array || t.metatype == Metatype.Union {
+        return t.primitives.len()
+    }
+    1
+}
+
+fn TypeDescriptor.primitive(t: TypeDescriptor, i: u64) -> Primitive {
+    if t.metatype == Metatype.Struct || t.metatype == Metatype.Array || t.metatype == Metatype.Union {
+        return t.primitives[i]
+    }
+    Primitive { size: t.size, offset: 0, alignment: t.alignment, metatype: t.metatype, aligned_size: t.aligned_size }
+}
+
+fn TypeDescriptor.valid_layout(t: TypeDescriptor, max: u64, strict: bool) -> bool {
+    let count = t.primitive_count()
+    if !t.valid_primitives || count == 0 || count > max { return false }
+    let offset: i32 = 0
+    for i in 0..count {
+        let p = t.primitive(i)
+        if p.size <= 0 || p.alignment <= 0 || !p.metatype.is_primitive() { return false }
+        let expected = (offset + p.alignment - 1) / p.alignment * p.alignment
+        if p.offset != expected { return false }
+        if strict && (p.metatype == Metatype.Unknown || p.offset % p.alignment != 0) { return false }
+        let width = if p.aligned_size > 0 { p.aligned_size } else {
+            (p.size + p.alignment - 1) / p.alignment * p.alignment
+        }
+        offset = p.offset + width
+    }
+    true
+}
+
+fn Metatype.is_primitive(meta: Metatype) -> bool {
+    match meta {
+        Metatype.Unknown | Metatype.Int | Metatype.UInt | Metatype.Bool | Metatype.Code |
+            Metatype.Float | Metatype.Pointer | Metatype.PointerRel => true,
+        _ => false,
+    }
+}
+
+fn Metatype.storage_class(meta: Metatype) -> i32 {
+    if meta == Metatype.Float { return FLOAT }
+    if meta == Metatype.Pointer { return PTR }
+    GENERAL
+}
+
+pub struct Prototype {
+    pub output: TypeDescriptor
+    pub inputs: Vec<TypeDescriptor> = []
+    pub first_vararg: i32 = -1
+}
+
+pub struct DatatypeFilter {
+    pub meta: Metatype = Metatype.Any
+    pub min: i32 = 0
+    pub max: i32 = 2147483647
+    pub sizes: Vec<i32> = []
+    pub homogeneous_float: bool = false
+    pub max_primitives: u64 = 4
+}
+
+fn DatatypeFilter.duplicate(f: DatatypeFilter) -> DatatypeFilter {
+    DatatypeFilter { meta: f.meta, min: f.min, max: f.max, sizes: f.sizes.slice(0, f.sizes.len()),
+        homogeneous_float: f.homogeneous_float, max_primitives: f.max_primitives }
+}
+
+pub fn DatatypeFilter.matches(f: DatatypeFilter, t: TypeDescriptor) -> bool {
+    if f.homogeneous_float {
+        if t.contains_union || (t.metatype != Metatype.Array && t.metatype != Metatype.Struct) ||
+            !t.valid_layout(f.max_primitives, true) { return false }
+        let base = t.primitive(0)
+        if base.metatype != Metatype.Float { return false }
+        for i in 1..t.primitive_count() {
+            let p = t.primitive(i)
+            if p.metatype != base.metatype || p.size != base.size || p.alignment != base.alignment ||
+                p.identity != base.identity { return false }
+        }
+        return true
+    }
+    if f.meta != Metatype.Any && t.metatype != f.meta { return false }
+    if f.max == 0 { return true }
+    if !f.sizes.is_empty() { return f.sizes.contains(t.size) }
+    t.size >= f.min && t.size <= f.max
+}
+
+@derive(Eq, Copy)
+pub enum QualifierKind { Position, VarArgs, DatatypeAt }
+
+pub struct Qualifier {
+    pub kind: QualifierKind
+    pub first: i32 = 0
+    pub last: i32 = 2147483647
+    pub datatype: DatatypeFilter = DatatypeFilter {}
+}
+
+fn Qualifier.matches(q: Qualifier, p: Prototype, pos: i32) -> bool {
+    match q.kind {
+        QualifierKind.Position => pos == q.first,
+        QualifierKind.VarArgs => p.first_vararg >= 0 && pos - p.first_vararg >= q.first &&
+            pos - p.first_vararg <= q.last,
+        QualifierKind.DatatypeAt => {
+            if q.first < 0 { return q.datatype.matches(p.output) }
+            q.first.to_u64() < p.inputs.len() && q.datatype.matches(p.inputs[q.first.to_u64()])
+        },
+    }
+}
+
+@derive(Eq, Copy)
+pub enum ActionKind {
+    GoToStack, ConvertToPointer, Join, JoinPerPrimitive, JoinDualClass, Consume,
+    HiddenReturn, ConsumeExtra, ConsumeRemaining, ExtraStack,
+}
+
+@derive(Eq, Copy)
+enum Assignment { Fail, Success, HiddenNormal, HiddenSpecial, HiddenVoid }
+
+@derive(Copy)
+pub struct AssignAction {
+    pub kind: ActionKind
+    pub storage_class: i32 = GENERAL
+    pub alternate_class: i32 = FLOAT
+    pub stack_spill: bool = false
+    pub big_endian: bool = false
+    pub most_significant_first: bool = false
+    pub justify_right: bool = false
+    pub enforce_alignment: bool = false
+    pub fill_alternate: bool = false
+    pub match_size: bool = false
+    pub after_bytes: i32 = 0
+    pub hidden: Assignment = Assignment.HiddenSpecial
+}
+
+pub fn AssignAction.affects_output(a: AssignAction) -> bool {
+    a.kind == ActionKind.GoToStack || a.kind == ActionKind.Join || a.kind == ActionKind.JoinPerPrimitive ||
+        a.kind == ActionKind.JoinDualClass || a.kind == ActionKind.Consume
+}
+
+pub struct ModelRule {
+    pub datatype: DatatypeFilter
+    pub qualifiers: Vec<Qualifier> = []
+    pub preconditions: Vec<AssignAction> = []
+    pub action: AssignAction
+    pub side_effects: Vec<AssignAction> = []
+}
+
+pub fn ModelRule.duplicate(r: ModelRule) -> ModelRule {
+    let qualifiers: Vec<Qualifier> = []
+    for q in r.qualifiers {
+        qualifiers.push(Qualifier { kind: q.kind, first: q.first, last: q.last, datatype: q.datatype.duplicate() })
+    }
+    ModelRule { datatype: r.datatype.duplicate(), qualifiers: move qualifiers, action: r.action,
+        preconditions: r.preconditions.slice(0, r.preconditions.len()),
+        side_effects: r.side_effects.slice(0, r.side_effects.len()) }
+}
+
+fn ModelRule.matches(r: ModelRule, t: TypeDescriptor, p: Prototype, pos: i32) -> bool {
+    if !r.datatype.matches(t) { return false }
+    for q in r.qualifiers {
+        if !q.matches(p, pos) { return false }
+    }
+    true
+}
+
+fn ParamList.stack_entry(p: ParamList) -> u32 {
+    if !p.entries.is_empty() && p.stack_space != NIL {
+        let last = p.entries.len() - 1
+        let e = p.entries[last]
+        if e.range.space == p.stack_space && !e.exclusion() { return last.to_u32() }
+    }
+    NIL
+}
+
+fn ParamList.tiles(p: ParamList, cls: i32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..p.entries.len() {
+        let e = p.entries[i]
+        if e.storage_class == cls && e.exclusion() && e.groups.len() == 1 { out.push(i.to_u32()) }
+    }
+    out
+}
+
+pub struct ParameterStorage {
+    pub range: StorageRange = StorageRange {}
+    /// Physical storage in significance order for joined assignments.
+    pub pieces: Vec<StorageRange> = []
+    pub metatype: Metatype = Metatype.Void
+    pub join_delta: u64 = 0
+    pub indirect: bool = false
+    pub hidden_return: bool = false
+    pub this_pointer: bool = false
+}
+
+pub struct AssignmentContext {
+    pub pointer_size: i32
+    pub pointer_alignment: i32
+    pub stack_pointer_size: i32 = 0
+    pub stack_pointer_alignment: i32 = 0
+    pub register_ranges: Set<StorageRange> = Set.new()
+    pub spacebases: Set<u32> = Set.new()
+}
+
+fn AssignmentContext.pointer(c: AssignmentContext, p: ParamList) -> TypeDescriptor {
+    if p.stack_space != NIL && c.stack_pointer_size > 0 {
+        return TypeDescriptor.scalar(c.stack_pointer_size, c.stack_pointer_alignment, Metatype.Pointer)
+    }
+    TypeDescriptor.scalar(c.pointer_size, c.pointer_alignment, Metatype.Pointer)
+}
+
+fn ParamEntry.allocation(e: ParamEntry, t: TypeDescriptor, mut status: Vec<i32>, size: i32, right: bool) -> StorageRange {
+    let group = e.group().to_u64()
+    let used = status[group]
+    let result = e.get_addr_by_slot(mut used, size, t.alignment, right)
+    status[group] = used
+    result
+}
+
+fn ParamList.fallback(p: ParamList, cls: i32, t: TypeDescriptor, exact: bool, mut status: Vec<i32>, mut out: ParameterStorage) -> Assignment {
+    let align = std.num.max(1, t.alignment)
+    let size = if t.aligned_size > 0 { t.aligned_size } else { ((t.size + align - 1) / align) * align }
+    for e in p.entries {
+        if status[e.group().to_u64()] < 0 { continue }
+        if e.storage_class != cls && (exact || e.storage_class != GENERAL) { continue }
+        let result = e.allocation(t, mut status, size, !e.left_justified())
+        if result.space == NIL { continue }
+        if e.exclusion() {
+            for group in e.groups { status[group.to_u64()] = -1 }
+        }
+        out.range = result
+        out.range.size = t.size
+        out.metatype = t.metatype
+        out.indirect = false
+        out.join_delta = 0
+        out.pieces.clear()
+        if result.space == JOIN_SPACE {
+            if e.pieces.is_empty() { out.pieces.push(e.range) }
+            else {
+                out.pieces = e.pieces.slice(0, e.pieces.len())
+                out.join_delta = result.offset - e.range.offset
+            }
+        }
+        return Assignment.Success
+    }
+    Assignment.Fail
+}
+
+fn ParamList.assign_address(p: ParamList, t: TypeDescriptor, proto: Prototype, pos: i32, ctx: AssignmentContext,
+    depth: u32, mut status: Vec<i32>, mut out: ParameterStorage) -> Assignment {
+    if depth > 8 { return Assignment.Fail }
+    for rule in p.rules {
+        if !rule.matches(t, proto, pos) { continue }
+        let trial = status.slice(0, status.len())
+        for action in rule.preconditions { action.consume(p, t, mut trial, out) }
+        let result = rule.action.assign(p, t, proto, pos, ctx, depth, mut trial, mut out)
+        if result == Assignment.Fail { continue }
+        status = move trial
+        for action in rule.side_effects { action.consume(p, t, mut status, out) }
+        return result
+    }
+    if p.pointer_max > 0 && t.size > p.pointer_max {
+        let ptr = ctx.pointer(p)
+        let result = p.assign_address(ptr, proto, pos, ctx, depth + 1, mut status, mut out)
+        out.indirect = true
+        return result
+    }
+    p.fallback(t.metatype.storage_class(), t, false, mut status, mut out)
+}
+
+fn AssignAction.consume(a: AssignAction, p: ParamList, t: TypeDescriptor, mut status: Vec<i32>, out: ParameterStorage) {
+    if a.kind == ActionKind.ExtraStack {
+        let index = p.stack_entry()
+        if index == NIL { return }
+        let entry = p.entries[index.to_u64()]
+        if out.range.space == entry.range.space { return }
+        let used: i32 = 0
+        if a.after_bytes > 0 {
+            for e in p.entries {
+                if e.group() != entry.group() && e.storage_class == a.storage_class && status[e.group().to_u64()] != 0 {
+                    used += e.range.size
+                }
+            }
+        }
+        if used >= a.after_bytes { let _ = entry.allocation(t, mut status, t.size, !entry.left_justified()) }
+        return
+    }
+    let left = t.size
+    for index in p.tiles(a.storage_class) {
+        let entry = p.entries[index.to_u64()]
+        let group = entry.group().to_u64()
+        if status[group] != 0 { continue }
+        if a.kind == ActionKind.ConsumeExtra && left <= 0 { break }
+        status[group] = -1
+        left -= entry.range.size
+        if a.kind == ActionKind.ConsumeExtra && !a.match_size { break }
+    }
+}
+
+fn AssignAction.assign(a: AssignAction, p: ParamList, t: TypeDescriptor, proto: Prototype, pos: i32,
+    ctx: AssignmentContext, depth: u32, mut status: Vec<i32>, mut out: ParameterStorage) -> Assignment {
+    match a.kind {
+        ActionKind.Consume => p.fallback(a.storage_class, t, true, mut status, mut out),
+        ActionKind.GoToStack => {
+            let index = p.stack_entry()
+            if index == NIL { return Assignment.Fail }
+            let e = p.entries[index.to_u64()]
+            out.range = e.allocation(t, mut status, t.size, !e.left_justified())
+            out.range.size = t.size
+            out.metatype = t.metatype
+            out.indirect = false
+            out.join_delta = 0
+            out.pieces.clear()
+            Assignment.Success
+        },
+        ActionKind.ConvertToPointer => {
+            let ptr = ctx.pointer(p)
+            let result = p.assign_address(ptr, proto, pos, ctx, depth + 1, mut status, mut out)
+            out.indirect = true
+            result
+        },
+        ActionKind.HiddenReturn => a.hidden,
+        ActionKind.Join | ActionKind.JoinDualClass => a.assign_tiles(p, t, ctx, mut status, mut out),
+        ActionKind.JoinPerPrimitive => {
+            if !t.valid_layout(16, true) { return Assignment.Fail }
+            let pieces: Vec<StorageRange> = []
+            let part = ParameterStorage {}
+            for i in 0..t.primitive_count() {
+                let member = t.primitive(i)
+                let desc = TypeDescriptor.scalar(member.size, member.alignment, member.metatype)
+                desc.aligned_size = member.aligned_size
+                if p.fallback(a.storage_class, desc, !a.stack_spill, mut status, mut part) == Assignment.Fail {
+                    return Assignment.Fail
+                }
+                pieces.push(part.range)
+            }
+            out.set_pieces(move pieces, a.most_significant_first, a.big_endian, t, ctx)
+            Assignment.Success
+        },
+        _ => Assignment.Fail,
+    }
+}
+
+fn AssignAction.assign_tiles(a: AssignAction, p: ParamList, t: TypeDescriptor, ctx: AssignmentContext, mut status: Vec<i32>, mut out: ParameterStorage) -> Assignment {
+    let base = p.tiles(a.storage_class)
+    let dual = a.kind == ActionKind.JoinDualClass
+    let alt: Vec<u32> = if dual { p.tiles(a.alternate_class) } else { [] }
+    if base.is_empty() || (dual && (alt.is_empty() || !t.valid_layout(1024, false))) { return Assignment.Fail }
+    let pieces: Vec<StorageRange> = []
+    let left = t.size
+    let align = t.alignment
+    let base_index: u64 = 0
+    let alt_index: u64 = 0
+    let primitive: u64 = 0
+    if a.enforce_alignment {
+        let consumed: i32 = 0
+        while base_index < base.len() {
+            let e = p.entries[base[base_index].to_u64()]
+            let group = e.group().to_u64()
+            if status[group] == 0 {
+                if align <= e.range.size || consumed % align == 0 { break }
+                status[group] = -1
+            }
+            consumed += e.range.size
+            base_index += 1
+        }
+    }
+    let tile_size = p.entries[base[0].to_u64()].range.size
+    while left > 0 {
+        let use_alt = false
+        if dual {
+            let start = t.size - left
+            let end = start + tile_size
+            let begin = primitive
+            use_alt = true
+            while primitive < t.primitive_count() {
+                let member = t.primitive(primitive)
+                if member.offset < start || (member.offset < end && member.offset + member.size > end) {
+                    return Assignment.Fail
+                }
+                if member.offset >= end { break }
+                if member.metatype.storage_class() != a.alternate_class { use_alt = false }
+                primitive += 1
+            }
+            if primitive == begin { return Assignment.Fail }
+            if a.fill_alternate && (primitive - begin != 1 || t.primitive(begin).size != tile_size) { use_alt = false }
+        }
+        let index = if use_alt { p.next_tile(alt, mut alt_index, status) } else {
+            p.next_tile(base, mut base_index, status)
+        }
+        if index == NIL { break }
+        let e = p.entries[index.to_u64()]
+        let desc = TypeDescriptor.scalar(e.range.size, if dual { 1 } else { align }, t.metatype)
+        let piece = e.allocation(desc, mut status, e.range.size, !e.left_justified())
+        status[e.group().to_u64()] = -1
+        pieces.push(piece)
+        left -= e.range.size
+        if !dual { align = 1 }
+    }
+    if left > 0 {
+        let stack = p.stack_entry()
+        if !a.stack_spill || stack == NIL { return Assignment.Fail }
+        let e = p.entries[stack.to_u64()]
+        let desc = TypeDescriptor.scalar(left, align, t.metatype)
+        let piece = e.allocation(desc, mut status, left, a.justify_right)
+        if piece.space == NIL { return Assignment.Fail }
+        pieces.push(piece)
+    } else if left < 0 {
+        if !dual && a.storage_class == FLOAT && pieces.len() == 1 {
+            out.range = StorageRange { space: JOIN_SPACE, size: t.size }
+            out.pieces = move pieces
+            out.metatype = t.metatype
+            out.indirect = false
+            out.join_delta = 0
+            return Assignment.Success
+        }
+        let i = if a.justify_right { 0u64 } else { pieces.len() - 1 }
+        let piece = pieces[i]
+        if (a.big_endian != a.most_significant_first) != a.justify_right { piece.offset += (-left).to_u64() }
+        piece.size += left
+        pieces[i] = piece
+    }
+    if pieces.is_empty() { return Assignment.Fail }
+    out.set_pieces(move pieces, a.most_significant_first, a.big_endian, t, ctx)
+    Assignment.Success
+}
+
+fn ParamList.next_tile(p: ParamList, tiles: Vec<u32>, mut at: u64, status: Vec<i32>) -> u32 {
+    while at < tiles.len() {
+        let id = tiles[at]
+        at += 1
+        if status[p.entries[id.to_u64()].group().to_u64()] == 0 { return id }
+    }
+    NIL
+}
+
+@overflow(wrap)
+priv fn ParameterStorage.set_pieces(mut out: ParameterStorage, move pieces: Vec<StorageRange>, most_first: bool, big: bool,
+    t: TypeDescriptor, ctx: AssignmentContext) {
+    let original: Vec<StorageRange> = []
+    for i in 0..pieces.len() { original.push(pieces[if most_first { i } else { pieces.len() - 1 - i }]) }
+
+    let merged: Vec<StorageRange> = []
+    let informal = false
+    for piece in original {
+        if !merged.is_empty() {
+            let j = merged.len() - 1
+            let prev = merged[j]
+            let adjacent = if big { prev.last() + 1 == piece.offset } else { piece.last() + 1 == prev.offset }
+            if prev.space == piece.space && adjacent {
+                let whole = StorageRange { space: prev.space, offset: if big { prev.offset } else { piece.offset },
+                    size: prev.size + piece.size }
+                merged[j] = whole
+                if !ctx.spacebases.contains(whole.space) { informal = !ctx.register_ranges.contains(whole) }
+                continue
+            }
+            if informal { break }
+        }
+        merged.push(piece)
+    }
+    let joined = if informal { move original } else { move merged }
+    out.metatype = t.metatype
+    out.indirect = false
+    out.join_delta = 0
+    if joined.len() == 1 {
+        out.range = joined[0]
+        out.range.size = t.size
+        out.pieces.clear()
+    } else {
+        out.range = StorageRange { space: JOIN_SPACE, size: t.size }
+        out.pieces = move joined
+    }
+}

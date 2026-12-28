@@ -16,7 +16,8 @@ Checked on 2026-12-28 by running both programs on the same input. Each command a
 |---|---|---:|---|
 | `dcore` | Raw state after flow following, 158 of 158 fixture functions | 0 | `harness/dcore_check.py --quiet --stage all` |
 | `dcore` | State after SSA construction, 158 of 158 | 0 | same |
-| `dcore` | State after dead code removal, 113 of 158 | 45 | same, in progress |
+| `dcore` | State after dead code removal, 158 of 158 | 0 | same |
+| `dproto` | 2,666,770 rows of parameter assignment, register effects and recovery over all 271 processor and compiler selections | 6 to 8 | `harness/dproto_check.py --skip-build --details 0` |
 | `dtypes` | 1,049,773 lines of layout, ordering, casts and declarations | 0 | `harness/dtypes_check.py --self-test` |
 | `dblocks` | 23,417 control flow graphs, 162 of them from the fixtures | 0 | `harness/dblocks_check.py --count 20500 --stress --fixtures --large` |
 | `drange` | 5,000,000 range and 5,000,000 float cases | 0 | `harness/drange_check.py range --count 5000000`, then `float` |
@@ -25,7 +26,9 @@ Checked on 2026-12-28 by running both programs on the same input. Each command a
 
 The 12,504 differences are one bug in Ghidra 12.0.3. Its `udiv128` writes one digit past the quotient when a four-digit number is divided by a one-digit number, which damages the numerator. The check computes each of those cases a third way, with the C compiler's own 128-bit division, and that agrees with the port every time. See [the package notes](../source/pkg/drange/API.md).
 
-Losing number: on large graphs `dblocks` runs 2.41 times as many instructions as the C++ and peaks 10% higher in memory.
+The 6 to 8 `dproto` rows list the same entries in another order. Ghidra sorts them by memory address, so its own order changes from run to run.
+
+Cost, on six graphs of 1,024 and 2,048 blocks: `dblocks` runs 964 million instructions and the C++ 1,509 million, 36% fewer, at the same peak memory (7.4 MB). The first version of the port needed 2.4 times as many as the C++, because it compared every open path with every other one.
 
 None of this prints C yet. `exsanguinate decomp` still uses the older small decompiler, and switches over when the whole pipeline matches.
 

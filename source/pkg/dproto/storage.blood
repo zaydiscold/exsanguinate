@@ -1,0 +1,337 @@
+/// Storage containers and parameter resources from Ghidra fspec.cc and address.cc.
+namespace dproto
+
+pub const NIL: u32 = sleigh.NIL
+pub const JOIN_SPACE: u32 = 0xFFFF_FFFE
+pub const GENERAL: i32 = 0
+pub const FLOAT: i32 = 1
+pub const PTR: i32 = 2
+pub const HIDDENRET: i32 = 3
+pub const VECTOR: i32 = 4
+
+@derive(Eq, Hash, Copy)
+pub struct StorageRange {
+    pub space: u32 = NIL
+    pub offset: u64 = 0
+    pub size: i32 = 0
+}
+
+@derive(Eq, Copy)
+pub enum Extension { None, Sign, Zero, IntType, Float }
+
+@derive(Eq, Copy)
+pub enum Containment { None, Justified, Unjustified, ContainedBy }
+
+pub struct ParamEntry {
+    pub range: StorageRange
+    pub min_size: i32
+    pub alignment: i32 = 0
+    pub slots: i32 = 1
+    pub storage_class: i32 = GENERAL
+    pub groups: Vec<i32>
+    /// Most significant piece first.
+    pub pieces: Vec<StorageRange> = []
+    pub big_endian: bool = false
+    pub join_manager: bool = false
+    pub force_left: bool = false
+    pub reverse_stack: bool = false
+    pub first_in_class: bool = false
+    pub grouped: bool = false
+    pub overlap: bool = false
+    pub check_low: bool = false
+    pub check_high: bool = false
+    pub extension: Extension = Extension.None
+}
+
+pub fn ParamEntry.duplicate(e: ParamEntry) -> ParamEntry {
+    ParamEntry {
+        range: e.range, min_size: e.min_size, alignment: e.alignment, slots: e.slots,
+        storage_class: e.storage_class, groups: e.groups.slice(0, e.groups.len()),
+        pieces: e.pieces.slice(0, e.pieces.len()), big_endian: e.big_endian, join_manager: e.join_manager, force_left: e.force_left,
+        reverse_stack: e.reverse_stack, first_in_class: e.first_in_class, grouped: e.grouped,
+        overlap: e.overlap, check_low: e.check_low, check_high: e.check_high, extension: e.extension,
+    }
+}
+
+@overflow(wrap)
+fn StorageRange.last(r: StorageRange) -> u64 { r.offset + r.size.to_u64() - 1 }
+
+pub fn StorageRange.contains(r: StorageRange, q: StorageRange) -> bool {
+    q.space == r.space && q.size > 0 && r.size > 0 && q.offset >= r.offset &&
+        q.last() >= q.offset && q.last() <= r.last()
+}
+
+fn StorageRange.intersects_entry(r: StorageRange, q: StorageRange) -> bool {
+    r.space == q.space && !(q.offset < r.offset && q.last() < r.last()) &&
+        !(q.offset > r.offset && q.last() > r.last())
+}
+
+pub fn ParamEntry.exclusion(e: ParamEntry) -> bool { e.alignment == 0 }
+pub fn ParamEntry.left_justified(e: ParamEntry) -> bool { !e.big_endian || e.force_left }
+pub fn ParamEntry.group(e: ParamEntry) -> i32 { e.groups[0] }
+
+pub fn ParamEntry.group_overlap(e: ParamEntry, other: ParamEntry) -> bool {
+    for group in e.groups {
+        if other.groups.contains(group) { return true }
+    }
+    false
+}
+
+pub fn ParamEntry.contained_by(e: ParamEntry, r: StorageRange) -> bool { r.contains(e.range) }
+
+pub fn ParamEntry.intersects(e: ParamEntry, r: StorageRange) -> bool {
+    for piece in e.pieces {
+        if piece.intersects_entry(r) { return true }
+    }
+    e.range.intersects_entry(r)
+}
+
+pub fn ParamEntry.contains(e: ParamEntry, other: ParamEntry) -> bool {
+    if !other.pieces.is_empty() { return false }
+    if e.pieces.is_empty() { return e.range.contains(other.range) }
+    for piece in e.pieces {
+        if piece.contains(other.range) { return true }
+    }
+    false
+}
+
+pub fn ParamEntry.subsumes_definition(e: ParamEntry, other: ParamEntry) -> bool {
+    (e.storage_class == GENERAL || e.storage_class == other.storage_class) &&
+        e.alignment == other.alignment && e.range.contains(other.range)
+}
+
+@overflow(wrap)
+fn StorageRange.justified(r: StorageRange, q: StorageRange, right: bool) -> i32 {
+    if r.space != q.space || q.offset < r.offset || q.last() > r.last() { return -1 }
+    (if right { r.last() - q.last() } else { q.offset - r.offset }).to_i32()
+}
+
+pub fn ParamEntry.justified_contain(e: ParamEntry, q: StorageRange) -> i32 {
+    if !e.pieces.is_empty() {
+        let offset: i32 = 0
+        let i = e.pieces.len()
+        while i > 0 {
+            i -= 1
+            let piece = e.pieces[i]
+            let just = piece.justified(q, e.big_endian)
+            if just >= 0 { return offset + just }
+            offset += piece.size
+        }
+        return -1
+    }
+    if e.exclusion() { return e.range.justified(q, !e.left_justified()) }
+    if !e.range.contains(q) { return -1 }
+    let step = e.alignment.to_u64()
+    if e.left_justified() { return ((q.offset - e.range.offset) % step).to_i32() }
+    let end = (q.last() - e.range.offset + 1) % step
+    ((step - end) % step).to_i32()
+}
+
+pub fn ParamEntry.get_container(e: ParamEntry, q: StorageRange) -> Option<StorageRange> {
+    if !e.pieces.is_empty() {
+        let i = e.pieces.len()
+        while i > 0 {
+            i -= 1
+            if e.pieces[i].contains(q) { return .Some(e.pieces[i]) }
+        }
+        return .None
+    }
+    if !e.range.contains(q) { return .None }
+    if e.exclusion() { return .Some(e.range) }
+    let start = q.offset - (q.offset - e.range.offset) % e.alignment.to_u64()
+    let size = (q.last() - start + 1).to_i32()
+    let rounded = ((size - 1) / e.alignment + 1) * e.alignment
+    .Some(StorageRange { space: q.space, offset: start, size: rounded })
+}
+
+pub fn ParamEntry.assumed_extension(e: ParamEntry, q: StorageRange) -> (Extension, StorageRange) {
+    let none = (Extension.None, StorageRange {})
+    if e.extension == Extension.None || e.extension == Extension.Float || !e.pieces.is_empty() {
+        return none
+    }
+    let size = if e.exclusion() { e.range.size } else { e.alignment }
+    if q.size >= size || e.justified_contain(q) != 0 { return none }
+    let offset = if e.exclusion() { e.range.offset } else {
+        q.offset - (q.offset - e.range.offset) % size.to_u64()
+    }
+    (e.extension, StorageRange { space: q.space, offset: offset, size: size })
+}
+
+@overflow(wrap)
+pub fn ParamEntry.get_slot(e: ParamEntry, offset: u64, skip: i32) -> i32 {
+    if e.exclusion() {
+        return if skip == 0 { e.group() } else { e.groups[e.groups.len() - 1] }
+    }
+    let slot = (offset + skip.to_u64() - e.range.offset).to_i32() / e.alignment
+    e.group() + if e.reverse_stack { e.slots - 1 - slot } else { slot }
+}
+
+@overflow(wrap)
+pub fn ParamEntry.get_addr_by_slot(e: ParamEntry, mut slot: i32, size: i32, align: i32, right: bool) -> StorageRange {
+    if size < e.min_size || size <= 0 { return StorageRange {} }
+    let used = e.range.size
+    let offset = e.range.offset
+    if e.exclusion() {
+        if slot != 0 || size > e.range.size { return StorageRange {} }
+        if e.extension == Extension.Float && size != e.range.size {
+            return StorageRange { space: if e.join_manager { JOIN_SPACE } else { NIL }, size: size }
+        }
+    } else {
+        if align > e.alignment {
+            let misalignment = (slot * e.alignment) % align
+            if misalignment != 0 { slot += (align - misalignment) / e.alignment }
+        }
+        let n = (size - 1) / e.alignment + 1
+        if slot + n > e.slots { return StorageRange {} }
+        let index = if e.reverse_stack { e.slots - slot - n } else { slot }
+        offset += (index * e.alignment).to_u64()
+        used = n * e.alignment
+        slot += n
+    }
+    if right { offset += (used - size).to_u64() }
+    StorageRange { space: e.range.space, offset: offset, size: size }
+}
+
+@derive(Eq, Copy)
+pub enum ListKind { Standard, StandardOut, Register, RegisterOut, Merged }
+
+pub struct ParamList {
+    pub kind: ListKind = ListKind.Standard
+    pub entries: Vec<ParamEntry> = []
+    pub resource_start: Vec<i32> = []
+    pub group_count: i32 = 0
+    pub stack_space: u32 = NIL
+    pub pointer_max: i32 = 0
+    pub this_before_ret_pointer: bool = false
+    pub auto_killed_by_call: bool = false
+    pub max_delay: u32 = 0
+    pub rules: Vec<ModelRule> = []
+}
+
+pub fn ParamList.duplicate(p: ParamList) -> ParamList {
+    let entries: Vec<ParamEntry> = []
+    for e in p.entries { entries.push(e.duplicate()) }
+    let rules: Vec<ModelRule> = []
+    for r in p.rules { rules.push(r.duplicate()) }
+    ParamList {
+        kind: p.kind, entries: move entries, rules: move rules,
+        resource_start: p.resource_start.slice(0, p.resource_start.len()), group_count: p.group_count,
+        stack_space: p.stack_space, pointer_max: p.pointer_max, this_before_ret_pointer: p.this_before_ret_pointer,
+        auto_killed_by_call: p.auto_killed_by_call, max_delay: p.max_delay,
+    }
+}
+
+fn ParamEntry.locates_start(e: ParamEntry, address: StorageRange) -> bool {
+    let first = StorageRange { space: address.space, offset: address.offset, size: 1 }
+    if e.pieces.is_empty() { return e.range.contains(first) }
+    for piece in e.pieces {
+        if piece.contains(first) { return true }
+    }
+    false
+}
+
+pub fn ParamList.find_entry(p: ParamList, range: StorageRange, justified: bool) -> u32 {
+    if range.space == JOIN_SPACE || range.space == NIL { return NIL }
+    for i in 0..p.entries.len() {
+        let e = p.entries[i]
+        if e.min_size > range.size { continue }
+        if !e.locates_start(range) { continue }
+        if !justified || e.justified_contain(range) == 0 { return i.to_u32() }
+    }
+    NIL
+}
+
+pub fn ParamList.characterize_as_param(p: ParamList, range: StorageRange) -> Containment {
+    if range.space == JOIN_SPACE || range.space == NIL { return Containment.None }
+    let unjustified = false
+    let contained = false
+    for e in p.entries {
+        if e.locates_start(range) {
+            let offset = e.justified_contain(range)
+            if offset == 0 { return Containment.Justified }
+            if offset > 0 { unjustified = true }
+        }
+        if e.exclusion() && e.contained_by(range) { contained = true }
+    }
+    if unjustified { return Containment.Unjustified }
+    if contained { return Containment.ContainedBy }
+    Containment.None
+}
+
+pub fn ParamList.possible_param(p: ParamList, range: StorageRange) -> bool {
+    if p.kind == ListKind.StandardOut || p.kind == ListKind.RegisterOut {
+        for e in p.entries {
+            if e.justified_contain(range) >= 0 { return true }
+        }
+        return false
+    }
+    p.find_entry(range, true) != NIL
+}
+
+pub fn ParamList.possible_param_with_slot(p: ParamList, range: StorageRange) -> Option<(i32, i32)> {
+    let index = p.find_entry(range, true)
+    if index == NIL { return .None }
+    let e = p.entries[index.to_u64()]
+    let count = if e.exclusion() { e.groups.len().to_i32() } else { (range.size - 1) / e.alignment + 1 }
+    .Some((e.get_slot(range.offset, 0), count))
+}
+
+pub fn ParamList.unjustified_container(p: ParamList, range: StorageRange) -> Option<StorageRange> {
+    for e in p.entries {
+        if e.min_size > range.size { continue }
+        let just = e.justified_contain(range)
+        if just == 0 { return .None }
+        if just > 0 { return .Some(e.get_container(range) ?? StorageRange {}) }
+    }
+    .None
+}
+
+pub fn ParamList.biggest_contained_param(p: ParamList, range: StorageRange) -> Option<StorageRange> {
+    if range.space == JOIN_SPACE || range.space == NIL || range.last() < range.offset { return .None }
+    let best: u32 = NIL
+    for i in 0..p.entries.len() {
+        let e = p.entries[i]
+        if e.contained_by(range) && (best == NIL || e.range.size > p.entries[best.to_u64()].range.size) {
+            best = i.to_u32()
+        }
+    }
+    if best == NIL || !p.entries[best.to_u64()].exclusion() { return .None }
+    .Some(p.entries[best.to_u64()].range)
+}
+
+@overflow(wrap)
+pub fn ParamList.check_join(p: ParamList, hi: StorageRange, lo: StorageRange) -> bool {
+    let a = p.find_entry(hi, true)
+    let b = p.find_entry(lo, true)
+    if a == NIL || b == NIL { return false }
+    let high = p.entries[a.to_u64()]
+    let low = p.entries[b.to_u64()]
+    if high.group() == low.group() {
+        if high.exclusion() || low.exclusion() || hi.space != lo.space { return false }
+        let contiguous = if high.big_endian { hi.last() + 1 == lo.offset } else { lo.last() + 1 == hi.offset }
+        return contiguous && (hi.offset - high.range.offset) % high.alignment.to_u64() == 0 &&
+            (lo.offset - low.range.offset) % low.alignment.to_u64() == 0
+    }
+    for e in p.entries {
+        if e.range.size >= hi.size + lo.size && e.justified_contain(lo) == 0 && e.justified_contain(hi) == lo.size {
+            return true
+        }
+    }
+    false
+}
+
+@overflow(wrap)
+pub fn ParamList.check_split(p: ParamList, range: StorageRange, split: i32) -> bool {
+    split > 0 && split < range.size &&
+        p.possible_param(StorageRange { space: range.space, offset: range.offset, size: split }) &&
+        p.possible_param(StorageRange { space: range.space, offset: range.offset + split.to_u64(), size: range.size - split })
+}
+
+pub fn ParamList.assumed_extension(p: ParamList, range: StorageRange) -> (Extension, StorageRange) {
+    for e in p.entries {
+        if e.min_size > range.size { continue }
+        let (kind, container) = e.assumed_extension(range)
+        if kind != Extension.None { return (kind, container) }
+    }
+    (Extension.None, StorageRange {})
+}

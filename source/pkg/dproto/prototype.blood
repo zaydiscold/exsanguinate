@@ -1,0 +1,320 @@
+/// Prototype storage and calling effects from Ghidra fspec.cc and architecture.cc.
+namespace dproto
+
+pub const EXTRAPOP_UNKNOWN: i32 = 0x8000
+
+@derive(Eq, Copy)
+pub enum Effect { Unaffected, KilledByCall, ReturnAddress, Unknown }
+
+@derive(Eq, Copy)
+pub struct EffectRecord {
+    pub range: StorageRange
+    pub effect: Effect
+}
+
+@derive(Eq, Copy)
+pub struct ScopeRange {
+    pub space: u32
+    pub first: u64
+    pub last: u64
+}
+
+fn StorageRange.compare_address(a: StorageRange, b: StorageRange) -> Ordering {
+    if a.space < b.space { return Ordering.Less }
+    if a.space > b.space { return Ordering.Greater }
+    if a.offset < b.offset { return Ordering.Less }
+    if a.offset > b.offset { return Ordering.Greater }
+    Ordering.Equal
+}
+
+fn StorageRange.compare(a: StorageRange, b: StorageRange) -> Ordering {
+    let address = a.compare_address(b)
+    if address != Ordering.Equal { return address }
+    if a.size > b.size { return Ordering.Less }
+    if a.size < b.size { return Ordering.Greater }
+    Ordering.Equal
+}
+
+@overflow(wrap)
+fn insert_scope(mut ranges: Vec<ScopeRange>, with: ScopeRange) {
+    let range = with
+    let result: Vec<ScopeRange> = []
+    let added = false
+    for old in ranges {
+        if old.space < range.space || (old.space == range.space && old.last < range.first) {
+            result.push(old)
+        } else if old.space > range.space || (old.space == range.space && old.first > range.last) {
+            if !added { result.push(range); added = true }
+            result.push(old)
+        } else {
+            range.first = std.num.min(range.first, old.first)
+            range.last = std.num.max(range.last, old.last)
+        }
+    }
+    if !added { result.push(range) }
+    ranges = move result
+}
+
+pub struct ProtoModel {
+    pub name: str
+    pub input: ParamList = ParamList {}
+    pub output: ParamList = ParamList { kind: ListKind.StandardOut }
+    pub effects: Vec<EffectRecord> = []
+    pub likely_trash: Vec<StorageRange> = []
+    pub internal_storage: Vec<StorageRange> = []
+    pub local_ranges: Vec<ScopeRange> = []
+    pub param_ranges: Vec<ScopeRange> = []
+    pub extrapop: i32 = EXTRAPOP_UNKNOWN
+    pub has_this: bool = false
+    pub constructor: bool = false
+    pub printed: bool = true
+    pub unknown: bool = false
+    pub alias_parent: u32 = NIL
+    pub members: Vec<u32> = []
+    pub stack_grows_negative: bool = true
+    /// Raw input or return p-code is retained in the compiler spec document.
+    pub inject_entry: u32 = NIL
+    pub inject_return: u32 = NIL
+}
+
+fn ProtoModel.alias(m: ProtoModel, name: str, parent: u32) -> ProtoModel {
+    ProtoModel {
+        name: name.clone(), input: m.input.duplicate(), output: m.output.duplicate(),
+        effects: m.effects.slice(0, m.effects.len()), likely_trash: m.likely_trash.slice(0, m.likely_trash.len()),
+        internal_storage: m.internal_storage.slice(0, m.internal_storage.len()),
+        local_ranges: m.local_ranges.slice(0, m.local_ranges.len()),
+        param_ranges: m.param_ranges.slice(0, m.param_ranges.len()), extrapop: m.extrapop,
+        has_this: m.has_this || name == "__thiscall", constructor: m.constructor, alias_parent: parent,
+        stack_grows_negative: m.stack_grows_negative, inject_entry: m.inject_entry, inject_return: m.inject_return,
+    }
+}
+
+pub fn ProtoModel.has_effect(m: ProtoModel, range: StorageRange, unique_space: u32) -> Effect {
+    if range.space == NIL { return Effect.Unknown }
+    if range.space == unique_space { return Effect.Unaffected }
+    let lo: u64 = 0
+    let hi = m.effects.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if m.effects[mid].range.compare_address(range) == Ordering.Greater { hi = mid }
+        else { lo = mid + 1 }
+    }
+    if lo > 0 {
+        let hit = m.effects[lo - 1]
+        if hit.range.space == range.space && hit.range.size == 0 { return Effect.Unaffected }
+        if hit.range.contains(range) { return hit.effect }
+    }
+    Effect.Unknown
+}
+
+pub fn ProtoModel.characterize_as_input_param(m: ProtoModel, range: StorageRange) -> Containment {
+    m.input.characterize_as_param(range)
+}
+
+pub fn ProtoModel.characterize_as_output_param(m: ProtoModel, range: StorageRange) -> Containment {
+    m.output.characterize_as_param(range)
+}
+
+pub fn ProtoModel.possible_input_param(m: ProtoModel, range: StorageRange) -> bool { m.input.possible_param(range) }
+pub fn ProtoModel.possible_output_param(m: ProtoModel, range: StorageRange) -> bool { m.output.possible_param(range) }
+pub fn ProtoModel.check_input_join(m: ProtoModel, hi: StorageRange, lo: StorageRange) -> bool { m.input.check_join(hi, lo) }
+
+pub fn ProtoModel.check_input_split(m: ProtoModel, range: StorageRange, split: i32) -> bool {
+    m.input.check_split(range, split)
+}
+
+@derive(Eq, Copy, Show)
+pub enum AssignError { Output, ReturnPointer, HiddenReturn, Input { index: u32 }, Merged, Model }
+
+pub fn ParamList.assign_input_map(list: ParamList, proto: Prototype, ctx: AssignmentContext,
+    mut result: Vec<ParameterStorage>) fails { AssignError } {
+    if list.kind == ListKind.Merged { fail AssignError.Merged }
+    let status = Vec.filled(list.group_count.to_u64(), 0i32)
+    if result.len() == 2 {
+        let storage = ParameterStorage { range: result[1].range, hidden_return: result[1].hidden_return }
+        let pointer = TypeDescriptor.scalar(storage.range.size, if storage.range.size == ctx.pointer_size {
+            ctx.pointer_alignment
+        } else { ctx.stack_pointer_alignment }, Metatype.Pointer)
+        let assignment = if storage.hidden_return {
+            list.fallback(HIDDENRET, pointer, false, mut status, mut storage)
+        } else { list.assign_address(pointer, proto, 0, ctx, 0, mut status, mut storage) }
+        if assignment == Assignment.Fail { fail AssignError.HiddenReturn }
+        storage.hidden_return = true
+        result[1] = move storage
+    }
+    for i in 0..proto.inputs.len() {
+        let storage = ParameterStorage {}
+        if list.assign_address(proto.inputs[i], proto, i.to_i32(), ctx, 0, mut status, mut storage) == Assignment.Fail {
+            fail AssignError.Input { index: i.to_u32() }
+        }
+        result.push(move storage)
+    }
+}
+
+pub fn ParamList.assign_output_map(list: ParamList, proto: Prototype, ctx: AssignmentContext) -> Vec<ParameterStorage> fails { AssignError } {
+    let result: Vec<ParameterStorage> = []
+    let storage = ParameterStorage {}
+    if proto.output.metatype == Metatype.Void {
+        result.push(move storage)
+        return result
+    }
+    let status = Vec.filled(list.group_count.to_u64(), 0i32)
+    let response = list.assign_address(proto.output, proto, -1, ctx, 0, mut status, mut storage)
+    if list.kind == ListKind.RegisterOut {
+        if storage.range.space == NIL { fail AssignError.Output }
+        result.push(move storage)
+        return result
+    }
+    if response == Assignment.Success {
+        result.push(move storage)
+        return result
+    }
+    let pointer = ctx.pointer(list)
+    if response != Assignment.HiddenVoid {
+        if list.assign_address(pointer, proto, -1, ctx, 0, mut status, mut storage) == Assignment.Fail {
+            fail AssignError.ReturnPointer
+        }
+    }
+    storage.indirect = true
+    result.push(move storage)
+    result.push(ParameterStorage { metatype: Metatype.Pointer, range: StorageRange { size: pointer.size },
+        hidden_return: response == Assignment.HiddenSpecial || response == Assignment.HiddenVoid })
+    result
+}
+
+pub fn ProtoModel.assign_parameter_storage(m: ProtoModel, proto: Prototype, ctx: AssignmentContext,
+    ignore_output_error: bool) -> Vec<ParameterStorage> fails { AssignError } {
+    let result = try { m.output.assign_output_map(proto, ctx)? } catch {
+        error => {
+            if !ignore_output_error { fail error }
+            [ParameterStorage {}]
+        },
+    }
+    m.input.assign_input_map(proto, ctx, mut result)?
+    if m.has_this && result.len() > 1 {
+        let index: u64 = 1
+        if result[1].hidden_return && result.len() > 2 {
+            if m.input.this_before_ret_pointer {
+                let first_hidden = result[1].hidden_return
+                let first_indirect = result[1].indirect
+                let first_meta = result[1].metatype
+                let first_size = result[1].range.size
+                result[1].hidden_return = result[2].hidden_return
+                result[1].indirect = result[2].indirect
+                result[1].metatype = result[2].metatype
+                result[1].range.size = result[2].range.size
+                result[2].hidden_return = first_hidden
+                result[2].indirect = first_indirect
+                result[2].metatype = first_meta
+                result[2].range.size = first_size
+            } else { index = 2 }
+        }
+        result[index].this_pointer = true
+    }
+    result
+}
+
+pub struct ScoreProtoModel {
+    pub slots: Vec<(i32, i32)> = []
+    pub mismatch: i32 = 0
+}
+
+pub fn ScoreProtoModel.add_parameter(mut score: ScoreProtoModel, list: ParamList, range: StorageRange) {
+    if list.possible_param_with_slot(range) is .Some(slot) { score.slots.push(slot) }
+    else { score.mismatch += 1 }
+}
+
+pub fn ScoreProtoModel.do_score(mut score: ScoreProtoModel) -> i32 {
+    score.slots.sort_by { a, b =>
+        if a.0 < b.0 { Ordering.Less } else if a.0 > b.0 { Ordering.Greater } else { Ordering.Equal }
+    }
+    let next: i32 = 0
+    let result = 20 * score.mismatch
+    let penalty: Vec<i32> = [16, 10, 7, 5]
+    for pair in score.slots {
+        let (slot, size) = pair
+        if slot < next { result += 20 }
+        while next < slot && next < 4 { result += penalty[next.to_u64()]; next += 1 }
+        if next < slot { result += 3 * (slot - next) }
+        next = std.num.max(next, slot + size)
+    }
+    result
+}
+
+fn ParamList.fold_in(mut list: ParamList, other: ParamList) fails { SpecError } {
+    if list.entries.is_empty() {
+        list.stack_space = other.stack_space
+        for e in other.entries { list.entries.push(e.duplicate()) }
+        return
+    }
+    if other.stack_space != NIL && list.stack_space != other.stack_space {
+        fail SpecError.Invalid { reason: "Cannot merge prototype models with different stacks" }
+    }
+    for e in other.entries {
+        let handled = false
+        for i in 0..list.entries.len() {
+            let own = list.entries[i]
+            if own.subsumes_definition(e) {
+                handled = own.min_size == e.min_size
+                break
+            }
+            if e.subsumes_definition(own) {
+                if own.min_size == e.min_size {
+                    list.entries[i] = e.duplicate()
+                    handled = true
+                }
+                break
+            }
+        }
+        if !handled { list.entries.push(e.duplicate()) }
+    }
+}
+
+pub fn ProtoModel.select_model(m: ProtoModel, models: Vec<ProtoModel>, ranges: Vec<StorageRange>) -> u32 {
+    let best = NIL
+    let best_score: i32 = 500
+    for id in m.members {
+        let score = ScoreProtoModel {}
+        for range in ranges { score.add_parameter(models[id.to_u64()].input, range) }
+        let rank = score.do_score()
+        if rank < best_score {
+            best_score = rank
+            best = id
+            if rank == 0 { break }
+        }
+    }
+    best
+}
+
+pub fn ProtoModel.derive_input_map(m: ProtoModel, mut active: ParamActive) fails { TrialError } {
+    m.input.fillin_map(mut active)?
+}
+
+pub fn ProtoModel.derive_output_map(m: ProtoModel, mut active: ParamActive) fails { TrialError } {
+    m.output.fillin_map(mut active)?
+}
+
+pub fn ProtoModel.unjustified_input_param(m: ProtoModel, range: StorageRange) -> Option<StorageRange> {
+    m.input.unjustified_container(range)
+}
+
+pub fn Architecture.compatible_models(a: Architecture, first: u32, second: u32) -> bool {
+    if first.to_u64() >= a.models.len() || second.to_u64() >= a.models.len() { return false }
+    first == second || a.models[first.to_u64()].alias_parent == second || a.models[second.to_u64()].alias_parent == first
+}
+
+/// Assign storage and intern joined locations in the architecture address space.
+pub fn Architecture.assign_parameter_storage(mut a: Architecture, model: u32, proto: Prototype,
+    ignore_output_error: bool) -> Vec<ParameterStorage> fails { AssignError, SpecError } {
+    if model.to_u64() >= a.models.len() { fail AssignError.Model }
+    let ctx = a.assignment_context()
+    let result = a.models[model.to_u64()].assign_parameter_storage(proto, ctx, ignore_output_error)?
+    for i in 0..result.len() {
+        if result[i].range.space != JOIN_SPACE { continue }
+        let pieces = result[i].pieces.slice(0, result[i].pieces.len())
+        let logical = if pieces.len() == 1 { result[i].range.size } else { 0 }
+        let joined = a.get_join(pieces, logical)?
+        result[i].range.offset = joined.offset + result[i].join_delta
+    }
+    result
+}

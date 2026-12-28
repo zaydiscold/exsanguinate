@@ -258,8 +258,17 @@ def prepare(path, name, tree, code_path):
         for join in proto.findall("./output/pentry/addr[@space='join']"):
             for key, value in join.attrib.items():
                 if key.startswith('piece') and ':' not in value:
-                    extra.append(f'effect:output:{value}')
-        for kind in ('input', 'output', 'unaffected', 'killedbycall', 'returnaddress'):
+                    extra.append(f'effect:output:{value}:1:0:1')
+        seen = set()
+        for entry_spec in proto.findall('./output//pentry'):
+            reg = entry_spec.find('register')
+            if reg is None:
+                continue
+            cls = int(entry_spec.get('storage', entry_spec.get('metatype')) == 'float')
+            secondary = int(cls in seen and output.find('rule') is not None)
+            seen.add(cls)
+            extra.append(f"effect:output:{reg.get('name')}:{entry_spec.get('minsize',1)}:{cls}:{secondary}")
+        for kind in ('input', 'unaffected', 'killedbycall', 'returnaddress'):
             for reg in proto.findall(f'./{kind}//register'):
                 extra.append(f"effect:{kind}:{reg.get('name')}")
     records, decls = records_and_declarations(commands, ptr)

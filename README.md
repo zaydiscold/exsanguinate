@@ -24,7 +24,7 @@ Exsanguinate is a partial port. Its command line and analysis engine are written
 
 The [module map](docs/progress.md#module-map) links 48 measurements to 24 of 98 installed modules. A link marks a tested behavior. Entire modules can have substantial gaps. Text similarity and execution agreement use different inputs and answer different questions.
 
-The C text score has a limit worth knowing. That printer reshapes the output of a small decompiler written for x86-64 and ARM64, and its rules were developed against the same 530 expectations. It says little about other programs. The [engine port](docs/decompiler-port.md) replaces it with Ghidra’s own pipeline. So far its function state matches Ghidra exactly through SSA construction on 158 of 158 test functions, and [each finished package](docs/decompiler-port.md#where-it-stands) has its own count. The target is [every pass](docs/run/passes.json) of a 29,839 step trace.
+The C text score has a limit worth knowing. That printer reshapes the output of a small decompiler written for x86-64 and ARM64, and its rules were developed against the same 530 expectations. It says little about other programs. The [engine port](docs/decompiler-port.md) replaces it with Ghidra’s own pipeline. So far its function state matches Ghidra exactly through SSA construction and dead code removal on 158 of 158 test functions, and [each finished package](docs/decompiler-port.md#where-it-stands) has its own count. The target is [every pass](docs/run/passes.json) of a 29,839 step trace.
 
 ## Performance
 

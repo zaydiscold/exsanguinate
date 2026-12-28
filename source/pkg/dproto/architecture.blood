@@ -1,0 +1,468 @@
+/// Processor and compiler specification storage from Ghidra architecture.cc and globalcontext.cc.
+namespace dproto
+
+pub struct ProtoSpace {
+    pub name: str
+    pub address_size: i32
+    pub word_size: u64
+    pub highest: u64
+    pub big_endian: bool
+    pub delay: u32
+    pub backing_space: u32 = NIL
+    pub base_register: StorageRange = StorageRange {}
+    pub reverse_justify: bool = false
+    pub grows_negative: bool = true
+    pub truncated: bool = false
+}
+
+pub struct RegisterData {
+    pub name: str
+    pub range: StorageRange
+    pub renamed: str
+    pub alias: str
+    pub group: str
+    pub lane_sizes: Vec<i32>
+    pub hidden: bool
+    pub volatile: bool
+}
+
+pub struct MemoryBlock {
+    pub name: str
+    pub start_address: str
+    pub length: u64
+    pub initialized: bool
+    pub attributes: Vec<SpecAttribute>
+}
+
+@derive(Copy)
+pub struct TrackedRegister {
+    pub scope: ScopeRange
+    pub register: StorageRange
+    pub value: u64
+}
+
+pub struct JoinRecord {
+    pub range: StorageRange
+    pub pieces: Vec<StorageRange>
+}
+
+pub struct SpaceTruncation {
+    pub name: str
+    pub address_size: i32
+}
+
+pub struct Architecture {
+    pub spaces: Vec<ProtoSpace> = []
+    pub registers: Map<str, StorageRange> = Map.new()
+    pub big_endian: bool = false
+    pub code_space: u32 = NIL
+    pub data_space: u32 = NIL
+    pub unique_space: u32 = NIL
+    pub stack_space: u32 = NIL
+    pub default_return: StorageRange = StorageRange {}
+    pub joins: Vec<JoinRecord> = []
+    next_join: u64 = 0
+    pub global_ranges: Vec<ScopeRange> = []
+    pub volatile_ranges: Vec<ScopeRange> = []
+    pub tracked: Vec<TrackedRegister> = []
+    tracked_sets: Vec<(ScopeRange, u64, u64)> = []
+    pub register_data: Vec<RegisterData> = []
+    pub memory_blocks: Vec<MemoryBlock> = []
+    pub models: Vec<ProtoModel> = []
+    pub default_model: u32 = NIL
+    pub eval_current_model: u32 = NIL
+    pub eval_called_model: u32 = NIL
+    /// Index of the unmodified data_organization element in compiler_spec, or NIL.
+    pub data_organization: u32 = NIL
+    pub compiler_spec: SpecDocument = SpecDocument { nodes: [] }
+    pub processor_spec: SpecDocument = SpecDocument { nodes: [] }
+}
+
+pub fn Architecture.space_index(a: Architecture, name: str) -> u32 {
+    if name == "join" { return JOIN_SPACE }
+    for i in 0..a.spaces.len() {
+        if a.spaces[i].name == name { return i.to_u32() }
+    }
+    NIL
+}
+
+pub fn Architecture.space_name(a: view Architecture, id: u32) -> view str from { a } {
+    if id == JOIN_SPACE { return "join" }
+    if id.to_u64() >= a.spaces.len() { return "-" }
+    a.spaces[id.to_u64()].name
+}
+
+fn Architecture.require_space(a: Architecture, name: str) -> u32 fails { SpecError } {
+    let id = a.space_index(name)
+    if id == NIL { fail SpecError.Invalid { reason: "Unknown space: $name" } }
+    id
+}
+
+fn Architecture.require_register(a: Architecture, name: str) -> StorageRange fails { SpecError } {
+    let .Some(reg) = a.registers.lookup(name) else {
+        fail SpecError.Invalid { reason: "Unknown register name: $name" }
+    }
+    reg
+}
+
+@overflow(wrap)
+fn space_highest(size: i32, unit: u64) -> u64 {
+    if size >= 8 { return std.u64.MAX }
+    ((1u64 << (size * 8).to_u64()) * unit) - 1
+}
+
+pub fn Architecture.read(language: sleigh.Language, processor: [u8], compiler: [u8]) -> Architecture fails { SpecError } {
+    let truncations: Vec<SpaceTruncation> = []
+    Architecture.read_with_truncations(language, processor, compiler, truncations)?
+}
+
+pub fn Architecture.read_with_truncations(language: sleigh.Language, processor: [u8], compiler: [u8],
+    truncations: Vec<SpaceTruncation>) -> Architecture fails { SpecError } {
+    let a = Architecture {
+        big_endian: language.big, code_space: language.code_space, data_space: language.code_space,
+        unique_space: language.unique_space,
+    }
+    for space in language.spaces {
+        a.spaces.push(ProtoSpace {
+            name: space.name.clone(), address_size: space.size.to_i32(), word_size: space.unit,
+            highest: space.highest, big_endian: space.big, delay: space.delay,
+        })
+    }
+    for truncation in truncations {
+        let id = a.require_space(truncation.name)?
+        if truncation.address_size <= 0 || truncation.address_size > 8 || id == JOIN_SPACE {
+            fail SpecError.Invalid { reason: "Invalid space truncation: ${truncation.name}" }
+        }
+        let i = id.to_u64()
+        a.spaces[i].address_size = truncation.address_size
+        a.spaces[i].highest = space_highest(truncation.address_size, a.spaces[i].word_size)
+        a.spaces[i].truncated = true
+    }
+    for i in 0..language.symbols.len() {
+        let sym = language.symbols[i]
+        if sym.kind == sleigh.SymKind.Varnode {
+            let name = try { std.text.from_utf8_slice(language.name(i))? }
+                catch { _ => fail SpecError.Invalid { reason: "Invalid register name in SLEIGH language" } }
+            a.registers.insert(move name, StorageRange { space: sym.a, offset: sym.offset, size: sym.size.to_i32() })
+        }
+    }
+    let pspec = SpecDocument.read(processor)?
+    let cspec = SpecDocument.read(compiler)?
+    a.decode_processor(pspec)?
+    a.decode_compiler(cspec)?
+    a.processor_spec = move pspec
+    a.compiler_spec = move cspec
+    a
+}
+
+fn Architecture.add_spacebase(mut a: Architecture, n: SpecNode, stack: bool) fails { SpecError } {
+    let base = a.require_space(n.attr("space"))?
+    if base == JOIN_SPACE { fail SpecError.Invalid { reason: "Invalid spacebase backing space" } }
+    let reg = a.require_register(n.attr("register"))?
+    let size = reg.size
+    if stack && a.spaces[base.to_u64()].truncated && size > a.spaces[base.to_u64()].address_size {
+        size = a.spaces[base.to_u64()].address_size
+    }
+    if size != reg.size {
+        if a.spaces[reg.space.to_u64()].big_endian { reg.offset += (reg.size - size).to_u64() }
+        reg.size = size
+    }
+    let unit = a.spaces[base.to_u64()].word_size
+    let name = if stack { "stack" } else { n.attr("name") }
+    let id = a.spaces.len().to_u32()
+    a.spaces.push(ProtoSpace { name: move name, address_size: size, word_size: unit,
+        highest: space_highest(size, unit), big_endian: a.big_endian, delay: a.spaces[reg.space.to_u64()].delay + 1,
+        backing_space: base, base_register: reg, reverse_justify: stack && n.boolean("reversejustify", false),
+        grows_negative: stack && (!n.has("growth") || n.attr("growth") == "negative") })
+    if stack { a.stack_space = id }
+}
+
+fn Architecture.read_scope(a: Architecture, node: SpecNode) -> ScopeRange fails { SpecError } {
+    if node.has("name") {
+        let reg = a.require_register(node.attr("name"))?
+        return ScopeRange { space: reg.space, first: reg.offset, last: reg.last() }
+    }
+    let space = a.require_space(node.attr("space"))?
+    let highest = if space == JOIN_SPACE { std.u64.MAX } else { a.spaces[space.to_u64()].highest }
+    ScopeRange { space: space, first: node.number("first", 0)?, last: node.number("last", highest)? }
+}
+
+fn Architecture.get_join(mut a: Architecture, pieces: Vec<StorageRange>, logical: i32) -> StorageRange fails { SpecError } {
+    if pieces.is_empty() { fail SpecError.Invalid { reason: "Cannot create a join without pieces" } }
+    if logical == 0 && pieces.len() == 1 {
+        fail SpecError.Invalid { reason: "Cannot create a single piece join without a logical size" }
+    }
+    if logical != 0 && pieces.len() != 1 {
+        fail SpecError.Invalid { reason: "Cannot specify logical size for multiple piece join" }
+    }
+    let size = logical
+    if size == 0 {
+        for piece in pieces { size += piece.size }
+    }
+    if size <= 0 { fail SpecError.Invalid { reason: "Cannot create a zero size join" } }
+    for join in a.joins {
+        if join.range.size != size || join.pieces.len() != pieces.len() { continue }
+        let same = for i in 0..pieces.len() {
+            if join.pieces[i] != pieces[i] { break false }
+        } else { true }
+        if same { return join.range }
+    }
+    let range = StorageRange { space: JOIN_SPACE, offset: a.next_join, size: size }
+    a.joins.push(JoinRecord { range: range, pieces: pieces.slice(0, pieces.len()) })
+    a.next_join += (size.to_u64() + 15) & ~15u64
+    range
+}
+
+fn Architecture.read_storage(mut a: Architecture, node: SpecNode) -> (StorageRange, Vec<StorageRange>) fails { SpecError } {
+    let space = node.attr("space")
+    if space.is_empty() {
+        if node.has("name") { return (a.require_register(node.attr("name"))?, []) }
+        return (StorageRange {}, [])
+    }
+    let id = a.require_space(space)?
+    if id != JOIN_SPACE {
+        return (StorageRange { space: id, offset: node.number("offset", 0)?, size: node.integer("size", 0)? }, [])
+    }
+    let pieces: Vec<StorageRange> = []
+    let i: u32 = 1
+    while true {
+        let key = "piece$i"
+        if !node.has(key) { break }
+        let name = node.attr(key)
+        let fields = name.split(":")
+        if fields.len() == 1 {
+            pieces.push(a.require_register(name)?)
+        } else {
+            if fields.len() != 3 { fail SpecError.Invalid { reason: "join address piece attribute is malformed" } }
+            pieces.push(StorageRange { space: a.require_space(fields[0])?, offset: parse_integer(fields[1])?,
+                size: parse_integer(fields[2])?.to_i32() })
+        }
+        i += 1
+    }
+    let range = a.get_join(pieces, node.integer("logicalsize", 0)?)?
+    (range, move pieces)
+}
+
+fn Architecture.decode_tracked(mut a: Architecture, d: SpecDocument, n: SpecNode) fails { SpecError } {
+    for id in n.children {
+        let group = d.nodes[id.to_u64()]
+        if group.name != "tracked_set" { continue }
+        let scope = a.read_scope(group)?
+        let first = a.tracked.len()
+        for child in group.children {
+            let item = d.nodes[child.to_u64()]
+            let (reg, _) = a.read_storage(item)?
+            a.tracked.push(TrackedRegister { scope: scope, register: reg, value: item.number("val", 0)? })
+        }
+        a.tracked_sets.push((scope, first, a.tracked.len()))
+    }
+}
+
+fn Architecture.decode_register_data(mut a: Architecture, d: SpecDocument, node: SpecNode) fails { SpecError } {
+    for id in node.children {
+        let item = d.nodes[id.to_u64()]
+        let name = item.attr("name")
+        let sizes: Vec<i32> = []
+        for text in item.attr("vector_lane_sizes").replace(",", " ").split(" ") {
+            if !text.is_empty() { sizes.push(parse_integer(text)?.to_i32()) }
+        }
+        let vol = item.boolean("volatile", false)
+        let range = a.registers.lookup(name) ?? StorageRange {}
+        if range.space == NIL && (vol || !sizes.is_empty()) { let _ = a.require_register(name)? }
+        if vol {
+            insert_scope(mut a.volatile_ranges, ScopeRange { space: range.space, first: range.offset, last: range.last() })
+        }
+        a.register_data.push(RegisterData { name: move name, range: range, renamed: item.attr("rename"),
+            alias: item.attr("alias"), lane_sizes: move sizes, group: item.attr("group"), volatile: vol, hidden: item.boolean("hidden", false) })
+    }
+}
+
+fn Architecture.decode_processor(mut a: Architecture, d: SpecDocument) fails { SpecError } {
+    let root = d.nodes[0]
+    if root.name != "processor_spec" { fail SpecError.Invalid { reason: "No processor configuration tag found" } }
+    for id in root.children {
+        let node = d.nodes[id.to_u64()]
+        match node.name {
+            "data_space" => a.data_space = a.require_space(node.attr("space"))?,
+            "context_data" => a.decode_tracked(d, node)?,
+            "register_data" => a.decode_register_data(d, node)?,
+            "default_memory_blocks" => {
+                for child in node.children {
+                    let item = d.nodes[child.to_u64()]
+                    let attrs: Vec<SpecAttribute> = []
+                    for attr in item.attrs { attrs.push(SpecAttribute { name: attr.name.clone(), value: attr.value.clone() }) }
+                    a.memory_blocks.push(MemoryBlock { name: item.attr("name"), start_address: item.attr("start_address"),
+                        length: item.number("length", 0)?, initialized: item.boolean("initialized", false), attributes: move attrs })
+                }
+            },
+            "volatile" => {
+                for child in node.children { insert_scope(mut a.volatile_ranges, a.read_scope(d.nodes[child.to_u64()])?) }
+            },
+            "programcounter" | "incidentalcopy" | "jumpassist" | "segmentop" | "inferptrbounds" |
+                "segmented_address" | "default_symbols" | "address_shift_amount" | "properties" => {},
+            _ => fail SpecError.Invalid { reason: "Unknown element in <processor_spec>" },
+        }
+    }
+}
+
+pub fn Architecture.model_index(a: Architecture, name: str) -> u32 {
+    for i in 0..a.models.len() {
+        if a.models[i].name == name { return i.to_u32() }
+    }
+    NIL
+}
+
+pub fn Architecture.unknown_model(mut a: Architecture, name: str) -> u32 {
+    let old = a.model_index(name)
+    if old != NIL { return old }
+    let id = a.models.len().to_u32()
+    let from = a.default_model
+    if from == NIL { return NIL }
+    let model = a.models[from.to_u64()].alias(name, from)
+    model.printed = name != "unknown"
+    model.unknown = true
+    a.models.push(move model)
+    id
+}
+
+fn Architecture.add_alias(mut a: Architecture, name: str, parent: str) fails { SpecError } {
+    let id = a.model_index(parent)
+    if id == NIL { fail SpecError.Invalid { reason: "Requesting non-existent prototype model: $parent" } }
+    let model = a.models[id.to_u64()]
+    if !model.members.is_empty() { fail SpecError.Invalid { reason: "Cannot make alias of merged model: $parent" } }
+    if model.alias_parent != NIL { fail SpecError.Invalid { reason: "Cannot make alias of an alias: $parent" } }
+    let alias = model.alias(name, id)
+    let _ = a.add_model(move alias)?
+}
+
+fn Architecture.add_model(mut a: Architecture, move model: ProtoModel) -> u32 fails { SpecError } {
+    if a.model_index(model.name) != NIL {
+        fail SpecError.Invalid { reason: "Duplicate ProtoModel name: ${model.name}" }
+    }
+    let id = a.models.len().to_u32()
+    a.models.push(move model)
+    id
+}
+
+fn Architecture.decode_compiler(mut a: Architecture, doc: SpecDocument) fails { SpecError } {
+    let root = doc.nodes[0]
+    if root.name != "compiler_spec" { fail SpecError.Invalid { reason: "No compiler configuration tag found" } }
+    let globals: Vec<u32> = []
+    for id in root.children {
+        let node = doc.nodes[id.to_u64()]
+        match node.name {
+            "stackpointer" => a.add_spacebase(node, true)?,
+            "spacebase" => a.add_spacebase(node, false)?,
+            "context_data" => a.decode_tracked(doc, node)?,
+            "returnaddress" => {
+                if !node.children.is_empty() {
+                    if a.default_return.space != NIL { fail SpecError.Invalid { reason: "Multiple <returnaddress> tags in .cspec" } }
+                    let (range, _) = a.read_storage(doc.nodes[node.children[0].to_u64()])?
+                    a.default_return = range
+                }
+            },
+            "data_organization" => a.data_organization = id,
+            "global" => { for child in node.children { globals.push(child) } },
+            "default_proto" => {
+                for child in node.children {
+                    if a.default_model != NIL { fail SpecError.Invalid { reason: "More than one default prototype model" } }
+                    let model = a.decode_model(doc, doc.nodes[child.to_u64()])?
+                    a.default_model = a.add_model(move model)?
+                }
+            },
+            "prototype" | "resolveprototype" => {
+                let model = a.decode_model(doc, node)?
+                let _ = a.add_model(move model)?
+            },
+            "eval_current_prototype" | "eval_called_prototype" => {
+                let name = node.attr("name")
+                let model = a.model_index(name)
+                if model == NIL { fail SpecError.Invalid { reason: "Unknown prototype model name: $name" } }
+                if node.name == "eval_current_prototype" { a.eval_current_model = model }
+                else { a.eval_called_model = model }
+            },
+            "modelalias" => a.add_alias(node.attr("name"), node.attr("parent"))?,
+            "readonly" | "segmentop" | "enum" | "nohighptr" | "prefersplit" | "aggressivetrim" |
+                "callfixup" | "callotherfixup" | "funcptr" | "deadcodedelay" | "inferptrbounds" => {},
+            _ => fail SpecError.Invalid { reason: "Unknown element in <compiler_spec>" },
+        }
+    }
+    for id in globals {
+        let range = a.read_scope(doc.nodes[id.to_u64()])?
+        insert_scope(mut a.global_ranges, range)
+    }
+    let other = a.space_index("OTHER")
+    if other != NIL { insert_scope(mut a.global_ranges, ScopeRange { space: other, first: 0, last: a.spaces[other.to_u64()].highest }) }
+    if a.models.is_empty() { fail SpecError.Invalid { reason: "No default prototype specified" } }
+    if a.default_model == NIL {
+        a.default_model = 0
+        for i in 1..a.models.len() {
+            if a.models[i].name < a.models[a.default_model.to_u64()].name { a.default_model = i.to_u32() }
+        }
+    }
+    if a.model_index("__thiscall") == NIL {
+        let default_name = a.models[a.default_model.to_u64()].name.clone()
+        a.add_alias("__thiscall", default_name)?
+    }
+}
+
+pub fn Architecture.assignment_context(a: Architecture) -> AssignmentContext {
+    let pointer = a.spaces[a.data_space.to_u64()].address_size
+    let stack = if a.stack_space == NIL { 0 } else { a.spaces[a.stack_space.to_u64()].address_size }
+    let regs: Set<StorageRange> = Set.new()
+    a.registers.for_each { _, register => let _ = regs.insert(register) }
+    let bases: Set<u32> = Set.new()
+    for i in 0..a.spaces.len() {
+        if a.spaces[i].backing_space != NIL { let _ = bases.insert(i.to_u32()) }
+    }
+    AssignmentContext { register_ranges: move regs, spacebases: move bases, pointer_size: pointer, pointer_alignment: a.type_alignment(pointer),
+        stack_pointer_size: stack, stack_pointer_alignment: a.type_alignment(stack) }
+}
+
+fn Architecture.alignment_map(a: Architecture, size: i32) -> i32 {
+    if size <= 0 { return 1 }
+    if a.data_organization != NIL {
+        let doc = a.compiler_spec
+        let node = doc.nodes[a.data_organization.to_u64()]
+        for id in node.children {
+            let child = doc.nodes[id.to_u64()]
+            if child.name != "size_alignment_map" || child.children.is_empty() { continue }
+            let best: i32 = 0
+            let result: i32 = 1
+            for item in child.children {
+                let entry = doc.nodes[item.to_u64()]
+                let width = entry.integer("size", 0) ?? 0
+                if width >= best && width <= size {
+                    best = width
+                    result = entry.integer("alignment", 1) ?? 1
+                }
+            }
+            return result
+        }
+    }
+    if size >= 8 { return 8 }
+    if size >= 4 { return 4 }
+    if size >= 2 { return 2 }
+    1
+}
+
+
+pub fn Architecture.type_alignment(a: Architecture, size: i32) -> i32 {
+    let align = a.alignment_map(size)
+    let padded = (size + align - 1) / align * align
+    a.alignment_map(padded)
+}
+
+
+/// Register values in the most recent tracked set that covers the code address.
+pub fn Architecture.tracked_at(a: Architecture, space: u32, offset: u64) -> Vec<TrackedRegister> {
+    let i = a.tracked_sets.len()
+    while i > 0 {
+        i -= 1
+        let (scope, first, last) = a.tracked_sets[i]
+        if scope.space == space && offset >= scope.first && offset <= scope.last {
+            return a.tracked.slice(first, last)
+        }
+    }
+    []
+}

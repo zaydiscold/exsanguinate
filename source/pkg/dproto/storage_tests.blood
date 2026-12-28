@@ -1,0 +1,77 @@
+/// Regression cases for Ghidra fspec.cc and modelrules.cc storage semantics.
+namespace dproto
+
+test "right justification, slot reversal and container width" {
+    let e = ParamEntry { range: StorageRange { space: 1, offset: 64, size: 96 },
+        min_size: 1, alignment: 8, slots: 12, groups: [3], big_endian: true, reverse_stack: true }
+    let slot: i32 = 0
+    let range = e.get_addr_by_slot(mut slot, 3, 4, true)
+    assert range == StorageRange { space: 1, offset: 157, size: 3 }
+    assert e.justified_contain(range) == 0
+    assert e.get_slot(range.offset, 2) == 3
+    assert (e.get_container(range) ?? StorageRange {}) == StorageRange { space: 1, offset: 152, size: 8 }
+    assert slot == 1
+}
+
+test "join groups and justified offsets follow significance order" {
+    let first = StorageRange { space: 2, offset: 4, size: 4 }
+    let second = StorageRange { space: 2, offset: 12, size: 4 }
+    let list = ParamList { entries: [ParamEntry { range: first, min_size: 1, groups: [0] },
+        ParamEntry { range: second, min_size: 1, groups: [1] }] }
+    let pair = ParamEntry { range: StorageRange { space: JOIN_SPACE, size: 8 },
+        min_size: 5, groups: [2], pieces: [first, second] }
+    pair.resolve_groups(list)?
+    assert pair.group() == 0
+    assert pair.groups.len() == 2
+    assert pair.justified_contain(first) == 4
+    assert pair.justified_contain(second) == 0
+    assert pair.check_low && pair.check_high
+}
+
+test "discard a partial floating register when its space has no join manager" {
+    let registers = ParamList { entries: [
+        ParamEntry { range: StorageRange { space: 1, offset: 12, size: 8 }, min_size: 1,
+            storage_class: FLOAT, groups: [0], extension: Extension.Float },
+        ParamEntry { range: StorageRange { space: 1, offset: 0, size: 8 }, min_size: 1, groups: [1] }],
+        group_count: 2 }
+    let ctx = AssignmentContext { pointer_size: 8, pointer_alignment: 8 }
+    let proto = Prototype { output: TypeDescriptor.scalar(0, 1, Metatype.Void),
+        inputs: [TypeDescriptor.scalar(4, 4, Metatype.Float), TypeDescriptor.scalar(8, 8, Metatype.Float)] }
+    let result: Vec<ParameterStorage> = [ParameterStorage {}]
+    registers.assign_input_map(proto, ctx, mut result)?
+    assert result[1].range == StorageRange { space: 1, offset: 0, size: 4 }
+    assert result[2].range == StorageRange { space: 1, offset: 12, size: 8 }
+}
+
+test "inactive exclusions preserve a possible trial before an active register" {
+    let first = StorageRange { space: 1, offset: 4, size: 4 }
+    let second = StorageRange { space: 1, offset: 12, size: 4 }
+    let third = StorageRange { space: 1, offset: 16, size: 4 }
+    let int_first = ParamEntry { range: first, min_size: 1, groups: [0] }
+    let float_first = ParamEntry { range: second, min_size: 1, groups: [0], storage_class: FLOAT }
+    let list = ParamList { entries: [move float_first, move int_first, ParamEntry { range: third,
+        min_size: 1, groups: [1] }], group_count: 2, resource_start: [0, 2] }
+    let active = ParamActive {}
+    let i = active.register_trial(second, false)
+    active.trials[i].mark_inactive()
+    let j = active.register_trial(first, false)
+    active.trials[j].flags |= TRIAL_REALISTIC
+    let k = active.register_trial(third, false)
+    active.trials[k].mark_active()
+    list.fillin_map(mut active)?
+    assert active.trials[0].range == second && active.trials[0].is_no_use()
+    assert active.trials[1].range == first && active.trials[1].is_used()
+    assert active.trials[2].range == third && active.trials[2].is_used()
+}
+
+test "size filters and variadic qualifier accept arguments before the boundary" {
+    let data = std.bytes.of_str("<rule><datatype name=\"int\" sizes=\"4,8\"/><varargs/><consume storage=\"general\"/></rule>")
+    let doc = SpecDocument.read(data.view_of())?
+    let list = ParamList {}
+    let rule = doc.rule(doc.nodes[0], list, false)?
+    let proto = Prototype { output: TypeDescriptor.scalar(0, 1, Metatype.Void), first_vararg: 3 }
+    let int4 = TypeDescriptor.scalar(4, 4, Metatype.Int)
+    let int6 = TypeDescriptor.scalar(6, 4, Metatype.Int)
+    assert rule.matches(int4, proto, 1)
+    assert !rule.matches(int6, proto, 1)
+}

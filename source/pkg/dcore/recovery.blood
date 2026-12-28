@@ -1,0 +1,317 @@
+/// ActionDirectWrite, active parameter trials and return recovery from coreaction.cc,
+/// funcdata_varnode.cc (AncestorRealistic, ancestorOpUse, onlyOpUse) and fspec.cc.
+namespace dcore
+
+fn Varnode.storage(v: Varnode) -> sleigh.Var { sleigh.Var { space: v.space, offset: v.offset, size: v.size } }
+
+priv fn Funcdata.direct_source(f: Funcdata, vn: u32, locked: bool, big: bool) -> bool {
+    let v = f.vars[vn.to_u64()]
+    if v.is_input() {
+        if (v.flags & (VN_PERSIST | VN_SPACEBASE | VN_TYPELOCK)) != 0 || (v.addl & VA_LOCKED_INPUT) != 0 { return true }
+        if locked { return false }
+        let r = Region { loc: v.storage(), big: big, addr_size: 0, id: NIL }
+        if f.candidate(r, Effect.Input) is .Some(loc) { return loc.size == v.size }
+        return false
+    }
+    if !v.is_written() { return v.is_constant() && (v.flags & VN_INDIRECT_CREATION) == 0 }
+    let p = f.ops[v.def.to_u64()]
+    if (p.flags & OP_MARKER) != 0 { return false }
+    if (v.flags & VN_PERSIST) != 0 { return true }
+    if p.code != CPUI_COPY { return p.code != CPUI_PIECE && p.code != CPUI_SUBPIECE }
+    if (v.addl & VA_STACK_STORE) == 0 { return false }
+    let src = f.vars[f.input(v.def, 0).to_u64()]
+    if src.def != NIL && f.ops[src.def.to_u64()].code == CPUI_COPY { src = f.vars[f.input(src.def, 0).to_u64()] }
+    src.def != NIL && (f.ops[src.def.to_u64()].flags & OP_MARKER) != 0
+}
+
+pub fn action_direct_write(mut f: Funcdata, big: bool, propagate_indirect: bool) {
+    let work: Vec<u32> = []
+    let here = f.find_symbol(f.entry)
+    let locked = here != NIL && f.symbols[here.to_u64()].locked
+    for i in 0u64..f.vars.len() {
+        let v = f.vars[i]
+        if v.gone { continue }
+        f.vars[i].flags &= ~VN_DIRECTWRITE
+        if f.direct_source(i.to_u32(), locked, big) {
+            f.vars[i].flags |= VN_DIRECTWRITE
+            work.push(i.to_u32())
+        } else if !propagate_indirect && v.def != NIL && f.ops[v.def.to_u64()].code == CPUI_INDIRECT {
+            let input = f.vars[f.input(v.def, 0).to_u64()]
+            if input.space != v.space || input.offset != v.offset || (v.flags & VN_PERSIST) != 0 { f.vars[i].flags |= VN_DIRECTWRITE }
+        }
+    }
+    while work.len() != 0 {
+        let n = work.len() - 1
+        let edge = f.vars[work[n].to_u64()].first_use
+        work.truncate(n)
+        while edge != NIL {
+            let item = f.uses[edge.to_u64()]
+            let p = f.ops[item.op.to_u64()]
+            edge = item.next
+            if p.out == NIL || (f.vars[p.out.to_u64()].flags & VN_DIRECTWRITE) != 0 { continue }
+            f.vars[p.out.to_u64()].flags |= VN_DIRECTWRITE
+            if propagate_indirect || p.code != CPUI_INDIRECT || (p.flags & OP_INDIRECT_STORE) != 0 { work.push(p.out) }
+        }
+    }
+}
+
+@derive(Copy, Eq)
+enum Movement { Invalid, Killed, Valid, Solid }
+
+fn Funcdata.transparent(f: Funcdata, v: Varnode, big: bool) -> bool {
+    let p = f.ops[v.def.to_u64()]
+    let x = f.vars[f.input(v.def, 0).to_u64()]
+    if v.space == f.unique_space || (p.addl & OA_INCIDENTAL_COPY) != 0 || (x.flags & VN_INCIDENTAL_COPY) != 0 { return true }
+    if p.code == CPUI_COPY { return v.space == x.space && v.offset == x.offset }
+    if !contains(x.storage(), v.storage()) { return false }
+    let off = v.offset - x.offset
+    let skip = if big { (x.size - v.size).to_u64() - off } else { off }
+    skip == f.vars[f.input(v.def, 1).to_u64()].offset
+}
+
+priv fn Funcdata.realistic(mut f: Funcdata, vn: u32, size: u32, offset: u64, big: bool, allow: bool,
+                      depth: u32, mut seen: Vec<u32>) -> Movement {
+    let v = f.vars[vn.to_u64()]
+    if (v.flags & VN_MARK) != 0 { return Movement.Valid }
+    if !v.is_written() {
+        if v.is_input() && ((v.flags & VN_UNAFFECTED) != 0 || (v.flags & (VN_PERSIST | VN_DIRECTWRITE)) == 0) { return Movement.Invalid }
+        return Movement.Valid
+    }
+    f.vars[vn.to_u64()].flags |= VN_MARK
+    seen.push(vn)
+    let p = f.ops[v.def.to_u64()]
+    let x = f.input(v.def, 0)
+    match p.code {
+        61 => {
+            if (p.flags & OP_INDIRECT_CREATION) != 0 {
+                if (f.vars[x.to_u64()].flags & VN_INDIRECT_CREATION) != 0 { return Movement.Killed }
+                return Movement.Valid
+            }
+            if (p.flags & OP_INDIRECT_STORE) == 0 && ((v.flags & VN_RETURN_ADDRESS) != 0 || v.space != STACK_SPACE) { return Movement.Invalid }
+            f.realistic(x, size, offset, big, allow, depth, mut seen)
+        },
+        1 | 63 => {
+            if f.transparent(v, big) {
+                let delta = if p.code == CPUI_COPY { 0u64 } else { f.vars[f.input(v.def, 1).to_u64()].offset }
+                return f.realistic(x, size, offset + delta, big, allow, depth, mut seen)
+            }
+            let cur = x
+            for _ in 0u64..f.vars.len() {
+                let src = f.vars[cur.to_u64()]
+                if src.is_input() && ((src.flags & VN_DIRECTWRITE) == 0 ||
+                    (p.code == CPUI_SUBPIECE && (src.flags & VN_UNAFFECTED) != 0)) { return Movement.Invalid }
+                if src.def == NIL { break }
+                let pred = f.ops[src.def.to_u64()]
+                if (pred.addl & OA_STORE_UNMAPPED) != 0 { return Movement.Invalid }
+                if pred.code == CPUI_COPY || pred.code == CPUI_SUBPIECE { cur = f.input(src.def, 0) }
+                else if pred.code == CPUI_PIECE && p.code == CPUI_COPY { cur = f.input(src.def, 1) }
+                else { break }
+            }
+            Movement.Solid
+        },
+        60 => {
+            let killed = false
+            let solid = NIL
+            for slot in 0u32..p.n_ins {
+                let src = f.input(v.def, slot)
+                let m = f.realistic(src, size, offset, big, allow, depth + 1, mut seen)
+                if m == Movement.Invalid { return m }
+                if m == Movement.Killed { killed = true }
+                if depth == 0 && p.n_ins == 2 && m == Movement.Solid { solid = slot }
+            }
+            if !killed { return Movement.Valid }
+            if solid == NIL { return Movement.Killed }
+            let b = p.parent.to_u64()
+            if allow && f.blocks[b].pred.len() == 2 {
+                let pred = f.blocks[b].pred[solid.to_u64()]
+                if f.blocks[pred.to_u64()].succ.len() == 1 { return Movement.Valid }
+            }
+            Movement.Invalid
+        },
+        62 => {
+            if v.size > size {
+                let y = f.input(v.def, 1)
+                let lo = f.vars[y.to_u64()].size
+                if offset == 0 && lo <= size { return f.realistic(y, size, 0, big, allow, depth, mut seen) }
+                if offset == lo.to_u64() && f.vars[x.to_u64()].size <= size { return f.realistic(x, size, 0, big, allow, depth, mut seen) }
+                if v.space != STACK_SPACE { return Movement.Invalid }
+            }
+            Movement.Solid
+        },
+        _ => Movement.Solid,
+    }
+}
+
+priv fn Funcdata.realistic_trial(mut f: Funcdata, id: u32, big: bool, allow: bool) -> bool {
+    let v = f.vars[id.to_u64()]
+    if v.is_input() { return false }
+    let seen: Vec<u32> = []
+    let m = f.realistic(id, v.size, 0, big, allow, 0, mut seen)
+    for i in seen { f.vars[i.to_u64()].flags &= ~VN_MARK }
+    m == Movement.Valid || m == Movement.Solid
+}
+
+pub fn action_active_param(mut f: Funcdata, big: bool) {
+    for k in f.call_order() {
+        let c = f.calls[k.to_u64()]
+        let first = 1u32
+        if c.symbol != NIL {
+            let sym = c.symbol.to_u64()
+            if f.symbols[sym].locked && !f.symbols[sym].varargs { continue }
+            first += f.symbols[sym].inputs.len().to_u32()
+        }
+        let count = f.ops[c.op.to_u64()].n_ins
+        for slot in first..count {
+            if slot == c.placeholder { continue }
+            let id = f.input(c.op, slot)
+            let v = f.vars[id.to_u64()]
+            if v.is_input() || v.is_constant() || f.realistic_trial(id, big, true) { continue }
+            let zero = f.new_constant(v.size, 0)
+            f.op_set_input(c.op, zero, slot)
+        }
+    }
+}
+
+fn Funcdata.only_return_use(f: Funcdata, vn: u32, slot: u32) -> bool {
+    let path: Vec<(u32, bool, bool)> = [(vn, false, false)]
+    let j = 0u64
+    while j < path.len() {
+        let (id, high, cut) = path[j]
+        j += 1
+        let edge = f.vars[id.to_u64()].first_use
+        while edge != NIL {
+            let item = f.uses[edge.to_u64()]
+            let p = f.ops[item.op.to_u64()]
+            edge = item.next
+            if p.code == CPUI_RETURN && f.input(item.op, slot) == id { continue }
+            if p.code >= CPUI_LOAD && p.code <= CPUI_CALLIND || p.code == CPUI_RETURN { return false }
+            if p.out == NIL { continue }
+            if (f.vars[p.out.to_u64()].flags & VN_PERSIST) != 0 { return false }
+            let hi = high
+            let trunc = cut
+            if p.code == CPUI_PIECE && f.input(item.op, 0) == id {
+                if cut { continue }
+                hi = true
+            } else if p.code == CPUI_SUBPIECE && f.vars[f.input(item.op, 1).to_u64()].offset != 0 && !high { trunc = true }
+            let seen = for (cur, _, _) in path { if cur == p.out { break true } } else { false }
+            if !seen { path.push((p.out, hi, trunc)) }
+        }
+    }
+    true
+}
+
+fn Funcdata.ancestor_return_use(f: Funcdata, id: u32, slot: u32, level: u32, offset: u64, big: bool) -> bool {
+    if level == 0 { return false }
+    let v = f.vars[id.to_u64()]
+    if !v.is_written() { return v.is_input() && (v.flags & VN_TYPELOCK) != 0 && f.only_return_use(id, slot) }
+    let p = f.ops[v.def.to_u64()]
+    let x = f.input(v.def, 0)
+    match p.code {
+        7 | 8 => return false,
+        61 => {
+            if (p.flags & OP_INDIRECT_CREATION) != 0 { return false }
+            return f.ancestor_return_use(x, slot, level - 1, offset, big)
+        },
+        60 => {
+            for i in 0u32..p.n_ins {
+                if f.ancestor_return_use(f.input(v.def, i), slot, level - 1, offset, big) { return true }
+            }
+            return false
+        },
+        1 => {
+            if v.space == f.unique_space || (p.addl & OA_INCIDENTAL_COPY) != 0 || (f.vars[x.to_u64()].flags & VN_INCIDENTAL_COPY) != 0 {
+                return f.ancestor_return_use(x, slot, level - 1, offset, big)
+            }
+        },
+        62 => {
+            let y = f.input(v.def, 1)
+            if offset == 0 { return f.ancestor_return_use(y, slot, level - 1, 0, big) }
+            if offset == f.vars[y.to_u64()].size.to_u64() { return f.ancestor_return_use(x, slot, level - 1, 0, big) }
+            return false
+        },
+        63 => {
+            if f.transparent(v, big) {
+                let n = f.vars[f.input(v.def, 1).to_u64()].offset
+                return f.ancestor_return_use(x, slot, level - 1, offset + n, big)
+            }
+        },
+        _ => {},
+    }
+    f.only_return_use(id, slot)
+}
+
+fn Funcdata.select_output(f: Funcdata, slots: Vec<u32>, op: u32, big: bool) -> Vec<u32> {
+    let best: Vec<u32> = []
+    let best_bytes = 0u32
+    let best_class = NIL
+    for e in f.effects {
+        if e.kind != Effect.Output || e.secondary { continue }
+        let chosen: Vec<u32> = []
+        let count = 0u32
+        let valid = for j in 0u64..slots.len() {
+            let slot = if big { slots[slots.len() - j - 1] } else { slots[j] }
+            let v = f.vars[f.input(op, slot).to_u64()]
+            if !contains(e.loc, v.storage()) { continue }
+            let off = (v.offset - e.loc.offset).to_u32()
+            let skip = if big { e.loc.size - v.size - off } else { off }
+            if count != skip { break false }
+            count += v.size
+            chosen.push(slot)
+        } else { true }
+        if !valid || count < e.min_size { continue }
+        if e.storage_class < best_class || count > best_bytes {
+            best_class = e.storage_class
+            best_bytes = count
+            best = move chosen
+        }
+    }
+    best
+}
+
+fn Funcdata.build_return_output(mut f: Funcdata, op: u32, slots: Vec<u32>) {
+    let p = f.ops[op.to_u64()]
+    let value = NIL
+    for slot in slots {
+        let vn = f.input(op, slot)
+        if value == NIL { value = vn; continue }
+        let x = f.vars[vn.to_u64()]
+        let y = f.vars[value.to_u64()]
+        let piece = f.new_op(2, p.seq.pc)
+        f.op_set_opcode(piece, CPUI_PIECE)
+        let offset = if x.offset < y.offset { x.offset } else { y.offset }
+        let dst = f.new_varnode_out(x.size + y.size, x.space, offset, piece)
+        f.vars[dst.to_u64()].addl |= VA_WRITEMASK
+        f.op_set_input(piece, vn, 0)
+        f.op_set_input(piece, value, 1)
+        f.op_insert_before(piece, op)
+        value = dst
+    }
+    let ref = f.input(op, 0)
+    if value == NIL { f.op_set_all_input(op, [ref]) }
+    else { f.op_set_all_input(op, [ref, value]) }
+}
+
+pub fn action_return_recovery(mut f: Funcdata, big: bool) {
+    let here = f.find_symbol(f.entry)
+    if here != NIL && f.symbols[here.to_u64()].locked { return }
+    let returns: Vec<u32> = []
+    let op = f.by_code[CPUI_RETURN.to_u64()].first
+    while op != NIL {
+        let p = f.ops[op.to_u64()]
+        if (p.flags & (OP_DEAD | OP_HALT | OP_NORETURN | OP_MISSING | OP_UNIMPLEMENTED | OP_BADINSTRUCTION)) == 0 { returns.push(op) }
+        op = p.code_next
+    }
+    if returns.len() == 0 { return }
+    let active: Vec<u32> = []
+    let first = returns[0]
+    let n = f.ops[first.to_u64()].n_ins
+    for slot in 1u32..n {
+        for ret in returns {
+            let vn = f.input(ret, slot)
+            if vn == NIL || !f.realistic_trial(vn, big, false) { continue }
+            if f.ancestor_return_use(vn, slot, 5, 0, big) { active.push(slot); break }
+        }
+    }
+    let slots = f.select_output(active, first, big)
+    for ret in returns { f.build_return_output(ret, slots) }
+}

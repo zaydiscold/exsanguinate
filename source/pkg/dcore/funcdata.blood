@@ -42,6 +42,7 @@ pub struct OpList { pub first: u32 = NIL, pub last: u32 = NIL }
 pub struct PcodeOp {
     pub seq: SeqNum
     pub code: u8 = 0
+    pub gone: bool = false
     pub flags: u32 = OP_DEAD
     pub addl: u32 = 0
     pub out: u32 = NIL
@@ -53,8 +54,6 @@ pub struct PcodeOp {
     pub code_prev: u32 = NIL
     pub code_next: u32 = NIL
     pub n_ins: u32
-    ins: u32
-    pub gone: bool = false
 }
 
 pub struct BlockBasic {
@@ -77,6 +76,11 @@ pub struct Funcdata {
     pub ops: Vec<PcodeOp>
     pub uses: Vec<Use>
     inputs: Vec<u32>
+    input_starts: Vec<u32>
+    pub load_guards: Vec<LoadGuard>
+    pub store_guards: Vec<LoadGuard>
+    load_copies: Vec<u32>
+    pub deadcode_delays: Vec<(u32, u32)>
     pub blocks: Vec<BlockBasic>
     pub alive: OpList
     pub dead: OpList
@@ -101,6 +105,7 @@ pub struct Funcdata {
 pub fn Funcdata.new(entry: u64, code_space: u32, unique_space: u32) -> Funcdata {
     Funcdata {
         entry: entry, code_space: code_space, unique_space: unique_space,
+        input_starts: [], load_guards: [], store_guards: [], load_copies: [], deadcode_delays: [],
         vars: [], ops: [], uses: [], inputs: [], blocks: [], alive: OpList {}, dead: OpList {},
         calls: [], effects: [], tables: [], readonly: [], fixups: [], joins: [], tracked: [], symbols: [], call_returns: [],
         stack_pointer: sleigh.Var { space: NIL, size: 0, offset: 0 },
