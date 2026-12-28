@@ -54,13 +54,21 @@ fn State.map_storage(s: State, mut f: dcore.Funcdata) {
 }
 
 /// IfcParseLine and IfcMapaddress install declarations before stack alias analysis.
-fn State.declarations(mut s: State, commands: [str]) fails { dtypes.TypeError } {
-    s.types.factory.init_sleigh_core()?
+fn State.declarations(mut s: State, commands: [str], fresh: bool) fails { dtypes.TypeError } {
+    if fresh { s.types.factory.init_sleigh_core()? }
     for cmd in commands {
+        if !fresh && !cmd.starts_with("map ") { continue }
         if cmd.starts_with("decl ") {
             let line = cmd.strip_prefix("decl ") ?? fail dtypes.TypeError.InvalidType
             let declaration = s.types.factory.parse_declaration(line)?
             if declaration.kind == .Extern { s.declarations.push(move declaration) }
+        } else if cmd.starts_with("proto ") {
+            // IfcProtooverride: "proto ADDRESS DECLARATION".
+            let site = cmd.split(" ")[1].clone()
+            let line = cmd.strip_prefix("proto $site ") ?? fail dtypes.TypeError.InvalidType
+            let declaration = s.types.factory.parse_declaration("extern $line")?
+            declaration.name = "@$site"
+            s.declarations.push(move declaration)
         } else if cmd.starts_with("ptr ") {
             let w = cmd.split(" ")
             if w.len() != 5 || w[3] != "offset" { fail dtypes.TypeError.InvalidType }
@@ -79,12 +87,13 @@ fn State.declarations(mut s: State, commands: [str]) fails { dtypes.TypeError } 
             let param = s.types.factory.parse_type(text)?
             let size = s.types.factory.get(param.type_id).size.to_u32()
             let global = words[0] == "r"
-            let space = if global { s.arch.data_space } else { dcore.STACK_SPACE }
+            let space = if words[0] != "s" { s.arch.data_space } else { dcore.STACK_SPACE }
             let entry = dmerge.SymbolEntry { space: space, offset: offset, size: size }
             let flags = dcore.VN_ADDRTIED | dcore.VN_NAMELOCK | dcore.VN_TYPELOCK
             if global { flags |= dcore.VN_PERSIST }
             s.scope.symbols.push(dmerge.Symbol { name: move param.name, type_id: param.type_id,
-                flags: flags, global: global, undefined: false, entries: [move entry] })
+                flags: flags, global: global, undefined: false,
+                size_locked: s.types.factory.get(param.type_id).meta == .Unknown, entries: [move entry] })
         }
     }
 }

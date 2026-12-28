@@ -32,7 +32,8 @@ Checked on 2026-12-28 by running both programs on the same input. Each command a
 | `dinfer` | 20 pointer and type rules, 52,000 graphs | 0 | `harness/dinfer_check.py --build` |
 | `dinfer` | Type inference and casts, 26,000 generated snapshots | 0 | same |
 | `dact` | 8 control flow actions, 19,200 generated graphs and 1,144 fixture applications | 0 | `harness/dact_check.py --build` |
-| `dpool` | **From raw bytes to the end of Ghidra's full loop, joined and in order.** 158 of 158 fixture functions, 27,046 rule changes | 0 | `harness/rule_check.py --raw --through fullloop` |
+| `dpool` | **From raw bytes to the end of Ghidra's full loop, joined and in order.** Program structure is the same on 158 of 158 fixture functions. With the type of every value compared as well, 150 of 158 | 8 | `harness/rule_check.py --raw --through fullloop` |
+| `dfinal` | **The whole engine: raw bytes in, C out.** 135 of 158 fixture functions print the same C as Ghidra, byte for byte | 23 | `harness/engine_check.py` |
 | `dfinal` | From the cleanup pass to printed C, joined and in order, starting from Ghidra's state at that point: 151 of 158 fixture functions byte for byte | 7 | `harness/dfinal_check.py` |
 | `dcall` | 27 call, return, stack, switch and setup actions: 134,800 generated cases and 14,787 replays from 158 of 158 fixture functions | 0 | `harness/dcall_check.py` |
 | `dmerge` | 15 merging, stack variable and naming actions: 80,000 generated cases and 3,251 replays from 158 of 158 fixture functions | 0 | `harness/dmerge_check.py --fixtures --self-test` |
@@ -41,7 +42,7 @@ Checked on 2026-12-28 by running both programs on the same input. Each command a
 
 The joined run is `dpool`. It starts from the program's bytes and takes no state from Ghidra. It follows the code, builds SSA form, removes dead code, runs Ghidra's first pool of 134 rules until nothing changes, then block structuring, the second rule pool and the actions after it. Then it goes around again until nothing changes, as Ghidra does. On the first lap the state is compared after every rule change and every action. On later laps it is compared at six points and at the end of the lap, with the number of times each rule was tried and applied, and both sides must stop on the same lap. Around that loop is a second one, which cleans up empty blocks, labels switch cases, splits returns and turns type recovery on, then goes back for more laps until neither loop changes anything. All 158 functions are the same throughout. Blood reads the processor and compiler definition files itself. The test script unpacks the fixture and passes its bytes and declarations in.
 
-One small action lies between that point and `dfinal`. `dfinal` still starts from Ghidra's state there, not from ours, so the two halves are not joined yet.
+The two halves are joined. `dfinal raw` starts from the program's bytes, runs the loops above, then cleanup, merging, naming, casts and the printer, and starts over when an indirect call or a switch turns out to need it, as Ghidra does. Its C is the same as Ghidra's on 135 of 158. The structure comparison alone could not see a wrong type: adding types to it first showed 48 functions with one, and 8 are left.
 
 The other rows test one pass at a time, on graphs built to make it fire, and most of the graphs do. `RuleSignForm2` changes an operand and still reports that it did nothing, in Ghidra as here, so its check compares the changed operands. `RuleTransformCpool` is only checked with an empty constant pool. No fixture makes `nodejoin` change anything, so only generated graphs test it.
 

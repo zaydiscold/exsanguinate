@@ -214,6 +214,8 @@ fn Funcdata.xref_control(mut f: Funcdata, mut flow: FlowInfo, first: u32, limit:
                 after += 1
             } else if noreturn {
                 let _ = f.halt(pc, OP_NORETURN)
+                let called = f.calls[f.calls.len() - 1].symbol
+                if !f.symbols[called.to_u64()].inline_body { f.warn(false, pc, "Subroutine does not return") }
                 after += 1
             }
         }
@@ -292,6 +294,9 @@ pub fn action_start(mut f: Funcdata, l: sleigh.Language, mut e: sleigh.Engine) f
     let flow = FlowInfo.new(f.entry)
     f.expand_flow(l, mut e, mut flow)?
     f.inline_calls(l, mut e, mut flow)?
+    // The console traces flow when it loads a function, before the decompiler adds this line.
+    let here = f.find_symbol(f.entry)
+    if here != NIL && f.symbols[here.to_u64()].inline_body { f.warn(true, f.entry, "This is an inlined function") }
     f.split_basic(flow)?
     action_unreachable(mut f)
     f.sort_call_specs()
@@ -314,6 +319,7 @@ fn FlowInfo.new(entry: u64) -> FlowInfo { FlowInfo { visited: Map.new(), pending
 
 fn Funcdata.expand_flow(mut f: Funcdata, l: sleigh.Language, mut e: sleigh.Engine, mut flow: FlowInfo) fails { Unsupported } {
     let index = 0u64
+    let stage = 0u64
     loop {
         while flow.pending.len() > 0 {
             let last = flow.pending.len() - 1
@@ -325,10 +331,19 @@ fn Funcdata.expand_flow(mut f: Funcdata, l: sleigh.Language, mut e: sleigh.Engin
             f.inject_pcode(mut flow)?
             if flow.pending.len() != 0 { continue }
         }
-        if index >= flow.indirect.len() { break }
-        let id = flow.indirect[index]
-        index += 1
-        f.recover_table(l, e, id, mut flow)?
+        if index < flow.indirect.len() {
+            let id = flow.indirect[index]
+            index += 1
+            f.recover_table(l, e, id, mut flow, false)?
+            continue
+        }
+        // FlowInfo::checkMultistageJumptables. The first stage's flow is in place, so look again.
+        let staged = for i in stage..flow.indirect.len() {
+            if f.multistage.contains(f.ops[flow.indirect[i].to_u64()].seq.pc) { break i }
+        } else { flow.indirect.len() }
+        if staged == flow.indirect.len() { break }
+        stage = staged + 1
+        f.recover_table(l, e, flow.indirect[staged], mut flow, true)?
     }
 }
 

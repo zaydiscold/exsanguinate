@@ -24,6 +24,7 @@ pub struct InjectPayload {
     pub output_size: Option<u32> = .None
     pub incidental_copy: bool = false
     pub paramshift: u32 = 0
+    pub name: str = ""
     pub ops: Vec<InjectOp>
 }
 
@@ -104,6 +105,12 @@ fn Funcdata.expansion(f: Funcdata, op: u32, user: bool, key: u64) -> Option<Inje
         return .Some(f.bind_payload(op, payload)?)
     }
     .None
+}
+
+fn Funcdata.injection_name(f: Funcdata, key: u64) -> str {
+    for p in f.injections { if !p.userop && p.key == key { return p.name.clone() } }
+    for p in f.fixups { if !p.userop && p.key == key { return p.name.clone() } }
+    ""
 }
 
 fn Funcdata.delete_call_spec(mut f: Funcdata, index: u64) {
@@ -189,6 +196,13 @@ fn Funcdata.inject_pcode(mut f: Funcdata, mut flow: FlowInfo) fails { Unsupporte
         }
         if cycle { continue }
         if f.expansion(op, user, key)? is .Some(payload) {
+            if !user {
+                let name = f.injection_name(key)
+                let sym = f.find_symbol(key)
+                if sym != NIL && !name.is_empty() {
+                    f.warn(true, f.entry, "Function: ${f.symbols[sym.to_u64()].name} replaced with injection: $name")
+                }
+            }
             f.do_injection(mut flow, op, payload, i.to_u32() - 1)?
         }
     }

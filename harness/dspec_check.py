@@ -121,7 +121,7 @@ def inputs(path, name, tree, code_path, *, aligned=False):
         if w[:2] == ['override', 'proto']:
             decl = re.search(r'\s(\w+)\s+\w+\((.*)\)', cmd)
             if decl:
-                ops.extend([f'site:{int(w[2].lstrip("r"), 0)}::1:0', declaration(decl[1], decl[2])])
+                ops.extend([f'site:{int(w[2].lstrip("r"), 0)}:@{int(w[2].lstrip("r"), 0)}:1:0', declaration(decl[1], decl[2])])
     for key, addr in symbols.items():
         ops.append(f"symbol:{addr}:{key.split(':')[-1]}:{int(key in decls)}:{int(key in noreturn)}")
         if f'option inline {key}' in commands:

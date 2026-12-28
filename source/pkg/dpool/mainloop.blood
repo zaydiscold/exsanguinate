@@ -83,8 +83,7 @@ fn Schedule.before_rules(mut s: Schedule, mut f: dcore.Funcdata, l: sleigh.Langu
         }
         if record {
             verified(f)?
-            out.push_str("|B$index")
-            drules.dump_state(f, true, mut out)
+            s.state.snapshot(f, "B$index", mut out)
         }
     }
     changes.to_i64()
@@ -106,8 +105,7 @@ fn Schedule.continue_mainloop(mut s: Schedule, mut f: dcore.Funcdata, l: sleigh.
         total += count
         if record {
             verified(f)?
-            out.push_str("|T$lap")
-            drules.dump_state(f, true, mut out)
+            s.state.snapshot(f, "T$lap", mut out)
             out.push_str("|Q1")
             stats(s.first, mut out)
             out.push_str("|Q2")

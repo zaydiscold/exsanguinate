@@ -136,6 +136,33 @@ struct Graph {
     }
   }
 
+  static void type(ostream &s, Datatype *t) {
+    if (!t->getName().empty()) { s << t->getName(); return; }
+    if (auto p = dynamic_cast<TypePointerRel *>(t)) {
+      s << '@' << p->getByteOffset(); type(s, p->getParent());
+    } else if (auto p = dynamic_cast<TypePointer *>(t)) {
+      s << '*'; type(s, p->getPtrTo());
+    } else if (auto p = dynamic_cast<TypeArray *>(t)) {
+      s << '[' << p->numElements() << ']'; type(s, p->getBase());
+    } else if (auto p = dynamic_cast<TypePartialStruct *>(t)) {
+      s << '%' << p->getSize() << '@' << p->getOffset(); type(s, p->getParent());
+    } else if (auto p = dynamic_cast<TypePartialUnion *>(t)) {
+      s << '%' << p->getSize() << '@' << p->getOffset(); type(s, p->getParentUnion());
+    } else s << '?' << t->getSize();
+  }
+  /// The type of every operand, which the dump above leaves out.
+  void types(ostream &s) const {
+    for (auto b : blocks) for (auto it = b->beginOp(); it != b->endOp(); ++it) {
+      auto p = *it;
+      s << ' ' << p->getTime() << ':';
+      for (int j = -1; j < p->numInput(); ++j) {
+        auto v = j < 0 ? p->getOut() : p->getIn(j);
+        if (j >= 0) s << ',';
+        if (v && !v->isAnnotation()) type(s, v->getType());
+      }
+    }
+  }
+
   void read(istream &in, Funcdata &fd, int mode) {
     int n, edges;
     in >> n >> edges;
@@ -625,6 +652,7 @@ void fixture(const string &path, int through, bool snapshot) {
       graph.refresh(*next.fd);
       cout << '|' << label;
       graph.dump(cout);
+      if (next.fd->hasTypeRecoveryStarted()) { cout << "|Y"; graph.types(cout); }
     };
     auto stat = [&](Rule *rule) {
       if (!rule) throw runtime_error("missing rule statistics");

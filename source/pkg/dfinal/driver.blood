@@ -76,6 +76,7 @@ fn run(mut arch: dproto.Architecture) -> u8 needs { std.sys.Stdio } {
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
+        if !args.is_empty() && args[0] == "raw" { return raw(args) }
         let arch = dproto.Architecture {}
         if args.len() >= 3 {
             let sla = std.sys.Fs.read(args[0]) ?? return 2

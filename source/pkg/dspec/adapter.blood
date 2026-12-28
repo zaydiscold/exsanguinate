@@ -168,13 +168,13 @@ pub fn Specification.arguments(s: Specification, args: Vec<str>) -> Vec<str> fai
                 for fix in s.injections {
                     if fix.kind == 1 && fix.name == words[1] {
                         let reg = fix_register(fix.body, true)
-                        if !reg.is_empty() { out.push("callfix:${words[2]}:$reg") }
+                        if !reg.is_empty() { out.push("callfix:${words[2]}:$reg:${words[1]}") }
                     }
                 }
             },
             "record" => record(s, words, aligned, mut records)?,
             "decl" => { if proto != dproto.NIL { declaration(s, proto, words, aligned, records, mut out)? } },
-            "site" | "symbol" | "inline" => out.push(item.clone()),
+            "site" | "symbol" | "inline" | "slot" | "multistage" | "indirect" | "dead_delay" | "varargs" => out.push(item.clone()),
             _ => fail dproto.SpecError.Invalid { reason: "Unknown image setting: $item" },
         }
     }

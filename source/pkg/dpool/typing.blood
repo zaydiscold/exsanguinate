@@ -28,6 +28,7 @@ fn State.seed_symbols(mut s: State, mut f: dcore.Funcdata, from: u64) fails { dt
                 if v.gone || v.space != e.space || v.offset < e.offset || v.size > e.size { continue }
                 let off = v.offset - e.offset
                 if off > (e.size - v.size).to_u64() { continue }
+                if !e.uses.is_empty() && !dmerge.in_range(e.uses, f.code_space, dmerge.use_point(f, i.to_u32()), 1) { continue }
                 let part = off.to_i32() + e.part.to_i32()
                 s.types.symbols.insert(i.to_u32(), (sym.type_id, part))
                 let typ = s.types.exact_piece(sym.type_id, part, v.size.to_i32())?

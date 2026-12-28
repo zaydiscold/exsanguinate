@@ -1,0 +1,39 @@
+/// Text form of the state for the comparison with Ghidra: the graph, then the type of every operand.
+namespace dpool
+
+fn type_text(types: dtypes.TypeFactory, id: u32, mut out: std.bytes.Bytes) {
+    let t = types.get(id)
+    if !t.name.is_empty() { out.push_str(t.name); return }
+    match t.meta {
+        .PtrRel => { out.push_str("@${t.offset}"); type_text(types, t.parent, mut out) },
+        .Ptr => {
+            if t.kind == .PointerRel { out.push_str("@${t.offset}"); type_text(types, t.parent, mut out) }
+            else { out.push_str("*"); type_text(types, t.component, mut out) }
+        },
+        .Array => { out.push_str("[${t.count}]"); type_text(types, t.component, mut out) },
+        .PartialStruct | .PartialUnion => { out.push_str("%${t.size}@${t.offset}"); type_text(types, t.parent, mut out) },
+        _ => out.push_str("?${t.size}"),
+    }
+}
+
+fn State.snapshot(s: State, f: dcore.Funcdata, label: str, mut out: std.bytes.Bytes) {
+    out.push_str("|$label")
+    drules.dump_state(f, true, mut out)
+    if !s.types_started { return }
+    out.push_str("|Y")
+    for block in f.blocks {
+        let id = block.first
+        while id != dcore.NIL {
+            let p = f.ops[id.to_u64()]
+            out.push_str(" ${p.seq.time}:")
+            for j in 0u32..(p.n_ins + 1) {
+                let v = if j == 0 { p.out } else { f.input(id, j - 1) }
+                if j > 0 { out.push_str(",") }
+                if v == dcore.NIL || f.vars[v.to_u64()].flags & dcore.VN_ANNOTATION != 0 { continue }
+                if v.to_u64() < s.types.current.len() { type_text(s.types.factory, s.types.current[v.to_u64()], mut out) }
+                else { out.push_str("xunknown${f.vars[v.to_u64()].size}") }
+            }
+            id = p.next
+        }
+    }
+}

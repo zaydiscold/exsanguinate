@@ -231,9 +231,10 @@ pub fn finish(mut f: dcore.Funcdata, mut state: dpool.State, mut t: dinfer.Types
         for i in 0..f.vars.len() {
             if f.vars[i].space == dcore.STACK_SPACE { f.vars[i].space = stack }
         }
-        for i in 0..proto.inputs.len() {
-            if proto.inputs[i].range.space == arch.stack_space { proto.inputs[i].range.space = stack }
-        }
+    }
+    for i in 0..proto.inputs.len() {
+        if stack != NIL && proto.inputs[i].range.space == arch.stack_space { proto.inputs[i].range.space = stack }
+        if proto.inputs[i].range.space == dproto.JOIN_SPACE { proto.inputs[i].range.space = dcore.JOIN_SPACE }
     }
     let _ = highs(f,mut m,mut t)?
     parameters(f,mut m,mut s,mut proto,mut t)?

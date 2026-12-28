@@ -91,7 +91,9 @@ fn State.active_param(mut s: State, mut f: dcore.Funcdata) -> u32 fails { drules
 
 fn State.deadcode(mut s: State, mut f: dcore.Funcdata, l: sleigh.Language) fails { drules.Unsupported } {
     if !f.output_locked && !f.output_recovered { dcall.action_return_recovery(mut f) }
-    try { dcall.action_restrict_local(f, s.specs, s.current, s.arch, [], mut s.restrictions)? }
+    // ScopeLocal::isUnaffectedStorage: anywhere on the stack.
+    let saved: Vec<dproto.ScopeRange> = [dproto.ScopeRange { space: s.arch.stack_space, first: 0, last: std.u64.MAX }]
+    try { dcall.action_restrict_local(f, s.specs, s.current, s.arch, saved, mut s.restrictions)? }
         catch { _ => fail drules.Unsupported.Prototype }
     dcore.action_dead_code(mut f, l)
 }

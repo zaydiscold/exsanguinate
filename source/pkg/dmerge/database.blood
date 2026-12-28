@@ -92,7 +92,7 @@ fn ScopeLocal.space_info(s: ScopeLocal, space: u32) -> SpaceInfo {
     else { s.spaces[space.to_u64()].clone() }
 }
 
-fn in_range(ranges: Vec<AddressRange>, space: u32, off: u64, size: u32) -> bool {
+pub fn in_range(ranges: Vec<AddressRange>, space: u32, off: u64, size: u32) -> bool {
     for r in ranges {
         if r.space == space && off >= r.first && off <= r.last && size != 0 && (size-1).to_u64() <= r.last-off { return true }
     }
@@ -252,7 +252,7 @@ pub fn ScopeLocal.add_symbol(mut s: ScopeLocal, name: str, typ: u32, global: boo
     id
 }
 
-fn use_point(f: dcore.Funcdata, v: u32) -> u64 {
+pub fn use_point(f: dcore.Funcdata, v: u32) -> u64 {
     let x = f.vars[v.to_u64()]
     if x.is_written() { f.ops[x.def.to_u64()].seq.pc } else { f.entry.wrapping_sub(1) }
 }

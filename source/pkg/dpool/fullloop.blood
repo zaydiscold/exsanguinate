@@ -87,6 +87,10 @@ fn State.start_prototypes(mut s: State, mut f: dcore.Funcdata) fails { dtypes.Ty
     s.current = move p
     if s.current.output.locked && s.current.output.datatype.identity != 0 {
         s.types.return_type = (s.current.output.datatype.identity - 1).to_u32()
+        s.types.sync(f)?
+        for id in f.returned {
+            if !f.vars[id.to_u64()].gone { lock_type(mut f, mut s.types, id.to_u64(), s.types.return_type) }
+        }
     }
     if !s.current.is_input_locked() { return }
     for i in 0u64..s.current.inputs.len() {
@@ -95,12 +99,21 @@ fn State.start_prototypes(mut s: State, mut f: dcore.Funcdata) fails { dtypes.Ty
         let space = if param.range.space == s.arch.stack_space { dcore.STACK_SPACE }
             else if param.range.space == dproto.JOIN_SPACE { dcore.JOIN_SPACE } else { param.range.space }
         let entry = dmerge.SymbolEntry { space: space, offset: param.range.offset, size: param.range.size.to_u32() }
+        // ProtoStoreSymbol::setInput limits a register's symbol to the point just before the entry.
+        if space != dcore.STACK_SPACE {
+            let at = f.entry.wrapping_sub(1)
+            entry.uses.push(dmerge.AddressRange { space: f.code_space, first: at, last: at })
+        }
         let known = for sym in s.scope.symbols {
             if !sym.removed && sym.category == 0 && sym.index == i.to_u32() { break true }
         } else { false }
         if known { continue }
-        s.scope.symbols.push(dmerge.Symbol { name: "", type_id: (param.datatype.identity - 1).to_u32(),
-            flags: dcore.VN_TYPELOCK | dcore.VN_NAMELOCK | (if space == dcore.STACK_SPACE { dcore.VN_ADDRTIED } else { 0u32 }), category: 0, index: i.to_u32(), undefined: false,
+        let hidden = s.current.inputs.len() - s.declarations[k].parameters.len()
+        let name = if i < hidden { "rethidden" } else { s.declarations[k].parameters[i - hidden].name.clone() }
+        s.scope.symbols.push(dmerge.Symbol { name: name.clone(), type_id: (param.datatype.identity - 1).to_u32(),
+            flags: dcore.VN_TYPELOCK | (if name.is_empty() { 0u32 } else { dcore.VN_NAMELOCK }) |
+                (if space == dcore.STACK_SPACE { dcore.VN_ADDRTIED } else { 0u32 }),
+            category: 0, index: i.to_u32(), undefined: name.is_empty(),
             entries: [move entry] })
     }
     s.seed_symbols(mut f, 0)?
@@ -273,7 +286,7 @@ fn State.tail(mut s: State, mut f: dcore.Funcdata, l: sleigh.Language, index: u3
             if s.types_started { return 0 }
             s.types_started = true
             s.types.started = true
-            try { s.start_prototypes(mut f)? } catch { _ => fail drules.Unsupported.Types }
+            try { s.start_prototypes(mut f)?; s.bind_spacebases(mut f)? } catch { _ => fail drules.Unsupported.Types }
             1
         },
         6 => {
@@ -294,19 +307,27 @@ fn Schedule.continue_fullloop(mut s: Schedule, mut f: dcore.Funcdata, l: sleigh.
             changes += s.state.tail(mut f, l, index)?.to_i64()
             if !record || index == TAIL_STEPS - 1 { continue }
             verified(f)?
-            out.push_str("|D$index")
-            drules.dump_state(f, true, mut out)
+            s.state.snapshot(f, "D$index", mut out)
         }
         if through == TAIL { return }
         if changes == 0 {
             if record {
                 verified(f)?
-                out.push_str("|E")
-                drules.dump_state(f, true, mut out)
+                s.state.snapshot(f, "E", mut out)
             }
             return
         }
         changes = s.continue_mainloop(mut f, l, e, through, record, mut out)?
     }
     fail drules.Unsupported.NonConvergent
+}
+
+/// Run from the prepared first pool to the end of the full loop.
+pub fn Schedule.finish_loops(mut s: Schedule, mut f: dcore.Funcdata, l: sleigh.Language, e: sleigh.Engine)
+    fails { drules.Unsupported } {
+    s.trace = false
+    s.through = CONDCONST
+    let _ = s.run(mut f)?
+    let out = std.bytes.Bytes.new()
+    s.continue_fullloop(mut f, l, e, FULLLOOP, false, mut out)?
 }

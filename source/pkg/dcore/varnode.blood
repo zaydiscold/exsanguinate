@@ -34,6 +34,14 @@ pub fn Funcdata.new_varnode(mut f: Funcdata, size: u32, space: u32, offset: u64)
 
 pub fn Funcdata.new_constant(mut f: Funcdata, size: u32, value: u64) -> u32 { f.new_varnode(size, 0, value) }
 
+/// Varnode::copySymbol onto a new constant: the type follows, with its lock.
+pub fn Funcdata.copy_constant(mut f: Funcdata, from: u32, size: u32, value: u64) -> u32 {
+    let id = f.new_constant(size, value)
+    f.vars[id.to_u64()].flags |= f.vars[from.to_u64()].flags & (VN_TYPELOCK | VN_NAMELOCK)
+    f.copied.push(CopiedConstant { vn: id, from: from })
+    id
+}
+
 pub fn Funcdata.new_unique(mut f: Funcdata, size: u32) -> u32 {
     let at = f.unique_base
     f.unique_base += size.to_u64()
@@ -126,7 +134,7 @@ pub fn Funcdata.op_set_input(mut f: Funcdata, op: u32, vn: u32, slot: u32) {
     if f.input(op, slot) == vn { return }
     let v = f.vars[vn.to_u64()]
     let at = if v.is_constant() && !v.has_no_descend() && (v.flags & VN_SPACEBASE) == 0 {
-        f.new_constant(v.size, v.offset).to_u64()
+        f.copy_constant(vn, v.size, v.offset).to_u64()
     } else { vn.to_u64() }
     f.op_unset_input(op, slot)
     let last = f.vars[at].last_use

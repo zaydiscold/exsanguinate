@@ -1,0 +1,279 @@
+/// Raw bytes to C. The state after the full loop feeds the final group in coreaction.cc.
+namespace dfinal
+
+const MAX_STRING: u64 = 2048
+
+/// The names and settings that the full loop does not carry.
+struct Image {
+    userops: Map<u64, str> = Map.new()
+    volatile_input: str = ""
+    volatile_output: str = ""
+    functional_volatile: bool = false
+    /// Read-only memory. The engine only folds loads from it when the script asks for that.
+    readonly: Vec<(u64, u64)> = []
+    organization: dtypes.DataOrganization = dtypes.DataOrganization {}
+}
+
+fn hex(value: u64, digits: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_hex(value, digits, .Lower)
+    out.into_str_lossy()
+}
+
+/// Address::printRaw and AddrSpace::printRaw.
+fn raw_address(arch: dproto.Architecture, space: u32, offset: u64) -> str {
+    let sp = arch.spaces[space.to_u64()]
+    let width = sp.address_size.to_u64()
+    if width > 4 { width = if offset >> 32 == 0 { 4u64 } else if offset >> 48 == 0 { 6u64 } else { width } }
+    let text = "0x${hex(offset / sp.word_size, 2 * width)}"
+    if sp.word_size > 1 && offset % sp.word_size != 0 { text = "$text+${offset % sp.word_size}" }
+    text
+}
+
+fn shortcut(name: str) -> str {
+    match name {
+        "register" => "%", "ram" => "r", "unique" => "u", "const" => "#", "stack" => "s", "join" => "j",
+        _ => name[0..1].lower(),
+    }
+}
+
+/// Which member of the union, or of the union behind the pointer, a resolution names.
+fn field_number(dt: dtypes.TypeFactory, whole: u32, part: u32) -> u32 {
+    let base = dt.get(whole)
+    let want = part
+    if base.meta == .Ptr || base.meta == .PtrRel {
+        if dt.get(part).meta != .Ptr && dt.get(part).meta != .PtrRel { return NIL }
+        base = dt.get(base.component)
+        want = dt.get(part).component
+    } else if base.meta == .PartialUnion { base = dt.get(base.parent) }
+    if base.meta != .Union { return NIL }
+    for i in 0..base.fields.len() { if base.fields[i].type_id == want { return i.to_u32() } }
+    NIL
+}
+
+/// ActionMappedLocalSync.
+fn mapped_local_sync(mut f: dcore.Funcdata, s: dmerge.ScopeLocal, mut m: dmerge.Merge, mut t: dinfer.Types)
+    fails { dtypes.TypeError } {
+    let _ = s.sync_varnodes(mut f, mut m, true)
+    for i in 0..f.vars.len() {
+        let v = f.vars[i]
+        if v.gone || v.is_free() || v.space != s.stack || v.flags & dcore.VN_TYPELOCK != 0 { continue }
+        let found = s.query(v.space, v.offset, NIL, 0)
+        if found.0 == NIL { continue }
+        let sym = s.symbols[found.0.to_u64()]
+        let e = sym.entries[found.1.to_u64()]
+        let at = v.offset - e.offset
+        if at + v.size.to_u64() > e.size.to_u64() { continue }
+        let id = t.exact_piece(sym.type_id, at.to_i32() + e.part.to_i32(), v.size.to_i32())?
+        if id == NIL || t.factory.get(id).meta == .Unknown { continue }
+        t.current[i] = id
+        m.nodes[i].type_id = id
+    }
+}
+
+fn in_readonly(ranges: Vec<(u64, u64)>, at: u64) -> bool {
+    for (lo, hi) in ranges { if at >= lo && at < hi { return true } }
+    false
+}
+
+/// StringManagerUnicode::getStringData for one-byte characters.
+fn read_string(ranges: Vec<(u64, u64)>, e: sleigh.Engine, at: u64) -> Option<dprint.StringData> {
+    if !in_readonly(ranges, at) || at < e.base { return .None }
+    let data = dprint.StringData {}
+    let i = at - e.base
+    while i < e.code.len() && data.utf8.len() < MAX_STRING {
+        if e.code[i] == 0 { return if data.utf8.is_empty() { .None } else { .Some(move data) } }
+        data.utf8.push(e.code[i])
+        i += 1
+    }
+    .None
+}
+
+fn Context.literals(mut c: Context, f: dcore.Funcdata, e: sleigh.Engine, t: dinfer.Types, image: Image,
+    mut p: dprint.PrintInput) {
+    for i in 0..f.vars.len() {
+        let v = f.vars[i]
+        c.literals.push(NIL)
+        if v.gone || !v.is_constant() || v.offset == 0 { continue }
+        let ty = t.factory.get(t.current[i])
+        if ty.meta != .Ptr || !t.factory.get(ty.component).is_char_print() { continue }
+        if read_string(image.readonly, e, v.offset) is .Some(data) {
+            c.literals[i] = p.strings.len().to_u32()
+            p.strings.push(move data)
+        }
+    }
+}
+
+fn Context.switch_labels(mut c: Context, f: dcore.Funcdata, mut state: dpool.State) {
+    for i in 0..f.blocks.len() {
+        let labels: Vec<Vec<u64>> = []
+        for j in 0..state.tables.len() {
+            if f.blocks[i].last == NIL || state.tables[j].op != f.blocks[i].last { continue }
+            for slot in 0u64..f.blocks[i].succ.len() {
+                let values: Vec<u64> = []
+                for pair in state.tables[j].blocks_by_address {
+                    if pair.0.to_u64() == slot && pair.1.to_u64() < state.tables[j].labels.len() {
+                        values.push(state.tables[j].labels[pair.1.to_u64()])
+                    }
+                }
+                labels.push(move values)
+            }
+        }
+        c.labels.push(move labels)
+    }
+}
+
+fn Context.image(mut c: Context, f: dcore.Funcdata, state: dpool.State, image: Image) {
+    let code = state.arch.spaces[f.code_space.to_u64()].name.clone()
+    for i in 0..f.blocks.len() {
+        c.basics.push(dprint.Block { kind: 1, shortcut: shortcut(code), address: raw_address(state.arch, f.code_space, f.blocks[i].start) })
+    }
+    for i in 0..f.ops.len() {
+        let call = dprint.Operation {}
+        let o = f.ops[i]
+        if !o.gone && (o.code == dcore.CPUI_CALL || o.code == dcore.CPUI_CALLIND) {
+            for spec in state.specs {
+                if spec.op != i.to_u32() { continue }
+                if !spec.name.starts_with("@") { call.target = spec.name.clone() }
+                if spec.entry is .Some(at) { call.address = raw_address(state.arch, f.code_space, at) }
+            }
+        }
+        if !o.gone && o.code == dcore.CPUI_CALLOTHER {
+            let id = f.vars[f.input(i.to_u32(), 0).to_u64()].offset
+            let width = if o.out != NIL { f.vars[o.out.to_u64()].size } else if o.n_ins > 2 {
+                f.vars[f.input(i.to_u32(), 2).to_u64()].size } else { 0u32 }
+            call.target = if id == 0x10000001 { "${image.volatile_input}_$width" }
+                else if id == 0x10000002 { "${image.volatile_output}_$width" }
+                else { image.userops.lookup(id) ?? "" }
+            if !image.functional_volatile {
+                if id == 0x10000001 { call.display = 2 }
+                if id == 0x10000002 { call.display = 1 }
+            }
+        }
+        c.calls.push(move call)
+    }
+}
+
+/// FuncCallSpecs parameter names recommend names for the variables passed in.
+fn call_names(f: dcore.Funcdata, state: dpool.State, mut s: dmerge.ScopeLocal) {
+    for spec in state.specs {
+        if f.ops[spec.op.to_u64()].gone || f.ops[spec.op.to_u64()].flags & dcore.OP_DEAD != 0 { continue }
+        if !spec.prototype.is_input_locked() { continue }
+        for d in state.declarations {
+            if d.name != spec.name { continue }
+            let hidden = std.num.max(spec.prototype.inputs.len(), d.parameters.len()) - d.parameters.len()
+            for j in 0..d.parameters.len() {
+                let slot = (j + hidden + 1).to_u32()
+                if slot >= f.ops[spec.op.to_u64()].n_ins { break }
+                if d.parameters[j].name.is_empty() { continue }
+                s.call_names.push(dmerge.Recommendation { name: d.parameters[j].name.clone(),
+                    typ: d.parameters[j].type_id, vn: f.input(spec.op, slot) })
+            }
+        }
+    }
+}
+
+fn joined(mut case: dcore.AnalysisCase, mut schedule: dpool.Schedule, image: Image, name: str, decimal: bool, mut step: str)
+    -> str fails { dmerge.MergeError, dtypes.TypeError, dprint.PrintError, dblocks.Error, dcall.PrototypeError, drules.Unsupported } {
+    step = "local sync"
+    schedule.state.types.sync(case.f)?
+    let t = move schedule.state.types
+    schedule.state.types = dinfer.Types.new(dtypes.TypeFactory.new(dtypes.DataOrganization {}))
+    let s = std.mem.replace(mut schedule.state.scope, dmerge.ScopeLocal {})
+    let proto = schedule.state.current.duplicate()
+    if s.stack == NIL { s.stack = dcore.STACK_SPACE }
+    s.load_storage(case.f, case.l)
+    s.load_types(mut t.factory)?
+    let m = dmerge.Merge.new(case.f, t.factory, t.current)?
+    mapped_local_sync(mut case.f, s, mut m, mut t)?
+    step = "handover"
+    let org = image.organization
+    let p = dprint.PrintInput { decimal, big_endian: case.f.big, name: name.clone(),
+        int_size: org.int_size.to_u32(), long_size: org.long_size.to_u32() }
+    let c = Context { void_id: t.factory.get_type_void()?, annotations: s.registers.clone() }
+    for i in 0..s.spaces.len() {
+        t.spaces.insert(i.to_u32(), dinfer.Space { word: s.spaces[i].word.to_u32(), address_size: s.spaces[i].bytes })
+    }
+    c.literals(case.f, case.e, t, image, mut p)
+    c.switch_labels(case.f, mut schedule.state)
+    c.image(case.f, schedule.state, image)
+    call_names(case.f, schedule.state, mut s)
+    let warnings = move schedule.state.warnings
+    schedule.state.warnings = []
+    dcall.action_prototype_warnings(proto, schedule.state.specs, schedule.state.arch, [], mut warnings)
+    for w in warnings { case.f.warn(w.header, w.address ?? case.f.entry, w.message) }
+    for n in case.f.notes { if n.header { p.headers.push(n.text.clone()) } else { c.comments.push((n.pc, n.text.clone())) } }
+    for i in 0..case.f.ops.len() {
+        for j in 0u32..(case.f.ops[i].n_ins + 1) {
+            let key = (i << 32) | j.to_u64()
+            let id = if j == 0 { case.f.ops[i].out } else { case.f.input(i.to_u32(), j - 1) }
+            if id == NIL { continue }
+            if t.resolutions.lookup(key) is .Some(part) {
+                let field = field_number(t.factory, t.current[id.to_u64()], part)
+                if field != NIL { c.fields.insert(key, field) }
+            }
+        }
+    }
+    let arch = schedule.state.arch.clone()
+    finish(mut case.f, mut schedule.state, mut t, mut m, mut s, mut proto, arch, mut c, mut p, mut step)?
+    step = "printer"
+    dprint.doc_function(p)?
+}
+
+/// One run of the engine. The first run may ask for a second with what it learned.
+fn attempt(args: Vec<str>, end: u64, second: bool, move kept: Option<dpool.Kept>) -> Result<str, dpool.Kept>
+    needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, dproto.SpecError, dcore.Unsupported, drules.Unsupported } {
+    let config: Vec<str> = []
+    for i in (end + 1)..args.len() { config.push(args[i].clone()) }
+    if kept is .Some(k) { for line in k.config { config.push(line.clone()) } }
+    let (c, spec) = dspec.read_case(args[1], args[2], config)?
+    let image = Image { volatile_input: spec.volatile_input.clone(), volatile_output: spec.volatile_output.clone(),
+        functional_volatile: spec.functional_volatile,
+        organization: spec.organization.clone() }
+    for name in spec.userops.keys() {
+        if spec.userops.lookup(name) is .Some(id) { image.userops.insert(id.to_u64(), name.clone()) }
+    }
+    for i in 5u64..end {
+        if args[i].starts_with("rodata:") {
+            let w = args[i].split(":")
+            if w.len() != 3 { fail drules.Unsupported.Record }
+            image.readonly.push((std.num.parse_u64(w[1]) ?? fail drules.Unsupported.Record,
+                std.num.parse_u64(w[2]) ?? fail drules.Unsupported.Record))
+        } else if args[i].starts_with("volatile:") || args[i].starts_with("stackret:") {
+            dpool.apply_directive(mut c.f, mut spec.arch, args[i])?
+        }
+    }
+    let names = dpool.universal()
+    let schedule = match dpool.Schedule.new(names.view_of(), dpool.lookup) {
+        .Ok(s) => move s,
+        .Err(_) => fail drules.Unsupported.UnknownRule,
+    }
+    schedule.start_spec(mut c.f, c.l, move spec, args[5..end], move kept)?
+    schedule.finish_loops(mut c.f, c.l, c.e)?
+    if second && c.f.restart_pending { c.f.warn(true, c.f.entry, "Exceeded maximum restarts with more pending") }
+    else if schedule.restart(c.f)? is .Some(k) { return .Err(move k) }
+    let step = "start"
+    let text = try { joined(mut c, mut schedule, image, args[3], args[4] == "1", mut step)? }
+        catch { _ => { std.sys.Stdio.eprintln(step); fail drules.Unsupported.Record } }
+    .Ok(move text)
+}
+
+/// raw PROCESSORS TARGET NAME DECIMAL [directives] -- IMAGE...
+fn raw(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() < 6 { return 2 }
+    let end = for i in 5u64..args.len() { if args[i] == "--" { break i } } else { return 2 }
+    try {
+        let text = match attempt(args, end, false, .None)? {
+            .Ok(text) => move text,
+            .Err(kept) => match attempt(args, end, true, .Some(move kept))? {
+                .Ok(text) => move text,
+                .Err(_) => return 1,
+            },
+        }
+        std.sys.Stdio.write_out(std.bytes.of_str(text))?
+        0u8
+    } catch {
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln(kind.message()); 2 },
+        _ => 1,
+    }
+}

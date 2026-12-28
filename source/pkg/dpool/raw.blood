@@ -129,14 +129,20 @@ pub fn State.from_arch(mut f: dcore.Funcdata, move arch: dproto.Architecture) ->
     build_state(mut f, move arch, false)?
 }
 
-pub fn Schedule.start_spec(mut s: Schedule, mut f: dcore.Funcdata, l: sleigh.Language, move spec: dspec.Specification, commands: [str])
+pub fn Schedule.start_spec(mut s: Schedule, mut f: dcore.Funcdata, l: sleigh.Language, move spec: dspec.Specification, commands: [str],
+    move kept: Option<Kept>)
     fails { drules.Unsupported } {
     try { dcore.action_heritage(mut f, l)? } catch { _ => fail drules.Unsupported.Record }
     s.state = build_state(mut f, move spec.arch, true)?
     s.state.lane_masks = move spec.lane_masks
     s.state.functional_volatile = spec.functional_volatile
-    s.state.types = dinfer.Types.new(dtypes.TypeFactory.new(move spec.organization))
-    try { s.state.declarations(commands)? } catch { _ => fail drules.Unsupported.Types }
+    let fresh = true
+    if kept is .Some(k) {
+        fresh = false
+        s.state.types = dinfer.Types.new(move k.factory)
+        s.state.declarations = move k.declarations
+    } else { s.state.types = dinfer.Types.new(dtypes.TypeFactory.new(move spec.organization)) }
+    try { s.state.declarations(commands, fresh)? } catch { _ => fail drules.Unsupported.Types }
     s.start_actions(mut f, l)?
 }
 
@@ -156,7 +162,7 @@ fn raw(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         for i in (end + 1)..args.len() { config.push(args[i].clone()) }
         let (c, spec) = dspec.read_case(args[2], args[3], config)?
         for i in 4u64..end {
-            if args[i].starts_with("map ") || args[i].starts_with("decl ") || args[i].starts_with("ptr ") { continue }
+            if !args[i].starts_with("volatile:") && !args[i].starts_with("stackret:") { continue }
             try { apply_directive(mut c.f, mut spec.arch, args[i])? }
                 catch { err => { std.sys.Stdio.eprintln("$err"); return 1 } }
         }
@@ -167,7 +173,7 @@ fn raw(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         }
         let through = (std.num.parse_u64(args[1]) ?? return 2).to_u32()
         schedule.through = std.num.min(through, CONDCONST)
-        try { schedule.start_spec(mut c.f, c.l, move spec, args[4..end])? } catch { err => { std.sys.Stdio.eprintln("$err"); return 1 } }
+        try { schedule.start_spec(mut c.f, c.l, move spec, args[4..end], .None)? } catch { err => { std.sys.Stdio.eprintln("$err"); return 1 } }
         let out = std.bytes.Bytes.new()
         if trace(mut schedule, mut c.f, mut out) && through > CONDCONST {
             try { schedule.next_pass(mut c.f, c.l, c.e, through, mut out)? }

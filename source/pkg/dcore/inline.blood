@@ -56,16 +56,26 @@ fn Funcdata.splice_straight(mut f: Funcdata, mut flow: FlowInfo, op: u32, first:
 
 fn Funcdata.inline_calls(mut f: Funcdata, l: sleigh.Language, mut e: sleigh.Engine, mut flow: FlowInfo) fails { Unsupported } {
     let pos = 0u64
+    // Calls inside an expanded body report to that body's own header, not to this function's.
+    let bodies: Vec<(u32, u32)> = []
     while pos < f.calls.len() {
         let site = f.calls[pos]
         pos += 1
-        if site.symbol == NIL || !f.symbols[site.symbol.to_u64()].inline_body || flow.visited.contains(site.entry) { continue }
+        if site.symbol == NIL || !f.symbols[site.symbol.to_u64()].inline_body { continue }
+        if flow.visited.contains(site.entry) {
+            f.warn(false, f.ops[site.op.to_u64()].seq.pc, "Could not inline here")
+            continue
+        }
+        let within = for (lo, hi) in bodies { if site.op >= lo && site.op < hi { break true } } else { false }
+        let name = f.symbols[site.symbol.to_u64()].name.clone()
         let call = f.ops[site.op.to_u64()]
         if call.bank_next == NIL { continue }
         let resume = f.ops[call.bank_next.to_u64()].seq.pc
         let nested = FlowInfo.new(site.entry)
         let first = f.ops.len().to_u32()
         f.expand_flow(l, mut e, mut nested)?
+        bodies.push((first, f.ops.len().to_u32()))
+        if !within { f.warn(true, f.entry, "Inlined function: $name") }
         let hard = for i in first.to_u64()..f.ops.len() {
             if !f.ops[i].gone && (f.ops[i].flags & (OP_BRANCH | OP_CALL)) != 0 { break true }
         } else { false }

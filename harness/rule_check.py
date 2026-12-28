@@ -570,11 +570,15 @@ def declarations(path, name):
             selected = match[1]
         if line.startswith('pointer setting '):
             yield 'ptr ' + line[16:]
+        if match := re.fullmatch(r'override proto r(\w+) <?(?:!\[CDATA\[)?(.*?)(?:\]\]>)?', line):
+            yield f'proto {int(match[1], 0)} {match[2].strip()}'
         if line.startswith('parse line '):
             yield 'decl ' + line[11:]
         if match := re.fullmatch(r'map addr ([sr])(\w+) (.+)', line):
-            if match[1] == 'r' or selected == name:
-                yield f'map {match[1]} {int(match[2], 0)} {match[3]}'
+            # A symbol mapped after a function is loaded belongs to that function.
+            if selected in (None, name):
+                kind = 'l' if match[1] == 'r' and selected else match[1]
+                yield f'map {kind} {int(match[2], 0)} {match[3]}'
 
 
 def raw_trace(item, through):

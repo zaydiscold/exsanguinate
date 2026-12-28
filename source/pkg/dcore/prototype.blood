@@ -96,6 +96,7 @@ pub fn action_prototype_types(mut f: Funcdata, big: bool) {
                 if f.symbols[here.to_u64()].output is .Some(loc) {
                     let res = f.new_storage(loc)
                     f.vars[res.to_u64()].flags |= VN_TYPELOCK
+                    f.returned.push(res)
                     f.op_insert_input(ret, res, p.n_ins)
                 }
             }

@@ -1,0 +1,51 @@
+/// ActionRestartGroup in action.cc and the facts that Override in override.cc carries into the second run.
+namespace dpool
+
+/// What the first run learned. Types and declarations live in the architecture, so they survive too.
+pub struct Kept {
+    pub config: Vec<str> = []
+    factory: dtypes.TypeFactory
+    declarations: Vec<dtypes.Declaration> = []
+}
+
+fn storage_line(kind: str, r: dproto.StorageRange, arch: dproto.Architecture) -> str fails { drules.Unsupported } {
+    if r.space == dproto.JOIN_SPACE { fail drules.Unsupported.Prototype }
+    let space = if r.space == arch.stack_space { dcore.STACK_SPACE } else { r.space }
+    "slot:$kind:$space:${r.offset}:${r.size}"
+}
+
+fn type_of(p: dcall.ProtoParameter) -> u32 {
+    if p.datatype.identity == 0 { dcore.NIL } else { (p.datatype.identity - 1).to_u32() }
+}
+
+/// Collect the overrides if this run asked to start again.
+pub fn Schedule.restart(mut s: Schedule, f: dcore.Funcdata) -> Option<Kept> fails { drules.Unsupported } {
+    if !f.restart_pending { return .None }
+    let types = move s.state.types
+    s.state.types = dinfer.Types.new(dtypes.TypeFactory.new(dtypes.DataOrganization {}))
+    let kept = Kept { factory: move types.factory, declarations: move s.state.declarations }
+    s.state.declarations = []
+    for o in s.state.overrides {
+        if o.callee is .Some(target) { kept.config.push("indirect:${o.pc}:$target") }
+        if o.prototype is .Some(p) {
+            let name = "@${o.pc}"
+            kept.config.push("site:${o.pc}:$name:1:0")
+            if p.output.range.size > 0 { kept.config.push(storage_line("out", p.output.range, s.state.arch)?) }
+            if p.varargs { kept.config.push("varargs") }
+            let d = dtypes.Declaration { name: name, kind: .Extern, type_id: type_of(p.output) }
+            for param in p.inputs {
+                kept.config.push(storage_line("in", param.range, s.state.arch)?)
+                d.parameters.push(dtypes.Parameter { type_id: type_of(param), name: "" })
+            }
+            kept.declarations.push(move d)
+        }
+    }
+    for t in s.state.tables {
+        if t.multistage { kept.config.push("multistage:${f.ops[t.op.to_u64()].seq.pc}") }
+    }
+    for (space, delay) in f.deadcode_overrides {
+        let name = if space == dcore.STACK_SPACE { "stack" } else { s.state.arch.spaces[space.to_u64()].name.clone() }
+        kept.config.push("dead_delay:$name:$delay")
+    }
+    .Some(move kept)
+}

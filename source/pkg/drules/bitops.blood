@@ -202,7 +202,7 @@ fn and_compare(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
     let m = arg(f, d, 1).offset
     if v.is_free() || m == dcore.calc_mask(dst(f, d).size) || (c == 63 && v.size > 8) { return .Ok(0) }
     let updated = if c == 63 { m << (arg(f, sub, 1).offset * 8) } else { m & dcore.calc_mask(v.size) }
-    let k = f.new_constant(v.size, updated)
+    let k = if updated == m { f.copy_constant(f.input(d, 1), v.size, updated) } else { f.new_constant(v.size, updated) }
     let out = before(mut f, d, 27, v.size, base, k)
     f.op_set_input(op, out, 0)
     put(mut f, op, 1, v.size, 0)

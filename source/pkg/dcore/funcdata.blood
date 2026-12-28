@@ -108,6 +108,8 @@ pub struct Funcdata {
     pub fixups: Vec<Fixup>
     pub injections: Vec<InjectPayload>
     pub indirect_overrides: Vec<(u64, u64)>
+    /// Indirect jumps that a first run found to have more targets than it could follow.
+    pub multistage: Vec<u64>
     pub joins: Vec<JoinRecord>
     pub tracked: Vec<Tracked>
     pub symbols: Vec<FunctionSymbol>
@@ -117,12 +119,30 @@ pub struct Funcdata {
     /// Low bits a function pointer never uses; 0 when the processor has no such rule.
     pub funcptr_align: u32 = 0
     pub entry_block: u32 = 0
+    /// Constants made as copies of another constant, which keep its type (Varnode::copySymbol).
+    pub copied: Vec<CopiedConstant>
+    /// Return values created with the declared output type.
+    pub returned: Vec<u32>
+    /// Comments that the printer places before the prototype or beside an instruction.
+    pub notes: Vec<Note>
     pub heritage_pass: u32 = 0
+}
+
+@derive(Copy)
+pub struct CopiedConstant { pub vn: u32, pub from: u32 }
+
+pub struct Note { pub header: bool, pub pc: u64, pub text: str }
+
+/// Funcdata::warning and warningHeader, through CommentDatabaseInternal::addCommentNoDuplicate.
+pub fn Funcdata.warn(mut f: Funcdata, header: bool, pc: u64, message: str) {
+    let text = "WARNING: $message"
+    for n in f.notes { if n.header == header && n.pc == pc && n.text == text { return } }
+    f.notes.push(Note { header: header, pc: pc, text: text })
 }
 
 pub fn Funcdata.new(entry: u64, code_space: u32, unique_space: u32) -> Funcdata {
     Funcdata {
-        entry: entry, code_space: code_space, unique_space: unique_space,
+        copied: [], returned: [], notes: [], multistage: [], entry: entry, code_space: code_space, unique_space: unique_space,
         input_bytes_consumed: [], input_starts: [], heritage_ranges: [], seen_dead: [], load_guards: [], store_guards: [], load_copies: [], deadcode_delays: [], deadcode_overrides: [],
         vars: [], ops: [], uses: [], inputs: [], blocks: [], alive: OpList {}, dead: OpList {},
         calls: [], storage_properties: [], call_effects: [], effects: [], tables: [], readonly: [], preferred_splits: [], fixups: [], injections: [], indirect_overrides: [], joins: [], tracked: [], symbols: [], call_returns: [],

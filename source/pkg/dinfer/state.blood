@@ -20,6 +20,7 @@ pub struct Types {
     pub pointer_lower: u64 = 4096
     pub pointer_upper: u64 = std.u64.MAX
     pub started: bool = true
+    pub copied: u64 = 0
     pub passes: u32 = 0
     pub exceeded: bool = false
     pub return_type: u32 = NIL
@@ -51,6 +52,13 @@ pub fn Types.sync(mut t: Types, f: dcore.Funcdata) fails { dtypes.TypeError } {
         let id = t.factory.get_base(width.to_i32(), .Unknown)?
         t.current.push(id)
         t.temp.push(id)
+    }
+    while t.copied < f.copied.len() {
+        let c = f.copied[t.copied]
+        t.current[c.vn.to_u64()] = t.current[c.from.to_u64()]
+        if t.symbols.lookup(c.from) is .Some(entry) { t.symbols.insert(c.vn, entry) }
+        if t.locked_equates.contains(c.from) { t.locked_equates.insert(c.vn, true) }
+        t.copied += 1
     }
 }
 

@@ -111,8 +111,12 @@ fn Funcdata.table_bound(f: Funcdata, branch: u32) -> u64 fails { Unsupported } {
     fail Unsupported.JumpTable
 }
 
-fn Funcdata.recover_table(mut f: Funcdata, l: sleigh.Language, e: sleigh.Engine, id: u32, mut flow: FlowInfo) fails { Unsupported } {
-    if f.saved_return(id) { f.op_set_opcode(id, CPUI_RETURN); return }
+fn Funcdata.recover_table(mut f: Funcdata, l: sleigh.Language, e: sleigh.Engine, id: u32, mut flow: FlowInfo, again: bool) fails { Unsupported } {
+    if f.saved_return(id) {
+        f.op_set_opcode(id, CPUI_RETURN)
+        f.warn(false, f.ops[id.to_u64()].seq.pc, "Treating indirect jump as return")
+        return
+    }
     let add = f.last_write(id, f.input(id, 0))
     if add == NIL || f.ops[add.to_u64()].code != CPUI_INT_ADD { fail Unsupported.JumpTable }
     let base = f.known_value(add, f.input(add, 1), 8) ?? fail Unsupported.JumpTable
@@ -132,7 +136,7 @@ fn Funcdata.recover_table(mut f: Funcdata, l: sleigh.Language, e: sleigh.Engine,
     if left != .Some(base) && right != .Some(base) { fail Unsupported.JumpTable }
     let limit = f.table_bound(id)?
     let start = 0u64
-    if left is .Some(x) && right is .Some(y) {
+    if !again && left is .Some(x) && right is .Some(y) {
         let index = (x.wrapping_add(y).wrapping_sub(base) & calc_mask(l.spaces[l.code_space.to_u64()].size)) / width.to_u64()
         start = if index < limit { index } else { 0 }
         limit = start + 1
@@ -154,6 +158,12 @@ fn Funcdata.recover_table(mut f: Funcdata, l: sleigh.Language, e: sleigh.Engine,
         targets.push(pc)
         flow.starts.push(pc)
         flow.pending.push(pc)
+    }
+    if again {
+        for t in 0u64..f.tables.len() {
+            if f.tables[t].op == id { f.tables[t].addresses = move targets; return }
+        }
+        fail Unsupported.JumpTable
     }
     f.tables.push(JumpTable { op: id, addresses: move targets })
 }
