@@ -149,7 +149,7 @@ pub fn Cover.contain(c: Cover, f: Funcdata, op: u32, level: u32) -> bool {
     span.contain(f, op) && (level == 1 || span.boundary(f, op) == 0)
 }
 
-pub fn Cover.intersect_ops(c: Cover, f: Funcdata, ids: Vec<u32>, affects: fn(u32) -> bool) -> bool {
+pub fn Cover.intersect_ops(c: Cover, f: Funcdata, ids: Vec<u32>, affects: u32 -> bool) -> bool {
     for id in ids { if c.contain(f, id, 2) && affects(id) { return true } }
     false
 }
@@ -245,4 +245,69 @@ pub fn Funcdata.cover(f: Funcdata, vn: u32) -> Cover {
     let c = Cover.new()
     c.rebuild(f, vn)
     c
+}
+
+pub struct PcodeOpSet {
+    pub ops: Vec<u32>
+    pub block_start: Vec<u64>
+}
+
+pub fn PcodeOpSet.new() -> PcodeOpSet { PcodeOpSet { ops: [], block_start: [] } }
+
+pub fn PcodeOpSet.finalize(mut s: PcodeOpSet, f: Funcdata) {
+    s.ops.sort_by(|a: u32, b: u32| -> Ordering {
+        let x = f.ops[a.to_u64()]
+        let y = f.ops[b.to_u64()]
+        x.parent.cmp(y.parent).then(x.seq.order.cmp(y.seq.order))
+    })
+    s.block_start.truncate(0)
+    let block = NIL
+    for i in 0u64..s.ops.len() {
+        let b = f.ops[s.ops[i].to_u64()].parent
+        if b != block {
+            s.block_start.push(i)
+            block = b
+        }
+    }
+}
+
+pub fn Cover.intersect_set(c: Cover, f: Funcdata, set: PcodeOpSet, affects: u32 -> bool) -> bool {
+    let j = 0u64
+    for i in 0u64..set.block_start.len() {
+        let start = set.block_start[i]
+        let b = f.ops[set.ops[start].to_u64()].parent
+        while j < c.spans.len() && c.spans[j].block < b { j += 1 }
+        if j == c.spans.len() { break }
+        let span = c.spans[j]
+        if span.block != b { continue }
+        let end = if i + 1 < set.block_start.len() { set.block_start[i + 1] } else { set.ops.len() }
+        for k in start..end {
+            let op = set.ops[k]
+            if span.contain(f, op) && span.boundary(f, op) == 0 && affects(op) { return true }
+        }
+    }
+    false
+}
+
+fn Funcdata.print_point(f: Funcdata, l: sleigh.Language, id: u32, mut out: std.bytes.Bytes) {
+    let pos = f.cover_index(id)
+    if pos == 0 { out.push_str("begin") }
+    else if pos == std.u32.MAX { out.push_str("end") }
+    else { sequence(mut out, l, f.ops[id.to_u64()].seq) }
+}
+
+pub fn CoverBlock.print(c: CoverBlock, f: Funcdata, l: sleigh.Language, mut out: std.bytes.Bytes) {
+    if c.empty() { out.push_str("empty"); return }
+    f.print_point(l, c.start, mut out)
+    out.push_byte('-')
+    f.print_point(l, c.stop, mut out)
+}
+
+pub fn Cover.print(c: Cover, f: Funcdata, l: sleigh.Language, mut out: std.bytes.Bytes) {
+    for span in c.spans {
+        out.push_u64(span.block.to_u64())
+        out.push_str(": ")
+        span.print(f, l, mut out)
+        out.push_byte('\n')
+    }
 }

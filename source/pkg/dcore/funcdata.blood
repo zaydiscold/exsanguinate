@@ -24,6 +24,8 @@ pub struct Varnode {
     pub first_use: u32 = NIL
     pub last_use: u32 = NIL
     pub gone: bool = false
+    pub partial_struct: bool = false
+    pub primitive_whole: Option<bool> = .None
 }
 
 pub fn Varnode.is_constant(v: Varnode) -> bool { (v.flags & VN_CONSTANT) != 0 }
@@ -91,6 +93,7 @@ pub struct Funcdata {
     pub by_code: Vec<OpList>
     pub effects: Vec<CallEffect>
     pub kill_outputs: bool = false
+    pub output_locked: bool = false
     pub output_recovered: bool = false
     pub return_bytes_consumed: u32 = 0
     pub input_bytes_consumed: Vec<(u32, u32, u32)>
@@ -105,6 +108,8 @@ pub struct Funcdata {
     pub call_returns: Vec<u64>
     pub stack_pointer: sleigh.Var
     pub extra_pop: u32 = 0
+    /// Low bits a function pointer never uses; 0 when the processor has no such rule.
+    pub funcptr_align: u32 = 0
     pub entry_block: u32 = 0
     pub heritage_pass: u32 = 0
 }

@@ -56,7 +56,18 @@ pub fn action_direct_write(mut f: Funcdata, big: bool, propagate_indirect: bool)
 }
 
 @derive(Copy, Eq)
-enum Movement { Invalid, Killed, Valid, Solid }
+pub enum Movement { Invalid, Killed, Valid, Solid }
+
+@derive(Copy)
+pub struct TrialMovement {
+    pub movement: Movement = .Invalid
+    pub indirect_creation: bool = false
+    pub conditional: bool = false
+}
+
+pub fn TrialMovement.realistic(m: TrialMovement) -> bool {
+    m.movement == Movement.Valid || m.movement == Movement.Solid
+}
 
 fn Funcdata.transparent(f: Funcdata, v: Varnode, big: bool) -> bool {
     let p = f.ops[v.def.to_u64()]
@@ -70,7 +81,7 @@ fn Funcdata.transparent(f: Funcdata, v: Varnode, big: bool) -> bool {
 }
 
 priv fn Funcdata.realistic(mut f: Funcdata, vn: u32, size: u32, offset: u64, big: bool, allow: bool,
-                      depth: u32, mut seen: Vec<u32>) -> Movement {
+                      depth: u32, mut seen: Vec<u32>, mut result: TrialMovement) -> Movement {
     let v = f.vars[vn.to_u64()]
     if (v.flags & VN_MARK) != 0 { return Movement.Valid }
     if !v.is_written() {
@@ -84,16 +95,17 @@ priv fn Funcdata.realistic(mut f: Funcdata, vn: u32, size: u32, offset: u64, big
     match p.code {
         61 => {
             if (p.flags & OP_INDIRECT_CREATION) != 0 {
+                result.indirect_creation = true
                 if (f.vars[x.to_u64()].flags & VN_INDIRECT_CREATION) != 0 { return Movement.Killed }
                 return Movement.Valid
             }
             if (p.flags & OP_INDIRECT_STORE) == 0 && ((v.flags & VN_RETURN_ADDRESS) != 0 || v.space != STACK_SPACE) { return Movement.Invalid }
-            f.realistic(x, size, offset, big, allow, depth, mut seen)
+            f.realistic(x, size, offset, big, allow, depth, mut seen, mut result)
         },
         1 | 63 => {
             if f.transparent(v, big) {
                 let delta = if p.code == CPUI_COPY { 0u64 } else { f.vars[f.input(v.def, 1).to_u64()].offset }
-                return f.realistic(x, size, offset + delta, big, allow, depth, mut seen)
+                return f.realistic(x, size, offset + delta, big, allow, depth, mut seen, mut result)
             }
             let cur = x
             for _ in 0u64..f.vars.len() {
@@ -114,7 +126,7 @@ priv fn Funcdata.realistic(mut f: Funcdata, vn: u32, size: u32, offset: u64, big
             let solid = NIL
             for slot in 0u32..p.n_ins {
                 let src = f.input(v.def, slot)
-                let m = f.realistic(src, size, offset, big, allow, depth + 1, mut seen)
+                let m = f.realistic(src, size, offset, big, allow, depth + 1, mut seen, mut result)
                 if m == Movement.Invalid { return m }
                 if m == Movement.Killed { killed = true }
                 if depth == 0 && p.n_ins == 2 && m == Movement.Solid { solid = slot }
@@ -124,7 +136,7 @@ priv fn Funcdata.realistic(mut f: Funcdata, vn: u32, size: u32, offset: u64, big
             let b = p.parent.to_u64()
             if allow && f.blocks[b].pred.len() == 2 {
                 let pred = f.blocks[b].pred[solid.to_u64()]
-                if f.blocks[pred.to_u64()].succ.len() == 1 { return Movement.Valid }
+                if f.blocks[pred.to_u64()].succ.len() == 1 { result.conditional = true; return Movement.Valid }
             }
             Movement.Invalid
         },
@@ -132,8 +144,8 @@ priv fn Funcdata.realistic(mut f: Funcdata, vn: u32, size: u32, offset: u64, big
             if v.size > size {
                 let y = f.input(v.def, 1)
                 let lo = f.vars[y.to_u64()].size
-                if offset == 0 && lo <= size { return f.realistic(y, size, 0, big, allow, depth, mut seen) }
-                if offset == lo.to_u64() && f.vars[x.to_u64()].size <= size { return f.realistic(x, size, 0, big, allow, depth, mut seen) }
+                if offset == 0 && lo <= size { return f.realistic(y, size, 0, big, allow, depth, mut seen, mut result) }
+                if offset == lo.to_u64() && f.vars[x.to_u64()].size <= size { return f.realistic(x, size, 0, big, allow, depth, mut seen, mut result) }
                 if v.space != STACK_SPACE { return Movement.Invalid }
             }
             Movement.Solid
@@ -142,21 +154,26 @@ priv fn Funcdata.realistic(mut f: Funcdata, vn: u32, size: u32, offset: u64, big
     }
 }
 
-priv fn Funcdata.realistic_trial_at(mut f: Funcdata, id: u32, big: bool, allow: bool) -> bool {
-    let v = f.vars[id.to_u64()]
-    if v.is_input() { return false }
+priv fn Funcdata.trial_at(mut f: Funcdata, id: u32, big: bool, allow: bool) -> TrialMovement {
+    let result = TrialMovement {}
+    if id == NIL || f.vars[id.to_u64()].is_input() { return result }
+    let size = f.vars[id.to_u64()].size
     let seen: Vec<u32> = []
-    let m = f.realistic(id, v.size, 0, big, allow, 0, mut seen)
+    let m = f.realistic(id, size, 0, big, allow, 0, mut seen, mut result)
     for i in seen { f.vars[i.to_u64()].flags &= ~VN_MARK }
-    m == Movement.Valid || m == Movement.Solid
+    result.movement = m
+    result
 }
 
-/// AncestorRealistic::execute for a new input trial. The slot stays untouched.
-pub fn Funcdata.realistic_trial(mut f: Funcdata, op: u32, slot: u32, allow_conditional: bool) -> bool {
+/// AncestorRealistic::execute for one new input trial, preserving the call and slots.
+pub fn Funcdata.trial_movement(mut f: Funcdata, op: u32, slot: u32, allow_conditional: bool) -> TrialMovement {
     let vn = f.input(op, slot)
-    if vn == NIL { return false }
     let big = f.big
-    f.realistic_trial_at(vn, big, allow_conditional)
+    f.trial_at(vn, big, allow_conditional)
+}
+
+pub fn Funcdata.realistic_trial(mut f: Funcdata, op: u32, slot: u32, allow_conditional: bool) -> bool {
+    f.trial_movement(op, slot, allow_conditional).realistic()
 }
 
 pub fn action_active_param(mut f: Funcdata, big: bool) {
@@ -173,7 +190,7 @@ pub fn action_active_param(mut f: Funcdata, big: bool) {
             if slot == c.placeholder { continue }
             let id = f.input(c.op, slot)
             let v = f.vars[id.to_u64()]
-            if v.is_input() || v.is_constant() || f.realistic_trial_at(id, big, true) { continue }
+            if v.is_input() || v.is_constant() || f.trial_at(id, big, true).realistic() { continue }
             let zero = f.new_constant(v.size, 0)
             f.op_set_input(c.op, zero, slot)
         }
@@ -316,7 +333,7 @@ pub fn action_return_recovery(mut f: Funcdata, big: bool) {
     for slot in 1u32..n {
         for ret in returns {
             let vn = f.input(ret, slot)
-            if vn == NIL || !f.realistic_trial_at(vn, big, false) { continue }
+            if vn == NIL || !f.trial_at(vn, big, false).realistic() { continue }
             if f.ancestor_return_use(vn, slot, 5, 0, big) { active.push(slot); break }
         }
     }

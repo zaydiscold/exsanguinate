@@ -272,3 +272,114 @@ test "heritage and dead removal queries respect disjoint ranges and the recorded
     assert f.dead_removal_allowed_seen(STACK_SPACE)
     assert f.dead_removal_allowed_seen(STACK_SPACE) && f.seen_dead.len() == 1
 }
+
+priv fn join_case(move pieces: Vec<sleigh.Var>, size: u32) -> bool fails { Unsupported } {
+    let f = Funcdata.new(0, 1, 2)
+    let block = f.new_block(0, 0)
+    let count = pieces.len()
+    let joined = f.register_join(move pieces, size, true)?
+    let vn = f.new_storage(joined)
+    let ret = f.new_op(1, 0)
+    f.op_set_opcode(ret, CPUI_RETURN)
+    f.op_set_input(ret, vn, 0)
+    f.op_insert_end(ret, block)
+    f.split_join(vn, true)?
+    f.split_join(vn, false)?
+    let def = f.vars[vn.to_u64()].def
+    if count == 1 {
+        if f.ops[def.to_u64()].code != CPUI_FLOAT_FLOAT2FLOAT || f.ops.len() != 3 { return false }
+        let physical = f.vars[f.input(def, 0).to_u64()]
+        if physical.size != 10 || f.vars[vn.to_u64()].size != 4 { return false }
+    } else {
+        if f.ops[def.to_u64()].code != CPUI_PIECE || f.ops.len() != 1 + 3 * (count - 1) { return false }
+        let hi = f.vars[f.input(def, 0).to_u64()]
+        let lo = f.vars[f.input(def, 1).to_u64()]
+        if hi.size != 4 || lo.size != 8 || lo.def == NIL { return false }
+        if f.ops[lo.def.to_u64()].seq.order >= f.ops[def.to_u64()].seq.order { return false }
+    }
+    f.verify()?
+    true
+}
+
+test "multi-register and floating joins build the read and write operations in order" {
+    let a = sleigh.Var { space: 3, offset: 4, size: 4 }
+    let b = sleigh.Var { space: 3, offset: 16, size: 4 }
+    let c = sleigh.Var { space: 3, offset: 8, size: 4 }
+    let wide = sleigh.Var { space: 3, offset: 32, size: 10 }
+    let failure: Option<Unsupported> = try {
+        assert join_case([a, b, c], 12)?
+        assert join_case([wide], 4)?
+        Option<Unsupported>.None
+    } catch { err => .Some(err) }
+    assert failure is .None
+}
+
+test "trial movement preserves conditional and indirect creation flags and leaves inputs alone" {
+    let f = Funcdata.new(0, 1, 2)
+    for pc in 0u64..4 { let _ = f.new_block(pc, pc) }
+    f.add_edge(0, 1)
+    f.add_edge(0, 2)
+    f.add_edge(1, 3)
+    f.add_edge(2, 3)
+    let loc = sleigh.Var { space: 3, offset: 4, size: 4 }
+    let a = assignment(mut f, 1, 2, loc)
+    let call = f.new_op(1, 2)
+    f.op_set_opcode(call, CPUI_CALL)
+    let target = f.new_varnode(8, FSPEC_SPACE, 0)
+    f.op_set_input(call, target, 0)
+    f.op_insert_end(call, 2)
+    let ind = f.new_indirect(call, loc, OP_INDIRECT_CREATION)
+    let b = f.ops[ind.to_u64()].out
+    let phi = f.new_op(2, 3)
+    f.op_set_opcode(phi, CPUI_MULTIEQUAL)
+    f.op_set_all_input(phi, [a, b])
+    let merged = f.new_varnode_out(4, 3, 4, phi)
+    f.op_insert_begin(phi, 3)
+    let ret = f.new_op(1, 3)
+    f.op_set_opcode(ret, CPUI_RETURN)
+    f.op_set_input(ret, merged, 0)
+    f.op_insert_end(ret, 3)
+    let pass = f.trial_movement(ret, 0, true)
+    assert pass.realistic() && pass.indirect_creation && pass.conditional
+    assert !f.realistic_trial(ret, 0, false)
+    assert f.trial_movement(phi, 0, true).movement == Movement.Solid
+    assert f.trial_movement(phi, 1, true).movement == Movement.Killed
+    assert f.input(ret, 0) == merged && valid(f)
+    for v in f.vars { assert (v.flags & VN_MARK) == 0 }
+}
+
+test "operation sets sort by block then order and exclude both cover boundaries" {
+    let f = Funcdata.new(0, 1, 2)
+    let b = f.new_block(0, 3)
+    let loc = sleigh.Var { space: 3, offset: 4, size: 4 }
+    let src = assignment(mut f, b, 2, loc)
+    let first = f.vars[src.to_u64()].def
+    let inside = f.new_op(0, 1)
+    f.op_insert_end(inside, b)
+    let last = f.new_op(1, 2)
+    f.op_set_input(last, src, 0)
+    f.op_insert_end(last, b)
+    let set = PcodeOpSet.new()
+    set.ops.push(last)
+    set.ops.push(inside)
+    set.ops.push(first)
+    set.finalize(f)
+    let c = f.cover(src)
+    assert set.ops == [first, inside, last] && set.block_start == [0u64]
+    assert c.intersect_set(f, set, |op: u32| -> bool { op == inside })
+    assert !c.intersect_set(f, set, |op: u32| -> bool { op == first || op == last })
+}
+
+test "guard ranges retain steps, discard pure width bounds and clip at wraparound" {
+    let g = LoadGuard { op: 0, base: 12, maximum: 0xffff }
+    g.establish_range(GuardRange { minimum: 16, count: 3, step: 4, left_stable: true }, 0xffff)
+    assert g.minimum == 16 && g.step == 4 && !g.analyzed
+    g.finalize_range(GuardRange { minimum: 16, end: 48, count: 8, step: 4 }, 0xffff)
+    assert g.minimum == 16 && g.maximum == 47 && g.bounded
+    g.establish_range(GuardRange {}, 0xffff)
+    g.finalize_range(GuardRange { minimum: 0, end: 256, count: 256 }, 0xffff)
+    assert g.minimum == 12 && g.maximum == 4107 && !g.bounded
+    g.establish_range(GuardRange { minimum: 0xfff0, count: 4, left_stable: true }, 0xffff)
+    g.finalize_range(GuardRange { minimum: 0xfff0, end: 4, count: 20 }, 0xffff)
+    assert g.maximum == 0xffff && !g.bounded
+}

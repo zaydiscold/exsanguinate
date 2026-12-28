@@ -1,6 +1,6 @@
 # Function state from funcdata.hh, varnode.hh, op.hh and block.hh
 
-Use `Dep { name: "dcore", caps: [] }`. All IDs, sizes and slots are u32. NIL is
+Use `Dep { name: "dcore", caps: [.Fs, .Env, .Stdio] }` as in drules. All IDs, sizes and slots are u32. NIL is
 `sleigh.NIL`. Addresses and values are u64 byte offsets. Opcodes are u8, named
 `dcore.CPUI_INT_ADD` etc. Main flags use `VN_` and `OP_`, additional flags use
 `VA_` and `OA_` followed by the Ghidra spelling in uppercase.
@@ -61,14 +61,18 @@ dcore.action_dead_code(mut f, l)
 * Set engine context with `e.set_default` and `e.set_region`. Supply
   `f.symbols`, `f.fixups`, `f.call_returns`, `f.tracked`, `f.readonly`,
   `f.stack_pointer`, `f.return_address`, `f.extra_pop`, `f.effects` and
-  `f.joins` before ActionStart. The engine and code base use byte addresses.
+  register joins with `f.register_join(move pieces, size, primitive)?` before ActionStart.
+  Pieces run from most to least significant. A one-piece record extends or
+  truncates a floating-point register to the logical size. The engine and code base use byte addresses.
 * `action_start` also calls `action_unreachable`. Repeat the latter after
   a branch edit that can strand blocks. It removes the corresponding phi
   inputs, renumbers blocks in reverse postorder and rebuilds dominators.
   Block IDs can change at that point. Varnode and operation IDs are stable.
 * The direct-write arguments specify byte order and whether to propagate
   through call INDIRECTs. `f.realistic_trial(op, slot, allow_conditional)`
-  runs the ancestry test without editing the call. The driver implements
+  runs the ancestry test without editing the call. Use
+  `f.trial_movement(op, slot, allow_conditional)` for the full movement
+  classification plus indirect creation and conditional execution flags. The driver implements
   the trial decisions used at the first dead-code stop. A pipeline with
   complete call recovery can use its own active parameter and return actions.
 * `f.print_raw(l, mut out)` appends to a `std.bytes.Bytes`. The first dump
@@ -100,6 +104,9 @@ this case. The raw printer and comparison keep the original sequence times.
   uses the same range map. Locations in `f.heritage_ranges` are sorted by
   space and offset. A new read can revisit an old interval. A widened
   interval can turn an old marker into a SUBPIECE.
+  `f.num_heritage_passes(l, space)?` subtracts the space delay and may be
+  negative. `f.clear_heritage()` resets the pass, ranges and guard tracking.
+  It leaves existing operations in place.
 * `f.set_deadcode_delay(space, delay)` sets an override. The test
   `f.dead_removal_allowed_seen(space)` also records a successful removal.
   A later revisit can set `f.restart_pending` for the surrounding action loop.
@@ -107,6 +114,10 @@ this case. The raw printer and comparison keep the original sequence times.
   `f.load_guards` and `f.store_guards` describe indexed stack accesses.
   Loads create temporary sinks during renaming. The pass propagates address
   forces back to real definitions before removing those sinks.
+  `f.store_guard(op)` returns a copy of the matching guard. To supply bounds
+  from a value set, pass a `GuardRange` and the space's maximum offset to
+  `guard.establish_range` and then `guard.finalize_range`. The range's
+  `end` is exclusive. The guard's `maximum` is inclusive.
 * `f.cover(vn)` builds a sparse live range in block order. Rebuild it after
   edits. `cover.get(block)` returns a CoverBlock. Endpoints are op IDs or
   COVER_BEGIN, COVER_INPUT and COVER_END. The index of a MULTIEQUAL is zero.
@@ -114,6 +125,8 @@ this case. The raw printer and comparison keep the original sequence times.
   a loop. `cover.intersect(f, other)` returns 0 for disjoint, 1 for a common
   boundary and 2 for an interval. `intersect_list`, `intersect_by_block`,
   `contain`, `contain_varnode_def`, `merge` and `rebuild` use the same order.
+  For repeated queries over a group of operations, fill `PcodeOpSet.ops`,
+  call `finalize(f)`, then use `cover.intersect_set(f, set, affects)`.
 
 ## Reproduction and limits
 
@@ -138,6 +151,5 @@ copies of each exact dump. Each change must be detected at its original line.
 The reference comparison covers the three first-pass stops only. The extra
 cycles check graph invariants. Indexed stack bounds use known masks and a
 conservative default range. Full value-set widening, preferred register
-splits, arbitrary multi-piece and floating-point joins, general user
-injections and full indirect jump-table recovery remain outside this
-implementation. An unresolved flow target returns a typed Unsupported error.
+splits, general user injections and full indirect jump-table recovery remain
+outside this implementation. An unresolved flow target returns a typed Unsupported error.

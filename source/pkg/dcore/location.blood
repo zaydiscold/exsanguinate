@@ -123,3 +123,24 @@ fn Funcdata.init_delays(mut f: Funcdata, l: sleigh.Language) {
     let stack_delay = f.deadcode_delay(l, STACK_SPACE)
     f.set_deadcode_delay(STACK_SPACE, stack_delay)
 }
+
+pub fn Funcdata.num_heritage_passes(f: Funcdata, l: sleigh.Language, space: u32) -> i64 fails { Unsupported } {
+    let delay = f.space_delay(l, space)
+    if delay == NIL { fail Unsupported.InvalidSpec }
+    f.heritage_pass.to_i64() - delay.to_i64()
+}
+
+pub fn Funcdata.clear_heritage(mut f: Funcdata) {
+    f.heritage_ranges.truncate(0)
+    f.seen_dead.truncate(0)
+    f.load_guards.truncate(0)
+    f.store_guards.truncate(0)
+    f.load_copies.truncate(0)
+    f.heritage_pass = 0
+    f.restart_pending = false
+}
+
+pub fn Funcdata.store_guard(f: Funcdata, op: u32) -> Option<LoadGuard> {
+    for guard in f.store_guards { if guard.op == op { return .Some(guard) } }
+    .None
+}

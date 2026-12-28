@@ -38,6 +38,8 @@ pub struct CallSpec {
     pub placeholder: u32 = NIL
     pub stack_offset: Option<u64> = .None
     pub input_recovered: bool = false
+    pub output_locked: bool = false
+    pub output_active: bool = false
 }
 
 pub fn Funcdata.find_symbol(f: Funcdata, addr: u64) -> u32 {

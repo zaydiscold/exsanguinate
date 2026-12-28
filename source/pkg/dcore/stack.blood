@@ -145,20 +145,21 @@ fn Funcdata.analyze_guard(f: Funcdata, guard: LoadGuard) -> LoadGuard {
     let g = guard
     if g.analyzed { return g }
     let limit = calc_mask(f.stack_pointer.size)
-    let span = 0xfffu64
-    g.minimum = g.base
-    g.analyzed = true
+    let value = GuardRange { mask: limit }
     if g.index != NIL {
         let v = f.vars[g.index.to_u64()]
         let mask = if v.def == NIL { calc_mask(v.size) } else { f.nz_mask_local(v.def, false) }
-        if mask != 0 && mask < 0xffffff && mask != 0xff && mask != 0xffff {
+        if mask != 0 && mask < 0xffffff {
             let step = 1u64 << mask.trailing_zeros()
-            span = mask + step - 1
-            if mask > step { g.step = step }
-            g.bounded = limit - g.minimum >= span
-        }
+            value.minimum = g.base
+            value.step = step
+            value.end = g.base.wrapping_add(mask + step) & limit
+            value.count = 1 + mask / step
+            value.left_stable = true
+        } else { value.full = mask != 0 }
     }
-    g.maximum = if limit - g.minimum < span { limit } else { g.minimum + span }
+    g.establish_range(value, limit)
+    if !g.analyzed { g.finalize_range(value, limit) }
     g
 }
 
@@ -268,4 +269,53 @@ fn Funcdata.guard_stack_result(mut f: Funcdata, site: CallSpec, r: Region, off: 
     f.activate(value, r)
     writes.push(value)
     true
+}
+
+/// The interval facts from a ValueSetRead, with an exclusive upper endpoint.
+@derive(Copy)
+pub struct GuardRange {
+    pub minimum: u64 = 0
+    pub end: u64 = 0
+    pub count: u64 = 0
+    pub step: u64 = 1
+    pub mask: u64 = std.u64.MAX
+    pub full: bool = false
+    pub left_stable: bool = false
+    pub right_stable: bool = false
+}
+
+pub fn LoadGuard.establish_range(mut g: LoadGuard, value: GuardRange, limit: u64) {
+    let bytes = 0x1000u64
+    g.minimum = g.base
+    g.bounded = false
+    g.analyzed = value.full || value.count > 0xffffff
+    g.step = 0
+    if !g.analyzed && value.count != 0 {
+        if value.count == 3 { g.step = value.step }
+        if value.left_stable { g.minimum = value.minimum }
+        else if value.right_stable {
+            if g.base < value.end { bytes = value.end - g.base }
+            else {
+                g.minimum = value.minimum
+                bytes = value.count.wrapping_mul(value.step)
+            }
+        }
+    }
+    if g.minimum > limit { g.minimum = limit }
+    g.maximum = if bytes == 0 || limit - g.minimum < bytes - 1 { limit } else { g.minimum + (bytes - 1) }
+}
+
+pub fn LoadGuard.finalize_range(mut g: LoadGuard, value: GuardRange, limit: u64) {
+    g.analyzed = true
+    let count = value.count
+    if (count == 0x100 || count == 0x10000) && g.step == 0 { count = 0 }
+    if count > 1 && count < 0xffffff && !value.full {
+        if count > 2 { g.step = value.step }
+        g.minimum = value.minimum
+        g.maximum = value.end.wrapping_sub(1) & value.mask
+        g.bounded = g.maximum >= g.minimum
+        if !g.bounded { g.maximum = limit }
+    }
+    if g.minimum > limit { g.minimum = limit }
+    if g.maximum > limit { g.maximum = limit }
 }

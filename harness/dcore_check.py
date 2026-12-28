@@ -187,7 +187,8 @@ def descriptors(proto, decl, ptr, records):
                     yield f"{label}:{reg.get('name')}:{width}:{ext}:0"
                     break
                 if addr is not None and addr.get('space') == 'join' and side == 'output':
-                    yield f"join:{addr.get('piece1')}:{addr.get('piece2')}"
+                    parts = [addr.get(f'piece{i}') for i in range(1, len(addr.attrib)) if f'piece{i}' in addr.attrib]
+                    yield 'join:' + ':'.join(parts)
                     break
                 if addr is not None and addr.get('space') == 'stack':
                     align = int(p.get('align', ptr))
@@ -205,7 +206,7 @@ def prepare(path, name, tree, code_path):
     extra, noreturn = [], set()
     for cmd in commands:
         w = cmd.split()
-        if len(w) == 4 and w[:2] in (['map', 'fun'], ['map', 'function']):
+        if len(w) >= 4 and w[:2] in (['map', 'fun'], ['map', 'function']):
             symbols[w[3]] = number(w[2].lstrip('r'))
         elif w[:2] == ['override', 'flow'] and w[-1] == 'callreturn':
             extra.append(f'tail:{number(w[2].lstrip("r"))}')
