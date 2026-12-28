@@ -8,6 +8,27 @@ Ghidra's pipeline (`ActionDatabase::universalAction` in `coreaction.cc`) is a fi
 
 A pass counts as ported when the function state after it is identical to the judge's on every fixture that reaches it. Text checks on final C come last. No source file may mention a fixture, a fixture's function name, an address from one, or a constant that only appears in one.
 
+## Where it stands
+
+Checked on 2026-12-28 by running both programs on the same input. Each command also plants a few wrong values and confirms that it finds exactly those.
+
+| Package | Compared with Ghidra's C++ | Different | Check |
+|---|---|---:|---|
+| `dcore` | Raw state after flow following, 158 of 158 fixture functions | 0 | `harness/dcore_check.py --quiet --stage all` |
+| `dcore` | State after SSA construction, 158 of 158 | 0 | same |
+| `dcore` | State after dead code removal, 113 of 158 | 45 | same, in progress |
+| `dtypes` | 1,049,773 lines of layout, ordering, casts and declarations | 0 | `harness/dtypes_check.py --self-test` |
+| `dblocks` | 23,417 control flow graphs, 162 of them from the fixtures | 0 | `harness/dblocks_check.py --count 20500 --stress --fixtures --large` |
+| `drange` | 5,000,000 range and 5,000,000 float cases | 0 | `harness/drange_check.py range --count 5000000`, then `float` |
+| `drange` | 100,000 cases of 128-bit arithmetic | 12,504 | `harness/drange_check.py word --count 100000` |
+| `demit` | 100,000 each of expressions, token streams and literals | 0 | `harness/demit_check.py expr --count 100000`, then `tokens`, `literal` |
+
+The 12,504 differences are one bug in Ghidra 12.0.3. Its `udiv128` writes one digit past the quotient when a four-digit number is divided by a one-digit number, which damages the numerator. The check computes each of those cases a third way, with the C compiler's own 128-bit division, and that agrees with the port every time. See [the package notes](../source/pkg/drange/API.md).
+
+Losing number: on large graphs `dblocks` runs 2.41 times as many instructions as the C++ and peaks 10% higher in memory.
+
+None of this prints C yet. `exsanguinate decomp` still uses the older small decompiler, and switches over when the whole pipeline matches.
+
 ## Packages
 
 All under `source/pkg`. A package may use the ones above it.

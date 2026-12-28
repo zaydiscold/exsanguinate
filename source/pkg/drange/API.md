@@ -16,7 +16,7 @@
 
 `UInt128` contains a low and high word. The public 128-bit operations return new values. `udiv128` returns quotient and remainder together, or `.None` for a zero divisor.
 
-For a four-digit base-2³² numerator and one-digit divisor, Ghidra 12.0.3's `udiv128` can write `q[4]` past its four-element array. In the pinned arm64 oracle that overwrites the numerator's low digit. The Bloodwork division returns the mathematical quotient and remainder. The word judge checks any stock discrepancy against the overwritten-digit behavior and the native `unsigned __int128` result.
+For a four-digit base-2³² numerator and one-digit divisor, Ghidra 12.0.3's `udiv128` can write `q[4]` past its four-element array. In the pinned arm64 oracle that overwrites the numerator's low digit. The Blood division returns the mathematical quotient and remainder. The word judge checks any stock discrepancy against the overwritten-digit behavior and the native `unsigned __int128` result.
 
 Reproduce with `python3 -I harness/drange_check.py word --first 70 --count 1`. The input high and low words are 1401992024233294564 and 6673157203809866971. The divisor is 1726763485. The pinned oracle reports quotient words 811918966 and 10314691929125841011 with remainder 473657785. The exact quotient words are 811918966 and 10314691929125841013 with remainder 1171251930. The original `multiprecision.cc` declares `uint4 q[4]` and includes the added normalization digit in the single-digit quotient loop.
 
