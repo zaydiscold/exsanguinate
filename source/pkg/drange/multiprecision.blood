@@ -1,0 +1,79 @@
+/// Unsigned two-word operations from Ghidra's multiprecision.cc (Apache-2.0).
+namespace drange
+
+@derive(Copy)
+pub struct UInt128 {
+    pub low: u64,
+    pub high: u64
+}
+
+@derive(Copy)
+pub struct Div128 {
+    pub quotient: UInt128,
+    pub remainder: UInt128
+}
+
+pub fn set_u128(value: u64) -> UInt128 { UInt128 { low: value, high: 0 } }
+
+pub fn leftshift128(value: UInt128, shift: u64) -> UInt128 {
+    if shift == 0 { return value }
+    if shift < 64 {
+        return UInt128 { low: value.low << shift, high: (value.high << shift) | (value.low >> (64 - shift)) }
+    }
+    UInt128 { low: 0, high: pcode_left(value.low, shift - 64) }
+}
+
+pub fn uless128(a: UInt128, b: UInt128) -> bool {
+    a.high < b.high || (a.high == b.high && a.low < b.low)
+}
+
+pub fn ulessequal128(a: UInt128, b: UInt128) -> bool { !uless128(b, a) }
+
+@overflow(wrap)
+pub fn add128(a: UInt128, b: UInt128) -> UInt128 {
+    let low = a.low + b.low
+    let carry = if low < a.low { 1u64 } else { 0u64 }
+    UInt128 { low, high: a.high + b.high + carry }
+}
+
+@overflow(wrap)
+pub fn subtract128(a: UInt128, b: UInt128) -> UInt128 {
+    let borrow = if a.low < b.low { 1u64 } else { 0u64 }
+    UInt128 { low: a.low - b.low, high: a.high - b.high - borrow }
+}
+
+pub fn udiv128(numerator: UInt128, denominator: UInt128) -> Option<Div128> {
+    if denominator.high == 0 {
+        if denominator.low == 0 { return .None }
+        if numerator.high == 0 {
+            return .Some(Div128 {
+                quotient: set_u128(numerator.low / denominator.low),
+                remainder: set_u128(numerator.low % denominator.low)
+            })
+        }
+    }
+    if uless128(numerator, denominator) {
+        return .Some(Div128 { quotient: set_u128(0), remainder: numerator })
+    }
+    let align = if numerator.high != 0 && denominator.high == 0 {
+        64 + denominator.low.leading_zeros() - numerator.high.leading_zeros()
+    } else if numerator.high != 0 {
+        denominator.high.leading_zeros() - numerator.high.leading_zeros()
+    } else {
+        denominator.low.leading_zeros() - numerator.low.leading_zeros()
+    }
+    let divisor = leftshift128(denominator, align)
+    let remainder = numerator
+    let quotient = set_u128(0)
+    let shift = align + 1
+    while shift > 0 {
+        shift -= 1
+        if ulessequal128(divisor, remainder) {
+            remainder = subtract128(remainder, divisor)
+            if shift >= 64 { quotient.high = quotient.high | (1u64 << (shift - 64)) }
+            else { quotient.low = quotient.low | (1u64 << shift) }
+        }
+        divisor = UInt128 { low: (divisor.low >> 1) | (divisor.high << 63), high: divisor.high >> 1 }
+    }
+    .Some(Div128 { quotient, remainder })
+}

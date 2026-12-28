@@ -1,0 +1,180 @@
+/// Binary32 and binary64 floating-point encodings from Ghidra's float.cc (Apache-2.0).
+namespace drange
+
+@derive(Copy)
+pub enum FloatClass { Normalized, Infinity, Zero, Nan, Denormalized }
+
+@derive(Copy)
+pub struct HostFloat {
+    pub value: f64,
+    pub category: FloatClass
+}
+
+@derive(Copy)
+pub struct FloatFormat {
+    pub size: i64,
+    sign_pos: u64,
+    fraction_size: u64,
+    max_exponent: u64,
+    bias: i64,
+    decimal_min: u64,
+    decimal_max: u64
+}
+
+pub fn FloatFormat.new(size: i64) -> Option<FloatFormat> {
+    match size {
+        4 => .Some(FloatFormat { size, sign_pos: 31, fraction_size: 23, max_exponent: 255, bias: 127, decimal_min: 6, decimal_max: 9 }),
+        8 => .Some(FloatFormat { size, sign_pos: 63, fraction_size: 52, max_exponent: 2047, bias: 1023, decimal_min: 15, decimal_max: 17 }),
+        _ => .None,
+    }
+}
+
+pub fn FloatFormat.extract_sign(f: FloatFormat, value: u64) -> bool { (value & (1u64 << f.sign_pos)) != 0 }
+
+pub fn FloatFormat.extract_exponent_code(f: FloatFormat, value: u64) -> u64 { (value >> f.fraction_size) & f.max_exponent }
+
+pub fn FloatFormat.extract_fractional_code(f: FloatFormat, value: u64) -> u64 { value << (64 - f.fraction_size) }
+
+pub fn FloatFormat.zero_encoding(f: FloatFormat, negative: bool) -> u64 { if negative { 1u64 << f.sign_pos } else { 0 } }
+
+pub fn FloatFormat.infinity_encoding(f: FloatFormat, negative: bool) -> u64 {
+    f.zero_encoding(negative) | (f.max_exponent << f.fraction_size)
+}
+
+pub fn FloatFormat.nan_encoding(f: FloatFormat, negative: bool) -> u64 {
+    f.infinity_encoding(negative) | (1u64 << (f.fraction_size - 1))
+}
+
+pub fn FloatFormat.get_host_float(f: FloatFormat, bits: u64) -> HostFloat {
+    let exponent = f.extract_exponent_code(bits)
+    let fraction = f.extract_fractional_code(bits)
+    let negative = f.extract_sign(bits)
+    let category: FloatClass = if exponent == f.max_exponent {
+        if fraction == 0 { .Infinity } else { .Nan }
+    } else if exponent == 0 {
+        if fraction == 0 { .Zero } else { .Denormalized }
+    } else { .Normalized }
+    let value = if category is .Nan { std.f64.from_bits(if negative { 0xfff8_0000_0000_0000 } else { 0x7ff8_0000_0000_0000 }) }
+        else if f.size == 4 { std.f32.from_bits((bits & 0xffffffff).to_u32()).to_f64() }
+        else { std.f64.from_bits(bits) }
+    HostFloat { value, category }
+}
+
+@overflow(wrap)
+pub fn round_to_nearest_even(mut significand: u64, low_bit: u64) -> bool {
+    if low_bit == 0 || low_bit > 64 { return false }
+    let midpoint = 1u64 << (low_bit - 1)
+    let low = pcode_left(1, low_bit)
+    if (significand & midpoint) == 0 || (significand & ((midpoint - 1) | low)) == 0 { return false }
+    significand += midpoint
+    true
+}
+
+@overflow(wrap)
+priv fn FloatFormat.encode_normal(f: FloatFormat, negative: bool, sig: u64, exponent: i64) -> u64 {
+    let biased = exponent + f.bias
+    let fraction = sig
+    let top = 1u64 << 63
+    let sign = f.zero_encoding(negative)
+    let width = 64 - f.fraction_size
+    if biased < 0 - f.fraction_size.to_i64() { return sign }
+    if biased < 1 {
+        if round_to_nearest_even(mut fraction, (width.to_i64() - biased).to_u64()) && (fraction & top) == 0 {
+            fraction = top
+            biased += 1
+        }
+        return sign | ((fraction >> ((0 - biased).to_u64() & 63)) >> width)
+    }
+    if round_to_nearest_even(mut fraction, width - 1) && (fraction & top) == 0 {
+        fraction = top
+        biased += 1
+    }
+    if biased >= f.max_exponent.to_i64() { return f.infinity_encoding(negative) }
+    sign | ((fraction << 1) >> width) | (biased.to_u64() << f.fraction_size)
+}
+
+pub fn FloatFormat.get_encoding(f: FloatFormat, host: f64) -> u64 {
+    let bits = host.to_bits()
+    let negative = (bits >> 63) != 0
+    let exponent = (bits >> 52) & 2047
+    let fraction = bits & 0x000f_ffff_ffff_ffff
+    if exponent == 2047 {
+        if fraction == 0 { return f.infinity_encoding(negative) }
+        return f.nan_encoding(negative)
+    }
+    if exponent == 0 {
+        if fraction == 0 { return f.zero_encoding(negative) }
+        let leading = fraction.leading_zeros()
+        return f.encode_normal(negative, fraction << leading, -1011 - leading.to_i64())
+    }
+    f.encode_normal(negative, (1u64 << 63) | (fraction << 11), exponent.to_i64() - 1023)
+}
+
+pub fn FloatFormat.convert_encoding(f: FloatFormat, bits: u64, source: FloatFormat) -> u64 {
+    let negative = source.extract_sign(bits)
+    let exponent = source.extract_exponent_code(bits)
+    let fraction = source.extract_fractional_code(bits)
+    if exponent == source.max_exponent {
+        if fraction == 0 { return f.infinity_encoding(negative) }
+        return f.nan_encoding(negative)
+    }
+    if exponent == 0 {
+        if fraction == 0 { return f.zero_encoding(negative) }
+        let leading = fraction.leading_zeros()
+        return f.encode_normal(negative, fraction << leading, 0 - source.bias - leading.to_i64())
+    }
+    f.encode_normal(negative, (1u64 << 63) | (fraction >> 1), exponent.to_i64() - source.bias)
+}
+
+pub fn FloatFormat.op_float2float(f: FloatFormat, bits: u64, target: FloatFormat) -> u64 {
+    target.convert_encoding(bits, f)
+}
+
+pub fn FloatFormat.op_int2float(f: FloatFormat, bits: u64, input_size: i64) -> u64 {
+    f.get_encoding(sign_extend_bit(bits, (input_size * 8 - 1).to_u64()).to_f64())
+}
+
+pub fn FloatFormat.op_trunc(f: FloatFormat, bits: u64, output_size: i64) -> u64 {
+    let host = f.get_host_float(bits)
+    let value = host.value
+    let integer = if host.category is .Nan { 0i64 }
+        else if value >= 9223372036854775808.0 { std.i64.MAX }
+        else if value <= -9223372036854775808.0 { std.i64.MIN }
+        else { value.to_i64() }
+    integer.to_u64() & calc_mask(output_size)
+}
+
+/// Evaluate one binary floating p-code operator, including comparisons.
+pub fn FloatFormat.binary(f: FloatFormat, op: u64, a: u64, b: u64) -> Option<u64> {
+    let x = f.get_host_float(a)
+    let y = f.get_host_float(b)
+    let result = match op {
+        41 => return .Some(if x.value == y.value { 1 } else { 0 }),
+        42 => return .Some(if x.value != y.value { 1 } else { 0 }),
+        43 => return .Some(if x.value < y.value { 1 } else { 0 }),
+        44 => return .Some(if x.value <= y.value { 1 } else { 0 }),
+        47 => x.value + y.value,
+        48 => x.value / y.value,
+        49 => x.value * y.value,
+        50 => x.value - y.value,
+        _ => return .None,
+    }
+    .Some(f.get_encoding(result))
+}
+
+/// Evaluate one unary floating p-code operator. Input and output are the same format.
+pub fn FloatFormat.unary(f: FloatFormat, op: u64, bits: u64) -> Option<u64> {
+    let host = f.get_host_float(bits)
+    let value = host.value
+    let result = match op {
+        46 => return .Some(if host.category is .Nan { 1 } else { 0 }),
+        51 => std.f64.from_bits(value.to_bits() ^ (1u64 << 63)),
+        52 => value.abs(),
+        53 => value.sqrt(),
+        57 => value.ceil(),
+        58 => value.floor(),
+        59 => value.round(),
+        _ => return .None,
+    }
+    .Some(f.get_encoding(result))
+}

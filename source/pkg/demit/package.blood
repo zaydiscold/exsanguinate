@@ -1,0 +1,7 @@
+/// Plain C token and expression printing from Ghidra's decompiler.
+Package {
+    name: "demit"
+    src: "."
+    deps: [Dep { name: "drange", caps: [.Env, .Stdio] }]
+    caps: [.Env, .Stdio]
+}

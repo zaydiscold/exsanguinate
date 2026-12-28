@@ -1,0 +1,143 @@
+/// C operator descriptors from Ghidra's printc.cc (Apache-2.0).
+namespace demit
+
+@derive(Copy, Eq)
+pub enum COperator {
+    Hidden,
+    Scope,
+    ObjectMember,
+    PointerMember,
+    Subscript,
+    FunctionCall,
+    BitwiseNot,
+    BooleanNot,
+    UnaryMinus,
+    UnaryPlus,
+    Addressof,
+    Dereference,
+    Typecast,
+    Multiply,
+    Divide,
+    Modulo,
+    BinaryPlus,
+    BinaryMinus,
+    ShiftLeft,
+    ShiftRight,
+    ShiftSright,
+    LessThan,
+    LessEqual,
+    GreaterThan,
+    GreaterEqual,
+    Equal,
+    NotEqual,
+    BitwiseAnd,
+    BitwiseXor,
+    BitwiseOr,
+    BooleanAnd,
+    BooleanXor,
+    BooleanOr,
+    Assignment,
+    Comma,
+    NewOp,
+    Multequal,
+    Divequal,
+    Remequal,
+    Plusequal,
+    Minusequal,
+    Leftequal,
+    Rightequal,
+    Andequal,
+    Orequal,
+    Xorequal,
+    TypeExprSpace,
+    TypeExprNospace,
+    PtrExpr,
+    ArrayExpr,
+    EnumCat,
+}
+
+@derive(Copy)
+pub enum OperatorForm { Binary, Prefix, PostSurround, PreSurround, Space, Hidden }
+
+pub struct OpToken {
+    pub first: str,
+    pub second: str,
+    pub arity: u64,
+    pub precedence: u64,
+    pub associative: bool,
+    pub form: OperatorForm,
+    pub spacing: i64,
+    pub bump: i64
+}
+
+priv fn spec(first: str, second: str, arity: u64, precedence: u64, associative: bool, form: OperatorForm, spacing: i64, bump: i64) -> OpToken {
+    OpToken { first: first.clone(), second: second.clone(), arity, precedence, associative, form, spacing, bump }
+}
+
+pub fn COperator.token(op: COperator) -> OpToken {
+    match op {
+        .Hidden => spec("", "", 1, 70, false, .Hidden, 0, 0),
+        .Scope => spec("::", "", 2, 70, true, .Binary, 0, 0),
+        .ObjectMember => spec(".", "", 2, 66, true, .Binary, 0, 0),
+        .PointerMember => spec("->", "", 2, 66, true, .Binary, 0, 0),
+        .Subscript => spec("[", "]", 2, 66, false, .PostSurround, 0, 0),
+        .FunctionCall => spec("(", ")", 2, 66, false, .PostSurround, 0, 10),
+        .BitwiseNot => spec("~", "", 1, 62, false, .Prefix, 0, 0),
+        .BooleanNot => spec("!", "", 1, 62, false, .Prefix, 0, 0),
+        .UnaryMinus => spec("-", "", 1, 62, false, .Prefix, 0, 0),
+        .UnaryPlus => spec("+", "", 1, 62, false, .Prefix, 0, 0),
+        .Addressof => spec("&", "", 1, 62, false, .Prefix, 0, 0),
+        .Dereference => spec("*", "", 1, 62, false, .Prefix, 0, 0),
+        .Typecast => spec("(", ")", 2, 62, false, .PreSurround, 0, 0),
+        .Multiply => spec("*", "", 2, 54, true, .Binary, 1, 0),
+        .Divide => spec("/", "", 2, 54, false, .Binary, 1, 0),
+        .Modulo => spec("%", "", 2, 54, false, .Binary, 1, 0),
+        .BinaryPlus => spec("+", "", 2, 50, true, .Binary, 1, 0),
+        .BinaryMinus => spec("-", "", 2, 50, false, .Binary, 1, 0),
+        .ShiftLeft => spec("<<", "", 2, 46, false, .Binary, 1, 0),
+        .ShiftRight => spec(">>", "", 2, 46, false, .Binary, 1, 0),
+        .ShiftSright => spec(">>", "", 2, 46, false, .Binary, 1, 0),
+        .LessThan => spec("<", "", 2, 42, false, .Binary, 1, 0),
+        .LessEqual => spec("<=", "", 2, 42, false, .Binary, 1, 0),
+        .GreaterThan => spec(">", "", 2, 42, false, .Binary, 1, 0),
+        .GreaterEqual => spec(">=", "", 2, 42, false, .Binary, 1, 0),
+        .Equal => spec("==", "", 2, 38, false, .Binary, 1, 0),
+        .NotEqual => spec("!=", "", 2, 38, false, .Binary, 1, 0),
+        .BitwiseAnd => spec("&", "", 2, 34, true, .Binary, 1, 0),
+        .BitwiseXor => spec("^", "", 2, 30, true, .Binary, 1, 0),
+        .BitwiseOr => spec("|", "", 2, 26, true, .Binary, 1, 0),
+        .BooleanAnd => spec("&&", "", 2, 22, false, .Binary, 1, 0),
+        .BooleanXor => spec("^^", "", 2, 20, false, .Binary, 1, 0),
+        .BooleanOr => spec("||", "", 2, 18, false, .Binary, 1, 0),
+        .Assignment => spec("=", "", 2, 14, false, .Binary, 1, 5),
+        .Comma => spec(",", "", 2, 2, true, .Binary, 0, 0),
+        .NewOp => spec("", "", 2, 62, false, .Space, 1, 0),
+        .Multequal => spec("*=", "", 2, 14, false, .Binary, 1, 5),
+        .Divequal => spec("/=", "", 2, 14, false, .Binary, 1, 5),
+        .Remequal => spec("%=", "", 2, 14, false, .Binary, 1, 5),
+        .Plusequal => spec("+=", "", 2, 14, false, .Binary, 1, 5),
+        .Minusequal => spec("-=", "", 2, 14, false, .Binary, 1, 5),
+        .Leftequal => spec("<<=", "", 2, 14, false, .Binary, 1, 5),
+        .Rightequal => spec(">>=", "", 2, 14, false, .Binary, 1, 5),
+        .Andequal => spec("&=", "", 2, 14, false, .Binary, 1, 5),
+        .Orequal => spec("|=", "", 2, 14, false, .Binary, 1, 5),
+        .Xorequal => spec("^=", "", 2, 14, false, .Binary, 1, 5),
+        .TypeExprSpace => spec("", "", 2, 10, false, .Space, 1, 0),
+        .TypeExprNospace => spec("", "", 2, 10, false, .Space, 0, 0),
+        .PtrExpr => spec("*", "", 1, 62, false, .Prefix, 0, 0),
+        .ArrayExpr => spec("[", "]", 2, 66, false, .PostSurround, 1, 0),
+        .EnumCat => spec("|", "", 2, 26, true, .Binary, 0, 0),
+    }
+}
+
+pub fn COperator.negated(op: COperator) -> Option<COperator> {
+    match op {
+        .LessThan => .Some(.GreaterEqual),
+        .LessEqual => .Some(.GreaterThan),
+        .GreaterThan => .Some(.LessEqual),
+        .GreaterEqual => .Some(.LessThan),
+        .Equal => .Some(.NotEqual),
+        .NotEqual => .Some(.Equal),
+        _ => .None,
+    }
+}

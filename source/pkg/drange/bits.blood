@@ -1,0 +1,76 @@
+/// Integer bit helpers from Ghidra's address.cc and address.hh (Apache-2.0).
+namespace drange
+
+pub fn calc_mask(size: i64) -> u64 {
+    if size == 0 { 0 } else if size < 0 || size >= 8 { std.u64.MAX } else { std.u64.MAX >> (64 - size * 8).to_u64() }
+}
+
+pub fn pcode_right(value: u64, shift: u64) -> u64 {
+    if shift >= 64 { 0 } else { value >> shift }
+}
+
+pub fn pcode_left(value: u64, shift: u64) -> u64 {
+    if shift >= 64 { 0 } else { value << shift }
+}
+
+pub fn minimalmask(value: u64) -> u64 {
+    if value > 0xffffffff { std.u64.MAX }
+    else if value > 0xffff { 0xffffffff }
+    else if value > 0xff { 0xffff }
+    else { 0xff }
+}
+
+pub fn signbit_negative(value: u64, size: i64) -> bool {
+    size > 0 && size <= 8 && (value & (0x80u64 << ((size - 1) * 8).to_u64())) != 0
+}
+
+pub fn uintb_negate(value: u64, size: i64) -> u64 { ~value & calc_mask(size) }
+
+pub fn zero_extend(value: u64, bit: u64) -> u64 {
+    if bit >= 63 { value } else { value & (std.u64.MAX >> (63 - bit)) }
+}
+
+@overflow(wrap)
+pub fn sign_extend_bit(value: u64, bit: u64) -> i64 {
+    if bit >= 63 { return value.to_i64() }
+    let shift = 63 - bit
+    (value << shift).to_i64() >> shift.to_i64()
+}
+
+@overflow(wrap)
+pub fn sign_extend(value: u64, size_in: i64, size_out: i64) -> u64 {
+    if size_in <= 0 || size_out <= 0 { return 0 }
+    if size_out <= size_in { return value & calc_mask(size_out) }
+    sign_extend_bit(value, (std.num.min(size_in, 8) * 8 - 1).to_u64()).to_u64() & calc_mask(size_out)
+}
+
+pub fn byte_swap(value: u64, size: u64) -> u64 {
+    let result = 0u64
+    let input = value
+    for i in 0u64..size {
+        result = (result << 8) | (input & 0xff)
+        input = input >> 8
+    }
+    result
+}
+
+pub fn leastsigbit_set(value: u64) -> i64 {
+    if value == 0 { -1 } else { value.trailing_zeros().to_i64() }
+}
+
+pub fn mostsigbit_set(value: u64) -> i64 { 63 - value.leading_zeros().to_i64() }
+
+pub fn popcount(value: u64) -> i64 { value.popcount().to_i64() }
+
+pub fn count_leading_zeros(value: u64) -> i64 { value.leading_zeros().to_i64() }
+
+pub fn coveringmask(value: u64) -> u64 {
+    if value == 0 { 0 } else { std.u64.MAX >> value.leading_zeros() }
+}
+
+pub fn bit_transitions(value: u64, size: i64) -> i64 {
+    if size <= 0 { return 0 }
+    let width = std.num.min(size, 8) * 8
+    let inner = (value ^ (value >> 1)) & (std.u64.MAX >> (65 - width).to_u64())
+    popcount(inner) + if size > 8 && value >> 63 != 0 { 1 } else { 0 }
+}

@@ -1,0 +1,271 @@
+/// C literals from Ghidra's printc.cc, printlanguage.cc, and stringmanage.cc (Apache-2.0).
+namespace demit
+
+@derive(Copy)
+pub enum IntegerBase { Natural, Hex, Decimal, Octal, Binary, Character }
+
+pub struct IntegerFormat {
+    pub base: IntegerBase,
+    pub force_hex: bool,
+    pub force_decimal: bool,
+    pub unsigned_suffix: bool,
+    pub size_suffix: str,
+    pub wide_prefix: bool
+}
+
+pub fn IntegerFormat.new() -> IntegerFormat {
+    IntegerFormat { base: .Natural, force_hex: false, force_decimal: false, unsigned_suffix: false, size_suffix: "", wide_prefix: true }
+}
+
+priv fn trailing_digits(value: u64, radix: u64) -> (u64, u64, u64) {
+    let tail = value % radix
+    if tail != 0 && tail != radix - 1 { return (0, value, tail) }
+    let rest = value / radix
+    let count = 1u64
+    while rest != 0 && rest % radix == tail {
+        count += 1
+        rest = rest / radix
+    }
+    (count, rest, tail)
+}
+
+pub fn most_natural_base(value: u64) -> u64 {
+    if value == 0 { return 10 }
+    let (decimal, rest, digit) = trailing_digits(value, 10)
+    match decimal {
+        0 => return 16,
+        1 => { if rest > 1 || digit == 9 { return 16 } },
+        2 => { if rest > 10 { return 16 } },
+        3 | 4 => { if rest > 100 { return 16 } },
+        _ => { if rest > 1000 { return 16 } },
+    }
+    let (hex, _, _) = trailing_digits(value, 16)
+    if decimal > hex { 10 } else { 16 }
+}
+
+priv fn octal(mut output: std.bytes.Bytes, value: u64) {
+    let digits = std.num.max(1u64, (66 - value.leading_zeros()) / 3)
+    for i in 0u64..digits { output.push_byte(48 + ((value >> ((digits - 1 - i) * 3)) & 7).to_u8()) }
+}
+
+pub fn format_binary(mut output: std.bytes.Bytes, value: u64) {
+    if value == 0 {
+        output.push_byte(48)
+        return
+    }
+    let bits = 64 - value.leading_zeros()
+    let cells = if bits <= 8 { 8u64 } else if bits <= 16 { 16u64 } else if bits <= 32 { 32u64 } else { 64u64 }
+    for i in 0u64..cells { output.push_byte(48 + ((value >> (cells - 1 - i)) & 1).to_u8()) }
+}
+
+@overflow(wrap)
+pub fn push_integer(value: u64, size: i64, signed: bool, options: IntegerFormat) -> str {
+    let magnitude = value
+    let negative = false
+    let unsigned = options.unsigned_suffix
+    if signed && !(options.base is .Character) {
+        let flipped = value ^ drange.calc_mask(size)
+        if flipped < value {
+            negative = true
+            magnitude = flipped + 1
+        }
+        unsigned = false
+    }
+    let format = options.base
+    if format is .Natural {
+        format = if options.force_hex { .Hex }
+            else if magnitude <= 10 || options.force_decimal || most_natural_base(magnitude) == 10 { .Decimal }
+            else { .Hex }
+    }
+    let output = std.bytes.Bytes.new()
+    if negative { output.push_byte(45) }
+    match format {
+        .Natural | .Decimal => { output.push_u64(magnitude) },
+        .Hex => {
+            output.push_str("0x")
+            output.push_hex(magnitude, 0, .Lower)
+        },
+        .Octal => {
+            output.push_byte(48)
+            octal(mut output, magnitude)
+        },
+        .Binary => {
+            output.push_str("0b")
+            format_binary(mut output, magnitude)
+        },
+        .Character => {
+            output.push_str(character_literal(magnitude, size, CharacterFormat { wide_prefix: options.wide_prefix, force_hex: false }))
+        },
+    }
+    if unsigned { output.push_byte(85) }
+    output.push_str(options.size_suffix)
+    output.to_str() ?? ""
+}
+
+pub fn push_float(value: u64, size: i64, scientific: bool) -> str {
+    let .Some(format) = drange.FloatFormat.new(size) else { return "FLOAT_UNKNOWN" }
+    let decoded = format.get_host_float(value)
+    if decoded.category is .Infinity { return if format.extract_sign(value) { "-INFINITY" } else { "INFINITY" } }
+    if decoded.category is .Nan { return if format.extract_sign(value) { "-NAN" } else { "NAN" } }
+    let text = format.print_decimal(decoded.value, scientific)
+    if !scientific && !text.contains(".") && !text.contains("e") { text.push(".0") }
+    text
+}
+
+pub fn unicode_needs_escape(code: i64) -> bool {
+    if code < 0x20 { return true }
+    if code < 0x7f { return code == 92 || code == 34 || code == 39 }
+    if code < 0x100 { return code <= 0xa0 }
+    if code >= 0x2fa20 { return true }
+    if code < 0x2000 { return (code >= 0x180b && code <= 0x180e) || code == 0x61c || code == 0x1680 }
+    if code < 0x3000 {
+        return code < 0x2010 || (code >= 0x2028 && code <= 0x202f) ||
+            code == 0x205f || code == 0x2060 || (code >= 0x2066 && code <= 0x206f)
+    }
+    if code < 0xe000 { return code == 0x3000 || code >= 0xd7fc }
+    if code < 0xf900 { return true }
+    if (code >= 0xfe00 && code <= 0xfe0f) || code == 0xfeff { return true }
+    code >= 0xfff0 && code <= 0xffff && code != 0xfffc && code != 0xfffd
+}
+
+@overflow(wrap)
+pub fn print_char_hex_escape(mut output: std.bytes.Bytes, value: i64) {
+    output.push_str("\\x")
+    let width = if value < 256 { 2u64 } else if value < 65536 { 4u64 } else { 8u64 }
+    output.push_hex(value.to_u64() & 0xffffffff, width, .Lower)
+}
+
+pub fn print_unicode(mut output: std.bytes.Bytes, value: i64) {
+    if !unicode_needs_escape(value) {
+        output.push_scalar(value.to_u32())
+        return
+    }
+    let escaped = match value {
+        0 => "\\0",
+        7 => "\\a",
+        8 => "\\b",
+        9 => "\\t",
+        10 => "\\n",
+        11 => "\\v",
+        12 => "\\f",
+        13 => "\\r",
+        92 => "\\\\",
+        34 => "\\\"",
+        39 => "\\'",
+        _ => {
+            print_char_hex_escape(mut output, value)
+            return
+        },
+    }
+    output.push_str(escaped)
+}
+
+@derive(Copy)
+pub struct CharacterFormat { pub wide_prefix: bool, pub force_hex: bool }
+
+pub fn character_literal(value: u64, size: i64, format: CharacterFormat) -> str {
+    let output = std.bytes.Bytes.new()
+    if format.wide_prefix && size > 1 { output.push_byte(76) }
+    output.push_byte(39)
+    let code = drange.sign_extend_bit(value, 31)
+    if format.force_hex || (size == 1 && value >= 0x80) { print_char_hex_escape(mut output, code) }
+    else { print_unicode(mut output, code) }
+    output.push_byte(39)
+    output.to_str() ?? ""
+}
+
+priv fn read_unit(bytes: [u8], at: u64, width: u64, big_endian: bool) -> u64 {
+    let value = 0u64
+    for i in 0u64..width {
+        let index = if big_endian { i } else { width - 1 - i }
+        value = (value << 8) | bytes[at + index].to_u64()
+    }
+    value
+}
+
+priv fn decode_codepoint(bytes: [u8], at: u64, width: u64, big_endian: bool) -> Option<(i64, u64)> {
+    if at >= bytes.len() || width > bytes.len() - at { return .None }
+    let first = bytes[at].to_u64()
+    let code = 0u64
+    let consumed = width
+    match width {
+        1 => {
+            if first < 0x80 { return .Some((first.to_i64(), 1)) }
+            if (first & 0xe0) == 0xc0 {
+                consumed = 2
+                code = first & 31
+            } else if (first & 0xf0) == 0xe0 {
+                consumed = 3
+                code = first & 15
+            } else if (first & 0xf8) == 0xf0 {
+                consumed = 4
+                code = first & 7
+            } else { return .None }
+            if consumed > bytes.len() - at { return .None }
+            for i in 1u64..consumed {
+                let byte = bytes[at + i].to_u64()
+                if (byte & 0xc0) != 0x80 { return .None }
+                code = (code << 6) | (byte & 63)
+            }
+        },
+        2 => {
+            code = read_unit(bytes, at, 2, big_endian)
+            if code >= 0xd800 && code <= 0xdbff {
+                if 4 > bytes.len() - at { return .None }
+                let trail = read_unit(bytes, at + 2, 2, big_endian)
+                if trail < 0xdc00 || trail > 0xdfff { return .None }
+                consumed = 4
+                code = 0x10000 + ((code - 0xd800) << 10) + trail - 0xdc00
+            }
+        },
+        4 => {
+            code = read_unit(bytes, at, 4, big_endian)
+            if code > 0x7fffffff {
+                if code == 0xffffffff { return .None }
+                return .Some((drange.sign_extend_bit(code, 31), consumed))
+            }
+        },
+        _ => return .None,
+    }
+    if code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) { return .None }
+    .Some((code.to_i64(), consumed))
+}
+
+@derive(Copy)
+pub enum StringEnd { Terminated, Exhausted, InvalidEncoding }
+
+/// Write escaped data up to a terminator, invalid sequence or the end of the buffer.
+pub fn escape_character_data(mut output: std.bytes.Bytes, bytes: [u8], char_size: u64, big_endian: bool) -> StringEnd {
+    let at = 0u64
+    while at < bytes.len() {
+        let .Some((code, used)) = decode_codepoint(bytes, at, char_size, big_endian) else { return .InvalidEncoding }
+        if code == 0 { return .Terminated }
+        print_unicode(mut output, code)
+        at += used
+    }
+    .Exhausted
+}
+
+pub struct StringLiteral {
+    pub text: str,
+    pub end: StringEnd
+}
+
+@derive(Copy)
+pub struct StringFormat {
+    pub encoding_size: u64,
+    pub big_endian: bool,
+    pub wide_prefix: bool,
+    pub truncated: bool
+}
+
+/// Format caller-supplied UTF-8, UTF-16 or UTF-32 character data as a quoted C string.
+pub fn string_literal(bytes: [u8], format: StringFormat) -> StringLiteral {
+    let output = std.bytes.Bytes.new()
+    if format.wide_prefix { output.push_byte(76) }
+    output.push_byte(34)
+    let end = escape_character_data(mut output, bytes, format.encoding_size, format.big_endian)
+    if format.truncated { output.push_str("...\" /* TRUNCATED STRING LITERAL */") }
+    else { output.push_byte(34) }
+    StringLiteral { text: output.to_str() ?? "", end }
+}

@@ -1,0 +1,142 @@
+/// Operator ordering and parentheses from Ghidra's printlanguage.cc (Apache-2.0).
+namespace demit
+
+pub enum Expr {
+    Atom { text: str },
+    Blank,
+    Unary { op: COperator, child: u32 },
+    Binary { op: COperator, left: u32, right: u32 }
+}
+
+@derive(Copy)
+priv struct PendingOperator {
+    operator: COperator,
+    stage: u64,
+    parens: bool
+}
+
+pub struct ExpressionStack { entries: Vec<PendingOperator> }
+
+pub fn ExpressionStack.new() -> ExpressionStack { ExpressionStack { entries: Vec.new() } }
+
+pub fn ExpressionStack.is_empty(stack: ExpressionStack) -> bool { stack.entries.len() == 0 }
+
+pub fn ExpressionStack.clear(mut stack: ExpressionStack) { stack.entries.clear() }
+
+priv fn ExpressionStack.parentheses(stack: ExpressionStack, op: COperator) -> bool {
+    let top = stack.entries[stack.entries.len() - 1]
+    let parent = top.operator.token()
+    let child = op.token()
+    if parent.form is .Hidden {
+        if top.stage == 0 && stack.entries.len() > 1 {
+            let previous = stack.entries[stack.entries.len() - 2].operator.token()
+            if !(previous.form is .Binary || previous.form is .Prefix) { return false }
+            if previous.precedence < child.precedence { return false }
+        }
+        return true
+    }
+    if (parent.form is .PostSurround && top.stage == 1) || (parent.form is .PreSurround && top.stage == 0) {
+        return false
+    }
+    if parent.precedence != child.precedence { return parent.precedence > child.precedence }
+    match parent.form {
+        .Binary | .Space => {
+            if parent.associative && top.operator == op { return false }
+            !(child.form is .PostSurround && top.stage == 0)
+        },
+        .Prefix | .PreSurround => !(child.form is .Prefix || child.form is .PreSurround),
+        .PostSurround => !(child.form is .PostSurround || child.form is .Binary),
+        .Hidden => true,
+    }
+}
+
+priv fn emit_operator(mut emit: EmitPrettyPrint, entry: PendingOperator) {
+    let op = entry.operator.token()
+    match op.form {
+        .Binary => {
+            if entry.stage == 1 {
+                emit.spaces(op.spacing, op.bump)
+                emit.text(op.first)
+                emit.spaces(op.spacing, op.bump)
+            }
+        },
+        .Prefix => {
+            if entry.stage == 0 {
+                emit.text(op.first)
+                emit.spaces(op.spacing, op.bump)
+            }
+        },
+        .PostSurround => {
+            if entry.stage == 1 {
+                emit.spaces(op.spacing, op.bump)
+                emit.open_paren(op.first)
+                emit.spaces(0, op.bump)
+            } else if entry.stage != 0 { emit.close_paren(op.second) }
+        },
+        .PreSurround => {
+            if entry.stage == 0 { emit.open_paren(op.first) }
+            else if entry.stage == 1 {
+                emit.close_paren(op.second)
+                emit.spaces(op.spacing, op.bump)
+            }
+        },
+        .Space => {
+            if entry.stage == 1 { emit.spaces(op.spacing, op.bump) }
+        },
+        .Hidden => {},
+    }
+}
+
+pub fn ExpressionStack.push_op(mut stack: ExpressionStack, mut emit: EmitPrettyPrint, op: COperator) {
+    let parens = false
+    if !stack.is_empty() {
+        emit_operator(mut emit, stack.entries[stack.entries.len() - 1])
+        parens = stack.parentheses(op)
+    }
+    if parens { emit.open_paren("(") } else { emit.open_group() }
+    stack.entries.push(PendingOperator { operator: op, stage: 0, parens })
+}
+
+/// Complete the leftmost pending operand. None is an explicit blank atom.
+pub fn ExpressionStack.push_atom(mut stack: ExpressionStack, mut emit: EmitPrettyPrint, text: Option<str>) {
+    if !stack.is_empty() { emit_operator(mut emit, stack.entries[stack.entries.len() - 1]) }
+    if text is .Some(value) { emit.text(value) }
+    while !stack.is_empty() {
+        let index = stack.entries.len() - 1
+        let entry = stack.entries[index]
+        entry.stage += 1
+        if entry.stage != entry.operator.token().arity {
+            stack.entries[index] = entry
+            break
+        }
+        emit_operator(mut emit, entry)
+        if entry.parens { emit.close_paren(")") } else { emit.close_group() }
+        stack.entries.truncate(index)
+    }
+}
+
+/// Emit an arena expression. Children precede their parent in the arena.
+pub fn emit_expression(mut emit: EmitPrettyPrint, nodes: [Expr], root: u32) -> Result<(), EmitError> {
+    if root.to_u64() >= nodes.len() { return .Err(.InvalidExpression) }
+    let pending: Vec<u32> = [root]
+    let stack = ExpressionStack.new()
+    while pending.len() != 0 {
+        let node = pending.pop() ?? 0
+        match nodes[node.to_u64()] {
+            .Atom { text } => { stack.push_atom(mut emit, .Some(text.clone())) },
+            .Blank => { stack.push_atom(mut emit, .None) },
+            .Unary { op, child } => {
+                if op.token().arity != 1 || child >= node { return .Err(.InvalidExpression) }
+                stack.push_op(mut emit, op)
+                pending.push(child)
+            },
+            .Binary { op, left, right } => {
+                if op.token().arity != 2 || left >= node || right >= node { return .Err(.InvalidExpression) }
+                stack.push_op(mut emit, op)
+                pending.push(right)
+                pending.push(left)
+            },
+        }
+    }
+    if stack.is_empty() { .Ok(()) } else { .Err(.InvalidExpression) }
+}

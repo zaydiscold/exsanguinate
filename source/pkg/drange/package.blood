@@ -1,0 +1,6 @@
+/// Scalar decompiler analysis from Ghidra's rangeutil.cc, float.cc, and address.cc.
+Package {
+    name: "drange"
+    src: "."
+    caps: [.Env, .Stdio]
+}

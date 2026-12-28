@@ -1,0 +1,229 @@
+/// Differential driver for the ports of Ghidra's prettyprint.cc and printc.cc.
+namespace demit
+
+@overflow(wrap)
+priv fn random_word(mut state: u64) -> u64 {
+    state = state ^ (state >> 12)
+    state = state ^ (state << 25)
+    state = state ^ (state >> 27)
+    state * 2685821657736338717
+}
+
+priv fn pick_1(word: u64) -> COperator {
+    let ops: [COperator; 8] = [
+        .Hidden, .BitwiseNot, .BooleanNot, .UnaryMinus, .UnaryPlus, .Addressof,
+        .Dereference, .PtrExpr,
+    ]
+    ops[word % 8]
+}
+
+priv fn pick_2(word: u64) -> COperator {
+    let ops: [COperator; 43] = [
+        .Scope, .ObjectMember, .PointerMember, .Subscript, .FunctionCall, .Typecast,
+        .Multiply, .Divide, .Modulo, .BinaryPlus, .BinaryMinus, .ShiftLeft,
+        .ShiftRight, .ShiftSright, .LessThan, .LessEqual, .GreaterThan, .GreaterEqual,
+        .Equal, .NotEqual, .BitwiseAnd, .BitwiseXor, .BitwiseOr, .BooleanAnd,
+        .BooleanXor, .BooleanOr, .Assignment, .Comma, .NewOp, .Multequal,
+        .Divequal, .Remequal, .Plusequal, .Minusequal, .Leftequal, .Rightequal,
+        .Andequal, .Orequal, .Xorequal, .TypeExprSpace, .TypeExprNospace, .ArrayExpr,
+        .EnumCat,
+    ]
+    ops[word % 43]
+}
+
+priv fn name(word: u64) -> str {
+    let options: [str; 11] = ["a", "buffer", "index", "longer_variable_name", "0x20", "value", "element_number_42", "offset", "char", "table_pointer", "élément"]
+    options[word % 11].clone()
+}
+
+priv fn make_expr(mut state: u64, mut nodes: Vec<Expr>, depth: u64) -> u32 {
+    let choice = random_word(mut state)
+    let word = random_word(mut state)
+    let selected: Expr = if depth == 0 || choice % 9 < 2 {
+        if choice % 13 == 0 { .Blank } else { .Atom { text: name(word) } }
+    } else if choice % 9 < 4 {
+        let child = make_expr(mut state, mut nodes, depth - 1)
+        .Unary { op: pick_1(word), child }
+    } else {
+        let left = make_expr(mut state, mut nodes, depth - 1)
+        let right = make_expr(mut state, mut nodes, depth - 1)
+        .Binary { op: pick_2(word), left, right }
+    }
+    let id = nodes.len().to_u32()
+    nodes.push(move selected)
+    id
+}
+
+priv fn token_stream(mut emit: EmitPrettyPrint, mut state: u64, depth: u64, count: u64, comment: bool) {
+    for i in 0u64..count {
+        let word = random_word(mut state)
+        let action = word % 11
+        if depth == 0 && ((action >= 4 && action <= 6) || action == 8) {
+            emit.text(name(word >> 8))
+        } else {
+            match action {
+                0 => { emit.text(name(word >> 8)) },
+                1 => { emit.spaces((word % 4).to_i64(), ((word >> 8) % 7).to_i64()) },
+                2 => { emit.line() },
+                3 => { emit.line_at(((word >> 8) % 25).to_i64()) },
+                4 => {
+                    emit.open_group()
+                    token_stream(mut emit, mut state, depth - 1, (word >> 8) % 9, comment)
+                    emit.close_group()
+                },
+                5 => {
+                    let bracket = ((word >> 8) & 1) == 0
+                    emit.open_paren(if bracket { "[" } else { "(" })
+                    token_stream(mut emit, mut state, depth - 1, (word >> 9) % 9, comment)
+                    emit.close_paren(if bracket { "]" } else { ")" })
+                },
+                6 => {
+                    emit.start_indent()
+                    token_stream(mut emit, mut state, depth - 1, (word >> 8) % 9, comment)
+                    emit.stop_indent()
+                },
+                7 => { emit.block_boundary() },
+                8 => {
+                    if comment { emit.text("///") }
+                    else {
+                        emit.start_comment()
+                        token_stream(mut emit, mut state, depth - 1, (word >> 8) % 9, true)
+                        emit.stop_comment()
+                    }
+                },
+                9 => { emit.text("") },
+                _ => {
+                    let text = "word"
+                    let length = (word >> 8) % 30
+                    for j in 0u64..length { text.push("word") }
+                    emit.text(text)
+                },
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn literal_case(index: u64, mut state: u64) -> str {
+    let choice = random_word(mut state)
+    let word = random_word(mut state)
+    let detail = random_word(mut state)
+    let size = 1i64 << (choice % 4).to_i64()
+    if index % 4 == 0 {
+        let options = IntegerFormat.new()
+        options.base = match (choice >> 8) % 6 {
+            0 => .Natural,
+            1 => .Hex,
+            2 => .Decimal,
+            3 => .Octal,
+            4 => .Binary,
+            _ => .Character,
+        }
+        options.force_hex = ((choice >> 16) & 1) == 0
+        options.force_decimal = ((choice >> 17) & 1) != 0
+        options.unsigned_suffix = ((choice >> 18) & 1) != 0
+        options.size_suffix = if ((choice >> 19) & 1) != 0 { "LL" } else { "" }
+        let value = if options.base is .Character && size > 1 && (detail & 1) != 0 { word % 0x110000 }
+            else if options.base is .Natural && (detail & 1) != 0 { (word % 100) * 100 + detail % 2 * 99 }
+            else { word & drange.calc_mask(size) }
+        return push_integer(value, size, ((choice >> 20) & 1) != 0, options)
+    }
+    if index % 4 == 1 {
+        let float_size = if index % 19 == 0 { 16i64 } else if (choice & 1) != 0 { 4i64 } else { 8i64 }
+        let bits = if index % 6 == 1 {
+            if float_size == 4 { [0x80000000u64, 0x7f800000, 0xff800000, 0x7fc00000, 0xffc00000, 0][word % 6] }
+            else { [0x8000000000000000u64, 0x7ff0000000000000, 0xfff0000000000000, 0x7ff8000000000000, 0xfff8000000000000, 0][word % 6] }
+        } else { word }
+        return push_float(bits, float_size, choice & 2 != 0)
+    }
+    if index % 4 == 2 {
+        let bytes = std.bytes.Bytes.new()
+        let special: [i64; 16] = [0, 7, 8, 9, 10, 11, 12, 13, 34, 39, 92, 127, 0xd800, 0xfffc, 0x3000, 0xfeff]
+        let code = if choice & 1 == 0 { special[detail % 16] } else { (word % 0x11ffff).to_i64() }
+        print_unicode(mut bytes, code)
+        return bytes.to_str() ?? ""
+    }
+    let width = [1u64, 2, 4][detail % 3]
+    let big = choice & 1 != 0
+    let terminated = choice & 2 != 0
+    let truncated = choice & 4 != 0
+    let wide = choice & 8 != 0
+    let bytes = std.bytes.Bytes.new()
+    let codepoints: [u64; 14] = [65, 10, 34, 39, 92, 0x80, 0xe9, 0x202f, 0x1f642, 0xfffc, 0x10ffff, 0x3000, 0x5d0, 0x2fa25]
+    for i in 0u64..(word % 16) {
+        let c = codepoints[random_word(mut state) % 14]
+        if width == 1 { bytes.push_scalar(c.to_u32()) }
+        else if width == 4 {
+            if big { bytes.push_u32_be(c.to_u32()) } else { bytes.push_u32_le(c.to_u32()) }
+        } else if c <= 0xffff {
+            if big { bytes.push_u16_be(c.to_u16()) } else { bytes.push_u16_le(c.to_u16()) }
+        } else {
+            let hi = (0xd800 + ((c - 0x10000) >> 10)).to_u16()
+            let lo = (0xdc00 + ((c - 0x10000) & 1023)).to_u16()
+            if big {
+                bytes.push_u16_be(hi)
+                bytes.push_u16_be(lo)
+            } else {
+                bytes.push_u16_le(hi)
+                bytes.push_u16_le(lo)
+            }
+        }
+    }
+    if terminated {
+        for i in 0u64..width { bytes.push_byte(0) }
+    }
+    let format = StringFormat { encoding_size: width, big_endian: big, wide_prefix: wide, truncated }
+    string_literal(bytes.view_of(), format).text.clone()
+}
+
+priv fn render_case(mode: str, index: u64) -> Result<str, EmitError> {
+    let state = index ^ 0x174349feaa6f09c7
+    let width = 20 + (index % 181).to_i64()
+    let emit = match EmitPrettyPrint.new(width) {
+        .Ok(value) => value,
+        .Err(error) => return .Err(error),
+    }
+    if mode == "literal" { return .Ok(literal_case(index, mut state)) }
+    emit.open_group()
+    if mode == "expr" {
+        let nodes: Vec<Expr> = Vec.new()
+        let root = make_expr(mut state, mut nodes, index % 8)
+        if emit_expression(mut emit, nodes.view_of(), root) is .Err(error) { return .Err(error) }
+    } else {
+        emit.comment_fill = if index & 1 == 0 { "// " } else { " * " }
+        if index % 113 == 0 {
+            for i in 0u64..350 { emit.open_group() }
+            emit.text(name(index))
+            for i in 0u64..350 { emit.close_group() }
+        }
+        token_stream(mut emit, mut state, index % 5, 2 + index % 19, false)
+    }
+    emit.close_group()
+    emit.flush()
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let mode = args[0]
+        let count = std.num.parse_u64(args[1]) ?? 0
+        let first = std.num.parse_u64(args[2]) ?? 0
+        let output = std.bytes.Bytes.with_capacity(262144)
+        for index in first..(first + count) {
+            output.push_u64(index)
+            output.push_byte(32)
+            match render_case(mode, index) {
+                .Ok(text) => {
+                    for i in 0u64..text.len() { output.push_hex(text.byte(i).to_u64(), 2, .Lower) }
+                },
+                .Err(_) => { output.push_str("invalid stream") },
+            }
+            output.push_byte(10)
+            if output.len() > 240000 {
+                std.sys.Stdio.write_out(output)?
+                output.clear()
+            }
+        }
+        std.sys.Stdio.write_out(output)?
+    }
+}

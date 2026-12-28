@@ -1,0 +1,93 @@
+/// Decimal output from Ghidra's FloatFormat::printDecimal in float.cc (Apache-2.0).
+namespace drange
+
+/// Test for an exact half at the decimal scale used by scientific notation.
+priv fn decimal_half(value: f64, scale: i64) -> bool {
+    let bits = value.to_bits()
+    let code = ((bits >> 52) & 2047).to_i64()
+    let fraction = bits & 0x000f_ffff_ffff_ffff
+    let mantissa = if code == 0 { fraction } else { fraction | (1u64 << 52) }
+    if mantissa == 0 { return false }
+    let exponent = if code == 0 { -1074i64 } else { code - 1075 }
+    if exponent + mantissa.trailing_zeros().to_i64() + scale != -1 { return false }
+    let remaining = scale
+    while remaining < 0 {
+        if mantissa % 5 != 0 { return false }
+        mantissa = mantissa / 5
+        remaining += 1
+    }
+    true
+}
+
+priv fn exponent_at(text: str, start: u64) -> i64 {
+    let exponent = 0i64
+    for i in (start + 2)..text.len() {
+        exponent = exponent * 10 + (text.byte(i) - 48).to_i64()
+    }
+    if text.byte(start + 1) == 45 { 0 - exponent } else { exponent }
+}
+
+priv fn render_decimal(value: f64, precision: u64, scientific: bool) -> str {
+    let raw: str = ""
+    raw.push_f64_sci(value, (precision - 1).to_u8())
+    let sign = if raw.byte(0) == 45 { 1u64 } else { 0u64 }
+    let suffix = sign + precision + if precision > 1 { 1u64 } else { 0u64 }
+    let exponent = exponent_at(raw, suffix)
+    let digits = std.bytes.Bytes.new()
+    let last = raw.byte(suffix - 1)
+    let lower = (last & 1) != 0 && decimal_half(value, precision.to_i64() - 1 - exponent)
+    for i in sign..suffix {
+        let digit = raw.byte(i)
+        if digit != 46 {
+            digits.push_byte(if lower && i == suffix - 1 { digit - 1 } else { digit })
+        }
+    }
+    let output = std.bytes.Bytes.new()
+    if sign != 0 { output.push_byte(45) }
+    let used = digits.len()
+    if !scientific {
+        while used > 1 && digits.view_of()[used - 1] == 48 { used -= 1 }
+    }
+    if scientific || exponent < -4 || exponent >= precision.to_i64() {
+        output.push_byte(digits.view_of()[0])
+        if used > 1 {
+            output.push_byte(46)
+            output.push_bytes(digits.view_of()[1..used])
+        }
+        output.push_str(raw[suffix..raw.len()])
+    } else if exponent < 0 {
+        output.push_str("0.")
+        for i in 1u64..(0 - exponent).to_u64() { output.push_byte(48) }
+        output.push_bytes(digits.view_of()[0..used])
+    } else {
+        let integer = exponent.to_u64() + 1
+        for i in 0u64..integer {
+            output.push_byte(if i < used { digits.view_of()[i] } else { 48 })
+        }
+        if integer < used {
+            output.push_byte(46)
+            output.push_bytes(digits.view_of()[integer..used])
+        }
+    }
+    output.to_str() ?? ""
+}
+
+pub fn FloatFormat.print_decimal(f: FloatFormat, host: f64, scientific: bool) -> str {
+    let bits = host.to_bits()
+    let magnitude = bits & 0x7fff_ffff_ffff_ffff
+    if magnitude >= 0x7ff0_0000_0000_0000 {
+        if magnitude == 0x7ff0_0000_0000_0000 {
+            return if bits >> 63 == 0 { "inf" } else { "-inf" }
+        }
+        return "nan"
+    }
+    let precision = f.decimal_min
+    loop {
+        let formatted = render_decimal(host, precision, scientific)
+        if precision == f.decimal_max { return formatted }
+        let back = if f.size == 4 { (std.num.parse_f32(formatted) ?? 0.0).to_f64() }
+            else { std.num.parse_f64(formatted) ?? 0.0 }
+        if back == host { return formatted }
+        precision += 1
+    }
+}

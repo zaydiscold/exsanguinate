@@ -1,0 +1,47 @@
+/// Boundary tests for Ghidra's prettyprint.cc and printlanguage.cc ports.
+namespace demit
+
+test "plain output and absolute indentation" {
+    let emit = EmitNoMarkup.new()
+    emit.text("if")
+    emit.open_paren("(")
+    emit.text("ready")
+    emit.close_paren(")")
+    emit.start_indent()
+    emit.line()
+    emit.text("next")
+    assert emit.paren_level == 0
+    assert emit.output() == "if(ready)\n  next"
+}
+
+test "an open scan group is a typed failure" {
+    let emit = match EmitPrettyPrint.new(20) { .Ok(value) => value, .Err(_) => { assert false; return } }
+    emit.open_group()
+    emit.text("unfinished")
+    assert emit.flush() is .Err(.MissingGroupEnd)
+}
+
+test "equal precedence preserves the nonassociative tree" {
+    let emit = match EmitPrettyPrint.new(80) { .Ok(value) => value, .Err(_) => { assert false; return } }
+    let nodes: [Expr; 5] = [
+        .Atom { text: "x" }, .Atom { text: "y" }, .Atom { text: "z" },
+        .Binary { op: .BinaryMinus, left: 1, right: 2 },
+        .Binary { op: .BinaryMinus, left: 0, right: 3 }
+    ]
+    assert emit_expression(mut emit, nodes, 4).is_ok()
+    let result = match emit.flush() { .Ok(text) => text, .Err(_) => "" }
+    assert result == "x - (y - z)"
+}
+
+test "character and string encodings report malformed data separately" {
+    let character = CharacterFormat { wide_prefix: true, force_hex: false }
+    assert character_literal(0xe9, 1, character) == "'\\xe9'"
+    assert character_literal(0xe9, 2, character) == "L'é'"
+    let bytes: [u8; 8] = [0xd8, 0x3d, 0xde, 0x42, 0, 10, 0, 0]
+    let string = StringFormat { encoding_size: 2, big_endian: true, wide_prefix: true, truncated: false }
+    let literal = string_literal(bytes, string)
+    assert literal.end is .Terminated
+    assert literal.text == "L\"🙂\\n\""
+    let broken: [u8; 2] = [0xd8, 0x3d]
+    assert string_literal(broken, string).end is .InvalidEncoding
+}

@@ -1,0 +1,58 @@
+/// Boundary tests for the Ghidra rangeutil.cc, float.cc and multiprecision.cc ports.
+namespace drange
+
+test "wrapped range iteration uses the exclusive end" {
+    let range = CircleRange.new(250, 6, 1, 4)
+    assert range.get_size() == 3
+    assert range.get_max() == 2
+    assert range.contains_value(254)
+    assert !range.contains_value(255)
+    let value = range.get_min()
+    assert range.get_next(mut value)
+    assert value == 254
+    assert range.get_next(mut value)
+    assert value == 2
+    assert !range.get_next(mut value)
+    assert range.print_raw() == "[fa,6,4)"
+}
+
+test "unrepresentable intersection preserves the original range" {
+    let a = CircleRange.new(200, 100, 1, 1)
+    let b = CircleRange.new(20, 230, 1, 1)
+    assert a.intersect(b) == 2
+    assert a.same(CircleRange.new(200, 100, 1, 1))
+}
+
+test "p-code pullback uses input facts and keeps constant markup" {
+    let output = CircleRange.new(12, 16, 1, 1)
+    let inputs: [RangeInput; 2] = [
+        RangeInput { id: 7, size: 1, constant: .None, nz_mask: 0xff, has_symbol: false },
+        RangeInput { id: 8, size: 1, constant: .Some(4), nz_mask: 4, has_symbol: true }
+    ]
+    let .Some(result) = output.pull_back(19, inputs, 1, true) else { assert false; return }
+    assert result.input == 7
+    assert result.constant_markup == .Some(8)
+    assert output.same(CircleRange.new(8, 12, 1, 1))
+}
+
+test "word division retains the low limb with a four-limb numerator" {
+    let numerator = UInt128 { low: 6673157203809866971, high: 1401992024233294564 }
+    let .Some(result) = udiv128(numerator, set_u128(1726763485)) else { assert false; return }
+    assert result.quotient.high == 811918966
+    assert result.quotient.low == 10314691929125841013
+    assert result.remainder.low == 1171251930
+    assert result.remainder.high == 0
+    assert udiv128(numerator, set_u128(0)).is_none()
+}
+
+test "float classes and default decimal spellings" {
+    let .Some(single) = FloatFormat.new(4) else { assert false; return }
+    let .Some(double) = FloatFormat.new(8) else { assert false; return }
+    assert FloatFormat.new(2).is_none()
+    assert single.get_host_float(1).category is .Denormalized
+    assert single.get_host_float(0x7f800001).category is .Nan
+    assert single.get_host_float(0x7f800000).category is .Infinity
+    assert single.print_decimal(single.get_host_float(0x80000000).value, true) == "-0.00000e+00"
+    assert double.print_decimal(0.1, false) == "0.1"
+    assert double.print_decimal(double.get_host_float(1).value, false) == "4.94065645841247e-324"
+}

@@ -1,0 +1,236 @@
+/// Differential driver for the ports of Ghidra's rangeutil.cc, float.cc, and multiprecision.cc.
+namespace drange
+
+@overflow(wrap)
+priv fn random_word(mut state: u64) -> u64 {
+    state = state ^ (state >> 12)
+    state = state ^ (state << 25)
+    state = state ^ (state >> 27)
+    state * 2685821657736338717
+}
+
+@overflow(wrap)
+priv fn random_range(mut state: u64, size: i64) -> CircleRange {
+    let mask = calc_mask(size)
+    let kind = random_word(mut state) % 12
+    let step = 1u64 << (random_word(mut state) % 6)
+    let left = random_word(mut state) & mask
+    let right = ((random_word(mut state) & (0 - step)) | (left % step)) & mask
+    match kind {
+        0 => CircleRange.full(size),
+        1 => CircleRange.new(left % step, left % step, size, step),
+        2 | 3 | 4 => CircleRange.single(left, size),
+        5 => CircleRange.new(left, (left + step) & mask, size, step),
+        _ => CircleRange.new(left, right, size, step),
+    }
+}
+
+priv fn field(mut out: std.bytes.Bytes, value: u64) {
+    out.push_byte(32)
+    out.push_u64(value)
+}
+
+priv fn range_fields(mut out: std.bytes.Bytes, a: CircleRange) {
+    if a.empty { field(mut out, 1) }
+    else {
+        field(mut out, 0)
+        field(mut out, a.left)
+        field(mut out, a.right)
+        field(mut out, a.mask)
+        field(mut out, a.step)
+    }
+}
+
+priv fn optional_field(mut out: std.bytes.Bytes, value: Option<u64>) {
+    if value is .Some(result) { field(mut out, result) } else { out.push_str(" unsupported") }
+}
+
+@overflow(wrap)
+priv fn range_case(mut out: std.bytes.Bytes, mut state: u64, size: i64, kind: u64) {
+    let other = if size == 1 { 2i64 } else { size / 2 }
+    let x = random_range(mut state, size)
+    let y = random_range(mut state, if kind % 4 == 0 { other } else { size })
+    let value = random_word(mut state) & calc_mask(size)
+    let roll = random_word(mut state)
+    let slot = roll & 1
+    let a = x
+    let code = 0u64
+    match kind {
+        0 => { code = a.intersect(y).to_u64() },
+        1 => { code = a.circle_union(y).to_u64() },
+        2 => { code = if a.minimal_container(y, 32) { 1 } else { 0 } },
+        3 => { code = a.invert() },
+        4 => {
+            let lo = roll % (size * 8).to_u64()
+            let hi = (roll >> 8) % (size * 8).to_u64()
+            let band = (std.u64.MAX >> (63 - hi)) & (std.u64.MAX << lo)
+            let input = if roll & 1 == 0 { band } else { value }
+            code = if a.set_nz_mask(input, size) { 1 } else { 0 }
+        },
+        5 => {
+            let step = 1u64 << (roll % 6)
+            a.set_stride(step, value % step)
+        },
+        6 => {
+            let ops: [u64; 7] = [1, 24, 25, 37, 17, 18, 2]
+            code = if a.pull_back_unary(ops[roll % 7], std.num.min(size, other), std.num.max(size, other)) { 1 } else { 0 }
+        },
+        7 => {
+            let ops: [u64; 13] = [11, 12, 13, 14, 15, 16, 19, 20, 21, 30, 31, 32, 2]
+            let op = ops[roll % 13]
+            if (op >= 11 && op <= 16) || op == 21 { a = CircleRange.boolean((roll & 2) != 0) }
+            code = if a.pull_back_binary(op, if op == 30 || op == 31 { value % (size * 8).to_u64() } else { value }, slot, size, size) { 1 } else { 0 }
+        },
+        8 => {
+            let ops: [u64; 9] = [1, 64, 17, 18, 24, 25, 37, 46, 2]
+            code = if a.push_forward_unary(ops[roll % 9], x, size, if size == 8 { size } else { size * 2 }) { 1 } else { 0 }
+        },
+        9 => {
+            let ops: [u64; 25] = [19, 66, 32, 29, 30, 31, 63, 11, 12, 13, 14, 15, 16, 21, 22, 23, 38, 39, 40, 41, 42, 43, 44, 2, 32]
+            let op = ops[roll % 25]
+            let b = if op == 29 || op == 30 || op == 31 { CircleRange.single(value % (size * 8).to_u64(), size) }
+                else if op == 63 { CircleRange.single(value % size.to_u64(), size) }
+                else { y }
+            code = if a.push_forward_binary(op, x, b, size, size, 32) { 1 } else { 0 }
+        },
+        10 => {
+            let z = CircleRange.single(value, size)
+            code = if a.push_forward_trinary(if slot == 0 { 65 } else { 2 }, x, y, z, size, size, 32) { 1 } else { 0 }
+        },
+        11 => { a.widen(y, slot == 0) },
+        12 => {
+            match a.translate2_op() {
+                .Compare { op, constant, slot } => {
+                    field(mut out, op)
+                    field(mut out, constant)
+                    field(mut out, slot)
+                },
+                .Always => { code = 1 },
+                .Unrepresentable => { code = 2 },
+                .Never => { code = 3 },
+            }
+        },
+        13 => {
+            field(mut out, a.get_size())
+            field(mut out, a.get_max_info().to_u64())
+            field(mut out, a.get_max())
+            let next = a.left
+            field(mut out, if a.get_next(mut next) { 1 } else { 0 })
+            field(mut out, next)
+            code = if a.is_single() { 1 } else { 0 }
+        },
+        14 => {
+            field(mut out, if a.contains_value(value) { 1 } else { 0 })
+            field(mut out, if a.same(y) { 1 } else { 0 })
+            code = if a.contains(y) { 1 } else { 0 }
+        },
+        _ => {
+            a.set_single(value, size)
+            if slot == 0 { a.set_full(size) }
+        },
+    }
+    field(mut out, code)
+    range_fields(mut out, a)
+}
+
+priv fn float_case(mut out: std.bytes.Bytes, mut state: u64, size: i64, kind: u64, index: u64) {
+    let .Some(format) = FloatFormat.new(size) else { return }
+    let .Some(other) = FloatFormat.new(12 - size) else { return }
+    let mask = calc_mask(size)
+    let a = random_word(mut state) & mask
+    let b = random_word(mut state) & mask
+    let hi = random_word(mut state)
+    let lo = random_word(mut state)
+    if index % 16 < 8 {
+        let edges32: [u64; 16] = [0, 1, 0x007fffff, 0x00800000, 0x7f7fffff, 0x7f800000, 0x7f800001, 0x7fc00000, 0x80000000, 0x80000001, 0x807fffff, 0x80800000, 0xff7fffff, 0xff800000, 0xffc00000, 0xbf000000]
+        let edges64: [u64; 16] = [0, 1, 0x000fffffffffffff, 0x0010000000000000, 0x7fefffffffffffff, 0x7ff0000000000000, 0x7ff0000000000001, 0x7ff8000000000000, 0x8000000000000000, 0x8000000000000001, 0x800fffffffffffff, 0x8010000000000000, 0xffefffffffffffff, 0xfff0000000000000, 0xfff8000000000000, 0xbfe0000000000000]
+        a = if size == 4 { edges32[hi % 16] } else { edges64[hi % 16] }
+        if index % 4 == 0 { b = if size == 4 { edges32[lo % 16] } else { edges64[lo % 16] } }
+    }
+    if kind < 8 {
+        let op = if kind < 4 { 41 + kind } else { 43 + kind }
+        optional_field(mut out, format.binary(op, a, b))
+    } else if kind < 15 {
+        let ops: [u64; 7] = [46, 51, 52, 53, 57, 58, 59]
+        optional_field(mut out, format.unary(ops[kind - 8], a))
+    } else {
+        let int_width = 1i64 << (lo % 4).to_i64()
+        match kind {
+            15 => { field(mut out, format.op_trunc(a, int_width)) },
+            16 => { field(mut out, format.op_int2float(hi, int_width)) },
+            17 => { field(mut out, format.op_float2float(a, other)) },
+            18 => { field(mut out, format.get_encoding(std.f64.from_bits(hi))) },
+            19 => {
+                let decoded = format.get_host_float(a)
+                field(mut out, decoded.value.to_bits())
+                let class = match decoded.category { .Normalized => 0u64, .Infinity => 1u64, .Zero => 2u64, .Nan => 3u64, .Denormalized => 4u64 }
+                field(mut out, class)
+            },
+            20 | 21 => {
+                out.push_byte(32)
+                out.push_str(format.print_decimal(format.get_host_float(a).value, kind == 21))
+            },
+            _ => { field(mut out, format.convert_encoding(a, format)) },
+        }
+    }
+}
+
+priv fn word_case(mut out: std.bytes.Bytes, mut state: u64, size: i64) {
+    let x = UInt128 { low: random_word(mut state), high: random_word(mut state) }
+    let y = UInt128 { low: random_word(mut state), high: random_word(mut state) }
+    let mix = random_word(mut state)
+    if mix & 1 == 0 { x.high = 0 }
+    if mix & 2 == 0 { y.high = 0 }
+    if mix & 4 == 0 { y.low = (y.low & 0xffffffff) | 1 }
+    let sum = add128(x, y)
+    let diff = subtract128(x, y)
+    let moved = leftshift128(x, mix % 129)
+    field(mut out, sum.low)
+    field(mut out, sum.high)
+    field(mut out, diff.low)
+    field(mut out, diff.high)
+    field(mut out, moved.low)
+    field(mut out, moved.high)
+    field(mut out, if uless128(x, y) { 1 } else { 0 })
+    field(mut out, if ulessequal128(x, y) { 1 } else { 0 })
+    if udiv128(x, y) is .Some(d) {
+        field(mut out, d.quotient.low)
+        field(mut out, d.quotient.high)
+        field(mut out, d.remainder.low)
+        field(mut out, d.remainder.high)
+    }
+    field(mut out, sign_extend(x.low, size, 8))
+    field(mut out, byte_swap(x.low, size.to_u64()))
+    field(mut out, leastsigbit_set(x.low).to_u64())
+    field(mut out, mostsigbit_set(x.low).to_u64())
+    field(mut out, count_leading_zeros(x.low).to_u64())
+    field(mut out, coveringmask(x.low))
+    field(mut out, bit_transitions(x.low, size).to_u64())
+    field(mut out, popcount(x.low).to_u64())
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let mode = args[0]
+        let count = std.num.parse_u64(args[1]) ?? 0
+        let first = std.num.parse_u64(args[2]) ?? 0
+        let output = std.bytes.Bytes.with_capacity(262144)
+        for index in first..(first + count) {
+            let seed = index ^ 0x92e5a5dc9b1fe44b
+            output.push_u64(index)
+            if mode == "float" { float_case(mut output, mut seed, if index & 1 == 0 { 4 } else { 8 }, (index / 2) % 23, index) }
+            else {
+                let size = 1i64 << (index % 4).to_i64()
+                if mode == "range" { range_case(mut output, mut seed, size, (index / 4) % 16) }
+                else { word_case(mut output, mut seed, size) }
+            }
+            output.push_byte(10)
+            if output.len() > 240000 {
+                std.sys.Stdio.write_out(output)?
+                output.clear()
+            }
+        }
+        std.sys.Stdio.write_out(output)?
+    }
+}

@@ -1,0 +1,419 @@
+/// CircleRange representation and set operations from Ghidra's rangeutil.cc (Apache-2.0).
+namespace drange
+
+@derive(Copy)
+pub struct CircleRange {
+    pub left: u64,
+    pub right: u64,
+    pub mask: u64,
+    pub step: u64,
+    pub empty: bool
+}
+
+@derive(Copy)
+priv struct Bounds { left: u64, right: u64 }
+
+pub fn CircleRange.empty_range() -> CircleRange {
+    CircleRange { left: 0, right: 0, mask: 0, step: 1, empty: true }
+}
+
+pub fn CircleRange.new(left: u64, right: u64, size: i64, step: u64) -> CircleRange {
+    CircleRange { left, right, mask: calc_mask(size), step, empty: false }
+}
+
+pub fn CircleRange.boolean(value: bool) -> CircleRange {
+    if value { CircleRange.new(1, 2, 1, 1) } else { CircleRange.new(0, 1, 1, 1) }
+}
+
+@overflow(wrap)
+pub fn CircleRange.single(value: u64, size: i64) -> CircleRange {
+    CircleRange.new(value, (value + 1) & calc_mask(size), size, 1)
+}
+
+pub fn CircleRange.full(size: i64) -> CircleRange { CircleRange.new(0, 0, size, 1) }
+
+pub fn CircleRange.set_range(mut a: CircleRange, left: u64, right: u64, size: i64, step: u64) {
+    a = CircleRange.new(left, right, size, step)
+}
+
+pub fn CircleRange.set_single(mut a: CircleRange, value: u64, size: i64) {
+    a = CircleRange.single(value, size)
+}
+
+pub fn CircleRange.set_full(mut a: CircleRange, size: i64) { a = CircleRange.full(size) }
+
+pub fn CircleRange.is_empty(a: CircleRange) -> bool { a.empty }
+pub fn CircleRange.is_full(a: CircleRange) -> bool { !a.empty && a.step == 1 && a.left == a.right }
+
+@overflow(wrap)
+pub fn CircleRange.is_single(a: CircleRange) -> bool { !a.empty && a.right == ((a.left + a.step) & a.mask) }
+
+pub fn CircleRange.get_min(a: CircleRange) -> u64 { a.left }
+pub fn CircleRange.get_end(a: CircleRange) -> u64 { a.right }
+pub fn CircleRange.get_mask(a: CircleRange) -> u64 { a.mask }
+pub fn CircleRange.get_step(a: CircleRange) -> u64 { a.step }
+
+@overflow(wrap)
+pub fn CircleRange.get_max(a: CircleRange) -> u64 { (a.right - a.step) & a.mask }
+
+@overflow(wrap)
+pub fn CircleRange.get_next(a: CircleRange, mut value: u64) -> bool {
+    value = (value + a.step) & a.mask
+    value != a.right
+}
+
+@overflow(wrap)
+pub fn CircleRange.get_size(a: CircleRange) -> u64 {
+    if a.empty { return 0 }
+    if a.left < a.right { return (a.right - a.left) / a.step }
+    let size = (a.mask - (a.left - a.right) + a.step) / a.step
+    if size != 0 { return size }
+    if a.step > 1 { a.mask / a.step + 1 } else { a.mask }
+}
+
+pub fn CircleRange.get_max_info(a: CircleRange) -> i64 {
+    let half = a.mask ^ (a.mask >> 1)
+    if a.contains_value(half) { return 64 - count_leading_zeros(half) }
+    let left = if (half & a.left) == 0 { a.left } else { ~a.left & a.mask }
+    let right = if (half & a.right) == 0 { a.right } else { ~a.right & a.mask }
+    64 - std.num.min(count_leading_zeros(left), count_leading_zeros(right))
+}
+
+pub fn CircleRange.same(a: CircleRange, b: CircleRange) -> bool {
+    if a.empty != b.empty { return false }
+    a.empty || (a.left == b.left && a.right == b.right && a.mask == b.mask && a.step == b.step)
+}
+
+pub fn CircleRange.contains_value(a: CircleRange, value: u64) -> bool {
+    if a.empty || (a.step != 1 && a.left % a.step != value % a.step) { return false }
+    if a.left < a.right { return a.left <= value && value < a.right }
+    if a.right < a.left { return value < a.right || value >= a.left }
+    true
+}
+
+priv fn encode_overlap(l: u64, r: u64, x: u64, y: u64) -> u8 {
+    let index = (if l <= r { 32u64 } else { 0 }) |
+        (if l <= x { 16u64 } else { 0 }) |
+        (if l <= y { 8u64 } else { 0 }) |
+        (if r <= x { 4u64 } else { 0 }) |
+        (if r <= y { 2u64 } else { 0 }) |
+        (if x <= y { 1u64 } else { 0 })
+    "gcgbegdagggggggeggggcgbggggggggcdfgggggggegdggggbgggfggggcgbegda".byte(index)
+}
+
+pub fn CircleRange.contains(a: CircleRange, b: CircleRange) -> bool {
+    if a.empty { return b.empty }
+    if b.empty { return true }
+    if a.step > b.step && !b.is_single() { return false }
+    if a.left == a.right { return true }
+    if b.left == b.right || a.left % a.step != b.left % a.step { return false }
+    if a.left == b.left && a.right == b.right { return true }
+    let code = encode_overlap(a.left, a.right, b.left, b.right)
+    code == 99 || (code == 98 && a.right == b.right)
+}
+
+pub fn CircleRange.normalize(mut a: CircleRange) {
+    if a.left == a.right {
+        a.left = a.left % a.step
+        a.right = a.left
+    }
+}
+
+pub fn CircleRange.complement(mut a: CircleRange) {
+    if a.empty {
+        a.left = 0
+        a.right = 0
+        a.empty = false
+    } else if a.left == a.right {
+        a.empty = true
+    } else {
+        let left = a.left
+        a.left = a.right
+        a.right = left
+    }
+}
+
+pub fn CircleRange.convert_to_boolean(mut a: CircleRange) -> bool {
+    if a.empty { return false }
+    let zero = a.contains_value(0)
+    let one = a.contains_value(1)
+    a.mask = 0xff
+    a.step = 1
+    if zero {
+        a.left = 0
+        a.right = if one { 2 } else { 1 }
+    } else if one {
+        a.left = 1
+        a.right = 2
+    } else {
+        a.empty = true
+    }
+    zero && one
+}
+
+pub fn CircleRange.invert(mut a: CircleRange) -> u64 {
+    let step = a.step
+    a.step = 1
+    a.complement()
+    step
+}
+
+@overflow(wrap)
+priv fn new_stride(mut a: Bounds, mask: u64, step: u64, old: u64, rem: u64) -> bool {
+    if old != 1 && a.left % old != rem % old { return true }
+    let ordered = a.left < a.right
+    let lrem = a.left % step
+    let rrem = a.right % step
+    a.left = (a.left + (if lrem > rem { rem + step - lrem } else { rem - lrem })) & mask
+    a.right = (a.right + (if rrem > rem { rem + step - rrem } else { rem - rrem })) & mask
+    ordered != (a.left < a.right)
+}
+
+priv fn new_domain(mut a: Bounds, mask: u64, step: u64) -> bool {
+    let rem = a.left % step
+    if a.left > mask {
+        if a.right > mask && a.left < a.right { return true }
+        a.left = rem
+    }
+    if a.right > mask { a.right = rem }
+    if a.left == a.right {
+        a.left = rem
+        a.right = rem
+    }
+    false
+}
+
+@overflow(wrap)
+pub fn CircleRange.circle_union(mut a: CircleRange, b: CircleRange) -> i64 {
+    if b.empty { return 0 }
+    if a.empty {
+        a = b
+        return 0
+    }
+    if a.mask != b.mask { return 2 }
+    let ar = a.right
+    let br = b.right
+    let step = a.step
+    if a.step < b.step {
+        if !a.is_single() { return 2 }
+        step = b.step
+        ar = (a.left + step) & a.mask
+    } else if b.step < a.step {
+        if !b.is_single() { return 2 }
+        br = (b.left + step) & a.mask
+    }
+    let rem = a.left % step
+    if rem != b.left % step { return 2 }
+    let code = if a.left == ar || b.left == br { 103u8 } else { encode_overlap(a.left, ar, b.left, br) }
+    match code {
+        97 | 102 => {
+            if ar == b.left { a.right = br }
+            else if a.left == br {
+                a.left = b.left
+                a.right = ar
+            } else { return 2 }
+        },
+        98 => { a.right = br },
+        99 => { a.right = ar },
+        100 => {
+            a.left = b.left
+            a.right = br
+        },
+        101 => {
+            a.left = b.left
+            a.right = ar
+        },
+        103 => {
+            a.left = rem
+            a.right = rem
+        },
+        _ => return -1,
+    }
+    a.step = step
+    0
+}
+
+@overflow(wrap)
+pub fn CircleRange.minimal_container(mut a: CircleRange, b: CircleRange, max_step: u64) -> bool {
+    if a.is_single() && b.is_single() {
+        let min = std.num.min(a.left, b.left)
+        let max = std.num.max(a.left, b.left)
+        let difference = max - min
+        if difference != 0 && difference <= max_step && difference.popcount() == 1 {
+            a.step = difference
+            a.left = min
+            a.right = (max + a.step) & a.mask
+            return false
+        }
+    }
+    let ar = a.right - a.step + 1
+    let br = b.right - b.step + 1
+    a.step = 1
+    a.mask = a.mask | b.mask
+    match encode_overlap(a.left, ar, b.left, br) {
+        97 => {
+            if a.left + (a.mask - br) + 1 < b.left - ar {
+                a.left = b.left
+                a.right = ar
+            } else { a.right = br }
+        },
+        102 => {
+            if b.left + (a.mask - ar) + 1 < a.left - br { a.right = br }
+            else {
+                a.left = b.left
+                a.right = ar
+            }
+        },
+        98 => { a.right = br },
+        99 => { a.right = ar },
+        100 => {
+            a.left = b.left
+            a.right = br
+        },
+        101 => {
+            a.left = b.left
+            a.right = ar
+        },
+        103 => {
+            a.left = 0
+            a.right = 0
+        },
+        _ => {},
+    }
+    a.normalize()
+    a.left == a.right
+}
+
+pub fn CircleRange.intersect(mut a: CircleRange, b: CircleRange) -> i64 {
+    if a.empty { return 0 }
+    if b.empty {
+        a.empty = true
+        return 0
+    }
+    let x = Bounds { left: a.left, right: a.right }
+    let y = Bounds { left: b.left, right: b.right }
+    let step = std.num.max(a.step, b.step)
+    let off_stride = if a.step < b.step { new_stride(mut x, a.mask, step, a.step, y.left % step) }
+        else if b.step < a.step { new_stride(mut y, b.mask, step, b.step, x.left % step) }
+        else { false }
+    if off_stride {
+        a.empty = true
+        return 0
+    }
+    let mask = a.mask & b.mask
+    let off_domain = if a.mask != mask { new_domain(mut x, mask, step) }
+        else if b.mask != mask { new_domain(mut y, mask, step) }
+        else { false }
+    if off_domain {
+        a.empty = true
+        return 0
+    }
+    if x.left == x.right {
+        a.left = y.left
+        a.right = y.right
+    } else if y.left == y.right {
+        a.left = x.left
+        a.right = x.right
+    } else {
+        match encode_overlap(x.left, x.right, y.left, y.right) {
+            97 | 102 => { a.empty = true },
+            98 => {
+                a.left = y.left
+                a.right = x.right
+                a.empty = a.left == a.right
+            },
+            99 => {
+                a.left = y.left
+                a.right = y.right
+            },
+            100 => {
+                a.left = x.left
+                a.right = x.right
+            },
+            101 => {
+                a.left = x.left
+                a.right = y.right
+                a.empty = a.left == a.right
+            },
+            103 => {
+                if x.left == y.right {
+                    a.left = y.left
+                    a.right = x.right
+                } else if y.left == x.right {
+                    a.left = x.left
+                    a.right = y.right
+                } else { return 2 }
+                a.empty = a.left == a.right
+            },
+            _ => return 2,
+        }
+    }
+    a.mask = mask
+    a.step = step
+    0
+}
+
+@overflow(wrap)
+pub fn CircleRange.set_nz_mask(mut a: CircleRange, nzmask: u64, size: i64) -> bool {
+    let transitions = bit_transitions(nzmask, size)
+    let has_step = (nzmask & 1) == 0
+    if transitions > 2 || (!has_step && transitions == 2) { return false }
+    a.empty = false
+    a.mask = calc_mask(size)
+    a.left = 0
+    if transitions == 0 {
+        a.step = 1
+        a.right = if has_step { 1 } else { 0 }
+    } else {
+        a.step = sign_extend_bit(1u64 << (nzmask.trailing_zeros() & 31), 31).to_u64()
+        a.right = (nzmask + a.step) & a.mask
+    }
+    true
+}
+
+@overflow(wrap)
+pub fn CircleRange.set_stride(mut a: CircleRange, step: u64, rem: u64) {
+    if a.step == step { return }
+    let everything = !a.empty && a.left == a.right
+    let right = a.right - a.step
+    a.step = step
+    if step == 1 { return }
+    a.left = a.left - a.left % step + rem
+    a.right = right - right % step + rem + step
+    if !everything && a.left == a.right { a.empty = true }
+}
+
+@overflow(wrap)
+pub fn CircleRange.widen(mut a: CircleRange, b: CircleRange, left_is_stable: bool) {
+    if left_is_stable {
+        a.right = (b.right - b.right % a.step + a.left % a.step) & a.mask
+    } else {
+        a.left = b.left & a.mask
+    }
+    a.normalize()
+}
+
+/// Text form used by Ghidra's range analysis diagnostics.
+@overflow(wrap)
+pub fn CircleRange.print_raw(a: CircleRange) -> str {
+    if a.empty { return "(empty)" }
+    let output = std.bytes.Bytes.new()
+    if a.left == a.right {
+        output.push_str("(full")
+    } else {
+        output.push_byte(91)
+        output.push_hex(a.left, 0, .Lower)
+        if a.right == ((a.left + 1) & a.mask) {
+            output.push_byte(93)
+            return output.to_str() ?? ""
+        }
+        output.push_byte(44)
+        output.push_hex(a.right, 0, .Lower)
+    }
+    if a.step != 1 {
+        output.push_byte(44)
+        output.push_i64(a.step.to_i64())
+    }
+    output.push_byte(41)
+    output.to_str() ?? ""
+}

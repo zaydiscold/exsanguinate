@@ -1,0 +1,400 @@
+/// CircleRange p-code transfer operations from Ghidra's rangeutil.cc (Apache-2.0).
+namespace drange
+
+@overflow(wrap)
+pub fn CircleRange.pull_back_unary(mut a: CircleRange, op: u64, in_size: i64, out_size: i64) -> bool {
+    if a.empty { return true }
+    match op {
+        37 => {
+            if !a.convert_to_boolean() {
+                a.left = a.left ^ 1
+                a.right = a.left + 1
+            }
+        },
+        1 => {},
+        24 | 25 => {
+            let adjust = a.step + if op == 24 { 1u64 } else { 0u64 }
+            let right = (~a.left + adjust) & a.mask
+            a.left = (~a.right + adjust) & a.mask
+            a.right = right
+        },
+        17 => {
+            let mask = calc_mask(in_size)
+            let rem = a.left % a.step
+            let possible = CircleRange { left: rem, right: mask + 1 + rem, mask: a.mask, step: a.step, empty: false }
+            if a.intersect(possible) != 0 { return false }
+            a.left = a.left & mask
+            a.right = a.right & mask
+            a.mask = a.mask & mask
+        },
+        18 => {
+            let mask = calc_mask(in_size)
+            let left = (mask ^ (mask >> 1)) + (a.left & a.step)
+            let excluded = CircleRange { left, right: sign_extend(left, in_size, out_size), mask: a.mask, step: a.step, empty: false }
+            if excluded.intersect(a) != 0 || !excluded.empty { return false }
+            a.left = a.left & mask
+            a.right = a.right & mask
+            a.mask = a.mask & mask
+        },
+        _ => return false,
+    }
+    true
+}
+
+@overflow(wrap)
+pub fn CircleRange.pull_back_binary(mut a: CircleRange, op: u64, value: u64, slot: u64, in_size: i64, _out_size: i64) -> bool {
+    if a.empty { return true }
+    match op {
+        11 | 12 | 13 | 14 | 15 | 16 | 21 => {
+            let both = a.convert_to_boolean()
+            a.mask = calc_mask(in_size)
+            if both { return true }
+            let invert = a.left == 0
+            let next = (value + 1) & a.mask
+            let signed_min = (a.mask >> 1) + 1
+            match op {
+                11 => {
+                    a.left = value
+                    a.right = next
+                },
+                12 => {
+                    a.left = next
+                    a.right = value
+                },
+                13 | 14 | 15 | 16 => {
+                    let minimum = if op == 13 || op == 14 { signed_min } else { 0u64 }
+                    let maximum = if op == 13 { signed_min - 1 } else { a.mask }
+                    let strict = op == 13 || op == 15
+                    if strict && ((slot == 0 && value == minimum) || (slot != 0 && value == maximum)) {
+                        a.empty = true
+                    } else if slot == 0 {
+                        a.left = minimum
+                        a.right = if strict { value } else { next }
+                    } else {
+                        a.left = if strict { next } else { value }
+                        a.right = minimum
+                    }
+                },
+                _ => {
+                    if value == 0 { a.empty = true }
+                    else {
+                        a.left = (a.mask - value + 1) & a.mask
+                        a.right = 0
+                    }
+                },
+            }
+            if invert { a.complement() }
+        },
+        19 => {
+            a.left = (a.left - value) & a.mask
+            a.right = (a.right - value) & a.mask
+        },
+        20 => {
+            if slot == 0 {
+                a.left = (a.left + value) & a.mask
+                a.right = (a.right + value) & a.mask
+            } else {
+                a.left = (value - a.left) & a.mask
+                a.right = (value - a.right) & a.mask
+            }
+        },
+        30 => {
+            if a.step != 1 { return false }
+            let shift = value & 63
+            let bound = (calc_mask(in_size) >> shift) + 1
+            if (a.left >= bound && a.right >= bound && a.left >= a.right) ||
+                (a.left == 0 && a.right >= bound) || a.left == a.right {
+                a.left = 0
+                a.right = 0
+            } else {
+                if a.left > bound { a.left = bound }
+                if a.right > bound { a.right = 0 }
+                a.left = (a.left << shift) & a.mask
+                a.right = (a.right << shift) & a.mask
+                a.empty = a.left == a.right
+            }
+        },
+        31 => {
+            if a.step != 1 { return false }
+            let mask = calc_mask(in_size)
+            let positive = mask >> ((value + 1) & 63)
+            let negative = positive ^ mask
+            let bound = positive + 1
+            if (a.left >= bound && a.left <= negative && a.right >= bound && a.right <= negative && a.left >= a.right) ||
+                a.left == a.right {
+                a.left = 0
+                a.right = 0
+            } else {
+                if a.left > bound && a.left < negative { a.left = bound }
+                if a.right > bound && a.right < negative { a.right = negative }
+                let shift = value & 63
+                a.left = (a.left << shift) & a.mask
+                a.right = (a.right << shift) & a.mask
+                a.empty = a.left == a.right
+            }
+        },
+        _ => return false,
+    }
+    true
+}
+
+/// Scalar facts supplied by the caller for a p-code input. IDs are opaque to drange.
+@derive(Copy)
+pub struct RangeInput {
+    pub id: u32,
+    pub size: i64,
+    pub constant: Option<u64>,
+    pub nz_mask: u64,
+    pub has_symbol: bool
+}
+
+@derive(Copy)
+pub struct PullBack {
+    pub input: u32,
+    pub constant_markup: Option<u32>
+}
+
+pub fn CircleRange.pull_back(mut a: CircleRange, op: u64, inputs: [RangeInput], out_size: i64, use_nz_mask: bool) -> Option<PullBack> {
+    if inputs.len() == 0 || inputs.len() > 2 { return .None }
+    let variable = inputs[0]
+    let markup: Option<u32> = .None
+    if inputs.len() == 1 {
+        if variable.constant.is_some() || !a.pull_back_unary(op, variable.size, out_size) { return .None }
+    } else {
+        let slot = if variable.constant.is_some() { 1u64 } else { 0u64 }
+        let constant = inputs[1 - slot]
+        variable = inputs[slot]
+        if variable.constant.is_some() { return .None }
+        let .Some(value) = constant.constant else { return .None }
+        if !a.pull_back_binary(op, value, slot, variable.size, out_size) {
+            if !use_nz_mask || op != 63 || value != 0 || out_size < (mostsigbit_set(variable.nz_mask) + 8) / 8 { return .None }
+            a.mask = calc_mask(variable.size)
+        }
+        if constant.has_symbol { markup = .Some(constant.id) }
+    }
+    if use_nz_mask {
+        let possible = CircleRange.empty_range()
+        if possible.set_nz_mask(variable.nz_mask, variable.size) {
+            a.intersect(possible)
+        }
+    }
+    .Some(PullBack { input: variable.id, constant_markup: markup })
+}
+
+@overflow(wrap)
+pub fn CircleRange.push_forward_unary(mut a: CircleRange, op: u64, input: CircleRange, in_size: i64, out_size: i64) -> bool {
+    if input.empty {
+        a.empty = true
+        return true
+    }
+    match op {
+        1 | 64 => { a = input },
+        17 => {
+            a.empty = false
+            a.step = input.step
+            a.mask = calc_mask(out_size)
+            if input.left == input.right {
+                a.left = input.left % a.step
+                a.right = input.mask + 1 + a.left
+            } else {
+                a.left = input.left
+                a.right = input.get_max()
+                if a.right < a.left { return false }
+                a.right += a.step
+            }
+        },
+        18 => {
+            a.empty = false
+            a.step = input.step
+            a.mask = calc_mask(out_size)
+            if input.left == input.right {
+                let rem = input.left % a.step
+                let half = calc_mask(in_size) >> 1
+                a.left = (a.mask ^ half) + rem
+                a.right = half + 1 + rem
+            } else {
+                a.left = sign_extend(input.left, in_size, out_size)
+                a.right = sign_extend(input.get_max(), in_size, out_size)
+                if a.right.to_i64() < a.left.to_i64() { return false }
+                a.right = (a.right + a.step) & a.mask
+            }
+        },
+        24 | 25 => {
+            a = input
+            let adjust = a.step + if op == 24 { 1u64 } else { 0u64 }
+            a.left = (~input.right + adjust) & a.mask
+            a.right = (~input.left + adjust) & a.mask
+            a.normalize()
+        },
+        37 | 46 => { a = CircleRange.new(0, 2, 1, 1) },
+        _ => return false,
+    }
+    true
+}
+
+@overflow(wrap)
+priv fn measure(left: u64, right: u64, mask: u64, step: u64) -> u64 {
+    if left < right { right - left } else { mask - (left - right) + step }
+}
+
+@overflow(wrap)
+pub fn CircleRange.push_forward_binary(mut a: CircleRange, op: u64, x: CircleRange, y: CircleRange, in_size: i64, out_size: i64, max_step: u64) -> bool {
+    if x.empty || y.empty {
+        a.empty = true
+        return true
+    }
+    match op {
+        19 | 66 => {
+            a.empty = false
+            a.mask = x.mask | y.mask
+            a.step = std.num.min(x.step, y.step)
+            if x.left == x.right || y.left == y.right {
+                a.left = (x.left + y.left) % a.step
+                a.right = a.left
+            } else if y.is_single() {
+                a.step = x.step
+                a.left = (x.left + y.left) & a.mask
+                a.right = (x.right + y.left) & a.mask
+            } else if x.is_single() {
+                a.step = y.step
+                a.left = (y.left + x.left) & a.mask
+                a.right = (y.right + x.left) & a.mask
+            } else {
+                a.left = (x.left + y.left) & a.mask
+                a.right = (x.right - x.step + y.right - y.step + a.step) & a.mask
+                if measure(a.left, a.right, a.mask, a.step) < measure(x.left, x.right, x.mask, x.step) {
+                    a.right = a.left
+                }
+                a.normalize()
+            }
+        },
+        32 => {
+            a.empty = false
+            a.mask = x.mask | y.mask
+            let value = if x.is_single() {
+                a.step = y.step
+                x.left
+            } else if y.is_single() {
+                a.step = x.step
+                y.left
+            } else { return false }
+            let factor = value & 0xffffffff
+            while a.step < max_step && (factor & 1) == 0 {
+                a.step = a.step << 1
+                factor = factor >> 1
+            }
+            let product = x.left * y.left
+            if x.get_max_info() + y.get_max_info() > 64 - count_leading_zeros(a.mask) {
+                a.left = product % a.step
+                a.right = a.left
+                a.normalize()
+                return true
+            }
+            let last_product = (x.right - x.step) * (y.right - y.step)
+            if (value & (a.mask ^ (a.mask >> 1))) != 0 {
+                a.left = last_product & a.mask
+                a.right = (product + a.step) & a.mask
+            } else {
+                a.left = product & a.mask
+                a.right = (last_product + a.step) & a.mask
+            }
+        },
+        29 => {
+            if !y.is_single() { return false }
+            a.empty = false
+            a.mask = x.mask
+            a.step = x.step
+            let amount = y.left & 0xffffffff
+            let extra = amount
+            while a.step < max_step && extra > 0 {
+                a.step = a.step << 1
+                extra -= 1
+            }
+            a.left = (x.left << (amount & 63)) & a.mask
+            a.right = (x.right << (amount & 63)) & a.mask
+            if x.get_max_info() + amount.to_i64() > 64 - count_leading_zeros(a.mask) {
+                a.right = a.left
+                a.normalize()
+            }
+        },
+        63 => {
+            if !y.is_single() { return false }
+            a.empty = false
+            let bytes = (y.left * 8) & 0xffffffff
+            let shift = bytes & 63
+            a.mask = calc_mask(out_size)
+            a.step = if bytes == 0 { x.step } else { 1 }
+            let range = if x.left < x.right { x.right - x.left } else { x.left - x.right }
+            if range == 0 || (range >> shift) > a.mask {
+                a.left = 0
+                a.right = 0
+            } else {
+                a.left = (x.left >> shift) & a.mask
+                a.right = (((x.right - x.step) >> shift) + a.step) & a.mask
+                a.normalize()
+            }
+        },
+        30 | 31 => {
+            if !y.is_single() { return false }
+            a.empty = false
+            a.mask = calc_mask(out_size)
+            a.step = 1
+            let shift = y.left & 63
+            if op == 30 {
+                if x.left < x.right {
+                    a.left = x.left >> shift
+                    a.right = ((x.right - x.step) >> shift) + 1
+                } else {
+                    a.left = 0
+                    a.right = x.mask >> shift
+                }
+            } else {
+                let bit = (in_size * 8 - 1).to_u64()
+                let left = sign_extend_bit(x.left, bit)
+                let right = sign_extend_bit(x.right, bit)
+                if left >= right {
+                    right = (a.mask >> 1).to_i64()
+                    left = sign_extend_bit((right + 1).to_u64(), bit)
+                }
+                a.left = (left >> shift.to_i64()).to_u64() & a.mask
+                a.right = (((right - x.step.to_i64()) >> shift.to_i64()) + 1).to_u64() & a.mask
+            }
+            if a.left == a.right { a.right = (a.left + 1) & a.mask }
+        },
+        11 | 12 | 13 | 14 | 15 | 16 | 21 | 22 | 23 | 38 | 39 | 40 | 41 | 42 | 43 | 44 => {
+            a = CircleRange.new(0, 2, 1, 1)
+        },
+        _ => return false,
+    }
+    true
+}
+
+pub fn CircleRange.push_forward_trinary(mut a: CircleRange, op: u64, x: CircleRange, y: CircleRange, z: CircleRange, in_size: i64, out_size: i64, max_step: u64) -> bool {
+    if op != 65 { return false }
+    let product = CircleRange.empty_range()
+    if !product.push_forward_binary(32, y, z, in_size, in_size, max_step) { return false }
+    a.push_forward_binary(19, x, product, in_size, out_size, max_step)
+}
+
+@derive(Copy)
+pub enum RangeComparison {
+    Compare { op: u64, constant: u64, slot: u64 },
+    Always,
+    Unrepresentable,
+    Never
+}
+
+@overflow(wrap)
+pub fn CircleRange.translate2_op(a: CircleRange) -> RangeComparison {
+    if a.empty { return .Never }
+    if a.step != 1 { return .Unrepresentable }
+    if a.right == ((a.left + 1) & a.mask) { return .Compare { op: 11, constant: a.left, slot: 0 } }
+    if a.left == ((a.right + 1) & a.mask) { return .Compare { op: 12, constant: a.right, slot: 0 } }
+    if a.left == a.right { return .Always }
+    if a.left == 0 { return .Compare { op: 15, constant: a.right, slot: 1 } }
+    if a.right == 0 { return .Compare { op: 15, constant: (a.left - 1) & a.mask, slot: 0 } }
+    let sign = (a.mask >> 1) + 1
+    if a.left == sign { return .Compare { op: 13, constant: a.right, slot: 1 } }
+    if a.right == sign { return .Compare { op: 13, constant: (a.left - 1) & a.mask, slot: 0 } }
+    .Unrepresentable
+}

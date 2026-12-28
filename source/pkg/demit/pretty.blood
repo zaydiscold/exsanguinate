@@ -1,0 +1,377 @@
+/// Plain EmitNoMarkup and EmitPrettyPrint from Ghidra's prettyprint.cc/.hh (Apache-2.0).
+namespace demit
+
+pub struct EmitNoMarkup {
+    output: std.bytes.Bytes,
+    pub indent: i64,
+    pub indent_increment: i64,
+    pub paren_level: i64
+}
+
+pub fn EmitNoMarkup.new() -> EmitNoMarkup {
+    EmitNoMarkup { output: std.bytes.Bytes.new(), indent: 0, indent_increment: 2, paren_level: 0 }
+}
+
+pub fn EmitNoMarkup.clear(mut e: EmitNoMarkup) {
+    e.output.clear()
+    e.indent = 0
+    e.paren_level = 0
+}
+
+pub fn EmitNoMarkup.text(mut e: EmitNoMarkup, text: str) { e.output.push_str(text) }
+
+pub fn EmitNoMarkup.spaces(mut e: EmitNoMarkup, count: i64) {
+    for i in 0i64..std.num.max(count, 0) { e.output.push_byte(32) }
+}
+
+pub fn EmitNoMarkup.line_at(mut e: EmitNoMarkup, indent: i64) {
+    e.output.push_byte(10)
+    e.spaces(indent)
+}
+
+pub fn EmitNoMarkup.line(mut e: EmitNoMarkup) { e.line_at(e.indent) }
+
+pub fn EmitNoMarkup.start_indent(mut e: EmitNoMarkup) { e.indent += e.indent_increment }
+
+pub fn EmitNoMarkup.stop_indent(mut e: EmitNoMarkup) { e.indent -= e.indent_increment }
+
+pub fn EmitNoMarkup.open_paren(mut e: EmitNoMarkup, text: str) {
+    e.paren_level += 1
+    e.text(text)
+}
+
+pub fn EmitNoMarkup.close_paren(mut e: EmitNoMarkup, text: str) {
+    e.paren_level -= 1
+    e.text(text)
+}
+
+pub fn EmitNoMarkup.output(e: EmitNoMarkup) -> str { e.output.to_str() ?? "" }
+
+@derive(Copy)
+priv enum TokenKind {
+    Begin, End, BeginComment, EndComment, BeginIndent, EndIndent,
+    Text, OpenParen, CloseParen, Space, Line, Ignore
+}
+
+priv struct Token {
+    kind: TokenKind,
+    text: str,
+    size: i64,
+    spaces: i64,
+    bump: i64
+}
+
+priv fn token(kind: TokenKind, text: str, size: i64, spaces: i64, bump: i64) -> Token {
+    Token { kind, text: text.clone(), size, spaces, bump }
+}
+
+priv fn blank(kind: TokenKind) -> Token { token(kind, "", 0, 0, 0) }
+
+@derive(Copy)
+pub enum EmitError { InvalidWidth, MissingGroupEnd, UnmatchedDelimiter, MissingIndentBase, InvalidExpression }
+
+pub struct EmitPrettyPrint {
+    sink: EmitNoMarkup,
+    queue: Vec<Token>,
+    scan_queue: Vec<u64>,
+    next_token: u64,
+    next_scan: u64,
+    indent_stack: Vec<i64>,
+    max_line_size: i64,
+    pub indent_increment: i64,
+    pub comment_fill: str,
+    remaining: i64,
+    left_total: i64,
+    right_total: i64,
+    needs_break: bool,
+    comment_mode: bool,
+    error: Option<EmitError>
+}
+
+pub fn EmitPrettyPrint.new(width: i64) -> Result<EmitPrettyPrint, EmitError> {
+    if width < 20 || width > 10000 { return .Err(.InvalidWidth) }
+    .Ok(EmitPrettyPrint {
+        sink: EmitNoMarkup.new(),
+        queue: Vec.new(),
+        scan_queue: Vec.new(),
+        next_token: 0,
+        next_scan: 0,
+        indent_stack: Vec.new(),
+        max_line_size: width,
+        indent_increment: 2,
+        comment_fill: "",
+        remaining: width,
+        left_total: 1,
+        right_total: 1,
+        needs_break: false,
+        comment_mode: false,
+        error: .None
+    })
+}
+
+pub fn EmitPrettyPrint.clear(mut e: EmitPrettyPrint) {
+    e.sink.clear()
+    e.queue.clear()
+    e.scan_queue.clear()
+    e.indent_stack.clear()
+    e.next_token = 0
+    e.next_scan = 0
+    e.remaining = e.max_line_size
+    e.left_total = 1
+    e.right_total = 1
+    e.needs_break = false
+    e.comment_mode = false
+    e.error = .None
+}
+
+pub fn EmitPrettyPrint.get_max_line_size(e: EmitPrettyPrint) -> i64 { e.max_line_size }
+
+pub fn EmitPrettyPrint.set_max_line_size(mut e: EmitPrettyPrint, width: i64) -> Result<(), EmitError> {
+    if width < 20 || width > 10000 { return .Err(.InvalidWidth) }
+    e.max_line_size = width
+    e.clear()
+    .Ok(())
+}
+
+priv fn text_token(kind: TokenKind, text: str) -> Token { token(kind, text, text.len().to_i64(), 0, 0) }
+
+priv fn is_text(kind: TokenKind) -> bool { kind is .Text || kind is .OpenParen || kind is .CloseParen }
+
+priv fn is_break(kind: TokenKind) -> bool { kind is .Space || kind is .Line }
+
+priv fn EmitPrettyPrint.line_low_level(mut e: EmitPrettyPrint) {
+    e.sink.line_at(e.max_line_size - e.remaining)
+    if e.comment_mode && !e.comment_fill.is_empty() {
+        e.sink.text(e.comment_fill)
+        e.remaining -= e.comment_fill.len().to_i64()
+    }
+}
+
+priv fn EmitPrettyPrint.overflow(mut e: EmitPrettyPrint) {
+    let half = e.max_line_size / 2
+    let index = e.indent_stack.len()
+    while index > 0 {
+        index -= 1
+        if e.indent_stack[index] >= half { break }
+        e.indent_stack[index] = half
+    }
+    let next = if e.indent_stack.len() == 0 { e.max_line_size } else { e.indent_stack[e.indent_stack.len() - 1] }
+    if next == e.remaining || (e.comment_mode && next == e.remaining + e.comment_fill.len().to_i64()) { return }
+    e.remaining = next
+    e.line_low_level()
+}
+
+priv fn EmitPrettyPrint.emit_token(mut e: EmitPrettyPrint, t: Token) {
+    if is_text(t.kind) {
+        if t.size > e.remaining { e.overflow() }
+        match t.kind {
+            .OpenParen => { e.sink.open_paren(t.text) },
+            .CloseParen => { e.sink.close_paren(t.text) },
+            _ => { e.sink.text(t.text) },
+        }
+        e.remaining -= t.size
+        return
+    }
+    if is_break(t.kind) {
+        if t.size <= e.remaining {
+            e.sink.spaces(t.spaces)
+            e.remaining -= t.spaces
+        } else {
+            if t.kind is .Line { e.remaining = e.max_line_size - t.bump }
+            else {
+                if e.indent_stack.len() == 0 {
+                    e.error = .Some(.MissingIndentBase)
+                    return
+                }
+                let top = e.indent_stack.len() - 1
+                let next = e.indent_stack[top] - t.bump
+                if t.spaces <= e.remaining && next - e.remaining < 10 {
+                    e.sink.spaces(t.spaces)
+                    e.remaining -= t.spaces
+                    return
+                }
+                e.indent_stack[top] = next
+                e.remaining = next
+            }
+            e.line_low_level()
+        }
+        return
+    }
+    match t.kind {
+        .Begin | .BeginComment => {
+            if t.kind is .BeginComment { e.comment_mode = true }
+            e.indent_stack.push(e.remaining)
+        },
+        .BeginIndent => {
+            if e.indent_stack.len() == 0 { e.error = .Some(.MissingIndentBase) }
+            else { e.indent_stack.push(e.indent_stack[e.indent_stack.len() - 1] - t.bump) }
+        },
+        .End | .EndComment | .EndIndent => {
+            if t.kind is .EndComment { e.comment_mode = false }
+            if (try e.indent_stack.pop()).is_err() { e.error = .Some(.UnmatchedDelimiter) }
+        },
+        _ => {},
+    }
+}
+
+priv fn EmitPrettyPrint.advance_left(mut e: EmitPrettyPrint) {
+    while e.next_token < e.queue.len() && e.queue[e.next_token].size >= 0 {
+        let t = e.queue.replace(e.next_token, blank(.Ignore)) ?? blank(.Ignore)
+        e.next_token += 1
+        e.emit_token(t)
+        if is_break(t.kind) { e.left_total += t.spaces }
+        else if is_text(t.kind) { e.left_total += t.size }
+    }
+}
+
+/// Reclaim committed entries while keeping live scan references stable.
+priv fn EmitPrettyPrint.compact(mut e: EmitPrettyPrint) {
+    if e.next_scan == e.scan_queue.len() {
+        e.scan_queue.clear()
+        e.next_scan = 0
+    } else if e.next_scan >= 128 && e.next_scan >= e.scan_queue.len() / 2 {
+        e.scan_queue = e.scan_queue.slice(e.next_scan, e.scan_queue.len())
+        e.next_scan = 0
+    }
+    if e.next_token == e.queue.len() {
+        e.queue.clear()
+        e.next_token = 0
+    } else if e.next_token >= 256 && e.next_token >= e.queue.len() / 2 {
+        let live: Vec<Token> = Vec.with_capacity(e.queue.len() - e.next_token)
+        for i in e.next_token..e.queue.len() {
+            let t = e.queue.replace(i, blank(.Ignore)) ?? blank(.Ignore)
+            live.push(move t)
+        }
+        for i in e.next_scan..e.scan_queue.len() { e.scan_queue[i] -= e.next_token }
+        e.queue = move live
+        e.next_token = 0
+    }
+}
+
+priv fn EmitPrettyPrint.resolve_last(mut e: EmitPrettyPrint) -> bool {
+    let index = e.scan_queue.pop() ?? 0
+    e.queue[index].size += e.right_total
+    is_break(e.queue[index].kind)
+}
+
+priv fn EmitPrettyPrint.scan(mut e: EmitPrettyPrint, move t: Token) {
+    let top = e.queue.len()
+    let kind = t.kind
+    let space = t.spaces
+    let size = t.size
+    e.queue.push(move t)
+    if kind is .Begin || kind is .BeginComment {
+        if e.next_scan == e.scan_queue.len() {
+            e.left_total = 1
+            e.right_total = 1
+        }
+        e.queue[top].size = 0 - e.right_total
+        e.scan_queue.push(top)
+    } else if kind is .End || kind is .EndComment {
+        if e.next_scan != e.scan_queue.len() {
+            if e.resolve_last() && e.next_scan != e.scan_queue.len() { e.resolve_last() }
+            if e.next_scan == e.scan_queue.len() { e.advance_left() }
+        }
+    } else if is_break(kind) {
+        if e.next_scan == e.scan_queue.len() {
+            e.left_total = 1
+            e.right_total = 1
+        } else if is_break(e.queue[e.scan_queue[e.scan_queue.len() - 1]].kind) {
+            e.resolve_last()
+        }
+        e.queue[top].size = 0 - e.right_total
+        e.scan_queue.push(top)
+        e.right_total += space
+    } else if is_text(kind) && e.next_scan != e.scan_queue.len() {
+        e.right_total += size
+        while e.right_total - e.left_total > e.remaining && e.next_scan != e.scan_queue.len() {
+            let index = e.scan_queue[e.next_scan]
+            e.next_scan += 1
+            e.queue[index].size = 999999
+            e.advance_left()
+        }
+    }
+    e.compact()
+}
+
+priv fn EmitPrettyPrint.check_start(mut e: EmitPrettyPrint) {
+    if e.needs_break { e.scan(blank(.Space)) }
+    e.needs_break = false
+}
+
+priv fn EmitPrettyPrint.check_end(mut e: EmitPrettyPrint) {
+    if !e.needs_break { e.scan(blank(.Text)) }
+    e.needs_break = true
+}
+
+priv fn EmitPrettyPrint.check_break(mut e: EmitPrettyPrint) {
+    if !e.needs_break { e.scan(blank(.Text)) }
+    e.needs_break = false
+}
+
+pub fn EmitPrettyPrint.text(mut e: EmitPrettyPrint, text: str) {
+    if e.needs_break { e.scan(blank(.Space)) }
+    e.needs_break = true
+    e.scan(text_token(.Text, text))
+}
+
+pub fn EmitPrettyPrint.open_group(mut e: EmitPrettyPrint) {
+    e.check_start()
+    e.scan(blank(.Begin))
+}
+
+pub fn EmitPrettyPrint.close_group(mut e: EmitPrettyPrint) {
+    e.check_end()
+    e.scan(blank(.End))
+}
+
+pub fn EmitPrettyPrint.open_paren(mut e: EmitPrettyPrint, text: str) {
+    e.open_group()
+    e.scan(text_token(.OpenParen, text))
+    e.needs_break = true
+}
+
+pub fn EmitPrettyPrint.close_paren(mut e: EmitPrettyPrint, text: str) {
+    if e.needs_break { e.scan(blank(.Space)) }
+    e.needs_break = true
+    e.scan(text_token(.CloseParen, text))
+    e.close_group()
+}
+
+pub fn EmitPrettyPrint.start_comment(mut e: EmitPrettyPrint) {
+    e.check_start()
+    e.scan(blank(.BeginComment))
+}
+
+pub fn EmitPrettyPrint.stop_comment(mut e: EmitPrettyPrint) {
+    e.check_end()
+    e.scan(blank(.EndComment))
+}
+
+pub fn EmitPrettyPrint.start_indent(mut e: EmitPrettyPrint) { e.scan(token(.BeginIndent, "", 0, 0, e.indent_increment)) }
+
+pub fn EmitPrettyPrint.stop_indent(mut e: EmitPrettyPrint) { e.scan(blank(.EndIndent)) }
+
+/// Blocks are ignored by the plain sink and preserve the current whitespace state.
+pub fn EmitPrettyPrint.block_boundary(mut e: EmitPrettyPrint) { e.scan(blank(.Ignore)) }
+
+pub fn EmitPrettyPrint.spaces(mut e: EmitPrettyPrint, count: i64, bump: i64) {
+    e.check_break()
+    e.scan(token(.Space, "", 0, count, bump))
+}
+
+pub fn EmitPrettyPrint.line(mut e: EmitPrettyPrint) { e.spaces(999999, 0) }
+
+pub fn EmitPrettyPrint.line_at(mut e: EmitPrettyPrint, indent: i64) {
+    e.check_break()
+    e.scan(token(.Line, "", 0, 999999, indent))
+}
+
+pub fn EmitPrettyPrint.flush(mut e: EmitPrettyPrint) -> Result<str, EmitError> {
+    e.advance_left()
+    if e.error is .Some(error) { return .Err(error) }
+    if e.next_token != e.queue.len() || e.indent_stack.len() != 0 { return .Err(.MissingGroupEnd) }
+    e.compact()
+    e.needs_break = false
+    .Ok(e.sink.output())
+}
