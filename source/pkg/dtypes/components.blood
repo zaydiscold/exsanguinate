@@ -1,0 +1,254 @@
+/// Ghidra type.cc (Apache 2.0). Component and pointer traversal.
+namespace dtypes
+
+@derive(Copy, Eq, Show)
+pub struct Component {
+    pub type_id: u32 = NIL
+    pub offset: i64
+}
+
+@derive(Copy, Eq, Show)
+pub struct ArrayedComponent {
+    pub type_id: u32
+    pub offset: i64
+    pub element_size: i64
+}
+
+@derive(Copy, Eq, Show)
+pub struct DownChain {
+    pub pointer: u32 = NIL
+    pub offset: i64
+    pub parent: u32 = NIL
+    pub parent_offset: i64 = 0
+}
+
+/// Opaque operation identity for the higher-level union and single-component resolver.
+@derive(Copy, Eq, Show)
+pub struct FlowUse {
+    pub operation: u32
+    pub slot: i32
+}
+
+pub fn TypeFactory.resolve_in_flow(f: TypeFactory, type_id: u32, _use: FlowUse) -> u32 fails { TypeError } {
+    if f.get(type_id).has(NEEDS_RESOLUTION) { fail TypeError.MissingFlowResolver }
+    type_id
+}
+
+fn lower_field(t: Datatype, offset: i64) -> u64 {
+    let low: u64 = 0
+    let high = t.fields.len()
+    while low < high {
+        let mid = low + (high - low) / 2
+        if t.fields[mid].offset.to_i64() <= offset { low = mid + 1 } else { high = mid }
+    }
+    low
+}
+
+/// Returns the immediate component at an offset. Spacebase lookups need symbol context.
+pub fn TypeFactory.get_sub_type(mut f: TypeFactory, id: u32, offset: i64) -> Component fails { TypeError } {
+    let kind = f.get(id).kind
+    match kind {
+        .Pointer | .PointerRel => {
+            let truncate = f.get(id).truncate
+            if truncate != NIL {
+                let width = f.get(truncate).size.to_i64()
+                let start = if f.get(id).has(TRUNCATE_BIGENDIAN) { f.get(id).size.to_i64() - width } else { 0 }
+                if offset >= start && offset < start + width {
+                    return Component { type_id: truncate, offset: offset - start }
+                }
+            }
+        },
+        .Array => {
+            let element = f.get(id).component
+            let stride = f.get(element).align_size.to_i64()
+            if offset < f.get(id).size.to_i64() && stride != 0 {
+                return Component { type_id: element, offset: offset % stride }
+            }
+        },
+        .Struct => {
+            let t = f.get(id)
+            let next = lower_field(t, offset)
+            if next != 0 {
+                let ty = t.fields[next - 1].type_id
+                let inner = offset - t.fields[next - 1].offset.to_i64()
+                if inner < f.get(ty).size.to_i64() { return Component { type_id: ty, offset: inner } }
+            }
+        },
+        .PartialStruct => {
+            let left = f.get(id).size.to_i64() - offset
+            let result = Component { type_id: f.get(id).parent, offset: offset + f.get(id).offset.to_i64() }
+            while result.type_id != NIL {
+                result = f.get_sub_type(result.type_id, result.offset)?
+                if result.type_id == NIL || f.get(result.type_id).size.to_i64() - result.offset <= left { break }
+            }
+            return result
+        },
+        .Code => {
+            if f.get(id).prototype is .Some(_) {
+                return Component { type_id: f.get_type_code()?, offset: 0 }
+            }
+        },
+        .Spacebase => return f.spacebase_sub_type(id, offset)?,
+        _ => (),
+    }
+    Component { offset: offset }
+}
+
+pub fn TypeFactory.get_hole_size(f: TypeFactory, id: u32, offset: i32) -> i32 {
+    let t = f.get(id)
+    match t.kind {
+        .Array => {
+            let stride = f.get(t.component).align_size
+            if stride == 0 { return 0 }
+            f.get_hole_size(t.component, offset % stride)
+        },
+        .Struct => {
+            let next = lower_field(t, offset.to_i64())
+            if next != 0 {
+                let ty = t.fields[next - 1].type_id
+                let inner = offset - t.fields[next - 1].offset
+                if inner < f.get(ty).size { return f.get_hole_size(ty, inner) }
+            }
+            let end = if next < t.fields.len() { t.fields[next].offset } else { t.size }
+            end - offset
+        },
+        .PartialStruct => std.num.min(t.size - offset, f.get_hole_size(t.parent, offset + t.offset)),
+        _ => 0,
+    }
+}
+
+pub fn TypeFactory.nearest_arrayed_component_forward(f: TypeFactory, id: u32, offset: i64) -> Option<ArrayedComponent> fails { TypeError } {
+    let t = f.get(id)
+    if t.kind == .Spacebase { return f.spacebase_arrayed_forward(id, offset)? }
+    if t.kind != .Struct { return .None }
+    let index = lower_field(t, offset)
+    let remain: i64 = 0
+    if index != 0 {
+        let within = offset - t.fields[index - 1].offset.to_i64()
+        let field = f.get(t.fields[index - 1].type_id)
+        if within == 0 || (field.kind == .Struct && within < field.size.to_i64()) {
+            index -= 1
+            remain = within
+        }
+    }
+    while index < t.fields.len() {
+        let child = t.fields[index].type_id
+        let field = f.get(child)
+        let diff = t.fields[index].offset.to_i64() - offset
+        if diff > 128 { break }
+        if field.kind == .Array {
+            return .Some(ArrayedComponent { type_id: child, offset: -diff, element_size: f.get(field.component).align_size.to_i64() })
+        }
+        if f.nearest_arrayed_component_forward(child, remain)? is .Some(found) {
+            if diff + remain - found.offset > 128 { break }
+            return .Some(ArrayedComponent { type_id: child, offset: -diff, element_size: found.element_size })
+        }
+        index += 1
+        remain = 0
+    }
+    .None
+}
+
+pub fn TypeFactory.nearest_arrayed_component_backward(f: TypeFactory, id: u32, offset: i64) -> Option<ArrayedComponent> fails { TypeError } {
+    let t = f.get(id)
+    if t.kind == .Spacebase { return f.spacebase_arrayed_backward(id, offset)? }
+    if t.kind != .Struct { return .None }
+    let first = lower_field(t, offset)
+    let index = first
+    while index > 0 {
+        index -= 1
+        let diff = offset - t.fields[index].offset.to_i64()
+        if diff > 128 { break }
+        let child = t.fields[index].type_id
+        let field = f.get(child)
+        if field.kind == .Array {
+            return .Some(ArrayedComponent { type_id: child, offset: diff, element_size: f.get(field.component).align_size.to_i64() })
+        }
+        let remain = if index + 1 == first { diff } else { field.size.to_i64() - 1 }
+        if f.nearest_arrayed_component_backward(child, remain)? is .Some(found) {
+            return .Some(ArrayedComponent { type_id: child, offset: diff, element_size: found.element_size })
+        }
+    }
+    .None
+}
+
+@overflow(wrap)
+fn sign_offset(offset: i64, bytes: i32) -> i64 {
+    let shift = ((8 - bytes) * 8).to_u32()
+    ((offset.to_u64() << shift).to_i64()) >> shift.to_i64()
+}
+
+@overflow(wrap)
+fn relative_offset(offset: i64, parent_offset: i64, bytes: i32) -> i64 {
+    let shift = ((8 - bytes) * 8).to_u32()
+    (((offset + parent_offset).to_u64() << shift) >> shift).to_i64()
+}
+
+pub fn TypeFactory.down_chain(mut f: TypeFactory, id: u32, offset: i64, allow_array_wrap: bool) -> DownChain fails { TypeError } {
+    let kind = f.get(id).kind
+    if kind != .Pointer && kind != .PointerRel { fail TypeError.InvalidType }
+    let ptrto = f.get(id).component
+    let meta = f.get(ptrto).meta
+    let size = f.get(id).size
+    let word = f.get(id).word_size
+    if kind == .PointerRel && !(offset >= 0 && offset < f.get(ptrto).size.to_i64() &&
+        (meta == .Array || meta == .Struct)) {
+        let parent = f.get(id).parent
+        let displacement = f.get(id).offset.to_i64()
+        let relative = relative_offset(offset, displacement, size)
+        if relative < 0 || relative >= f.get(parent).size.to_i64() { return DownChain { offset: offset } }
+        let orig = f.get_type_pointer(size, parent, word)?
+        if relative == 0 && displacement != 0 { return DownChain { pointer: orig, offset: relative } }
+        return f.down_chain(orig, relative, allow_array_wrap)?
+    }
+    let remain = offset
+    let extent = f.get(ptrto).align_size.to_i64()
+    if (remain < 0 || remain >= extent) && extent != 0 && !f.get(ptrto).has(VARIABLE_LENGTH) {
+        if !allow_array_wrap { return DownChain { offset: remain } }
+        remain = sign_offset(remain, size) % extent
+        if remain < 0 { remain += extent }
+        if remain == 0 { return DownChain { pointer: id, offset: remain } }
+    }
+    if f.get(ptrto).has(ENUM) {
+        let byte = f.get_base(1, Meta.Uint)?
+        let pointer = f.get_type_pointer(size, byte, word)?
+        return DownChain { pointer: pointer, offset: 0 }
+    }
+    let parent = if meta == .Array || meta == .Struct { id } else { NIL }
+    let parent_offset = if parent == NIL { 0 } else { remain }
+    let child = f.get_sub_type(ptrto, remain)?
+    let pointer = if child.type_id == NIL { NIL } else if meta == .Array {
+        f.get_type_pointer(size, child.type_id, word)?
+    } else {
+        f.get_type_pointer_strip_array(size, child.type_id, word)?
+    }
+    DownChain { pointer: pointer, offset: child.offset, parent: parent, parent_offset: parent_offset }
+}
+
+pub fn TypeFactory.print_raw(f: TypeFactory, id: u32) -> str {
+    let t = f.get(id)
+    let size = t.size
+    let offset = t.offset
+    let name = t.name
+    match t.kind {
+        .Pointer => {
+            let base = f.print_raw(t.component)
+            if t.space == NIL { "$base *" } else { "$base *(${t.space_name})" }
+        },
+        .PointerRel => {
+            let base = f.print_raw(t.component)
+            let parent = f.print_raw(t.parent)
+            "$base *+$offset[$parent]"
+        },
+        .Array => {
+            let element = f.print_raw(t.component)
+            "$element [${t.count}]"
+        },
+        .PartialEnum | .PartialStruct | .PartialUnion => {
+            let parent = f.print_raw(t.parent)
+            "$parent[off=$offset,sz=$size]"
+        },
+        .Code => if name.is_empty() { "funcptr()" } else { "$name()" },
+        _ => if name.is_empty() { "unkbyte$size" } else { name.clone() },
+    }
+}

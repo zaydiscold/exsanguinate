@@ -1,0 +1,112 @@
+/// Ghidra type.cc (Apache 2.0). Spacebase queries over symbol-map facts.
+namespace dtypes
+
+@derive(Copy, Eq, Show)
+pub struct SpacebaseEntry {
+    /// Address in addressable units, as returned by the enclosing address-space resolver.
+    pub address: u64
+    /// Byte size of the mapped piece.
+    pub size: i32
+    /// Offset of the mapped piece in its symbol.
+    pub symbol_offset: i32 = 0
+    pub type_id: u32
+}
+
+pub struct SpacebaseLayout {
+    pub word_size: u32
+    pub address_mask: u64 = std.u64.MAX
+    pub entries: Vec<SpacebaseEntry>
+}
+
+pub fn TypeFactory.set_spacebase_layout(mut f: TypeFactory, id: u32, move layout: SpacebaseLayout) fails { TypeError } {
+    if id.to_u64() >= f.len() || f.get(id).kind != .Spacebase || layout.word_size == 0 {
+        fail TypeError.InvalidType
+    }
+    for entry in layout.entries {
+        if entry.type_id.to_u64() >= f.len() || entry.size <= 0 || entry.address > layout.address_mask {
+            fail TypeError.InvalidField
+        }
+    }
+    f.spacebase_layouts.insert(id, move layout)
+}
+
+fn SpacebaseLayout.address_for_offset(layout: SpacebaseLayout, off: i64) -> u64 {
+    (off.to_u64() / layout.word_size.to_u64()) & layout.address_mask
+}
+
+fn SpacebaseLayout.query_container(layout: SpacebaseLayout, address: u64) -> Option<SpacebaseEntry> {
+    let result: Option<SpacebaseEntry> = .None
+    let smallest: i32 = std.i32.MAX
+    for entry in layout.entries {
+        if address >= entry.address &&
+            address - entry.address < entry.size.to_u64() &&
+            (result is .None || entry.size < smallest) {
+            result = .Some(entry)
+            smallest = entry.size
+        }
+    }
+    result
+}
+
+fn TypeFactory.spacebase_sub_type(mut f: TypeFactory, id: u32, offset: i64) -> Component fails { TypeError } {
+    let .Some(layout) = f.spacebase_layouts.get_view(id) else { fail TypeError.MissingSpacebaseResolver }
+    let address = layout.address_for_offset(offset)
+    if layout.query_container(address) is .Some(entry) {
+        return Component { type_id: entry.type_id,
+            offset: (address - entry.address).to_i64() + entry.symbol_offset.to_i64() }
+    }
+    Component { type_id: f.get_base(1, Meta.Unknown)?, offset: 0 }
+}
+
+fn TypeFactory.spacebase_arrayed_backward(f: TypeFactory, id: u32, offset: i64) -> Option<ArrayedComponent> fails { TypeError } {
+    let .Some(layout) = f.spacebase_layouts.get_view(id) else { fail TypeError.MissingSpacebaseResolver }
+    let address = layout.address_for_offset(offset)
+    let .Some(entry) = layout.query_container(address) else { return .None }
+    let relative = (address - entry.address).to_i64() + entry.symbol_offset.to_i64()
+    let t = f.get(entry.type_id)
+    if t.kind == .Array {
+        return .Some(ArrayedComponent { type_id: entry.type_id, offset: relative,
+            element_size: f.get(t.component).align_size.to_i64() })
+    }
+    if t.kind == .Struct && f.nearest_arrayed_component_backward(entry.type_id, relative)? is .Some(found) {
+        return .Some(ArrayedComponent { type_id: entry.type_id, offset: relative, element_size: found.element_size })
+    }
+    .None
+}
+
+@overflow(wrap)
+fn signed_distance(left: u64, right: u64) -> i64 { (left - right).to_i64() }
+
+fn TypeFactory.spacebase_arrayed_forward(f: TypeFactory, id: u32, offset: i64) -> Option<ArrayedComponent> fails { TypeError } {
+    let .Some(layout) = f.spacebase_layouts.get_view(id) else { fail TypeError.MissingSpacebaseResolver }
+    let address = layout.address_for_offset(offset)
+    let step: u64 = 32
+    let base = address
+    if layout.query_container(address) is .Some(entry) && entry.symbol_offset == 0 {
+        let current = f.get(entry.type_id)
+        if current.kind == .Struct {
+            let relative = (address - entry.address).to_i64()
+            if f.nearest_arrayed_component_forward(entry.type_id, relative)? is .Some(found) {
+                return .Some(ArrayedComponent { type_id: entry.type_id, offset: relative,
+                    element_size: found.element_size })
+            }
+        }
+        base = entry.address
+        step = entry.size.to_u64() / layout.word_size.to_u64()
+    }
+    if step > layout.address_mask - base { return .None }
+    let next = base + step
+    if next < address { return .None }
+    let .Some(entry) = layout.query_container(next) else { return .None }
+    if entry.symbol_offset != 0 { return .None }
+    let relative = signed_distance(address, entry.address)
+    let t = f.get(entry.type_id)
+    if t.kind == .Array {
+        return .Some(ArrayedComponent { type_id: entry.type_id, offset: relative,
+            element_size: f.get(t.component).align_size.to_i64() })
+    }
+    if t.kind == .Struct && f.nearest_arrayed_component_forward(entry.type_id, 0)? is .Some(found) {
+        return .Some(ArrayedComponent { type_id: entry.type_id, offset: relative, element_size: found.element_size })
+    }
+    .None
+}

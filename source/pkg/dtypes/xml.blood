@@ -1,0 +1,394 @@
+/// Ghidra type.cc (Apache 2.0). XML type elements and compiler data organization.
+namespace dtypes
+
+struct XmlAttr { name: str, value: str }
+
+struct XmlElement {
+    name: str
+    attrs: Vec<XmlAttr> = []
+    children: Vec<XmlElement> = []
+    content: str = ""
+}
+
+fn XmlElement.attr(e: XmlElement, name: str, fallback: str) -> str {
+    for attr in e.attrs { if attr.name == name { return attr.value.clone() } }
+    fallback.clone()
+}
+
+fn XmlElement.flag(e: XmlElement, name: str) -> bool { e.attr(name, "") == "true" }
+
+fn xml_unsigned(value: str) -> u64 fails { TypeError } {
+    try { parse_unsigned(value, 0)? } catch { _ => fail TypeError.InvalidXml }
+}
+
+@overflow(wrap)
+fn xml_integer(value: str) -> i64 fails { TypeError } {
+    if value.starts_with("-") {
+        let n = xml_unsigned(value[1..value.len()])?
+        if n > 0x8000000000000000 { fail TypeError.InvalidXml }
+        return (0u64 - n).to_i64()
+    }
+    xml_unsigned(value)?.to_i64()
+}
+
+fn XmlElement.number(e: XmlElement, name: str, fallback: i32) -> i32 fails { TypeError } {
+    let text = e.attr(name, "")
+    if text.is_empty() { return fallback }
+    let n = xml_integer(text)?
+    if n < std.i32.MIN.to_i64() || n > std.i32.MAX.to_i64() { fail TypeError.InvalidXml }
+    n.to_i32()
+}
+
+fn XmlElement.number64(e: XmlElement, name: str) -> u64 fails { TypeError } {
+    let text = e.attr(name, "")
+    if text.is_empty() { return 0 }
+    xml_integer(text)?.to_u64()
+}
+
+fn xml_node(mut scanner: xml.Scanner, token: xml.Token, depth: u32) -> XmlElement fails { TypeError } {
+    if depth >= 128 { fail TypeError.InvalidXml }
+    let name = try { std.text.from_utf8_slice(token.qualified(scanner.buffer()))? }
+        catch { _ => fail TypeError.InvalidXml }
+    let node = XmlElement { name: name }
+    let iter = token.attrs(scanner.buffer())
+    while iter.next(scanner.buffer()) is .Some(attr) {
+        let key = try { std.text.from_utf8_slice(attr.qualified(scanner.buffer()))? }
+            catch { _ => fail TypeError.InvalidXml }
+        node.attrs.push(XmlAttr { name: key, value: attr.value(scanner.buffer()) })
+    }
+    if token.kind == .EmptyTag { return node }
+    while true {
+        let step = try { scanner.next()? } catch { _ => fail TypeError.InvalidXml }
+        let .Token { token: child } = step else { fail TypeError.InvalidXml }
+        match child.kind {
+            .StartTag | .EmptyTag => node.children.push(xml_node(mut scanner, child, depth + 1)?),
+            .Text => node.content.push(xml.decode(child.content(scanner.buffer()))),
+            .Cdata => {
+                let text = try { std.text.from_utf8_slice(child.content(scanner.buffer()))? }
+                    catch { _ => fail TypeError.InvalidXml }
+                node.content.push(text)
+            },
+            .EndTag => {
+                if !child.named(scanner.buffer(), node.name) { fail TypeError.InvalidXml }
+                return node
+            },
+            _ => (),
+        }
+    }
+    node
+}
+
+fn parse_xml(text: str) -> XmlElement fails { TypeError } {
+    let scanner = xml.Scanner.new()
+    let bytes = std.bytes.of_str(text)
+    try { scanner.try_push(bytes)? } catch { _ => fail TypeError.InvalidXml }
+    scanner.finish()
+    while true {
+        let step = try { scanner.next()? } catch { _ => fail TypeError.InvalidXml }
+        let .Token { token } = step else { fail TypeError.InvalidXml }
+        if token.kind == .StartTag || token.kind == .EmptyTag { return xml_node(mut scanner, token, 0)? }
+    }
+    fail TypeError.InvalidXml
+}
+
+pub fn DataOrganization.decode_data_organization(mut org: DataOrganization, xml_text: str) fails { TypeError } {
+    let root = parse_xml(xml_text)?
+    if root.name == "data_organization" { org.decode_organization_node(root)?; return }
+    for child in root.children {
+        if child.name == "data_organization" { org.decode_organization_node(child)?; return }
+    }
+    fail TypeError.UnsupportedXml
+}
+
+fn DataOrganization.decode_organization_node(mut org: DataOrganization, node: XmlElement) fails { TypeError } {
+    for item in node.children {
+        match item.name {
+            "integer_size" => org.int_size = item.number("value", org.int_size)?,
+            "long_size" => org.long_size = item.number("value", org.long_size)?,
+            "pointer_size" => org.pointer_size = item.number("value", org.pointer_size)?,
+            "char_size" => org.char_size = item.number("value", org.char_size)?,
+            "wchar_size" => org.wchar_size = item.number("value", org.wchar_size)?,
+            "size_alignment_map" => {
+                let alignments: Vec<i32> = [0]
+                for entry in item.children {
+                    if entry.name != "entry" { fail TypeError.InvalidXml }
+                    let size = entry.number("size", -1)?
+                    let align = entry.number("alignment", -1)?
+                    if size < 1 || size > 65536 || align < 1 { fail TypeError.InvalidAlignment }
+                    while alignments.len() <= size.to_u64() { alignments.push(-1) }
+                    alignments[size.to_u64()] = align
+                }
+                let prior: i32 = 1
+                for i in 1..alignments.len() {
+                    if alignments[i] == -1 { alignments[i] = prior } else { prior = alignments[i] }
+                }
+                org.alignments = move alignments
+            },
+            _ => (),
+        }
+    }
+}
+
+fn parse_meta(value: str) -> Meta fails { TypeError } {
+    for meta in [Meta.Void, Meta.Spacebase, Meta.Unknown, Meta.Int, Meta.Uint, Meta.Bool,
+        Meta.Code, Meta.Float, Meta.Ptr, Meta.PtrRel, Meta.Array, Meta.EnumUint, Meta.EnumInt,
+        Meta.Struct, Meta.Union, Meta.PartialEnum, Meta.PartialStruct, Meta.PartialUnion] {
+        if meta.xml_name() == value { return meta }
+    }
+    fail TypeError.UnsupportedXml
+}
+
+fn xml_format(name: str) -> u32 {
+    match name { "hex" => 1, "dec" => 2, "oct" => 3, "bin" => 4, "char" => 5, _ => 0 }
+}
+
+fn xml_format_name(format: u32) -> str {
+    match format { 1 => "hex", 2 => "dec", 3 => "oct", 4 => "bin", 5 => "char", _ => "" }
+}
+
+fn xml_basic(node: XmlElement, kind: Kind, meta: Meta, core: bool) -> Datatype fails { TypeError } {
+    let size = node.number("size", -1)?
+    if size < 0 { fail TypeError.InvalidSize }
+    let t = Datatype.new(kind, meta, size)
+    t.named(node.attr("name", ""))
+    t.display_name = node.attr("label", t.name)
+    let id = node.number64("id")?
+    if id != 0 { t.id = id }
+    t.alignment = node.number("alignment", -1)?
+    if core || node.flag("core") { t.flags = t.flags | CORE }
+    if node.flag("varlength") {
+        t.flags = t.flags | VARIABLE_LENGTH
+        t.id = hash_size(t.id, size)
+    }
+    if node.flag("opaquestring") { t.flags = t.flags | OPAQUE_STRING }
+    if node.flag("incomplete") { t.flags = t.flags | INCOMPLETE }
+    t.flags = t.flags | (xml_format(node.attr("format", "")) << 12)
+    t
+}
+
+/// A caller supplies address-space indices in Ghidra order when space names occur in the XML.
+pub fn TypeFactory.decode_type(mut f: TypeFactory, text: str, spaces: Map<str, u32>) -> u32 fails { TypeError } {
+    let node = parse_xml(text)?
+    let types = f.types.clone()
+    let cache = f.core_cache.clone()
+    try {
+        let id = f.decode_type_node(node, spaces, false)?
+        f.resolve_incomplete_typedefs()?
+        id
+    } catch {
+        err => { f.types = move types; f.core_cache = move cache; fail err },
+    }
+}
+
+/// Load a type group or load core types into a fresh factory.
+pub fn TypeFactory.decode_type_group(mut f: TypeFactory, text: str, spaces: Map<str, u32>) fails { TypeError } {
+    let node = parse_xml(text)?
+    let core = node.name == "coretypes"
+    if !core && node.name != "typegrp" { fail TypeError.InvalidXml }
+    if core && f.len() != 0 { fail TypeError.InvalidType }
+    let types = f.types.clone()
+    let cache = f.core_cache.clone()
+    try {
+        for child in node.children {
+            let _ = f.decode_type_node(child, spaces, core)?
+        }
+        f.resolve_incomplete_typedefs()?
+    } catch {
+        err => { f.types = move types; f.core_cache = move cache; fail err },
+    }
+    if core { f.cache_core_types() }
+}
+
+fn first_child(node: XmlElement) -> view XmlElement fails { TypeError } {
+    let .Some(child) = node.children.get_view(0) else { fail TypeError.InvalidXml }
+    child
+}
+
+fn TypeFactory.decode_type_node(mut f: TypeFactory, node: XmlElement, spaces: Map<str, u32>, core: bool) -> u32 fails { TypeError } {
+    if node.name == "void" { return f.get_type_void()? }
+    if node.name == "typeref" {
+        let name = node.attr("name", "")
+        let number = node.number64("id")?
+        let id = f.find_by_id(name, if number == 0 { hash_name(name) } else { number }, node.number("size", -1)?)
+        if id == NIL { fail TypeError.UnknownName { at: 0 } }
+        return id
+    }
+    if node.name == "def" {
+        let name = node.attr("name", "")
+        let number = node.number64("id")?
+        let ty = f.decode_type_node(first_child(node)?, spaces, false)?
+        let id = if number == 0 { hash_name(name) } else { number }
+        if f.get(ty).has(VARIABLE_LENGTH) { id = hash_size(id, f.get(ty).size) }
+        return f.get_typedef(ty, name, id, xml_format(node.attr("format", "")))?
+    }
+    if node.name != "type" { fail TypeError.UnsupportedXml }
+    let meta = parse_meta(node.attr("metatype", ""))?
+    if meta == .Void {
+        let t = Datatype.new(Kind.Void, Meta.Void, 0)
+        t.named("void")
+        t.id = node.number64("id")?
+        if t.id == 0 { t.id = hash_name("void") }
+        t.alignment = 1
+        t.flags = CORE
+        return f.find_add(move t)?
+    }
+    let kind = match meta {
+        .Ptr => Kind.Pointer, .PtrRel => Kind.PointerRel, .Array => Kind.Array,
+        .EnumInt | .EnumUint => Kind.Enum, .Code => Kind.Code, .Spacebase => Kind.Spacebase,
+        .Struct => Kind.Struct, .Union => Kind.Union, .PartialStruct => Kind.PartialStruct,
+        .PartialUnion => Kind.PartialUnion, .PartialEnum => Kind.PartialEnum,
+        _ => Kind.Base,
+    }
+    let t = xml_basic(node, kind, meta, core)?
+    match kind {
+        .Struct | .Union => return f.decode_aggregate(node, spaces, move t)?,
+        .Code => return f.decode_code(node, spaces, move t)?,
+        .Array => {
+            t.component = f.decode_type_node(first_child(node)?, spaces, false)?
+            t.count = node.number("arraysize", -1)?
+            let stride = f.get(t.component).align_size.to_i64()
+            if t.count <= 0 || t.count.to_i64() * stride != t.size.to_i64() { fail TypeError.InvalidSize }
+            t.alignment = f.get(t.component).alignment
+            if t.count == 1 { t.flags = t.flags | NEEDS_RESOLUTION }
+        },
+        .Pointer | .PointerRel => {
+            t.component = f.decode_type_node(first_child(node)?, spaces, false)?
+            let word = node.number("wordsize", 1)?
+            if word <= 0 || t.size <= 0 || t.size > 8 { fail TypeError.InvalidSize }
+            t.word_size = word.to_u32()
+            t.space_name = node.attr("space", "")
+            if !t.space_name.is_empty() {
+                let .Some(space) = spaces.lookup(t.space_name) else { fail TypeError.InvalidXml }
+                t.space = space
+            }
+            let (submeta, flags) = f.pointer_flags(t.component)
+            t.submeta = submeta
+            t.flags = t.flags | flags
+            if kind == .Pointer && t.name.is_empty() { t.flags = t.flags | (f.get(t.component).flags & CORE) }
+            if kind == .PointerRel {
+                if node.children.len() != 3 { fail TypeError.InvalidXml }
+                t.parent = f.decode_type_node(node.children[1], spaces, false)?
+                let offset = xml_integer(node.children[2].content.trim())?
+                if offset == 0 || offset < std.i32.MIN.to_i64() || offset > std.i32.MAX.to_i64() ||
+                    node.children[2].name != "off" { fail TypeError.InvalidXml }
+                t.offset = offset.to_i32()
+                t.submeta = 5
+                t.meta = .Ptr
+                t.flags = t.flags | IS_PTRREL
+                if t.name.is_empty() {
+                    t.stripped = f.get_type_pointer(t.size, t.component, t.word_size)?
+                    t.flags = t.flags | HAS_STRIPPED
+                    if f.get(t.component).meta == .Unknown { t.submeta = 7 }
+                }
+            }
+        },
+        .Enum => {
+            t.flags = t.flags | ENUM
+            t.meta = if meta == .EnumInt { Meta.Int } else { Meta.Uint }
+            let seen: Set<u64> = Set.new()
+            for item in node.children {
+                let value = item.number64("value")? & enum_mask(t.size)
+                let name = item.attr("name", "")
+                if name.is_empty() { fail TypeError.InvalidXml }
+                if seen.insert(value) { t.values.push(Enumerator { value: value, name: name }) }
+            }
+            t.values.sort_by { a, b => if a.value < b.value { .Less } else { .Greater } }
+        },
+        .Spacebase => {
+            t.space_name = node.attr("space", "")
+            let .Some(space) = spaces.lookup(t.space_name) else { fail TypeError.InvalidXml }
+            t.space = space
+            t.alignment = 1
+            let frame = first_child(node)?
+            let name = frame.attr("space", "")
+            if !name.is_empty() {
+                let .Some(index) = spaces.lookup(name) else { fail TypeError.InvalidXml }
+                t.frame = .Some(Frame { space: index, offset: frame.number64("offset")? })
+            }
+        },
+        .PartialStruct | .PartialUnion | .PartialEnum => {
+            let parent = f.decode_type_node(first_child(node)?, spaces, false)?
+            return f.get_type_partial(kind, parent, node.number("offset", 0)?, t.size)?
+        },
+        _ => {
+            if node.flag("char") { t.set_char() }
+            else if node.flag("utf") { t.set_unicode() }
+        },
+    }
+    let id = f.find_add(move t)?
+    if kind == .Pointer { f.calc_truncate(id)? }
+    id
+}
+
+fn TypeFactory.decode_aggregate(mut f: TypeFactory, node: XmlElement, spaces: Map<str, u32>, move t: Datatype) -> u32 fails { TypeError } {
+    let existing = f.find_by_id(t.name, t.id, 0)
+    let target = existing
+    if existing == NIL && !t.name.is_empty() {
+        let stub = t.clone()
+        stub.flags = stub.flags | INCOMPLETE
+        target = f.find_add(move stub)?
+    }
+    if target != NIL && f.get(target).kind != t.kind { fail TypeError.Redefined }
+    let computed: i32 = 1
+    let last: i32 = -1
+    let used: i64 = 0
+    for field in node.children {
+        if field.name != "field" { fail TypeError.InvalidXml }
+        let off = field.number("offset", -1)?
+        let name = field.attr("name", "")
+        let ty = f.decode_type_node(first_child(field)?, spaces, false)?
+        if off < 0 || name.is_empty() { fail TypeError.InvalidField }
+        if t.kind == .Struct {
+            if off < last || f.get(ty).meta == .Void { fail TypeError.InvalidField }
+            last = off
+            if off.to_i64() < used { continue }
+        }
+        used = off.to_i64() + f.get(ty).size.to_i64()
+        if used > t.size.to_i64() { fail TypeError.InvalidField }
+        computed = std.num.max(computed, f.get(ty).alignment)
+        let ident = field.number("id", off)?
+        t.fields.push(TypeField { name: name, type_id: ty, offset: off, ident: if ident < 0 { off } else { ident } })
+    }
+    if t.alignment <= 0 { t.alignment = computed }
+    t.align_size = calc_align_size(t.size, t.alignment)
+    if t.kind == .Union || (t.fields.len() == 1 && f.get(t.fields[0].type_id).size == t.size) {
+        t.flags = t.flags | NEEDS_RESOLUTION
+    }
+    if t.fields.len() != 0 { t.flags = t.flags & ~INCOMPLETE }
+    else if t.size == 0 { t.flags = t.flags | INCOMPLETE }
+    if target == NIL { return f.find_add(move t)? }
+    if f.get(target).has(INCOMPLETE) {
+        f.set_fields(target, move t.fields, t.size, t.alignment, t.flags)?
+    } else if f.compare_dependency_types(f.get(target), t) != 0 { fail TypeError.Redefined }
+    target
+}
+
+fn TypeFactory.decode_code(mut f: TypeFactory, node: XmlElement, spaces: Map<str, u32>, move t: Datatype) -> u32 fails { TypeError } {
+    t.alignment = if t.alignment < 1 { 1 } else { t.alignment }
+    t.flags = t.flags & ~INCOMPLETE
+    if node.children.is_empty() { return f.find_add(move t)? }
+    let p = first_child(node)?
+    if p.name != "prototype" { fail TypeError.UnsupportedXml }
+    if !t.has(VARIABLE_LENGTH) {
+        t.flags = t.flags | VARIABLE_LENGTH
+        t.id = hash_size(t.id, t.size)
+    }
+    let model = p.attr("model", f.organization.model)
+    let flags: u32 = if p.flag("dotdotdot") { 1 } else { 0 }
+    let proto = Prototype { model: model, flags: flags, output: f.get_type_void()? }
+    for item in p.children {
+        if item.name == "returnsym" || item.name == "returnsymbol" {
+            for child in item.children {
+                if child.name != "addr" { proto.output = f.decode_type_node(child, spaces, false)? }
+            }
+        } else if item.name == "internallist" {
+            for param in item.children {
+                for child in param.children {
+                    if child.name != "addr" { proto.inputs.push(f.decode_type_node(child, spaces, false)?) }
+                }
+            }
+        }
+    }
+    t.prototype = .Some(move proto)
+    f.find_add(move t)?
+}

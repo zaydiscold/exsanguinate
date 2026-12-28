@@ -1,0 +1,190 @@
+/// Ghidra type.cc and type.hh (Apache 2.0). Type propagation and interning comparators.
+namespace dtypes
+
+fn cmp_u(a: u64, b: u64) -> i32 { if a == b { 0 } else if a < b { -1 } else { 1 } }
+fn cmp_i(a: i32, b: i32) -> i32 { if a == b { 0 } else if a < b { -1 } else { 1 } }
+
+fn cmp_name(a: str, b: str) -> i32 {
+    for i in 0..std.num.min(a.len(), b.len()) {
+        let diff = a.byte(i).to_i32() - b.byte(i).to_i32()
+        if diff != 0 { return diff }
+    }
+    cmp_u(a.len(), b.len())
+}
+
+fn compare_basic(a: Datatype, b: Datatype) -> i32 {
+    if a.submeta != b.submeta { return a.submeta.to_i32() - b.submeta.to_i32() }
+    cmp_i(b.size, a.size)
+}
+
+fn compare_enum(a: Datatype, b: Datatype) -> i32 {
+    let count = cmp_u(a.values.len(), b.values.len())
+    if count != 0 { return count }
+    for i in 0..a.values.len() {
+        let by_value = cmp_u(a.values[i].value, b.values[i].value)
+        if by_value != 0 { return by_value }
+        let by_name = cmp_name(a.values[i].name, b.values[i].name)
+        if by_name != 0 { return by_name }
+    }
+    0
+}
+
+fn compare_ptr_shape(a: Datatype, b: Datatype) -> i32 {
+    let words = cmp_u(a.word_size.to_u64(), b.word_size.to_u64())
+    if words != 0 { return words }
+    cmp_u(a.space.to_u64(), b.space.to_u64())
+}
+
+fn compare_partial_offset(a: Datatype, b: Datatype) -> i32 { cmp_i(a.offset, b.offset) }
+
+fn compare_spacebase(a: Datatype, b: Datatype) -> i32 {
+    let by_space = cmp_u(a.space.to_u64(), b.space.to_u64())
+    if by_space != 0 { return by_space }
+    let .Some(x) = a.frame else { return 0 }
+    let .Some(y) = b.frame else { return 1 }
+    let by_frame_space = cmp_u(x.space.to_u64(), y.space.to_u64())
+    if by_frame_space != 0 { return by_frame_space }
+    cmp_u(x.offset, y.offset)
+}
+
+fn compare_code(f: TypeFactory, a: Datatype, b: Datatype, level: i32, dependency: bool) -> i32 {
+    let .Some(x) = a.prototype else {
+        if b.prototype is .Some(_) { return 1 }
+        return 0
+    }
+    let .Some(y) = b.prototype else { return -1 }
+    if x.model.is_empty() != y.model.is_empty() { return if x.model.is_empty() { 1 } else { -1 } }
+    let by_model = cmp_name(x.model, y.model)
+    if by_model != 0 { return by_model }
+    let by_count = cmp_u(y.inputs.len(), x.inputs.len())
+    if by_count != 0 { return by_count }
+    let by_flags = cmp_u(x.flags.to_u64(), y.flags.to_u64())
+    if by_flags != 0 { return by_flags }
+    if !dependency && level <= 0 { return cmp_u(a.id, b.id) }
+    for i in 0..x.inputs.len() {
+        let by_param = if dependency {
+            cmp_u(x.inputs[i].to_u64(), y.inputs[i].to_u64())
+        } else {
+            f.compare(x.inputs[i], y.inputs[i], level - 1)
+        }
+        if by_param != 0 { return by_param }
+    }
+    if dependency || x.output == NIL || y.output == NIL {
+        return cmp_u(x.output.to_u64(), y.output.to_u64())
+    }
+    f.compare(x.output, y.output, level - 1)
+}
+
+fn compare_fields(f: TypeFactory, a: Datatype, b: Datatype, level: i32, dependency: bool) -> i32 {
+    let count = cmp_u(b.fields.len(), a.fields.len())
+    if count != 0 { return count }
+    for i in 0..a.fields.len() {
+        let .Some(x) = a.fields.get_view(i) else { return 0 }
+        let .Some(y) = b.fields.get_view(i) else { return 0 }
+        if a.kind == .Struct && x.offset != y.offset { return cmp_i(x.offset, y.offset) }
+        let by_name = cmp_name(x.name, y.name)
+        if by_name != 0 { return by_name }
+        if dependency {
+            if x.type_id != y.type_id { return cmp_u(x.type_id.to_u64(), y.type_id.to_u64()) }
+        } else {
+            let by_meta = f.get(x.type_id).meta.order().to_i32() - f.get(y.type_id).meta.order().to_i32()
+            if by_meta != 0 { return by_meta }
+        }
+    }
+    if dependency { return 0 }
+    if level <= 0 { return cmp_u(a.id, b.id) }
+    for i in 0..a.fields.len() {
+        let x = a.fields[i].type_id
+        let y = b.fields[i].type_id
+        if x != y {
+            let by_type = f.compare(x, y, level - 1)
+            if by_type != 0 { return by_type }
+        }
+    }
+    0
+}
+
+pub fn TypeFactory.compare(f: TypeFactory, left: u32, right: u32, level: i32) -> i32 {
+    if left == right { return 0 }
+    f.compare_types(f.get(left), f.get(right), level)
+}
+
+fn TypeFactory.compare_types(f: TypeFactory, a: Datatype, b: Datatype, level: i32) -> i32 {
+    let basic = compare_basic(a, b)
+    if basic != 0 { return basic }
+    match a.kind {
+        .Struct | .Union => compare_fields(f, a, b, level, false),
+        .Code => compare_code(f, a, b, level, false),
+        .Enum => compare_enum(a, b),
+        .Spacebase => compare_spacebase(a, b),
+        .Pointer | .PointerRel => {
+            let shape = compare_ptr_shape(a, b)
+            if shape != 0 { return shape }
+            let nested = if level <= 0 { cmp_u(a.id, b.id) } else { f.compare(a.component, b.component, level - 1) }
+            if nested != 0 || a.kind == .Pointer { return nested }
+            cmp_u((a.flags & HAS_STRIPPED).to_u64(), (b.flags & HAS_STRIPPED).to_u64())
+        },
+        .Array => {
+            if level <= 0 { return cmp_u(a.id, b.id) }
+            f.compare(a.component, b.component, level - 1)
+        },
+        .PartialStruct | .PartialUnion | .PartialEnum => {
+            let offset = compare_partial_offset(a, b)
+            if offset != 0 { return offset }
+            if level <= 0 { return cmp_u(a.id, b.id) }
+            f.compare(a.parent, b.parent, level - 1)
+        },
+        _ => 0,
+    }
+}
+
+pub fn TypeFactory.compare_dependency(f: TypeFactory, left: u32, right: u32) -> i32 {
+    if left == right { return 0 }
+    f.compare_dependency_types(f.get(left), f.get(right))
+}
+
+fn TypeFactory.compare_dependency_types(f: TypeFactory, a: Datatype, b: Datatype) -> i32 {
+    if a.submeta != b.submeta { return a.submeta.to_i32() - b.submeta.to_i32() }
+    match a.kind {
+        .Array | .Pointer | .PointerRel => {
+            let by_component = cmp_u(a.component.to_u64(), b.component.to_u64())
+            if by_component != 0 { return by_component }
+            if a.kind == .Pointer {
+                let shape = compare_ptr_shape(a, b)
+                if shape != 0 { return shape }
+            }
+            if a.kind == .PointerRel {
+                let by_offset = compare_partial_offset(a, b)
+                if by_offset != 0 { return by_offset }
+                let by_parent = cmp_u(a.parent.to_u64(), b.parent.to_u64())
+                if by_parent != 0 { return by_parent }
+                if a.word_size != b.word_size { return cmp_u(a.word_size.to_u64(), b.word_size.to_u64()) }
+            }
+            cmp_i(b.size, a.size)
+        },
+        .PartialEnum | .PartialStruct | .PartialUnion => {
+            let by_parent = cmp_u(a.parent.to_u64(), b.parent.to_u64())
+            if by_parent != 0 { return by_parent }
+            let by_offset = compare_partial_offset(a, b)
+            if by_offset != 0 { return by_offset }
+            cmp_i(b.size, a.size)
+        },
+        _ => {
+            let by_size = cmp_i(b.size, a.size)
+            if by_size != 0 { return by_size }
+            match a.kind {
+                .Struct | .Union => compare_fields(f, a, b, 0, true),
+                .Code => compare_code(f, a, b, 0, true),
+                .Enum => compare_enum(a, b),
+                .Spacebase => compare_spacebase(a, b),
+                _ => 0,
+            }
+        },
+    }
+}
+
+fn TypeFactory.tree_compare(f: TypeFactory, left: u32, right: u32) -> i32 {
+    let dep = f.compare_dependency(left, right)
+    if dep != 0 { return dep }
+    cmp_u(f.get(left).id, f.get(right).id)
+}

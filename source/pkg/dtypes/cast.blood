@@ -1,0 +1,182 @@
+/// Ghidra cast.cc and cast.hh (Apache 2.0). Cast decisions over types and local facts.
+namespace dtypes
+
+@derive(Copy, Eq, Show)
+pub enum CastStrategy { C, Java }
+
+@derive(Copy)
+pub struct CastOptions {
+    pub care_signedness: bool = false
+    pub care_ptr_uint: bool = false
+}
+
+pub const NO_PROMOTION: i32 = -1
+pub const UNKNOWN_PROMOTION: i32 = 0
+pub const UNSIGNED_EXTENSION: i32 = 1
+pub const SIGNED_EXTENSION: i32 = 2
+pub const EITHER_EXTENSION: i32 = 3
+
+@derive(Copy, Eq, Show)
+pub enum Definition {
+    Unwritten, Other, Boolean, Cast, Load, Call, And, Right, SignedRight,
+    Xor, Or, Divide, Remainder, SignedDivide, SignedRemainder,
+    Negate, Complement, Add, Subtract, Left, Multiply,
+}
+
+/// Facts available at a specific read. Constants record whether the high bit is set.
+@derive(Copy)
+pub struct CastFacts {
+    pub type_id: u32
+    pub size: i32
+    pub explicit: bool = false
+    pub constant_negative: Option<bool> = .None
+    pub definition: Definition = .Unwritten
+    pub boolean_output: bool = false
+    pub and_constant_negative: Option<bool> = .None
+    pub left_extension: i32 = UNKNOWN_PROMOTION
+    pub right_extension: i32 = UNKNOWN_PROMOTION
+}
+
+fn is_integer(meta: Meta) -> bool { meta == .Int || meta == .Uint }
+fn is_undefined(meta: Meta) -> bool { meta == .Unknown || meta == .PartialStruct || meta == .PartialUnion }
+
+fn strip_typedefs(f: TypeFactory, id: u32) -> u32 {
+    let base = id
+    while f.get(base).typedef_imm != NIL { base = f.get(base).typedef_imm }
+    base
+}
+
+pub fn CastStrategy.cast_standard(strategy: CastStrategy, f: TypeFactory, required: u32, current: u32, options: CastOptions) -> u32 {
+    if required == current { return NIL }
+    let req = required
+    let cur = current
+    let indirect = false
+    let signedness = options.care_signedness
+    if strategy == .C {
+        if f.get(cur).meta == .Void { return required }
+        while f.get(req).meta == .Ptr && f.get(cur).meta == .Ptr {
+            let a = f.get(req)
+            let b = f.get(cur)
+            if a.word_size != b.word_size { return required }
+            if a.space != b.space && a.space != NIL && b.space != NIL { return required }
+            req = a.component
+            cur = b.component
+            signedness = true
+            indirect = true
+        }
+        req = strip_typedefs(f, req)
+        cur = strip_typedefs(f, cur)
+        if req == cur { return NIL }
+    } else if f.get(req).meta == .Ptr || f.get(cur).meta == .Ptr {
+        return NIL
+    }
+    let a = f.get(req)
+    let b = f.get(cur)
+    if a.meta == .Void || b.meta == .Void { return NIL }
+    if a.size != b.size {
+        if indirect && a.has(VARIABLE_LENGTH) && b.has(VARIABLE_LENGTH) &&
+            hash_size(a.id, a.size) == hash_size(b.id, b.size) { return NIL }
+        return required
+    }
+    if is_undefined(a.meta) { return NIL }
+    if is_integer(a.meta) {
+        if b.meta == .Bool || b.meta == a.meta { return NIL }
+        if (!signedness && (is_integer(b.meta) || is_undefined(b.meta))) ||
+            (indirect && is_undefined(b.meta)) { return NIL }
+        if strategy == .C && a.meta == .Uint && !options.care_ptr_uint && b.meta == .Ptr { return NIL }
+    }
+    if a.meta == .Code && b.meta == .Code &&
+        (a.prototype is .None || b.prototype is .None) { return NIL }
+    required
+}
+
+pub fn CastStrategy.local_extension_type(_strategy: CastStrategy, f: TypeFactory, facts: CastFacts) -> i32 {
+    let meta = f.get(facts.type_id).meta
+    let natural = if meta == .Int { SIGNED_EXTENSION }
+        else if meta == .Uint || meta == .Bool || is_undefined(meta) { UNSIGNED_EXTENSION }
+        else { return UNKNOWN_PROMOTION }
+    if facts.constant_negative is .Some(negative) {
+        return if negative { natural } else { EITHER_EXTENSION }
+    }
+    if facts.explicit { return natural }
+    if facts.definition == .Unwritten { return UNKNOWN_PROMOTION }
+    if facts.boolean_output || facts.definition == .Boolean { return EITHER_EXTENSION }
+    match facts.definition {
+        .Cast | .Load | .Call => natural,
+        .And => {
+            if facts.and_constant_negative is .Some(negative) {
+                return if negative { natural } else { EITHER_EXTENSION }
+            }
+            UNKNOWN_PROMOTION
+        },
+        _ => UNKNOWN_PROMOTION,
+    }
+}
+
+pub fn CastStrategy.int_promotion_type(strategy: CastStrategy, f: TypeFactory, facts: CastFacts) -> i32 {
+    if facts.size >= f.organization.int_size { return NO_PROMOTION }
+    if facts.constant_negative is .Some(_) { return strategy.local_extension_type(f, facts) }
+    if facts.explicit { return NO_PROMOTION }
+    let left = facts.left_extension
+    let right = facts.right_extension
+    match facts.definition {
+        .And => if ((left | right) & UNSIGNED_EXTENSION) != 0 { UNSIGNED_EXTENSION } else { UNKNOWN_PROMOTION },
+        .Right => if (left & UNSIGNED_EXTENSION) != 0 { left } else { UNKNOWN_PROMOTION },
+        .SignedRight => if (left & SIGNED_EXTENSION) != 0 { left } else { UNKNOWN_PROMOTION },
+        .Xor | .Or | .Divide | .Remainder => left & right & UNSIGNED_EXTENSION,
+        .SignedDivide | .SignedRemainder => left & right & SIGNED_EXTENSION,
+        .Negate | .Complement => left & SIGNED_EXTENSION,
+        .Unwritten | .Add | .Subtract | .Left | .Multiply => UNKNOWN_PROMOTION,
+        _ => NO_PROMOTION,
+    }
+}
+
+pub fn CastStrategy.check_int_promotion_for_compare(strategy: CastStrategy, f: TypeFactory, left: CastFacts, right: CastFacts) -> bool {
+    let a = strategy.int_promotion_type(f, left)
+    if a == NO_PROMOTION { return false }
+    if a == UNKNOWN_PROMOTION { return true }
+    let b = strategy.int_promotion_type(f, right)
+    (a & b) == 0 && b != NO_PROMOTION
+}
+
+pub fn CastStrategy.arithmetic_output_standard(_strategy: CastStrategy, mut f: TypeFactory, inputs: [u32]) -> u32 fails { TypeError } {
+    if inputs.len == 0 { fail TypeError.InvalidType }
+    let result = inputs[0]
+    if f.get(result).meta == .Bool {
+        let size = f.get(result).size
+        result = f.get_base(size, Meta.Int)?
+    }
+    for i in 1..inputs.len {
+        let next = inputs[i]
+        if f.get(next).meta != .Bool && f.compare(next, result, 10) < 0 { result = next }
+    }
+    result
+}
+
+pub fn CastStrategy.is_subpiece_cast(_strategy: CastStrategy, f: TypeFactory, output: u32, input: u32, offset: i64) -> bool {
+    if offset != 0 { return false }
+    let a = f.get(output)
+    let b = f.get(input)
+    if !is_integer(b.meta) && !is_undefined(b.meta) && b.meta != .Ptr { return false }
+    if !is_integer(a.meta) && a.meta != .Unknown && a.meta != .Ptr && a.meta != .Float { return false }
+    if b.meta == .Ptr { return is_integer(a.meta) || (a.meta == .Ptr && a.size < b.size) }
+    true
+}
+
+pub fn CastStrategy.is_subpiece_cast_endian(strategy: CastStrategy, f: TypeFactory, output: u32, input: u32, offset: i64, big_endian: bool) -> bool {
+    let low = if big_endian { f.get(input).size.to_i64() - 1 - offset } else { offset }
+    strategy.is_subpiece_cast(f, output, input, low)
+}
+
+pub fn CastStrategy.is_sext_cast(_strategy: CastStrategy, f: TypeFactory, output: u32, input: u32) -> bool {
+    let meta = f.get(input).meta
+    is_integer(f.get(output).meta) && (meta == .Int || meta == .Bool)
+}
+
+pub fn CastStrategy.is_zext_cast(strategy: CastStrategy, f: TypeFactory, output: u32, input: u32) -> bool {
+    let out = f.get(output).meta
+    let src = f.get(input)
+    if strategy == .C { return is_integer(out) && (src.meta == .Uint || src.meta == .Bool) }
+    if (!is_integer(out) && out != .Bool) || (!is_integer(src.meta) && src.meta != .Bool) { return false }
+    src.size < 4 && !(src.size == 2 && !src.is_char_print()) && !(src.size == 1 && src.meta == .Int)
+}

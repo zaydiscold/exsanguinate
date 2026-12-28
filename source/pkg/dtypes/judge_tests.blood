@@ -1,0 +1,388 @@
+/// Differential driver for Ghidra type.cc, cast.cc, and grammar.cc (Apache 2.0).
+namespace dtypes
+
+fn put_type(f: TypeFactory, id: u32, mut out: std.bytes.Bytes) {
+    if id == NIL { out.push_byte('-'); return }
+    let t = f.get(id)
+    out.push_str(f.print_raw(id))
+    out.push_str(":${t.size}:${t.alignment}:${t.align_size}:${t.submeta}")
+}
+
+fn put_shape(f: TypeFactory, id: u32, mut out: std.bytes.Bytes) {
+    put_type(f, id, mut out)
+    let t = f.get(id)
+    match t.kind {
+        .Pointer | .PointerRel => {
+            out.push_str("->")
+            put_shape(f, t.component, mut out)
+        },
+        .Array => {
+            out.push_byte('[')
+            put_shape(f, t.component, mut out)
+            out.push_byte(']')
+        },
+        .Code => {
+            if t.prototype is .Some(p) {
+                out.push_byte('(')
+                for i in 0..p.inputs.len() {
+                    if i > 0 { out.push_byte(',') }
+                    put_shape(f, p.inputs[i], mut out)
+                }
+                out.push_str(")->")
+                put_shape(f, p.output, mut out)
+            }
+        },
+        _ => (),
+    }
+}
+
+fn put_layout(f: TypeFactory, id: u32, shape: bool, mut out: std.bytes.Bytes) {
+    if shape { put_shape(f, id, mut out) } else { put_type(f, id, mut out) }
+    let t = f.get(id)
+    for field in t.fields {
+        out.push_str("|${field.offset}:${field.name}=")
+        if shape { put_shape(f, field.type_id, mut out) } else { put_type(f, field.type_id, mut out) }
+    }
+    for entry in t.values { out.push_str("|${entry.value}=${entry.name}") }
+}
+
+fn put_number(mut out: std.bytes.Bytes, n: i64) {
+    out.push_byte(' ')
+    out.push_i64(n)
+}
+
+fn put_boolean(mut out: std.bytes.Bytes, value: bool) {
+    out.push_str(if value { " 1" } else { " 0" })
+}
+
+fn direction(n: i32) -> i64 { if n < 0 { -1 } else if n > 0 { 1 } else { 0 } }
+
+fn jnum(fields: [str], i: u64) -> i64 fails { TypeError } {
+    if i >= fields.len { fail TypeError.InvalidDeclaration { at: i } }
+    try { std.num.parse_i64(fields[i])? } catch { _ => fail TypeError.InvalidDeclaration { at: i } }
+}
+
+fn jtype(pool: [u32], fields: [str], i: u64) -> u32 fails { TypeError } {
+    let numeric = jnum(fields, i)?
+    if numeric < 0 || numeric.to_u64() >= pool.len { fail TypeError.InvalidType }
+    pool[numeric.to_u64()]
+}
+
+fn setup_judge(words: [str]) -> TypeFactory fails { TypeError } {
+    let org = DataOrganization {
+        pointer_size: jnum(words, 1)?.to_i32(), alt_pointer_size: jnum(words, 2)?.to_i32(),
+        address_size: jnum(words, 3)?.to_i32(), word_size: jnum(words, 4)?.to_u32(),
+        big_endian: jnum(words, 5)? != 0, int_size: jnum(words, 6)?.to_i32(),
+        long_size: jnum(words, 7)?.to_i32(), char_size: jnum(words, 8)?.to_i32(),
+        wchar_size: jnum(words, 9)?.to_i32(), enum_size: jnum(words, 10)?.to_i32(),
+        enum_signed: jnum(words, 11)? != 0, max_base_size: jnum(words, 12)?.to_i32(),
+        model: words[13].clone(), alignments: [0],
+    }
+    for i in 14..words.len { org.alignments.push(jnum(words, i)?.to_i32()) }
+    let factory = TypeFactory.new(move org)
+    factory.init_sleigh_core()?
+    factory
+}
+
+fn put_declaration(mut f: TypeFactory, declaration: str, mut out: std.bytes.Bytes) fails { TypeError } {
+    let d = f.parse_declaration(declaration)?
+    if d.kind == .Extern {
+        out.push_str("X ${d.name}:${d.model}:${d.first_vararg_slot}=")
+        put_shape(f, d.type_id, mut out)
+        for param in d.parameters {
+            out.push_str("|${param.name}=")
+            put_shape(f, param.type_id, mut out)
+        }
+    } else {
+        out.push_str(if d.kind == .Typedef { "T " } else { "L " })
+        put_layout(f, d.type_id, true, mut out)
+    }
+}
+
+fn apply_pointer_setting(mut f: TypeFactory, words: [str]) fails { TypeError } {
+    let parent = f.find_by_name(words[2])
+    if parent == NIL || words[3] != "offset" { fail TypeError.InvalidType }
+    let offset = parse_unsigned(words[4], 0)?.to_i32()
+    let target = f.get_ptr_to_from_parent(parent, offset)?
+    let size = f.organization.address_size
+    let word = f.organization.word_size
+    let _ = f.get_type_pointer_rel(size, parent, target, word, offset, words[1])?
+}
+
+fn judge_new_type(mut f: TypeFactory, pool: [u32], w: [str]) -> u32 fails { TypeError } {
+    match w[0] {
+        "N" => {
+            let id = f.find_by_name(w[1])
+            if id == NIL { fail TypeError.UnknownName { at: 1 } }
+            id
+        },
+        "P" => f.get_type_pointer(jnum(w, 2)?.to_i32(), jtype(pool, w, 1)?, jnum(w, 3)?.to_u32())?,
+        "A" => f.get_type_array(jnum(w, 2)?.to_i32(), jtype(pool, w, 1)?)?,
+        "T" => f.get_typedef(jtype(pool, w, 1)?, w[3], 0, 0)?,
+        "R" => {
+            let parent = jtype(pool, w, 1)?
+            let target = jtype(pool, w, 2)?
+            let size = jnum(w, 3)?.to_i32()
+            let word = jnum(w, 4)?.to_u32()
+            let off = jnum(w, 5)?.to_i32()
+            let name = w[6].clone()
+            if name == "-" {
+                let _ = f.get_type_pointer(size, parent, word)?
+                name = ""
+            }
+            f.get_type_pointer_rel(size, parent, target, word, off, name)?
+        },
+        "S" | "U" => {
+            let is_struct = w[0] == "S"
+            let fields: Vec<TypeField> = []
+            let count = jnum(w, 2)?.to_u64()
+            for i in 0..count {
+                fields.push(TypeField { ident: i.to_i32(), offset: if is_struct { -1 } else { 0 },
+                    name: w[4 + i * 2].clone(), type_id: jtype(pool, w, 3 + i * 2)? })
+            }
+            let kind = if is_struct { Kind.Struct } else { Kind.Union }
+            let id = if is_struct { f.get_type_struct(w[1])? } else { f.get_type_union(w[1])? }
+            let (size, align) = f.assign_field_offsets(kind, mut fields)?
+            f.set_fields(id, move fields, size, align, 0)?
+            id
+        },
+        "E" => {
+            let values: Vec<Enumerator> = []
+            for i in 0..jnum(w, 2)?.to_u64() {
+                values.push(Enumerator { name: w[4 + i * 2].clone(), value: jnum(w, 3 + i * 2)?.to_u64() })
+            }
+            let id = f.get_type_enum(w[1])?
+            f.set_enum_values(id, move values)?
+            id
+        },
+        "F" => {
+            let inputs: Vec<u32> = []
+            for i in 0..jnum(w, 2)?.to_u64() { inputs.push(jtype(pool, w, 4 + i)?) }
+            let proto = Prototype { output: jtype(pool, w, 1)?, inputs: move inputs,
+                flags: jnum(w, 3)?.to_u32(), model: f.organization.model.clone() }
+            f.get_type_code_prototype(move proto)?
+        },
+        "B" => {
+            let first = jtype(pool, w, 1)?
+            let second = jtype(pool, w, 2)?
+            let a = f.get(first).size
+            let b = f.get(second).size
+            let id = f.get_type_spacebase(1, "ram", .None)?
+            let layout = SpacebaseLayout { word_size: 1, entries: [
+                SpacebaseEntry { address: 32, size: a, type_id: first },
+                SpacebaseEntry { address: 32 + a.to_u64(), size: b, type_id: second },
+            ] }
+            f.set_spacebase_layout(id, move layout)?
+            id
+        },
+        "Q" => {
+            let parent = jtype(pool, w, 1)?
+            let kind = match f.get(parent).kind {
+                .Union => Kind.PartialUnion, .Enum => Kind.PartialEnum, _ => Kind.PartialStruct,
+            }
+            f.get_type_partial(kind, parent, jnum(w, 2)?.to_i32(), jnum(w, 3)?.to_i32())?
+        },
+        _ => fail TypeError.InvalidDeclaration { at: 0 },
+    }
+}
+
+fn leaf_facts(f: TypeFactory, ty: u32, mode: i64) -> CastFacts {
+    let result = CastFacts { type_id: ty, size: f.get(ty).size, explicit: mode == 1 }
+    if mode == 2 || mode == 3 { result.constant_negative = .Some(mode == 3) }
+    result
+}
+
+fn promotion_facts(f: TypeFactory, pool: [u32], w: [str], index: u64) -> CastFacts fails { TypeError } {
+    let ty = jtype(pool, w, index)?
+    let mode = jnum(w, index + 1)?
+    if mode < 4 { return leaf_facts(f, ty, mode) }
+    let definitions = [Definition.Cast, Definition.Boolean, Definition.And, Definition.Right,
+        Definition.SignedRight, Definition.Xor, Definition.Or, Definition.Divide, Definition.Remainder,
+        Definition.SignedDivide, Definition.SignedRemainder, Definition.Negate, Definition.Complement,
+        Definition.Add, Definition.Subtract, Definition.Left, Definition.Multiply, Definition.Other]
+    let left = leaf_facts(f, jtype(pool, w, index + 2)?, jnum(w, index + 3)?)
+    let right = leaf_facts(f, jtype(pool, w, index + 4)?, jnum(w, index + 5)?)
+    CastFacts { type_id: ty, size: f.get(ty).size, definition: definitions[(mode - 4).to_u64()],
+        and_constant_negative: right.constant_negative,
+        left_extension: CastStrategy.C.local_extension_type(f, left),
+        right_extension: CastStrategy.C.local_extension_type(f, right) }
+}
+
+fn judge_query(mut f: TypeFactory, pool: [u32], w: [str], mut out: std.bytes.Bytes) fails { TypeError } {
+    let a = jtype(pool, w, 1)?
+    out.push_str(w[0])
+    match w[0] {
+        "I" => put_boolean(mut out, a == jtype(pool, w, 2)?),
+        "G" => {
+            let left = promotion_facts(f, pool, w, 1)?
+            let right = promotion_facts(f, pool, w, 7)?
+            for left_slot in [true, false] {
+                let this = if left_slot { left } else { right }
+                let other = if left_slot { right } else { left }
+                put_number(mut out, CastStrategy.C.local_extension_type(f, this).to_i64())
+                put_number(mut out, CastStrategy.C.int_promotion_type(f, this).to_i64())
+                put_boolean(mut out, CastStrategy.C.check_int_promotion_for_compare(f, this, other))
+            }
+            let result = CastStrategy.C.arithmetic_output_standard(mut f, [left.type_id, right.type_id])?
+            out.push_byte('|')
+            put_type(f, result, mut out)
+        },
+        "O" => {
+            let b = jtype(pool, w, 2)?
+            put_number(mut out, direction(f.compare(a, b, jnum(w, 3)?.to_i32())))
+            put_number(mut out, direction(f.compare_dependency(a, b)))
+        },
+        "W" => {
+            let off = jnum(w, 2)?
+            let part = Component { type_id: a, offset: off }
+            put_number(mut out, f.get_hole_size(a, off.to_i32()).to_i64())
+            for _ in 0..6 {
+                if part.type_id == NIL { break }
+                part = f.get_sub_type(part.type_id, part.offset)?
+                out.push_byte('|')
+                put_type(f, part.type_id, mut out)
+                out.push_str("@${part.offset}")
+            }
+        },
+        "H" => {
+            let off = jnum(w, 2)?
+            let next = f.nearest_arrayed_component_forward(a, off)?
+            let prev = f.nearest_arrayed_component_backward(a, off)?
+            for component in [next, prev] {
+                out.push_byte('|')
+                if component is .Some(found) {
+                    put_type(f, found.type_id, mut out)
+                    out.push_str("@${found.offset}:${found.element_size}")
+                } else { put_type(f, NIL, mut out) }
+            }
+        },
+        "D" => {
+            let c = f.down_chain(a, jnum(w, 2)?, jnum(w, 3)? != 0)?
+            out.push_byte(' ')
+            put_type(f, c.pointer, mut out)
+            out.push_str("@${c.offset}|")
+            put_type(f, c.parent, mut out)
+            out.push_str("@${c.parent_offset}")
+        },
+        "C" => {
+            let b = jtype(pool, w, 2)?
+            let options = CastOptions { care_signedness: jnum(w, 3)? != 0, care_ptr_uint: jnum(w, 4)? != 0 }
+            let off = jnum(w, 5)?
+            for strategy in [CastStrategy.C, CastStrategy.Java] {
+                put_boolean(mut out, strategy.cast_standard(f, a, b, options) != NIL)
+                put_boolean(mut out, strategy.is_subpiece_cast(f, a, b, off))
+                put_boolean(mut out, strategy.is_subpiece_cast_endian(f, a, b, off, f.organization.big_endian))
+                put_boolean(mut out, strategy.is_sext_cast(f, a, b))
+                put_boolean(mut out, strategy.is_zext_cast(f, a, b))
+            }
+        },
+        _ => fail TypeError.InvalidDeclaration { at: 0 },
+    }
+}
+
+fn differential_rows(text: str) -> std.bytes.Bytes fails { TypeError } {
+    let out = std.bytes.Bytes.new()
+    let f = TypeFactory.new(DataOrganization {})
+    let pool: Vec<u32> = []
+    for line in text.lines() {
+        if line.is_empty() { continue }
+        if line.starts_with("DECL ") {
+            let declaration = line[5..line.len()].clone()
+            put_declaration(mut f, declaration, mut out)?
+            out.push_byte('\n')
+            continue
+        }
+        if line.starts_with("Y ") {
+            let data = line[2..line.len()].clone()
+            f.organization.decode_data_organization(data)?
+            let org = f.organization
+            out.push_str("Y ${org.int_size} ${org.long_size} ${org.char_size} ${org.wchar_size} ${org.pointer_size}")
+            for i in 1..=32 { put_number(mut out, f.get_alignment(i.to_i32()).to_i64()) }
+            out.push_byte('\n')
+            continue
+        }
+        if line.starts_with("Z ") {
+            let data = line[2..line.len()].clone()
+            let spaces: Map<str, u32> = Map.new()
+            spaces.insert("ram", 1)
+            let id = f.decode_type(data, spaces)?
+            out.push_str("Z ")
+            out.push_str(f.encode_type(id)?)
+            out.push_byte('\n')
+            continue
+        }
+        let w = line.split(" ")
+        match w[0] {
+            "CFG" => { f = setup_judge(w)?; pool.clear(); continue },
+            "REL" => { apply_pointer_setting(mut f, w)?; continue },
+            "J" => {
+                out.push_byte('J')
+                for ty in f.dependent_order() {
+                    out.push_byte('|')
+                    put_shape(f, ty, mut out)
+                    out.push_byte(':')
+                    out.push_u64(f.get(ty).id)
+                }
+            },
+            "O" | "W" | "H" | "D" | "C" | "G" | "I" => judge_query(mut f, pool, w, mut out)?,
+            _ => {
+                let id = judge_new_type(mut f, pool, w)?
+                pool.push(id)
+                out.push_str("L ")
+                put_layout(f, id, false, mut out)
+            },
+        }
+        out.push_byte('\n')
+    }
+    out
+}
+
+test "dtypes oracle rows" {
+    provide { std.sys.Host } {
+        let input = std.sys.Env.var("DTYPES_JUDGE_INPUT")
+        let text = if input is .Some(path) { std.sys.Fs.read_text(path)? } else {
+            "CFG 8 0 8 1 0 4 8 1 2 4 0 8 default 1 2 2 4 4 4 4 8\nN int4"
+        }
+        let rows = differential_rows(text)?
+        assert !rows.is_empty()
+        if input is .Some(_) {
+            let .Some(output) = std.sys.Env.var("DTYPES_JUDGE_OUTPUT") else { fail TypeError.InvalidDeclaration { at: 0 } }
+            std.sys.Fs.write(output, rows.into_vec())?
+        } else {
+            assert rows.to_str()? == "L int4:4:4:4:17\n"
+        }
+    }
+}
+
+test "dtypes recursive XML and C declarations" {
+    let org = DataOrganization {}
+    org.decode_data_organization("<data_organization><integer_size value='2'/><size_alignment_map><entry size='1' alignment='1'/><entry size='8' alignment='4'/></size_alignment_map></data_organization>")?
+    assert org.int_size == 2
+    let f = TypeFactory.new(move org)
+    f.init_sleigh_core()?
+    let spaces: Map<str, u32> = Map.new()
+    let id = f.decode_type("<type name='Node' size='12' metatype='struct'><field name='next' offset='0'><type name='' size='8' metatype='ptr'><typeref name='Node'/></type></field><field name='tag' offset='8'><typeref name='int4'/></field></type>", spaces)?
+    assert f.get(id).size == 12
+    assert f.get(id).alignment == 4
+    let next = f.get_sub_type(id, 0)?
+    assert f.get(next.type_id).component == id
+    let d = f.parse_declaration("extern void proc(int4 (*ptr)[16], Node *node, ...);")?
+    assert d.first_vararg_slot == 2
+    assert f.get(f.get(d.parameters[0].type_id).component).kind == .Array
+    assert f.get(d.parameters[1].type_id).component == id
+}
+
+test "dtypes rejects invalid definitions without changing the arena" {
+    let f = TypeFactory.new(DataOrganization {})
+    f.init_sleigh_core()?
+    let before = f.len()
+    let bad = try f.parse_declaration("struct Invalid { int4 a; unknown b; };")
+    assert bad is .Err(_)
+    assert f.find_by_name("Invalid") == NIL
+    assert f.len() == before
+    let spaces: Map<str, u32> = Map.new()
+    let bad_xml = try f.decode_type("<type name='BadXml' size='1' metatype='struct'><field name='x' offset='0'><typeref name='int4'/></field></type>", spaces)
+    assert bad_xml is .Err(_)
+    assert f.find_by_name("BadXml") == NIL
+    assert f.len() == before
+}

@@ -1,0 +1,525 @@
+/// Ghidra type.cc and type.hh (Apache 2.0). TypeFactory and aggregate layout.
+namespace dtypes
+
+pub struct DataOrganization {
+    pub int_size: i32 = 4
+    pub long_size: i32 = 8
+    pub char_size: i32 = 1
+    pub wchar_size: i32 = 2
+    pub pointer_size: i32 = 8
+    pub alt_pointer_size: i32 = 0
+    pub address_size: i32 = 0
+    pub word_size: u32 = 1
+    pub big_endian: bool = false
+    pub enum_size: i32 = 4
+    pub enum_signed: bool = false
+    pub max_base_size: i32 = 8
+    pub model: str = ""
+    pub alignments: Vec<i32> = [0, 1, 2, 2, 4, 4, 4, 4, 8]
+}
+
+/// Fill unspecified sizes from the architecture facts used by Ghidra's setupSizes.
+pub fn DataOrganization.setup_sizes(mut org: DataOrganization, stack_register_size: i32,
+    default_address_size: i32, segment_inner_size: i32, segment_base_size: i32) {
+    if org.int_size == 0 {
+        org.int_size = if stack_register_size > 0 { std.num.min(stack_register_size, 4) } else { 1 }
+    }
+    if org.long_size == 0 { org.long_size = if org.int_size == 4 { 8 } else { org.int_size } }
+    if org.char_size == 0 { org.char_size = 1 }
+    if org.wchar_size == 0 { org.wchar_size = 2 }
+    if org.address_size == 0 { org.address_size = default_address_size }
+    if org.pointer_size == 0 { org.pointer_size = default_address_size }
+    if segment_inner_size > 0 && segment_base_size > 0 {
+        org.pointer_size = segment_inner_size
+        org.alt_pointer_size = segment_inner_size + segment_base_size
+    }
+    if org.alignments.is_empty() { org.alignments = [0, 1, 2, 2, 4, 4, 4, 4, 8] }
+    if org.enum_size == 0 { org.enum_size = default_address_size; org.enum_signed = false }
+}
+
+pub struct TypeFactory {
+    pub organization: DataOrganization
+    types: Vec<Datatype> = []
+    core_cache: Map<u32, u32> = Map.new()
+    char_cache: Map<i32, u32> = Map.new()
+    no_char: u32 = NIL
+    spacebase_layouts: Map<u32, SpacebaseLayout> = Map.new()
+}
+
+pub fn TypeFactory.new(move organization: DataOrganization) -> TypeFactory {
+    TypeFactory { organization: organization }
+}
+
+pub fn TypeFactory.len(f: TypeFactory) -> u64 { f.types.len() }
+
+pub fn TypeFactory.get(f: TypeFactory, id: u32) -> view Datatype {
+    f.types[id.to_u64()]
+}
+
+pub fn TypeFactory.get_alignment(f: TypeFactory, size: i32) -> i32 {
+    let len = f.organization.alignments.len()
+    if len == 0 || size < 0 { return 1 }
+    f.organization.alignments[std.num.min(size.to_u64(), len - 1)]
+}
+
+pub fn TypeFactory.find_by_id(f: TypeFactory, name: str, id: u64, size: i32) -> u32 {
+    let exact = if size > 0 { hash_size(id, size) } else { id }
+    let best = NIL
+    let best_id = std.u64.MAX
+    for i in 0..f.types.len() {
+        let number = f.types[i].id
+        if number != 0 && f.types[i].name == name {
+            if exact != 0 && exact == number { return i.to_u32() }
+            if exact == 0 && (best == NIL || number < best_id) {
+                best = i.to_u32()
+                best_id = number
+            }
+        }
+    }
+    best
+}
+
+pub fn TypeFactory.find_by_name(f: TypeFactory, name: str) -> u32 {
+    f.find_by_id(name, 0, 0)
+}
+
+pub fn TypeFactory.find_add(mut f: TypeFactory, move candidate: Datatype) -> u32 fails { TypeError } {
+    if candidate.size < 0 { fail TypeError.InvalidSize }
+    if !candidate.name.is_empty() {
+        if candidate.id == 0 { fail TypeError.InvalidType }
+        let prior = f.find_by_id(candidate.name, candidate.id, 0)
+        if prior != NIL {
+            if f.compare_dependency_types(f.get(prior), candidate) != 0 { fail TypeError.Redefined }
+            return prior
+        }
+    }
+    for i in 0..f.types.len() {
+        if f.types[i].id == candidate.id && f.compare_dependency_types(f.types[i], candidate) == 0 {
+            if !candidate.name.is_empty() { fail TypeError.Redefined }
+            return i.to_u32()
+        }
+    }
+    if candidate.alignment < 0 {
+        let expected = f.get_alignment(candidate.size)
+        if candidate.size != 0 && expected <= 0 { fail TypeError.InvalidAlignment }
+        let align = if expected <= 0 { 1 } else { expected }
+        let padded = calc_align_size_wide(candidate.size.to_i64(), align.to_i64())
+        if padded > std.i32.MAX.to_i64() { fail TypeError.InvalidSize }
+        candidate.align_size = padded.to_i32()
+        candidate.alignment = if candidate.size == 0 { align } else { f.get_alignment(candidate.align_size) }
+    }
+    let id = f.types.len().to_u32()
+    f.types.push(move candidate)
+    id
+}
+
+fn base_key(size: i32, meta: Meta) -> u32 { size.to_u32() * 32 + meta.order().to_u32() }
+
+pub fn TypeFactory.get_type_void(mut f: TypeFactory) -> u32 fails { TypeError } {
+    let .Some(id) = f.core_cache.lookup(base_key(0, Meta.Void)) else {
+        let t = Datatype.new(Kind.Void, Meta.Void, 0)
+        t.named("void")
+        t.alignment = 1
+        t.flags = CORE
+        let id = f.find_add(move t)?
+        f.core_cache.insert(base_key(0, Meta.Void), id)
+        return id
+    }
+    id
+}
+
+pub fn TypeFactory.get_base(mut f: TypeFactory, size: i32, meta: Meta) -> u32 fails { TypeError } {
+    if size < 0 { fail TypeError.InvalidSize }
+    if size <= 16 {
+        if f.core_cache.lookup(base_key(size, meta)) is .Some(id) { return id }
+    }
+    if size > 1 && size > f.organization.max_base_size {
+        let element = f.get_base(1, Meta.Unknown)?
+        return f.get_type_array(size, element)?
+    }
+    f.find_add(Datatype.new(Kind.Base, meta, size))?
+}
+
+pub fn TypeFactory.get_base_no_char(mut f: TypeFactory, size: i32, meta: Meta) -> u32 fails { TypeError } {
+    if size == 1 && meta == .Int && f.no_char != NIL { return f.no_char }
+    f.get_base(size, meta)?
+}
+
+pub fn TypeFactory.get_base_named(mut f: TypeFactory, size: i32, meta: Meta, name: str) -> u32 fails { TypeError } {
+    let t = Datatype.new(Kind.Base, meta, size)
+    t.named(name)
+    f.find_add(move t)?
+}
+
+pub fn TypeFactory.get_type_char(mut f: TypeFactory, name: str) -> u32 fails { TypeError } {
+    let t = Datatype.new(Kind.Char, Meta.Int, 1)
+    t.set_char()
+    t.named(name)
+    f.find_add(move t)?
+}
+
+pub fn TypeFactory.get_type_unicode(mut f: TypeFactory, name: str, size: i32, meta: Meta) -> u32 fails { TypeError } {
+    let t = Datatype.new(Kind.Unicode, meta, size)
+    t.set_unicode()
+    t.named(name)
+    f.find_add(move t)?
+}
+
+pub fn TypeFactory.find_char(f: TypeFactory, size: i32) -> u32 {
+    f.char_cache.lookup(size) ?? NIL
+}
+
+pub fn TypeFactory.set_core_type(mut f: TypeFactory, name: str, size: i32, meta: Meta, character: bool) -> u32 fails { TypeError } {
+    let id = if character {
+        if size == 1 { f.get_type_char(name)? } else { f.get_type_unicode(name, size, meta)? }
+    } else {
+        match meta {
+            .Code => f.get_type_code_named(name)?,
+            .Void => f.get_type_void()?,
+            _ => f.get_base_named(size, meta, name)?,
+        }
+    }
+    f.types[id.to_u64()].flags = f.get(id).flags | CORE
+    id
+}
+
+fn TypeFactory.sorted_types(f: TypeFactory) -> Vec<u32> {
+    let order: Vec<u32> = []
+    for i in 0..f.types.len() { order.push(i.to_u32()) }
+    order.sort_by { left, right =>
+        let sign = f.tree_compare(left, right)
+        if sign < 0 { .Less } else if sign > 0 { .Greater } else { .Equal }
+    }
+    order
+}
+
+pub fn TypeFactory.cache_core_types(mut f: TypeFactory) {
+    f.core_cache.clear()
+    f.char_cache.clear()
+    f.no_char = NIL
+    for id in f.sorted_types() {
+        let size = f.get(id).size
+        let meta = f.get(id).meta
+        if !f.get(id).has(CORE) { continue }
+        let key = base_key(size, meta)
+        if size > 8 {
+            if meta == .Float && (size == 10 || size == 16) { f.core_cache.insert(key, id) }
+            continue
+        }
+        if meta == .Int || meta == .Uint {
+            if meta == .Int && size == 1 && !f.get(id).has(ASCII) { f.no_char = id }
+            if f.get(id).has(ENUM) { continue }
+            if f.get(id).is_char_print() {
+                if size < 5 { f.char_cache.insert(size, id) }
+                if f.get(id).has(ASCII) { f.core_cache.insert(key, id) }
+                continue
+            }
+        }
+        if meta.order() >= Meta.Float.order() && !f.core_cache.contains(key) {
+            f.core_cache.insert(key, id)
+        }
+    }
+}
+
+pub fn TypeFactory.init_sleigh_core(mut f: TypeFactory) fails { TypeError } {
+    let _ = f.set_core_type("void", 0, Meta.Void, false)?
+    let _ = f.set_core_type("bool", 1, Meta.Bool, false)?
+    for meta in [Meta.Uint, Meta.Int, Meta.Float, Meta.Unknown] {
+        let sizes: [i32; 4] = if meta == .Float { [4, 8, 10, 16] } else { [1, 2, 4, 8] }
+        let name = if meta == .Unknown { "xunknown" } else { meta.xml_name() }
+        for size in sizes {
+            let full = "$name$size"
+            let _ = f.set_core_type(full, size, meta, false)?
+        }
+    }
+    let _ = f.set_core_type("code", 1, Meta.Code, false)?
+    let _ = f.set_core_type("char", 1, Meta.Int, true)?
+    let _ = f.set_core_type("wchar2", 2, Meta.Int, true)?
+    let _ = f.set_core_type("wchar4", 4, Meta.Int, true)?
+    f.cache_core_types()
+}
+
+fn TypeFactory.pointer_flags(f: TypeFactory, component: u32) -> (u8, u32) {
+    let target = f.get(component)
+    let flags = if target.meta == .Array { POINTER_TO_ARRAY } else { 0 }
+    if target.has(NEEDS_RESOLUTION) && target.meta != .Ptr { flags = flags | NEEDS_RESOLUTION }
+    let submeta: u8 = if target.meta == .Union || (target.meta == .Struct &&
+        (target.fields.len() > 1 || target.has(INCOMPLETE))) { 4 } else { 6 }
+    (submeta, flags)
+}
+
+fn TypeFactory.new_pointer(f: TypeFactory, size: i32, component: u32, word_size: u32) -> Datatype {
+    let (submeta, flags) = f.pointer_flags(component)
+    let t = Datatype.new(Kind.Pointer, Meta.Ptr, size)
+    t.submeta = submeta
+    t.flags = flags | (f.get(component).flags & CORE)
+    t.component = component
+    t.word_size = word_size
+    t
+}
+
+pub fn TypeFactory.get_type_pointer_named(mut f: TypeFactory, size: i32, target: u32, word_size: u32, name: str) -> u32 fails { TypeError } {
+    if size <= 0 || size > 8 || word_size == 0 || target.to_u64() >= f.len() { fail TypeError.InvalidType }
+    let component = f.strip(target)
+    let t = f.new_pointer(size, component, word_size)
+    t.named(name)
+    let id = f.find_add(move t)?
+    f.calc_truncate(id)?
+    id
+}
+
+pub fn TypeFactory.get_type_pointer(mut f: TypeFactory, size: i32, target: u32, word_size: u32) -> u32 fails { TypeError } {
+    f.get_type_pointer_named(size, target, word_size, "")?
+}
+
+pub fn TypeFactory.get_type_pointer_strip_array(mut f: TypeFactory, size: i32, target: u32, word_size: u32) -> u32 fails { TypeError } {
+    if target.to_u64() >= f.len() { fail TypeError.InvalidType }
+    let component = f.strip(target)
+    if f.get(component).kind == .Array { component = f.get(component).component }
+    f.get_type_pointer(size, component, word_size)?
+}
+
+pub fn TypeFactory.get_type_pointer_with_space(mut f: TypeFactory, size: i32, target: u32, word_size: u32, space: u32, space_name: str, name: str) -> u32 fails { TypeError } {
+    if size <= 0 || size > 8 || word_size == 0 || target.to_u64() >= f.len() { fail TypeError.InvalidType }
+    let t = f.new_pointer(size, f.strip(target), word_size)
+    t.named(name)
+    t.space = space
+    t.space_name = space_name.clone()
+    let id = f.find_add(move t)?
+    f.calc_truncate(id)?
+    id
+}
+
+pub fn TypeFactory.get_type_pointer_rel(mut f: TypeFactory, size: i32, parent: u32, target: u32, word_size: u32, offset: i32, name: str) -> u32 fails { TypeError } {
+    if size <= 0 || size > 8 || parent.to_u64() >= f.len() || target.to_u64() >= f.len() { fail TypeError.InvalidType }
+    let t = f.new_pointer(size, target, word_size)
+    t.kind = .PointerRel
+    t.submeta = 5
+    t.parent = parent
+    t.offset = offset
+    t.flags = t.flags | IS_PTRREL
+    t.named(name)
+    if name.is_empty() {
+        t.stripped = f.get_type_pointer(size, target, word_size)?
+        t.flags = t.flags | HAS_STRIPPED
+        if f.get(target).meta == .Unknown { t.submeta = 7 }
+    }
+    f.find_add(move t)?
+}
+
+fn TypeFactory.calc_truncate(mut f: TypeFactory, id: u32) fails { TypeError } {
+    if f.get(id).truncate != NIL || f.get(id).size != f.organization.alt_pointer_size { return }
+    let target = f.get(id).component
+    let word = f.get(id).word_size
+    let size = f.organization.pointer_size
+    if size <= 0 || size >= f.get(id).size { fail TypeError.InvalidSize }
+    let truncated = f.get_type_pointer(size, target, word)?
+    f.types[id.to_u64()].truncate = truncated
+    if f.organization.big_endian {
+        f.types[id.to_u64()].flags = f.get(id).flags | TRUNCATE_BIGENDIAN
+    }
+}
+
+pub fn TypeFactory.strip(f: TypeFactory, id: u32) -> u32 {
+    let stripped = f.get(id).stripped
+    if stripped == NIL { id } else { stripped }
+}
+
+pub fn TypeFactory.get_type_array(mut f: TypeFactory, count: i32, target: u32) -> u32 fails { TypeError } {
+    if target.to_u64() >= f.len() { fail TypeError.InvalidType }
+    let component = f.strip(target)
+    let size = count.to_i64() * f.get(component).align_size.to_i64()
+    if count < 0 || size > std.i32.MAX.to_i64() { fail TypeError.InvalidSize }
+    let t = Datatype.new(Kind.Array, Meta.Array, size.to_i32())
+    t.component = component
+    t.count = count
+    t.alignment = f.get(component).alignment
+    if count == 1 { t.flags = NEEDS_RESOLUTION }
+    f.find_add(move t)?
+}
+
+fn TypeFactory.aggregate_stub(mut f: TypeFactory, kind: Kind, meta: Meta, name: str) -> u32 fails { TypeError } {
+    let t = Datatype.new(kind, meta, 0)
+    t.alignment = 1
+    t.flags = if kind == .Union { INCOMPLETE | NEEDS_RESOLUTION } else { INCOMPLETE }
+    t.named(name)
+    f.find_add(move t)?
+}
+
+pub fn TypeFactory.get_type_struct(mut f: TypeFactory, name: str) -> u32 fails { TypeError } {
+    f.aggregate_stub(Kind.Struct, Meta.Struct, name)?
+}
+
+pub fn TypeFactory.get_type_union(mut f: TypeFactory, name: str) -> u32 fails { TypeError } {
+    f.aggregate_stub(Kind.Union, Meta.Union, name)?
+}
+
+pub fn TypeFactory.get_type_enum(mut f: TypeFactory, name: str) -> u32 fails { TypeError } {
+    let meta = if f.organization.enum_signed { Meta.Int } else { Meta.Uint }
+    let t = Datatype.new(Kind.Enum, meta, f.organization.enum_size)
+    t.submeta = if meta == .Int { 15 } else { 13 }
+    t.flags = ENUM
+    t.named(name)
+    f.find_add(move t)?
+}
+
+pub fn TypeFactory.set_enum_values(mut f: TypeFactory, id: u32, move values: Vec<Enumerator>) fails { TypeError } {
+    if f.get(id).kind != .Enum { fail TypeError.InvalidType }
+    values.sort_by { a, b =>
+        if a.value < b.value { .Less } else if a.value > b.value { .Greater } else { .Equal }
+    }
+    for i in 1..values.len() {
+        if values[i - 1].value == values[i].value { fail TypeError.Redefined }
+    }
+    f.types[id.to_u64()].values = move values
+}
+
+pub fn TypeFactory.get_type_partial(mut f: TypeFactory, kind: Kind, parent: u32, offset: i32, size: i32) -> u32 fails { TypeError } {
+    if parent.to_u64() >= f.len() || size <= 0 { fail TypeError.InvalidType }
+    let meta = match kind {
+        .PartialStruct => Meta.PartialStruct,
+        .PartialUnion => Meta.PartialUnion,
+        .PartialEnum => Meta.Uint,
+        _ => fail TypeError.InvalidType,
+    }
+    let t = Datatype.new(kind, meta, size)
+    t.flags = HAS_STRIPPED
+    if kind == .PartialEnum { t.flags = t.flags | ENUM; t.submeta = 14 }
+    else { t.alignment = 1 }
+    if kind == .PartialUnion { t.flags = t.flags | NEEDS_RESOLUTION }
+    t.parent = parent
+    t.offset = offset
+    t.stripped = f.get_base(size, Meta.Unknown)?
+    f.find_add(move t)?
+}
+
+pub fn TypeFactory.get_type_code_named(mut f: TypeFactory, name: str) -> u32 fails { TypeError } {
+    if name.is_empty() && f.core_cache.lookup(base_key(1, Meta.Code)) is .Some(id) { return id }
+    let t = Datatype.new(Kind.Code, Meta.Code, 1)
+    t.alignment = 1
+    t.named(name)
+    f.find_add(move t)?
+}
+
+pub fn TypeFactory.get_type_code(mut f: TypeFactory) -> u32 fails { TypeError } {
+    f.get_type_code_named("")?
+}
+
+pub fn TypeFactory.get_type_code_prototype(mut f: TypeFactory, move prototype: Prototype) -> u32 fails { TypeError } {
+    let t = Datatype.new(Kind.Code, Meta.Code, 1)
+    t.alignment = 1
+    t.prototype = .Some(move prototype)
+    t.flags = VARIABLE_LENGTH
+    f.find_add(move t)?
+}
+
+pub fn TypeFactory.get_type_spacebase(mut f: TypeFactory, space: u32, name: str, frame: Option<Frame>) -> u32 fails { TypeError } {
+    let t = Datatype.new(Kind.Spacebase, Meta.Spacebase, 0)
+    t.alignment = 1
+    t.space = space
+    t.space_name = name.clone()
+    t.frame = frame
+    f.find_add(move t)?
+}
+
+pub fn TypeFactory.get_typedef(mut f: TypeFactory, target: u32, name: str, id: u64, format: u32) -> u32 fails { TypeError } {
+    if name.is_empty() { fail TypeError.InvalidType }
+    let number = if id == 0 { hash_name(name) } else { id }
+    let prior = f.find_by_id(name, number, 0)
+    if prior != NIL {
+        if f.get(prior).typedef_imm != target { fail TypeError.Redefined }
+        return prior
+    }
+    let t = f.get(target).to_owned()
+    t.named(name)
+    t.id = number
+    t.typedef_imm = target
+    t.flags = (t.flags & ~(CORE | 0x7000)) | ((format & 7) << 12)
+    f.find_add(move t)?
+}
+
+pub fn TypeFactory.assign_field_offsets(f: TypeFactory, kind: Kind, mut fields: Vec<TypeField>) -> (i32, i32) fails { TypeError } {
+    let size: i32 = 0
+    let align: i32 = 1
+    for i in 0..fields.len() {
+        let id = fields[i].type_id
+        if id.to_u64() >= f.len() || f.get(id).meta == .Void { fail TypeError.InvalidField }
+        let t = f.get(id)
+        if kind == .Union {
+            if fields[i].name.is_empty() { fail TypeError.InvalidField }
+            fields[i].offset = 0
+            align = std.num.max(align, t.alignment)
+            size = std.num.max(size, t.size)
+        } else if fields[i].offset == -1 {
+            if t.alignment <= 0 { fail TypeError.InvalidAlignment }
+            align = std.num.max(align, t.alignment)
+            let misaligned = size & (t.alignment - 1)
+            let boundary = if misaligned == 0 { size.to_i64() }
+                else { (size - misaligned).to_i64() + t.alignment.to_i64() }
+            let end = boundary + t.align_size.to_i64()
+            if end > std.i32.MAX.to_i64() { fail TypeError.InvalidSize }
+            fields[i].offset = boundary.to_i32()
+            fields[i].ident = boundary.to_i32()
+            size = end.to_i32()
+        }
+    }
+    if kind == .Struct {
+        let padded = calc_align_size_wide(size.to_i64(), align.to_i64())
+        if padded > std.i32.MAX.to_i64() { fail TypeError.InvalidSize }
+        size = padded.to_i32()
+    }
+    (size, align)
+}
+
+pub fn TypeFactory.set_fields(mut f: TypeFactory, id: u32, move fields: Vec<TypeField>, size: i32, align: i32, flags: u32) fails { TypeError } {
+    if id.to_u64() >= f.len() { fail TypeError.InvalidType }
+    let kind = f.get(id).kind
+    if (kind != .Struct && kind != .Union) || !f.get(id).has(INCOMPLETE) { fail TypeError.InvalidType }
+    if size < 0 || align <= 0 { fail TypeError.InvalidAlignment }
+    let padded = calc_align_size_wide(size.to_i64(), align.to_i64())
+    if padded > std.i32.MAX.to_i64() { fail TypeError.InvalidSize }
+    let previous: i32 = -1
+    for field in fields {
+        if field.type_id.to_u64() >= f.len() || field.offset < 0 || field.offset < previous ||
+            field.offset.to_i64() + f.get(field.type_id).size.to_i64() > size.to_i64() { fail TypeError.InvalidField }
+        if kind == .Struct { previous = field.offset }
+    }
+    let single = kind == .Struct && fields.len() == 1 && f.get(fields[0].type_id).size == size
+    let allowed = VARIABLE_LENGTH | INCOMPLETE | if kind == .Struct { OPAQUE_STRING } else { 0 }
+    let resolution = if single { NEEDS_RESOLUTION } else { 0 }
+    let former = f.get(id).flags
+    f.types[id.to_u64()].size = size
+    f.types[id.to_u64()].alignment = align
+    f.types[id.to_u64()].align_size = padded.to_i32()
+    f.types[id.to_u64()].flags = (former & ~INCOMPLETE) | (flags & allowed) | resolution
+    f.types[id.to_u64()].fields = move fields
+    if kind == .Struct {
+        let (submeta, _) = f.pointer_flags(id)
+        for i in 0..f.types.len() {
+            if f.types[i].kind == .Pointer && f.types[i].component == id { f.types[i].submeta = submeta }
+        }
+    }
+}
+
+fn TypeFactory.order_recurse(f: TypeFactory, id: u32, mut seen: Vec<bool>, mut order: Vec<u32>) {
+    if id == NIL || seen[id.to_u64()] { return }
+    seen[id.to_u64()] = true
+    f.order_recurse(f.get(id).typedef_imm, mut seen, mut order)
+    for index in 0..f.num_depend(id) {
+        f.order_recurse(f.get_depend(id, index), mut seen, mut order)
+    }
+    order.push(id)
+}
+
+pub fn TypeFactory.dependent_order(f: TypeFactory) -> Vec<u32> {
+    let seen = Vec.filled(f.len(), false)
+    let order: Vec<u32> = []
+    for id in f.sorted_types() { f.order_recurse(id, mut seen, mut order) }
+    order
+}
+
+fn TypeFactory.rename_struct(mut f: TypeFactory, id: u32, name: str) fails { TypeError } {
+    let prior = f.find_by_id(name, hash_name(name), 0)
+    if prior != NIL && prior != id { fail TypeError.Redefined }
+    f.types[id.to_u64()].named(name)
+}

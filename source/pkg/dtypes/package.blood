@@ -1,0 +1,8 @@
+/// Ghidra type algebra, declarations, and cast rules.
+Package {
+    name: "dtypes"
+    src: "."
+    deps: [Dep { name: "sleigh" }, Dep { name: "xml" }]
+    caps: [],
+    test_caps: [.Fs, .Env]
+}

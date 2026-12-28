@@ -1,0 +1,401 @@
+/// Ghidra grammar.cc (Apache 2.0). C declaration lexer and declarator binding.
+namespace dtypes
+
+@derive(Copy, Eq, Show)
+pub enum DeclarationKind { Type, Typedef, Extern, Value }
+
+pub struct Declaration {
+    pub name: str
+    pub kind: DeclarationKind
+    pub type_id: u32
+    pub parameters: Vec<Parameter> = []
+    pub first_vararg_slot: i32 = -1
+    pub model: str = ""
+}
+
+pub struct Parameter {
+    pub type_id: u32
+    pub name: str
+}
+
+enum Modifier {
+    Pointer,
+    Array(i32),
+    Function { args: Vec<Parameter>, variadic: bool },
+}
+
+struct Declarator {
+    name: str = ""
+    modifiers: Vec<Modifier> = []
+}
+
+struct CParser {
+    text: str
+    at: u64 = 0
+    start: u64 = 0
+    token: str = ""
+    depth: u32 = 0
+}
+
+fn is_space(c: u8) -> bool { c == ' ' || c == '\t' || c == '\r' || c == '\n' }
+fn is_alpha(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+}
+fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+fn CParser.advance(mut p: CParser) fails { TypeError } {
+    let len = p.text.len()
+    while p.at < len {
+        if is_space(p.text.byte(p.at)) { p.at += 1; continue }
+        if p.at + 1 >= len || p.text.byte(p.at) != '/' { break }
+        if p.text.byte(p.at + 1) == '/' {
+            p.at += 2
+            while p.at < len && p.text.byte(p.at) != '\n' { p.at += 1 }
+            continue
+        }
+        if p.text.byte(p.at + 1) == '*' {
+            p.at += 2
+            while p.at + 1 < len && !(p.text.byte(p.at) == '*' && p.text.byte(p.at + 1) == '/') { p.at += 1 }
+            if p.at + 1 >= len { fail TypeError.InvalidDeclaration { at: p.at } }
+            p.at += 2
+            continue
+        }
+        break
+    }
+    p.start = p.at
+    if p.at == len { p.token = ""; return }
+    let c = p.text.byte(p.at)
+    if is_alpha(c) {
+        p.at += 1
+        while p.at < len {
+            let next = p.text.byte(p.at)
+            if is_alpha(next) || is_digit(next) { p.at += 1 }
+            else if p.at + 2 < len && next == ':' && p.text.byte(p.at + 1) == ':' && is_alpha(p.text.byte(p.at + 2)) {
+                p.at += 3
+            } else { break }
+        }
+    } else if is_digit(c) {
+        p.at += 1
+        while p.at < len && (is_alpha(p.text.byte(p.at)) || is_digit(p.text.byte(p.at))) { p.at += 1 }
+    } else if c == '.' && p.at + 2 < len && p.text.byte(p.at + 1) == '.' && p.text.byte(p.at + 2) == '.' {
+        p.at += 3
+    } else {
+        if c >= 128 { fail TypeError.InvalidDeclaration { at: p.at } }
+        p.at += 1
+    }
+    p.token = p.text[p.start..p.at].clone()
+}
+
+fn CParser.accept(mut p: CParser, token: str) -> bool fails { TypeError } {
+    if p.token != token { return false }
+    p.advance()?
+    true
+}
+
+fn CParser.expect(mut p: CParser, token: str) fails { TypeError } {
+    if !p.accept(token)? { fail TypeError.InvalidDeclaration { at: p.start } }
+}
+
+fn CParser.identifier(mut p: CParser) -> str fails { TypeError } {
+    if p.token.is_empty() || !is_alpha(p.token.byte(0)) { fail TypeError.InvalidDeclaration { at: p.start } }
+    let name = p.token.clone()
+    p.advance()?
+    name
+}
+
+fn digit_value(c: u8) -> u64 {
+    if is_digit(c) { return (c - '0').to_u64() }
+    if c >= 'A' && c <= 'F' { return (c - 'A').to_u64() + 10 }
+    if c >= 'a' && c <= 'f' { return (c - 'a').to_u64() + 10 }
+    255
+}
+
+fn parse_unsigned(token: str, at: u64) -> u64 fails { TypeError } {
+    if token.is_empty() { fail TypeError.InvalidDeclaration { at: at } }
+    let pos: u64 = 0
+    let base: u64 = 10
+    if token.starts_with("0x") || token.starts_with("0X") { base = 16; pos = 2 }
+    else if token.len() > 1 && token.byte(0) == '0' { base = 8; pos = 1 }
+    if pos == token.len() { fail TypeError.InvalidDeclaration { at: at } }
+    let value: u64 = 0
+    while pos < token.len() {
+        let digit = digit_value(token.byte(pos))
+        if digit >= base || value > (std.u64.MAX - digit) / base { fail TypeError.InvalidDeclaration { at: at } }
+        value = value * base + digit
+        pos += 1
+    }
+    value
+}
+
+@overflow(wrap)
+fn CParser.number(mut p: CParser) -> u64 fails { TypeError } {
+    let negative = p.accept("-")?
+    let value = parse_unsigned(p.token, p.start)?
+    p.advance()?
+    if negative { 0 - value } else { value }
+}
+
+fn is_qualifier(token: str) -> bool {
+    token == "const" || token == "volatile" || token == "restrict" || token == "_Atomic"
+}
+
+fn CParser.qualifiers(mut p: CParser) fails { TypeError } {
+    while is_qualifier(p.token) { p.advance()? }
+}
+
+struct ParsedEnum {
+    name: str
+    assigned: Option<u64>
+}
+
+fn enum_mask(size: i32) -> u64 {
+    if size >= 8 { return std.u64.MAX }
+    (1u64 << (size * 8).to_u64()) - 1
+}
+
+@overflow(wrap)
+fn enum_values(items: [ParsedEnum], width: i32) -> Vec<Enumerator> fails { TypeError } {
+    let limit = enum_mask(width)
+    let values: Vec<Enumerator> = []
+    let assigned: Set<u64> = Set.new()
+    let max: u64 = 0
+    for item in items {
+        if item.assigned is .Some(value) {
+            max = std.num.max(max, value)
+            let masked = value & limit
+            if !assigned.insert(masked) { fail TypeError.Redefined }
+            values.push(Enumerator { name: item.name.clone(), value: masked })
+        }
+    }
+    for item in items {
+        if item.assigned is .None {
+            if assigned.len() > limit { fail TypeError.InvalidSize }
+            max += 1
+            while !assigned.insert(max & limit) { max += 1 }
+            values.push(Enumerator { name: item.name.clone(), value: max & limit })
+        }
+    }
+    values
+}
+
+fn CParser.aggregate(mut p: CParser, mut f: TypeFactory, kind: Kind) -> u32 fails { TypeError } {
+    let at = p.start
+    p.advance()?
+    let name = if p.token == "{" { "" } else { p.identifier()? }
+    if !p.accept("{")? {
+        let id = f.find_by_name(name)
+        if id == NIL || f.get(id).kind != kind { fail TypeError.UnknownName { at: at } }
+        return id
+    }
+    let id = match kind {
+        .Struct => f.get_type_struct(name)?,
+        .Union => f.get_type_union(name)?,
+        .Enum => f.get_type_enum(name)?,
+        _ => fail TypeError.InvalidType,
+    }
+    if kind == .Enum {
+        let items: Vec<ParsedEnum> = []
+        while p.token != "}" {
+            let member = p.identifier()?
+            let assigned: Option<u64> = if p.accept("=")? { .Some(p.number()?) } else { .None }
+            items.push(ParsedEnum { name: member, assigned: assigned })
+            if !p.accept(",")? { break }
+        }
+        p.expect("}")?
+        let values = enum_values(items, f.get(id).size)?
+        f.set_enum_values(id, move values)?
+        return id
+    }
+    let fields: Vec<TypeField> = []
+    while p.token != "}" {
+        let base = p.base_type(mut f)?
+        let field = p.declarator(mut f, false)?
+        let ty = apply_modifiers(mut f, base, field.modifiers, 0, f.organization.model)?
+        let offset = if kind == .Union { 0 } else { -1 }
+        fields.push(TypeField { name: field.name.clone(), type_id: ty, offset: offset, ident: fields.len().to_i32() })
+        p.expect(";")?
+    }
+    p.expect("}")?
+    let (size, align) = f.assign_field_offsets(kind, mut fields)?
+    f.set_fields(id, move fields, size, align, 0)?
+    id
+}
+
+fn CParser.base_type(mut p: CParser, mut f: TypeFactory) -> u32 fails { TypeError } {
+    p.qualifiers()?
+    if p.depth >= 128 { fail TypeError.InvalidDeclaration { at: p.start } }
+    p.depth += 1
+    let id = match p.token {
+        "struct" => p.aggregate(mut f, Kind.Struct)?,
+        "union" => p.aggregate(mut f, Kind.Union)?,
+        "enum" => p.aggregate(mut f, Kind.Enum)?,
+        _ => {
+            let id = f.find_by_name(p.token)
+            if id == NIL { fail TypeError.UnknownName { at: p.start } }
+            p.advance()?
+            id
+        },
+    }
+    p.depth -= 1
+    p.qualifiers()?
+    id
+}
+
+fn CParser.function_suffix(mut p: CParser, mut f: TypeFactory) -> Modifier fails { TypeError } {
+    let args: Vec<Parameter> = []
+    let variadic = false
+    if p.accept(")")? { return Modifier.Function { args: move args, variadic: false } }
+    while true {
+        if p.accept("...")? {
+            if args.is_empty() { fail TypeError.InvalidDeclaration { at: p.start } }
+            variadic = true
+            break
+        }
+        let base = p.base_type(mut f)?
+        let arg = p.declarator(mut f, true)?
+        let type_id = apply_modifiers(mut f, base, arg.modifiers, 0, f.organization.model)?
+        if f.get(type_id).meta == .Void {
+            if !args.is_empty() || p.token != ")" { fail TypeError.InvalidDeclaration { at: p.start } }
+            break
+        }
+        args.push(Parameter { type_id: type_id, name: arg.name.clone() })
+        if !p.accept(",")? { break }
+    }
+    p.expect(")")?
+    Modifier.Function { args: move args, variadic: variadic }
+}
+
+fn CParser.declarator(mut p: CParser, mut f: TypeFactory, abstract: bool) -> Declarator fails { TypeError } {
+    if p.depth >= 128 { fail TypeError.InvalidDeclaration { at: p.start } }
+    p.depth += 1
+    let pointers: u32 = 0
+    while p.accept("*")? {
+        pointers += 1
+        p.qualifiers()?
+    }
+    let d = Declarator {}
+    if p.accept("(")? {
+        if abstract && (p.token == ")" || f.find_by_name(p.token) != NIL ||
+            p.token == "struct" || p.token == "union" || p.token == "enum" || is_qualifier(p.token)) {
+            d.modifiers.push(p.function_suffix(mut f)?)
+        } else {
+            d = p.declarator(mut f, abstract)?
+            p.expect(")")?
+        }
+    } else if !p.token.is_empty() && is_alpha(p.token.byte(0)) {
+        d.name = p.identifier()?
+    } else if !abstract {
+        fail TypeError.InvalidDeclaration { at: p.start }
+    }
+    while p.token == "[" || p.token == "(" {
+        if p.accept("[")? {
+            let count = p.number()?
+            if count > std.i32.MAX.to_u64() { fail TypeError.InvalidSize }
+            p.expect("]")?
+            d.modifiers.push(Modifier.Array(count.to_i32()))
+        } else {
+            p.expect("(")?
+            d.modifiers.push(p.function_suffix(mut f)?)
+        }
+    }
+    for _ in 0..pointers { d.modifiers.push(Modifier.Pointer) }
+    p.depth -= 1
+    d
+}
+
+fn apply_modifiers(mut f: TypeFactory, base: u32, mods: [Modifier], first: u64, model: str) -> u32 fails { TypeError } {
+    let result = base
+    let i = mods.len
+    while i > first {
+        i -= 1
+        match mods[i] {
+            .Pointer => {
+                let address_size = f.organization.address_size
+                let size = if address_size > 0 { address_size } else { f.organization.pointer_size }
+                let word = f.organization.word_size
+                result = f.get_type_pointer(size, result, word)?
+            },
+            .Array(count) => result = f.get_type_array(count, result)?,
+            .Function { args, .. } => {
+                let inputs: Vec<u32> = []
+                for arg in args { inputs.push(arg.type_id) }
+                let prototype = Prototype { output: result, inputs: move inputs, model: model.clone() }
+                result = f.get_type_code_prototype(move prototype)?
+            },
+        }
+    }
+    result
+}
+
+/// Parse a declaration as the console's parse line does. Externs return a signature without
+/// attaching it to a symbol table. Aggregate definitions and typedefs update the factory.
+pub fn TypeFactory.parse_declaration(mut f: TypeFactory, text: str) -> Declaration fails { TypeError } {
+    let before = f.types.clone()
+    try { f.parse_declaration_inner(text)? } catch {
+        err => { f.types = move before; fail err },
+    }
+}
+
+fn TypeFactory.parse_declaration_inner(mut f: TypeFactory, text: str) -> Declaration fails { TypeError } {
+    let p = CParser { text: text.clone() }
+    p.advance()?
+    let kind = DeclarationKind.Value
+    let model = f.organization.model.clone()
+    p.qualifiers()?
+    while p.token == "typedef" || p.token == "extern" || p.token == "static" ||
+        p.token == "auto" || p.token == "register" || p.token == "inline" {
+        if p.token == "typedef" { kind = .Typedef }
+        if p.token == "extern" { kind = .Extern }
+        p.advance()?
+        p.qualifiers()?
+    }
+    let base = p.base_type(mut f)?
+    if p.accept(";")? {
+        if !p.token.is_empty() || kind != .Value ||
+            (f.get(base).kind != .Struct && f.get(base).kind != .Union && f.get(base).kind != .Enum) {
+            fail TypeError.InvalidDeclaration { at: p.start }
+        }
+        return Declaration { name: f.get(base).name.clone(), type_id: base, kind: DeclarationKind.Type }
+    }
+    let d = p.declarator(mut f, false)?
+    p.expect(";")?
+    if !p.token.is_empty() { fail TypeError.InvalidDeclaration { at: p.start } }
+    if kind == .Extern {
+        if d.modifiers.is_empty() { fail TypeError.InvalidDeclaration { at: p.start } }
+        if d.modifiers[0] is .Function { args, variadic } {
+            let out = apply_modifiers(mut f, base, d.modifiers, 1, model)?
+            let slot = if variadic { args.len().to_i32() } else { -1 }
+            return Declaration { kind: kind, name: d.name.clone(), type_id: out,
+                parameters: args.clone(), first_vararg_slot: slot, model: model.clone() }
+        }
+        fail TypeError.InvalidDeclaration { at: p.start }
+    }
+    let id = apply_modifiers(mut f, base, d.modifiers, 0, model)?
+    if kind == .Typedef {
+        if f.get(id).kind == .Struct {
+            f.rename_struct(id, d.name)?
+        } else {
+            id = f.get_typedef(id, d.name, 0, 0)?
+        }
+    }
+    Declaration { kind: kind, name: d.name.clone(), type_id: id, model: model.clone() }
+}
+
+/// Parse an individual named or abstract type declarator.
+pub fn TypeFactory.parse_type(mut f: TypeFactory, text: str) -> Parameter fails { TypeError } {
+    let before = f.types.clone()
+    try { f.parse_type_inner(text)? } catch {
+        err => { f.types = move before; fail err },
+    }
+}
+
+fn TypeFactory.parse_type_inner(mut f: TypeFactory, text: str) -> Parameter fails { TypeError } {
+    let p = CParser { text: text.clone() }
+    p.advance()?
+    let base = p.base_type(mut f)?
+    let d = p.declarator(mut f, true)?
+    if !p.token.is_empty() { fail TypeError.InvalidDeclaration { at: p.start } }
+    let model = f.organization.model.clone()
+    let id = apply_modifiers(mut f, base, d.modifiers, 0, model)?
+    Parameter { name: d.name.clone(), type_id: id }
+}

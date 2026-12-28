@@ -1,0 +1,164 @@
+/// Ghidra type.hh and type.cc (Apache 2.0).
+namespace dtypes
+
+pub const NIL: u32 = sleigh.NIL
+
+@derive(Copy, Eq, Show)
+pub enum Meta {
+    PartialUnion, PartialStruct, PartialEnum, Union, Struct, EnumInt, EnumUint,
+    Array, PtrRel, Ptr, Float, Code, Bool, Uint, Int, Unknown, Spacebase, Void,
+}
+
+pub fn Meta.order(m: Meta) -> u8 {
+    match m {
+        .PartialUnion => 0, .PartialStruct => 1, .PartialEnum => 2, .Union => 3,
+        .Struct => 4, .EnumInt => 5, .EnumUint => 6, .Array => 7,
+        .PtrRel => 8, .Ptr => 9, .Float => 10, .Code => 11,
+        .Bool => 12, .Uint => 13, .Int => 14, .Unknown => 15,
+        .Spacebase => 16, .Void => 17,
+    }
+}
+
+pub fn Meta.xml_name(m: Meta) -> str {
+    match m {
+        .PartialUnion => "partunion", .PartialStruct => "partstruct", .PartialEnum => "partenum",
+        .Union => "union", .Struct => "struct", .EnumInt => "enum_int", .EnumUint => "enum_uint",
+        .Array => "array", .PtrRel => "ptrrel", .Ptr => "ptr", .Float => "float", .Code => "code",
+        .Bool => "bool", .Uint => "uint", .Int => "int", .Unknown => "unknown",
+        .Spacebase => "spacebase", .Void => "void",
+    }
+}
+
+pub fn Meta.default_submeta(m: Meta) -> u8 {
+    let orders: [u8; 18] = [0, 20, 14, 1, 2, 15, 13, 3, 5, 6, 8, 9, 10, 16, 17, 21, 22, 23]
+    orders[m.order().to_u64()]
+}
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    Base, Char, Unicode, Void, Pointer, PointerRel, Array, Enum, Struct, Union,
+    PartialStruct, PartialUnion, PartialEnum, Code, Spacebase,
+}
+
+pub const CORE: u32 = 1
+pub const ASCII: u32 = 2
+pub const ENUM: u32 = 4
+pub const UTF16: u32 = 16
+pub const UTF32: u32 = 32
+pub const OPAQUE_STRING: u32 = 64
+pub const VARIABLE_LENGTH: u32 = 128
+pub const HAS_STRIPPED: u32 = 0x100
+pub const IS_PTRREL: u32 = 0x200
+pub const INCOMPLETE: u32 = 0x400
+pub const NEEDS_RESOLUTION: u32 = 0x800
+pub const TRUNCATE_BIGENDIAN: u32 = 0x8000
+pub const POINTER_TO_ARRAY: u32 = 0x10000
+
+pub struct TypeField {
+    pub name: str
+    pub type_id: u32
+    pub offset: i32 = -1
+    pub ident: i32 = 0
+}
+
+pub struct Enumerator {
+    pub value: u64
+    pub name: str
+}
+
+pub struct Prototype {
+    pub output: u32 = NIL
+    pub inputs: Vec<u32> = []
+    pub model: str = ""
+    pub flags: u32 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub struct Frame {
+    pub space: u32
+    pub offset: u64
+}
+
+pub struct Datatype {
+    pub kind: Kind
+    pub meta: Meta
+    pub submeta: u8
+    pub size: i32
+    pub alignment: i32 = -1
+    pub align_size: i32
+    pub name: str = ""
+    pub display_name: str = ""
+    pub id: u64 = 0
+    pub flags: u32 = 0
+    pub typedef_imm: u32 = NIL
+    pub component: u32 = NIL
+    pub parent: u32 = NIL
+    pub stripped: u32 = NIL
+    pub truncate: u32 = NIL
+    pub word_size: u32 = 1
+    pub space: u32 = NIL
+    pub space_name: str = ""
+    pub frame: Option<Frame> = .None
+    pub offset: i32 = 0
+    pub count: i32 = 0
+    pub fields: Vec<TypeField> = []
+    pub values: Vec<Enumerator> = []
+    pub prototype: Option<Prototype> = .None
+}
+
+pub fn Datatype.new(kind: Kind, meta: Meta, size: i32) -> Datatype {
+    Datatype { kind: kind, meta: meta, submeta: meta.default_submeta(), size: size, align_size: size }
+}
+
+pub fn Datatype.named(mut t: Datatype, name: str) {
+    t.name = name.clone()
+    t.display_name = name.clone()
+    t.id = if name.is_empty() { 0 } else { hash_name(name) }
+}
+
+pub fn Datatype.has(t: Datatype, flags: u32) -> bool { (t.flags & flags) != 0 }
+pub fn Datatype.is_char_print(t: Datatype) -> bool { t.has(ASCII | UTF16 | UTF32) }
+
+@derive(Copy, Eq, Show)
+pub enum TypeError {
+    InvalidSize, InvalidType, InvalidField, Redefined, InvalidAlignment,
+    InvalidDeclaration { at: u64 }, UnknownName { at: u64 }, InvalidXml, UnsupportedXml,
+    MissingSpacebaseResolver, MissingFlowResolver,
+}
+
+@overflow(wrap)
+pub fn hash_name(name: str) -> u64 {
+    let result: u64 = 123
+    for index in 0..name.len() {
+        let byte = name.byte(index)
+        result = ((result << 8) | (result >> 56)) + byte.to_i8().to_i64().to_u64()
+        if (result & 1) == 0 { result = result ^ 0xfeabfeab }
+    }
+    result | 0xc000000000000000
+}
+
+@overflow(wrap)
+pub fn hash_size(id: u64, size: i32) -> u64 {
+    id ^ (size.to_i64().to_u64() * 0x98251033aecbabaf)
+}
+
+fn calc_align_size_wide(size: i64, alignment: i64) -> i64 {
+    let remain = size % alignment
+    if remain == 0 { size } else { size + alignment - remain }
+}
+
+pub fn calc_align_size(size: i32, alignment: i32) -> i32 {
+    calc_align_size_wide(size.to_i64(), alignment.to_i64()).to_i32()
+}
+
+pub fn Datatype.set_char(mut t: Datatype) {
+    t.kind = .Char
+    t.flags = t.flags | ASCII
+    t.submeta = if t.meta == .Int { 19 } else { 18 }
+}
+
+pub fn Datatype.set_unicode(mut t: Datatype) {
+    t.kind = .Unicode
+    t.flags = t.flags | match t.size { 1 => ASCII, 2 => UTF16, 4 => UTF32, _ => 0 }
+    t.submeta = if t.meta == .Int { 12 } else { 11 }
+}

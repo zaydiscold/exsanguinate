@@ -1,0 +1,97 @@
+/// Ghidra type.cc and type.hh (Apache 2.0). Construction and dependency queries.
+namespace dtypes
+
+pub fn TypeFactory.get_type_char_by_size(f: TypeFactory, size: i32) -> u32 fails { TypeError } {
+    let found = f.find_char(size)
+    if found == NIL { fail TypeError.InvalidSize }
+    found
+}
+
+pub fn TypeFactory.get_type_partial_struct(mut f: TypeFactory, container: u32, offset: i32, size: i32) -> u32 fails { TypeError } {
+    f.get_type_partial(Kind.PartialStruct, container, offset, size)?
+}
+
+pub fn TypeFactory.get_type_partial_union(mut f: TypeFactory, container: u32, offset: i32, size: i32) -> u32 fails { TypeError } {
+    f.get_type_partial(Kind.PartialUnion, container, offset, size)?
+}
+
+pub fn TypeFactory.get_type_partial_enum(mut f: TypeFactory, container: u32, offset: i32, size: i32) -> u32 fails { TypeError } {
+    f.get_type_partial(Kind.PartialEnum, container, offset, size)?
+}
+
+pub fn TypeFactory.resize_pointer(mut f: TypeFactory, pointer: u32, size: i32) -> u32 fails { TypeError } {
+    if pointer.to_u64() >= f.len() { fail TypeError.InvalidType }
+    let t = f.get(pointer)
+    if t.kind != .Pointer && t.kind != .PointerRel { fail TypeError.InvalidType }
+    let target = t.component
+    let word = t.word_size
+    f.get_type_pointer(size, target, word)?
+}
+
+pub fn TypeFactory.get_type_pointer_rel_ephemeral(mut f: TypeFactory, parent_ptr: u32, target: u32, offset: i32) -> u32 fails { TypeError } {
+    if parent_ptr.to_u64() >= f.len() || f.get(parent_ptr).kind != .Pointer { fail TypeError.InvalidType }
+    let size = f.get(parent_ptr).size
+    let parent = f.get(parent_ptr).component
+    let word = f.get(parent_ptr).word_size
+    f.get_type_pointer_rel(size, parent, target, word, offset, "")?
+}
+
+pub fn TypeFactory.get_ptr_to_from_parent(mut f: TypeFactory, parent: u32, offset: i32) -> u32 fails { TypeError } {
+    if offset <= 0 { return f.get_base(1, Meta.Unknown)? }
+    let subtype = Component { type_id: parent, offset: offset.to_i64() }
+    while subtype.type_id != NIL && subtype.offset != 0 {
+        subtype = f.get_sub_type(subtype.type_id, subtype.offset)?
+    }
+    if subtype.type_id == NIL { f.get_base(1, Meta.Unknown)? } else { subtype.type_id }
+}
+
+pub fn TypeFactory.num_depend(f: TypeFactory, id: u32) -> u64 {
+    let t = f.get(id)
+    match t.kind {
+        .Pointer | .PointerRel | .Array => 1,
+        .Struct | .Union => t.fields.len(),
+        .PartialUnion => f.get(t.parent).fields.len(),
+        _ => 0,
+    }
+}
+
+pub fn TypeFactory.get_depend(f: TypeFactory, id: u32, index: u64) -> u32 {
+    if index >= f.num_depend(id) { return NIL }
+    let t = f.get(id)
+    match t.kind {
+        .Pointer | .PointerRel | .Array => t.component,
+        .Struct | .Union => t.fields[index].type_id,
+        .PartialUnion => {
+            let field = f.get(t.parent).fields[index].type_id
+            if f.get(field).size == t.size { field } else { t.stripped }
+        },
+        _ => NIL,
+    }
+}
+
+pub fn TypeFactory.resolve_incomplete_typedefs(mut f: TypeFactory) fails { TypeError } {
+    let changed = true
+    while changed {
+        changed = false
+        for i in 0..f.len() {
+            let id = i.to_u32()
+            let source = f.get(id).typedef_imm
+            if source == NIL || !f.get(id).has(INCOMPLETE) || f.get(source).has(INCOMPLETE) { continue }
+            let sized = f.get(source)
+            let size = sized.size
+            let align = sized.alignment
+            let flags = sized.flags
+            let kind = sized.kind
+            if kind == .Struct || kind == .Union {
+                let fields = sized.fields.clone()
+                f.set_fields(id, move fields, size, align, flags)?
+                changed = true
+            } else if kind == .Code {
+                let proto = sized.prototype.clone()
+                f.types[i].prototype = move proto
+                f.types[i].flags = f.get(id).flags & ~INCOMPLETE
+                changed = true
+            }
+        }
+    }
+}

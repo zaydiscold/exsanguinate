@@ -1,0 +1,207 @@
+/// Ghidra type.cc (Apache 2.0). Encoding type definitions, references and groups.
+namespace dtypes
+
+fn put_attr(mut out: std.bytes.Bytes, key: str, value: str) {
+    out.push_str(" $key=\"")
+    xml.escape_attr(mut out, value)
+    out.push_byte('"')
+}
+
+fn put_num_attr(mut out: std.bytes.Bytes, key: str, value: i64) {
+    out.push_str(" $key=\"")
+    out.push_i64(value)
+    out.push_byte('"')
+}
+
+fn put_unsigned_attr(mut out: std.bytes.Bytes, key: str, value: u64) {
+    out.push_str(" $key=\"0x")
+    out.push_hex(value, 0, .Lower)
+    out.push_byte('"')
+}
+
+fn put_name_id(mut out: std.bytes.Bytes, t: Datatype) {
+    put_attr(mut out, "name", t.name)
+    let variable = t.has(VARIABLE_LENGTH)
+    let id = if variable { hash_size(t.id, t.size) } else { t.id }
+    if id != 0 { put_unsigned_attr(mut out, "id", id) }
+}
+
+fn put_format(mut out: std.bytes.Bytes, t: Datatype) {
+    let format = xml_format_name((t.flags >> 12) & 7)
+    if !format.is_empty() { put_attr(mut out, "format", format) }
+}
+
+fn encode_meta(t: Datatype) -> Meta {
+    match t.kind {
+        .Enum => if t.meta == .Int { Meta.EnumInt } else { Meta.EnumUint },
+        .PointerRel => Meta.PtrRel,
+        .PartialEnum => Meta.PartialEnum,
+        _ => t.meta,
+    }
+}
+
+fn TypeFactory.encode_into(f: TypeFactory, id: u32, reference: bool, mut out: std.bytes.Bytes) fails { TypeError } {
+    let t = f.get(id)
+    if t.kind == .Void && t.typedef_imm == NIL {
+        out.push_str("<void/>")
+        return
+    }
+    if reference && t.id != 0 && t.meta != .Void {
+        out.push_str("<typeref")
+        put_name_id(mut out, t)
+        if t.has(VARIABLE_LENGTH) { put_num_attr(mut out, "size", t.size.to_i64()) }
+        out.push_str("/>")
+        return
+    }
+    if t.typedef_imm != NIL && t.kind != .Base && t.kind != .PointerRel &&
+        t.kind != .PartialStruct && t.kind != .PartialUnion && t.kind != .PartialEnum {
+        out.push_str("<def")
+        put_name_id(mut out, t)
+        put_format(mut out, t)
+        out.push_byte('>')
+        f.encode_into(t.typedef_imm, true, mut out)?
+        out.push_str("</def>")
+        return
+    }
+    out.push_str("<type")
+    put_name_id(mut out, t)
+    put_num_attr(mut out, "size", t.size.to_i64())
+    put_attr(mut out, "metatype", encode_meta(t).xml_name())
+    if t.kind == .Struct || t.kind == .Union { put_num_attr(mut out, "alignment", t.alignment.to_i64()) }
+    if t.has(CORE) { put_attr(mut out, "core", "true") }
+    if t.has(VARIABLE_LENGTH) { put_attr(mut out, "varlength", "true") }
+    if t.has(OPAQUE_STRING) { put_attr(mut out, "opaquestring", "true") }
+    put_format(mut out, t)
+    match t.kind {
+        .Base | .Void | .PartialStruct => { out.push_str("/>"); return },
+        .Char => { out.push_str(" char=\"true\"/>"); return },
+        .Unicode => { out.push_str(" utf=\"true\"/>"); return },
+        .Pointer | .PointerRel => {
+            if t.word_size != 1 { put_unsigned_attr(mut out, "wordsize", t.word_size.to_u64()) }
+            if !t.space_name.is_empty() { put_attr(mut out, "space", t.space_name) }
+            out.push_byte('>')
+            f.encode_into(t.component, t.kind != .PointerRel, mut out)?
+            if t.kind == .PointerRel {
+                f.encode_into(t.parent, true, mut out)?
+                out.push_str("<off>")
+                out.push_i64(t.offset.to_i64())
+                out.push_str("</off>")
+            }
+        },
+        .Array => {
+            put_num_attr(mut out, "arraysize", t.count.to_i64())
+            out.push_byte('>')
+            f.encode_into(t.component, true, mut out)?
+        },
+        .Enum => {
+            out.push_byte('>')
+            for entry in t.values {
+                out.push_str("<val")
+                put_attr(mut out, "name", entry.name)
+                put_unsigned_attr(mut out, "value", entry.value)
+                out.push_str("/>")
+            }
+        },
+        .Struct | .Union => {
+            out.push_byte('>')
+            for field in t.fields {
+                out.push_str("<field")
+                put_attr(mut out, "name", field.name)
+                put_num_attr(mut out, "offset", field.offset.to_i64())
+                if field.offset != field.ident { put_num_attr(mut out, "id", field.ident.to_i64()) }
+                out.push_byte('>')
+                f.encode_into(field.type_id, true, mut out)?
+                out.push_str("</field>")
+            }
+        },
+        .PartialUnion | .PartialEnum => {
+            put_num_attr(mut out, "offset", t.offset.to_i64())
+            out.push_byte('>')
+            f.encode_into(t.parent, true, mut out)?
+        },
+        .Code => {
+            out.push_byte('>')
+            if t.prototype is .Some(proto) {
+                out.push_str("<prototype")
+                put_attr(mut out, "model", proto.model)
+                if (proto.flags & 1) != 0 { put_attr(mut out, "dotdotdot", "true") }
+                out.push_str("><returnsym><addr/>")
+                f.encode_into(proto.output, true, mut out)?
+                out.push_str("</returnsym><internallist>")
+                for arg in proto.inputs {
+                    out.push_str("<param><addr/>")
+                    f.encode_into(arg, true, mut out)?
+                    out.push_str("</param>")
+                }
+                out.push_str("</internallist></prototype>")
+            }
+        },
+        .Spacebase => {
+            put_attr(mut out, "space", t.space_name)
+            out.push_str("><addr")
+            if t.frame is .Some(frame) {
+                let name = for other in f.types {
+                    if other.space == frame.space && !other.space_name.is_empty() {
+                        break other.space_name.clone()
+                    }
+                } else { "" }
+                if name.is_empty() { fail TypeError.UnsupportedXml }
+                put_attr(mut out, "space", name)
+                put_unsigned_attr(mut out, "offset", frame.offset)
+            }
+            out.push_str("/>")
+        },
+    }
+    out.push_str("</type>")
+}
+
+pub fn TypeFactory.encode_type(f: TypeFactory, id: u32) -> str fails { TypeError } {
+    let out = std.bytes.Bytes.new()
+    f.encode_into(id, false, mut out)?
+    try { out.to_str()? } catch { _ => fail TypeError.InvalidXml }
+}
+
+pub fn TypeFactory.encode_type_ref(f: TypeFactory, id: u32) -> str fails { TypeError } {
+    let out = std.bytes.Bytes.new()
+    f.encode_into(id, true, mut out)?
+    try { out.to_str()? } catch { _ => fail TypeError.InvalidXml }
+}
+
+fn TypeFactory.encode_group(f: TypeFactory, core: bool) -> str fails { TypeError } {
+    let out = std.bytes.Bytes.new()
+    let tag = if core { "coretypes" } else { "typegrp" }
+    out.push_str("<$tag>")
+    let order = if core { f.sorted_types() } else { f.dependent_order() }
+    for id in order {
+        let t = f.get(id)
+        let aggregate = t.meta == .Ptr || t.meta == .Array || t.meta == .Struct || t.meta == .Union
+        let saved_as_core = t.has(CORE) && !aggregate
+        if core != saved_as_core || (!core && t.name.is_empty()) { continue }
+        f.encode_into(id, false, mut out)?
+    }
+    out.push_str("</$tag>")
+    try { out.to_str()? } catch { _ => fail TypeError.InvalidXml }
+}
+
+pub fn TypeFactory.encode_type_group(f: TypeFactory) -> str fails { TypeError } { f.encode_group(false)? }
+pub fn TypeFactory.encode_core_types(f: TypeFactory) -> str fails { TypeError } { f.encode_group(true)? }
+
+pub fn DataOrganization.encode_data_organization(org: DataOrganization) -> str fails { TypeError } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("<data_organization>")
+    for (name, size) in [("integer_size", org.int_size), ("long_size", org.long_size),
+        ("char_size", org.char_size), ("wchar_size", org.wchar_size), ("pointer_size", org.pointer_size)] {
+        out.push_str("<$name")
+        put_num_attr(mut out, "value", size.to_i64())
+        out.push_str("/>")
+    }
+    out.push_str("<size_alignment_map>")
+    for i in 1..org.alignments.len() {
+        out.push_str("<entry")
+        put_num_attr(mut out, "size", i.to_i64())
+        put_num_attr(mut out, "alignment", org.alignments[i].to_i64())
+        out.push_str("/>")
+    }
+    out.push_str("</size_alignment_map></data_organization>")
+    try { out.to_str()? } catch { _ => fail TypeError.InvalidXml }
+}
