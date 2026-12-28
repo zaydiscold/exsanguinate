@@ -77,15 +77,7 @@ fn Funcdata.link_call(mut f: Funcdata, k: u64) {
 }
 
 pub fn action_prototype_types(mut f: Funcdata, big: bool) {
-    let order: Vec<u32> = []
-    for i in 0u64..f.calls.len() {
-        if f.ops[f.calls[i].op.to_u64()].parent != NIL && (f.ops[f.calls[i].op.to_u64()].flags & OP_HAS_CALLSPEC) != 0 { order.push(i.to_u32()) }
-    }
-    order.sort_by(|a: u32, b: u32| -> Ordering {
-        let x = f.ops[f.calls[a.to_u64()].op.to_u64()]
-        let y = f.ops[f.calls[b.to_u64()].op.to_u64()]
-        x.parent.cmp(y.parent).then(x.seq.order.cmp(y.seq.order))
-    })
+    let order = f.call_order()
     for id in order {
         let op = f.calls[id.to_u64()].op
         f.extra_pop_setup(op)

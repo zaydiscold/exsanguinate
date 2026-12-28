@@ -1,0 +1,248 @@
+/// CoverBlock, Cover and PcodeOpSet intersections from cover.cc.
+namespace dcore
+
+pub const COVER_BEGIN: u32 = NIL
+pub const COVER_END: u32 = 0xFFFF_FFFE
+pub const COVER_INPUT: u32 = 0xFFFF_FFFD
+
+@derive(Copy)
+pub struct CoverBlock {
+    pub block: u32
+    pub start: u32 = COVER_BEGIN
+    pub stop: u32 = COVER_BEGIN
+}
+
+pub fn Funcdata.cover_index(f: Funcdata, id: u32) -> u32 {
+    if id == COVER_BEGIN || id == COVER_INPUT { return 0 }
+    if id == COVER_END { return std.u32.MAX }
+    let p = f.ops[id.to_u64()]
+    if p.code == CPUI_MULTIEQUAL { return 0 }
+    if p.code == CPUI_INDIRECT {
+        let marker = f.vars[f.input(id, 1).to_u64()]
+        if marker.space == IOP_SPACE { return f.ops[marker.offset].seq.order }
+    }
+    p.seq.order
+}
+
+pub fn CoverBlock.empty(c: CoverBlock) -> bool { c.start == COVER_BEGIN && c.stop == COVER_BEGIN }
+
+pub fn CoverBlock.contain(c: CoverBlock, f: Funcdata, point: u32) -> bool {
+    if c.empty() { return false }
+    let a = f.cover_index(c.start)
+    let b = f.cover_index(c.stop)
+    let p = f.cover_index(point)
+    if a <= b { p >= a && p <= b } else { p >= a || p <= b }
+}
+
+pub fn CoverBlock.boundary(c: CoverBlock, f: Funcdata, point: u32) -> u32 {
+    if c.empty() { return 0 }
+    let p = f.cover_index(point)
+    if c.start != COVER_BEGIN && f.cover_index(c.start) == p { return 2 }
+    if f.cover_index(c.stop) == p { 1 } else { 0 }
+}
+
+pub fn CoverBlock.intersect(c: CoverBlock, f: Funcdata, other: CoverBlock) -> u32 {
+    if c.empty() || other.empty() || c.block != other.block { return 0 }
+    let a = f.cover_index(c.start)
+    let b = f.cover_index(c.stop)
+    let x = f.cover_index(other.start)
+    let y = f.cover_index(other.stop)
+    let separate = if a <= b && x <= y { b <= x || y <= a }
+        else if a <= b { a >= y && b <= x }
+        else if x <= y { x >= b && y <= a }
+        else { false }
+    if !separate { 2 } else if a == y || b == x { 1 } else { 0 }
+}
+
+pub fn CoverBlock.merged(c: CoverBlock, f: Funcdata, other: CoverBlock) -> CoverBlock {
+    if other.empty() { return c }
+    if c.empty() { return other }
+    let a = f.cover_index(c.start)
+    let x = f.cover_index(other.start)
+    let adjacent = x == 0 && c.stop == COVER_END
+    let reverse = a == 0 && other.stop == COVER_END
+    let left = reverse || other.contain(f, c.start)
+    let right = adjacent || c.contain(f, other.start)
+    if left && right && (a != x || adjacent || reverse) { return CoverBlock { block: c.block, stop: COVER_END } }
+    let out = c
+    if left { out.start = other.start }
+    else if !right {
+        if a < x { out.stop = other.stop } else { out.start = other.start }
+        return out
+    }
+    if adjacent || other.contain(f, c.stop) { out.stop = other.stop }
+    out
+}
+
+pub struct Cover { pub spans: Vec<CoverBlock> }
+
+pub fn Cover.new() -> Cover { Cover { spans: [] } }
+
+fn Cover.lower_bound(c: Cover, block: u32) -> u64 {
+    let lo = 0u64
+    let hi = c.spans.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if c.spans[mid].block < block { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+pub fn Cover.get(c: Cover, block: u32) -> CoverBlock {
+    let i = c.lower_bound(block)
+    if i < c.spans.len() && c.spans[i].block == block { c.spans[i] } else { CoverBlock { block: block } }
+}
+
+fn Cover.ensure(mut c: Cover, block: u32) -> u64 {
+    let i = c.lower_bound(block)
+    let j = c.spans.len()
+    if i < j && c.spans[i].block == block { return i }
+    let blank = CoverBlock { block: block }
+    c.spans.push(blank)
+    while j > i {
+        c.spans[j] = c.spans[j - 1]
+        j -= 1
+    }
+    c.spans[i] = blank
+    i
+}
+
+pub fn Cover.compare_to(c: Cover, other: Cover) -> Ordering {
+    let a = if c.spans.len() == 0 { 1000000u32 } else { c.spans[0].block }
+    let b = if other.spans.len() == 0 { 1000000u32 } else { other.spans[0].block }
+    a.cmp(b)
+}
+
+pub fn Cover.intersect_by_block(c: Cover, f: Funcdata, other: Cover, block: u32) -> u32 {
+    c.get(block).intersect(f, other.get(block))
+}
+
+pub fn Cover.intersect(c: Cover, f: Funcdata, other: Cover) -> u32 {
+    let i = 0u64
+    let j = 0u64
+    let result = 0u32
+    while i < c.spans.len() && j < other.spans.len() {
+        let a = c.spans[i]
+        let b = other.spans[j]
+        if a.block < b.block { i += 1; continue }
+        if a.block > b.block { j += 1; continue }
+        let val = a.intersect(f, b)
+        if val == 2 { return val }
+        if val == 1 { result = 1 }
+        i += 1
+        j += 1
+    }
+    result
+}
+
+pub fn Cover.intersect_list(c: Cover, f: Funcdata, other: Cover, level: u32) -> Vec<u32> {
+    let list: Vec<u32> = []
+    for a in c.spans {
+        let b = other.get(a.block)
+        if !b.empty() && a.intersect(f, b) >= level { list.push(a.block) }
+    }
+    list
+}
+
+pub fn Cover.contain(c: Cover, f: Funcdata, op: u32, level: u32) -> bool {
+    let span = c.get(f.ops[op.to_u64()].parent)
+    span.contain(f, op) && (level == 1 || span.boundary(f, op) == 0)
+}
+
+pub fn Cover.intersect_ops(c: Cover, f: Funcdata, ids: Vec<u32>, affects: fn(u32) -> bool) -> bool {
+    for id in ids { if c.contain(f, id, 2) && affects(id) { return true } }
+    false
+}
+
+pub fn Cover.contain_varnode_def(c: Cover, f: Funcdata, vn: u32) -> u32 {
+    let op = f.vars[vn.to_u64()].def
+    let block = if op == NIL { 0u32 } else { f.ops[op.to_u64()].parent }
+    let point = if op == NIL { COVER_INPUT } else { op }
+    let span = c.get(block)
+    if !span.contain(f, point) { return 0 }
+    match span.boundary(f, point) { 0 => 1, 2 => 2, _ => 3 }
+}
+
+pub fn Cover.merge(mut c: Cover, f: Funcdata, other: Cover) {
+    for span in other.spans {
+        let i = c.ensure(span.block)
+        c.spans[i] = c.spans[i].merged(f, span)
+    }
+}
+
+pub fn Cover.add_def_point(mut c: Cover, f: Funcdata, vn: u32) {
+    c.spans.truncate(0)
+    let v = f.vars[vn.to_u64()]
+    if v.is_written() {
+        let b = f.ops[v.def.to_u64()].parent
+        c.spans.push(CoverBlock { block: b, start: v.def, stop: v.def })
+    } else if v.is_input() {
+        c.spans.push(CoverBlock { block: 0, start: COVER_INPUT, stop: COVER_INPUT })
+    }
+}
+
+fn CoverBlock.phi_tip(c: CoverBlock, f: Funcdata) -> bool {
+    c.start == COVER_BEGIN && c.stop < COVER_INPUT && f.ops[c.stop.to_u64()].code == CPUI_MULTIEQUAL
+}
+
+fn Cover.fill_predecessors(mut c: Cover, f: Funcdata, mut work: Vec<u32>) {
+    while work.len() != 0 {
+        let n = work.len() - 1
+        let b = work[n]
+        work.truncate(n)
+        let i = c.ensure(b)
+        let span = c.spans[i]
+        if span.empty() { c.spans[i].stop = COVER_END }
+        else {
+            if f.cover_index(span.stop) >= f.cover_index(span.start) { c.spans[i].stop = COVER_END }
+            if !span.phi_tip(f) { continue }
+        }
+        for pred in f.blocks[b.to_u64()].pred { work.push(pred) }
+    }
+}
+
+pub fn Cover.add_ref_point(mut c: Cover, f: Funcdata, op: u32, vn: u32) {
+    let p = f.ops[op.to_u64()]
+    if p.parent == NIL { return }
+    let b = p.parent.to_u64()
+    let i = c.ensure(p.parent)
+    let span = c.spans[i]
+    if span.empty() { c.spans[i].stop = op }
+    else if span.contain(f, op) {
+        if p.code != CPUI_MULTIEQUAL { return }
+    } else {
+        c.spans[i].stop = op
+        if f.cover_index(op) >= f.cover_index(span.start) && !span.phi_tip(f) { return }
+    }
+    let work: Vec<u32> = []
+    for j in 0u64..f.blocks[b].pred.len() {
+        if p.code != CPUI_MULTIEQUAL || f.input(op, j.to_u32()) == vn { work.push(f.blocks[b].pred[j]) }
+    }
+    c.fill_predecessors(f, mut work)
+}
+
+pub fn Cover.rebuild(mut c: Cover, f: Funcdata, vn: u32) {
+    c.add_def_point(f, vn)
+    let path: Vec<u32> = [vn]
+    let i = 0u64
+    while i < path.len() {
+        let edge = f.vars[path[i].to_u64()].first_use
+        while edge != NIL {
+            let item = f.uses[edge.to_u64()]
+            c.add_ref_point(f, item.op, vn)
+            let out = f.ops[item.op.to_u64()].out
+            if out != NIL && (f.vars[out.to_u64()].flags & VN_IMPLIED) != 0 {
+                let seen = for id in path { if id == out { break true } } else { false }
+                if !seen { path.push(out) }
+            }
+            edge = item.next
+        }
+        i += 1
+    }
+}
+
+pub fn Funcdata.cover(f: Funcdata, vn: u32) -> Cover {
+    let c = Cover.new()
+    c.rebuild(f, vn)
+    c
+}

@@ -1,0 +1,241 @@
+/// TaskList, Heritage::placeMultiequals, renameRecurse and heritage from heritage.cc.
+namespace dcore
+
+fn Funcdata.space_delay(f: Funcdata, l: sleigh.Language, space: u32) -> u32 {
+    if space == STACK_SPACE {
+        if f.stack_pointer.space == NIL { return 1 }
+        return l.spaces[f.stack_pointer.space.to_u64()].delay + 1
+    }
+    if space == 0 || space.to_u64() >= l.spaces.len() || l.spaces[space.to_u64()].kind == sleigh.SpaceKind.Other { return NIL }
+    l.spaces[space.to_u64()].delay
+}
+
+fn Funcdata.address_size(f: Funcdata, l: sleigh.Language, space: u32) -> u32 {
+    if space == STACK_SPACE { f.stack_pointer.size } else { l.spaces[space.to_u64()].size }
+}
+
+fn Funcdata.heritage_ids(f: Funcdata, l: sleigh.Language) -> Vec<u32> {
+    let ids: Vec<u32> = []
+    for id in f.location_order() {
+        let v = f.vars[id.to_u64()]
+        if (v.flags & VN_ANNOTATION) != 0 || (v.addl & VA_WRITEMASK) != 0 { continue }
+        if v.is_free() && v.has_no_descend() { continue }
+        if f.space_delay(l, v.space) > f.heritage_pass { continue }
+        ids.push(id)
+    }
+    ids
+}
+
+fn Funcdata.call_order(f: Funcdata) -> Vec<u32> {
+    let ids: Vec<u32> = []
+    for i in 0u64..f.calls.len() {
+        let p = f.ops[f.calls[i].op.to_u64()]
+        if p.parent != NIL && (p.flags & OP_HAS_CALLSPEC) != 0 { ids.push(i.to_u32()) }
+    }
+    ids.sort_by(|a: u32, b: u32| -> Ordering {
+        let x = f.ops[f.calls[a.to_u64()].op.to_u64()]
+        let y = f.ops[f.calls[b.to_u64()].op.to_u64()]
+        x.parent.cmp(y.parent).then(x.seq.order.cmp(y.seq.order))
+    })
+    ids
+}
+
+fn Funcdata.place_phi(mut f: Funcdata, r: Region, block: u32) {
+    let b = block.to_u64()
+    let n = f.blocks[b].pred.len().to_u32()
+    let pc = f.blocks[b].start
+    let op = f.new_op(n, pc)
+    let out = f.new_varnode_out(r.loc.size, r.loc.space, r.loc.offset, op)
+    f.activate(out, r)
+    f.op_set_opcode(op, CPUI_MULTIEQUAL)
+    for slot in 0u32..n {
+        let v = f.new_storage(r.loc)
+        f.vars[v.to_u64()].group = r.id
+        f.op_set_input(op, v, slot)
+    }
+    f.op_insert_begin(op, block)
+}
+
+struct RangeNodes {
+    inputs: Vec<u32>
+    writes: Vec<u32>
+    reads: Vec<u32>
+}
+
+fn RangeNodes.new() -> RangeNodes { RangeNodes { inputs: [], writes: [], reads: [] } }
+
+fn RangeNodes.collect(mut nodes: RangeNodes, f: Funcdata, id: u32) {
+    let v = f.vars[id.to_u64()]
+    if v.is_input() { nodes.inputs.push(id) }
+    else if v.is_written() { nodes.writes.push(id) }
+    else if !v.has_no_descend() { nodes.reads.push(id) }
+}
+
+fn Funcdata.place_range(mut f: Funcdata, tree: DomTree, calls: Vec<u32>, r: Region, mut nodes: RangeNodes, old: bool) fails { Unsupported } {
+    if nodes.reads.len() == 0 && (r.loc.space == f.unique_space || old) { return }
+    f.guard_input(r, nodes.inputs)?
+    for id in nodes.reads {
+        let v = f.vars[id.to_u64()]
+        if v.size < r.loc.size {
+            let op = f.lone_descend(id)
+            if op == NIL { fail Unsupported.MalformedOp }
+            f.sub_read(r, id, op, r.overlap(v))
+        } else { f.activate(id, r) }
+    }
+    for j in 0u64..nodes.writes.len() {
+        let vn = nodes.writes[j]
+        let v = f.vars[vn.to_u64()]
+        let dst = if v.size < r.loc.size { f.normalize_write(r, vn) } else { vn }
+        f.activate(dst, r)
+        nodes.writes[j] = dst
+    }
+    if !old {
+        f.guard_calls(r, calls, mut nodes.writes)
+        f.guard_returns(r)
+        f.guard_memory(r, mut nodes.writes)
+    }
+    let blocks = tree.merges(f, nodes.writes)
+    for b in blocks { f.place_phi(r, b) }
+}
+
+fn Funcdata.place_multiequals(mut f: Funcdata, l: sleigh.Language, tree: DomTree) -> u64 fails { Unsupported } {
+    let ids = f.heritage_ids(l)
+    let calls = f.call_order()
+    let i = 0u64
+    let group = 0u32
+    while i < ids.len() {
+        let first = f.vars[ids[i].to_u64()]
+        let limit = first.offset
+        let nodes = RangeNodes.new()
+        let old = false
+        loop {
+            let v = f.vars[ids[i].to_u64()]
+            let end = v.offset.wrapping_add(v.size.to_u64())
+            if end < v.offset { fail Unsupported.PartialOverlap }
+            if end > limit { limit = end }
+            if v.group != NIL { old = true }
+            nodes.collect(f, ids[i])
+            i += 1
+            if i == ids.len() { break }
+            let next = f.vars[ids[i].to_u64()]
+            if next.space != first.space || next.offset >= limit { break }
+        }
+        let loc = sleigh.Var { space: first.space, offset: first.offset, size: (limit - first.offset).to_u32() }
+        let big = if loc.space == STACK_SPACE { l.big } else { l.spaces[loc.space.to_u64()].big }
+        let r = Region { loc: loc, id: group, big: big, addr_size: f.address_size(l, loc.space) }
+        let cuts = nodes.refinement(f, loc)
+        if cuts.len() == 0 {
+            f.place_range(tree, calls, r, mut nodes, old)?
+            group += 1
+        } else {
+            group = f.refine_range(tree, calls, r, nodes, old, cuts)?
+        }
+    }
+    group.to_u64()
+}
+
+struct VariableStack {
+    top: Vec<u32>
+    previous: Vec<u32>
+    inputs: Vec<u32>
+    pushed: Vec<u32>
+}
+
+fn Funcdata.rename_slot(mut f: Funcdata, mut stack: VariableStack, id: u32, slot: u32, phi: bool) {
+    let old = f.input(id, slot)
+    if old == NIL { return }
+    let v = f.vars[old.to_u64()]
+    if !v.is_free() || v.group == NIL || (!phi && (v.addl & VA_ACTIVEHERITAGE) == 0) { return }
+    let key = v.group.to_u64()
+    let value = stack.top[key]
+    if value != NIL && !phi {
+        let def = f.vars[value.to_u64()].def
+        if def != NIL && f.ops[def.to_u64()].code == CPUI_INDIRECT {
+            let marker = f.vars[f.input(def, 1).to_u64()]
+            if marker.space == IOP_SPACE && marker.offset == id.to_u64() { value = stack.previous[value.to_u64()] }
+        }
+    }
+    if value == NIL {
+        if stack.inputs[key] == NIL {
+            let fresh = f.new_varnode(v.size, v.space, v.offset)
+            let input = f.set_input_varnode(fresh)
+            stack.inputs[key] = input
+        }
+        value = stack.inputs[key]
+    }
+    f.vars[old.to_u64()].addl &= ~VA_ACTIVEHERITAGE
+    f.op_set_input(id, value, slot)
+    if f.vars[old.to_u64()].has_no_descend() { f.vars[old.to_u64()].gone = true }
+}
+
+fn Funcdata.rename_block(mut f: Funcdata, mut stack: VariableStack, b: u64) {
+    let id = f.blocks[b].first
+    while id != NIL {
+        let p = f.ops[id.to_u64()]
+        if p.code != CPUI_MULTIEQUAL {
+            for slot in 0u32..p.n_ins { f.rename_slot(mut stack, id, slot, false) }
+        }
+        if p.out != NIL && (f.vars[p.out.to_u64()].addl & VA_ACTIVEHERITAGE) != 0 {
+            let key = f.vars[p.out.to_u64()].group.to_u64()
+            f.vars[p.out.to_u64()].addl &= ~VA_ACTIVEHERITAGE
+            stack.previous[p.out.to_u64()] = stack.top[key]
+            stack.top[key] = p.out
+            stack.pushed.push(p.out)
+        }
+        id = p.next
+    }
+    for j in 0u64..f.blocks[b].succ.len() {
+        let target = f.blocks[b].succ[j]
+        let dest = target.to_u64()
+        let same = 0u32
+        for k in 0u64..j { if f.blocks[b].succ[k] == target { same += 1 } }
+        let slot = 0u32
+        for pred in f.blocks[dest].pred {
+            if pred.to_u64() == b {
+                if same == 0 { break }
+                same -= 1
+            }
+            slot += 1
+        }
+        let phi = f.blocks[dest].first
+        while phi != NIL && f.ops[phi.to_u64()].code == CPUI_MULTIEQUAL {
+            f.rename_slot(mut stack, phi, slot, true)
+            phi = f.ops[phi.to_u64()].next
+        }
+    }
+}
+
+fn Funcdata.rename(mut f: Funcdata, tree: DomTree, count: u64) {
+    let stack = VariableStack { top: std.Vec.filled(count, NIL), previous: std.Vec.filled(f.vars.len(), NIL),
+        inputs: std.Vec.filled(count, NIL), pushed: [] }
+    let visits: Vec<(u32, u64)> = [(0u32, 0u64)]
+    while visits.len() != 0 {
+        let n = visits.len() - 1
+        let (id, start) = visits[n]
+        visits.truncate(n)
+        if id == NIL {
+            while stack.pushed.len() > start {
+                let last = stack.pushed.len() - 1
+                let v = stack.pushed[last].to_u64()
+                let key = f.vars[v].group.to_u64()
+                stack.top[key] = stack.previous[v]
+                stack.pushed.truncate(last)
+            }
+        } else {
+            let b = id.to_u64()
+            visits.push((NIL, stack.pushed.len()))
+            f.rename_block(mut stack, b)
+            let size = tree.children[b].len()
+            for j in 0u64..size { visits.push((tree.children[b][size - 1 - j], 0u64)) }
+        }
+    }
+}
+
+pub fn action_heritage(mut f: Funcdata, l: sleigh.Language) fails { Unsupported } {
+    if f.blocks.len() == 0 { fail Unsupported.NoCode }
+    f.process_joins(l)?
+    let tree = DomTree.build(f)
+    let count = f.place_multiequals(l, tree)?
+    f.rename(tree, count)
+    f.heritage_pass += 1
+}

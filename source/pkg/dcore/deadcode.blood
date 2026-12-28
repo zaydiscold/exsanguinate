@@ -1,0 +1,192 @@
+/// ActionDeadCode from coreaction.cc and Varnode::isEventualConstant from varnode.cc.
+namespace dcore
+
+fn Funcdata.push_consumed(mut f: Funcdata, mut work: Vec<u32>, vn: u32, mask: u64) {
+    if vn == NIL { return }
+    let i = vn.to_u64()
+    let v = f.vars[i]
+    let bits = (mask | v.consume) & calc_mask(v.size)
+    if bits == v.consume && (v.addl & VA_VACCONSUME) != 0 { return }
+    f.vars[i].consume = bits
+    f.vars[i].addl |= VA_VACCONSUME | VA_LISCONSUME
+    if (v.addl & VA_LISCONSUME) == 0 && v.def != NIL { work.push(vn) }
+}
+
+fn Funcdata.propagate_consumed(mut f: Funcdata, mut work: Vec<u32>) {
+    let last = work.len() - 1
+    let vn = work[last].to_u64()
+    work.truncate(last)
+    f.vars[vn].addl &= ~VA_LISCONSUME
+    let v = f.vars[vn]
+    let c = v.consume
+    let id = v.def
+    let p = f.ops[id.to_u64()]
+    if p.n_ins == 0 || p.code == CPUI_CALL || p.code == CPUI_CALLIND { return }
+    let arg = f.input(id, 0)
+    let other = f.input(id, 1)
+    let x = f.vars[arg.to_u64()]
+    let y = if other == NIL { x } else { f.vars[other.to_u64()] }
+    let all = if c == 0 { 0u64 } else { std.u64.MAX }
+    let a = all
+    let b = all
+    match p.code {
+        1 | 17 | 25 => a = c,
+        11 | 12 | 15 | 16 => { a = all & (x.nzmask | y.nzmask); b = a },
+        18 => {
+            let full = calc_mask(x.size)
+            a = c & full
+            if c > full { a |= full ^ (full >> 1) }
+        },
+        19 | 20 => { a = cover_mask(c); b = a },
+        26 | 28 => { a = c; b = c },
+        27 => { a = if y.is_constant() { c & y.offset } else { c }; b = c },
+        29 => {
+            if y.is_constant() {
+                let n = y.offset
+                a = shift_right(c, n)
+                if v.size > 8 {
+                    let bits = v.size.to_u64() * 8
+                    if n >= 64 { a = std.u64.MAX } else { a |= ~low_bits(64 - n) }
+                    a &= if bits > n { low_bits(bits - n) } else { 0u64 }
+                }
+            }
+        },
+        30 => { if y.is_constant() { a = shift_left(c, y.offset) } },
+        32 => {
+            b = cover_mask(c)
+            a = if y.is_constant() { b & shift_right(calc_mask(v.size), y.offset.trailing_zeros()) } else { b }
+        },
+        54 => a = all & cover_mask(x.nzmask),
+        60 => { a = c; b = c },
+        61 => {
+            a = c
+            if y.space == IOP_SPACE {
+                let source = f.ops[y.offset]
+                if (source.flags & OP_DEAD) == 0 {
+                    if source.code == CPUI_COPY && source.out != NIL {
+                        let dst = f.vars[source.out.to_u64()]
+                        if dst.space == v.space && dst.offset < v.offset.wrapping_add(v.size.to_u64()) &&
+                            v.offset < dst.offset.wrapping_add(dst.size.to_u64()) {
+                            f.push_consumed(mut work, source.out, std.u64.MAX)
+                            f.ops[y.offset].flags |= OP_INDIRECT_SOURCE
+                        }
+                    } else { f.ops[y.offset].flags |= OP_INDIRECT_SOURCE }
+                }
+            }
+        },
+        62 => {
+            let n = y.size.to_u64() * 8
+            a = shift_right(c, n)
+            if v.size > 8 { a |= if n >= 64 { std.u64.MAX } else { ~low_bits(64 - n) } }
+            b = c ^ shift_left(a, n)
+        },
+        63 => {
+            a = if y.offset >= 8 { 0u64 } else { c << (8 * y.offset) }
+            if a == 0 && c != 0 && x.size > 8 { a = 1u64 << 63 }
+        },
+        70 => {
+            let n = f.vars[f.input(id, 3).to_u64()].offset
+            let start = f.vars[f.input(id, 2).to_u64()].offset
+            b = low_bits(n)
+            a = c & ~shift_left(b, start)
+        },
+        71 => {
+            let n = f.vars[f.input(id, 2).to_u64()].offset
+            a = shift_left(c & low_bits(n), y.offset)
+        },
+        72 | 73 => a = if (c & (16 * x.size.to_u64() - 1)) == 0 { 0u64 } else { std.u64.MAX },
+        _ => {},
+    }
+    f.push_consumed(mut work, arg, a)
+    if other != NIL && p.code != CPUI_INDIRECT { f.push_consumed(mut work, other, b) }
+    if p.n_ins > 2 {
+        for i in 2u32..p.n_ins {
+            let input = f.input(id, i)
+            f.push_consumed(mut work, input, if p.code == CPUI_MULTIEQUAL { c } else { all })
+        }
+    }
+}
+
+fn Funcdata.eventual_constant(f: Funcdata, vn: u32, binary: u32, loads: u32) -> bool {
+    let cur = vn
+    let available = loads
+    for _ in 0u64..(f.ops.len() + 1) {
+        let v = f.vars[cur.to_u64()]
+        if v.is_constant() { return true }
+        if !v.is_written() { return false }
+        let p = f.ops[v.def.to_u64()]
+        let a = f.input(v.def, 0)
+        let b = f.input(v.def, 1)
+        match p.code {
+            1 | 17 | 18 => cur = a,
+            2 => { if available == 0 { return false }; available -= 1; cur = b },
+            19 | 20 | 26 | 27 | 28 => {
+                return binary > 0 && f.eventual_constant(a, binary - 1, available) && f.eventual_constant(b, binary - 1, available)
+            },
+            29 | 30 | 31 | 32 => { if !f.vars[b.to_u64()].is_constant() { return false }; cur = a },
+            _ => return false,
+        }
+    }
+    false
+}
+
+pub fn action_dead_code(mut f: Funcdata, l: sleigh.Language) {
+    let work: Vec<u32> = []
+    let order = f.location_order()
+    for id in order {
+        let i = id.to_u64()
+        f.vars[i].consume = 0
+        f.vars[i].addl &= ~(VA_VACCONSUME | VA_LISCONSUME)
+        let v = f.vars[i]
+        let delay = f.space_delay(l, v.space)
+        if (delay != NIL && f.heritage_pass <= delay) || (v.flags & (VN_ADDRFORCE | VN_AUTOLIVE_HOLD)) != 0 {
+            f.push_consumed(mut work, id, std.u64.MAX)
+        }
+    }
+    let id = f.alive.first
+    while id != NIL {
+        let p = f.ops[id.to_u64()]
+        f.ops[id.to_u64()].flags &= ~OP_INDIRECT_SOURCE
+        if p.out == NIL || (p.flags & OP_CALL) != 0 {
+            for j in 0u32..p.n_ins {
+                let input = f.input(id, j)
+                f.push_consumed(mut work, input, std.u64.MAX)
+            }
+            if (p.addl & OA_HOLD_OUTPUT) != 0 { f.push_consumed(mut work, p.out, std.u64.MAX) }
+        }
+        id = p.bank_next
+    }
+    while work.len() > 0 { f.propagate_consumed(mut work) }
+    if f.heritage_pass <= 1 {
+        id = f.by_code[CPUI_LOAD.to_u64()].first
+        while id != NIL {
+            let p = f.ops[id.to_u64()]
+            if p.out != NIL && (p.flags & OP_DEAD) == 0 && (f.vars[p.out.to_u64()].addl & VA_VACCONSUME) == 0 &&
+                f.eventual_constant(f.input(id, 1), 3, 1) {
+                f.push_consumed(mut work, p.out, std.u64.MAX)
+                f.vars[p.out.to_u64()].flags |= VN_AUTOLIVE_HOLD
+            }
+            id = p.code_next
+        }
+        while work.len() > 0 { f.propagate_consumed(mut work) }
+    }
+    for vn in order {
+        let v = f.vars[vn.to_u64()]
+        if !v.is_written() || f.heritage_pass <= f.space_delay(l, v.space) { continue }
+        f.vars[vn.to_u64()].addl &= ~(VA_VACCONSUME | VA_LISCONSUME)
+        if (v.addl & VA_VACCONSUME) != 0 {
+            if v.consume != 0 || v.size > 8 { continue }
+            if !v.has_no_descend() {
+                let zero = f.new_constant(v.size, 0)
+                f.total_replace(vn, zero)
+            }
+        }
+        if (f.ops[v.def.to_u64()].flags & OP_CALL) != 0 { f.op_unset_output(v.def) }
+        else { f.op_destroy(v.def) }
+    }
+    f.destroy_dead()
+    for vn in order {
+        let v = f.vars[vn.to_u64()]
+        if v.is_free() && v.has_no_descend() { f.vars[vn.to_u64()].gone = true }
+    }
+}

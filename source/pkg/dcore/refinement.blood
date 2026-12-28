@@ -1,0 +1,169 @@
+/// Heritage::refinement, splitPieces, concatPieces and processJoins from heritage.cc.
+namespace dcore
+
+fn RangeNodes.refinement(nodes: RangeNodes, f: Funcdata, loc: sleigh.Var) -> Vec<u32> {
+    if loc.size <= 4 || loc.size > 1024 { return [] }
+    for vn in nodes.writes { if f.vars[vn.to_u64()].size == loc.size { return [] } }
+    let cuts = std.Vec.filled(loc.size.to_u64() + 1, 0u32)
+    mark_boundaries(f, loc.offset, nodes.reads, mut cuts)
+    mark_boundaries(f, loc.offset, nodes.writes, mut cuts)
+    mark_boundaries(f, loc.offset, nodes.inputs, mut cuts)
+    let last = 0u64
+    for i in 1u64..loc.size.to_u64() {
+        if cuts[i] != 0 { cuts[last] = (i - last).to_u32(); last = i }
+    }
+    if last == 0 { return [] }
+    cuts[last] = loc.size - last.to_u32()
+    cuts[loc.size.to_u64()] = 0
+    let start = 0u64
+    while start < loc.size.to_u64() {
+        let a = cuts[start]
+        let b = cuts[start + a.to_u64()]
+        if (a == 1 && b == 3) || (a == 3 && b == 1) { cuts[start] = 4 }
+        start += cuts[start].to_u64()
+    }
+    cuts
+}
+
+fn mark_boundaries(f: Funcdata, offset: u64, ids: Vec<u32>, mut cuts: Vec<u32>) {
+    for id in ids {
+        let v = f.vars[id.to_u64()]
+        let start = v.offset - offset
+        cuts[start] = 1
+        cuts[start + v.size.to_u64()] = 1
+    }
+}
+
+fn Funcdata.split_pieces(mut f: Funcdata, src: u32, parts: Vec<u32>, skips: Vec<u32>, after: u32) {
+    let b = if after == NIL { 0u32 } else { f.ops[after.to_u64()].parent }
+    let pos = if after == NIL { f.blocks[0].first } else { f.ops[after.to_u64()].next }
+    let pc = if after == NIL { f.entry } else { f.ops[after.to_u64()].seq.pc }
+    for i in 0u64..parts.len() {
+        let op = f.new_op(2, pc)
+        f.op_set_opcode(op, CPUI_SUBPIECE)
+        f.op_set_input(op, src, 0)
+        let n = f.new_constant(4, skips[i].to_u64())
+        f.op_set_input(op, n, 1)
+        f.op_set_output(op, parts[i])
+        f.insert_at(op, b, pos)
+    }
+}
+
+fn Funcdata.concat_pieces(mut f: Funcdata, parts: Vec<u32>, dst: u32, before: u32, big: bool) {
+    let b = if before == NIL { 0u32 } else { f.ops[before.to_u64()].parent }
+    let pos = if before == NIL { f.blocks[0].first } else { before }
+    let pc = if before == NIL { f.entry } else { f.ops[before.to_u64()].seq.pc }
+    let part = parts[0]
+    for i in 1u64..parts.len() {
+        let op = f.new_op(2, pc)
+        f.op_set_opcode(op, CPUI_PIECE)
+        let next = parts[i]
+        let size = f.vars[next.to_u64()].size + f.vars[part.to_u64()].size
+        let out = if i + 1 == parts.len() { dst } else { f.new_unique(size) }
+        f.op_set_output(op, out)
+        f.op_set_input(op, if big { part } else { next }, 0)
+        f.op_set_input(op, if big { next } else { part }, 1)
+        f.insert_at(op, b, pos)
+        part = out
+    }
+}
+
+fn Funcdata.refine_vars(mut f: Funcdata, ids: Vec<u32>, r: Region, cuts: Vec<u32>, mut result: Vec<u32>) fails { Unsupported } {
+    let parts: Vec<u32> = []
+    let skips: Vec<u32> = []
+    for vn in ids {
+        let v = f.vars[vn.to_u64()]
+        let start = v.offset - r.loc.offset
+        if cuts[start] >= v.size { result.push(vn); continue }
+        parts.truncate(0)
+        skips.truncate(0)
+        let pos = 0u32
+        while pos < v.size {
+            let size = cuts[start + pos.to_u64()]
+            if size == 0 { fail Unsupported.PartialOverlap }
+            if size > v.size - pos { size = v.size - pos }
+            let piece = f.new_varnode(size, v.space, v.offset + pos.to_u64())
+            parts.push(piece)
+            result.push(piece)
+            skips.push(if r.big { v.size - pos - size } else { pos })
+            pos += size
+        }
+        if v.is_input() {
+            f.split_pieces(vn, parts, skips, NIL)
+            f.vars[vn.to_u64()].addl |= VA_WRITEMASK
+        } else {
+            let temp = f.new_unique(v.size)
+            if v.is_free() {
+                let op = f.lone_descend(vn)
+                if op == NIL { fail Unsupported.MalformedOp }
+                f.concat_pieces(parts, temp, op, r.big)
+            } else {
+                f.op_set_output(v.def, temp)
+                f.split_pieces(temp, parts, skips, v.def)
+            }
+            f.total_replace(vn, temp)
+            f.vars[vn.to_u64()].gone = true
+        }
+    }
+}
+
+fn Funcdata.refine_range(mut f: Funcdata, tree: DomTree, calls: Vec<u32>, r: Region, nodes: RangeNodes,
+                         old: bool, cuts: Vec<u32>) -> u32 fails { Unsupported } {
+    let ids: Vec<u32> = []
+    f.refine_vars(nodes.reads, r, cuts, mut ids)?
+    f.refine_vars(nodes.writes, r, cuts, mut ids)?
+    f.refine_vars(nodes.inputs, r, cuts, mut ids)?
+    ids.sort_by(|a: u32, b: u32| -> Ordering { f.compare_nodes(a, b, true) })
+    let i = 0u64
+    let start = 0u64
+    let part = r
+    while start < r.loc.size.to_u64() {
+        part.loc.offset = r.loc.offset + start
+        part.loc.size = cuts[start]
+        start += part.loc.size.to_u64()
+        let split = RangeNodes.new()
+        while i < ids.len() && f.vars[ids[i].to_u64()].offset < r.loc.offset + start {
+            split.collect(f, ids[i])
+            i += 1
+        }
+        if split.reads.len() + split.writes.len() + split.inputs.len() == 0 { continue }
+        f.place_range(tree, calls, part, mut split, old)?
+        part.id += 1
+    }
+    part.id
+}
+
+fn Funcdata.process_joins(mut f: Funcdata, l: sleigh.Language) fails { Unsupported } {
+    if f.joins.len() == 0 { return }
+    for id in f.location_order() {
+        let v = f.vars[id.to_u64()]
+        if v.space != JOIN_SPACE { continue }
+        if v.offset >= f.joins.len() { fail Unsupported.JoinStorage }
+        let pair = f.joins[v.offset]
+        if pair.0.size + pair.1.size != v.size { fail Unsupported.JoinStorage }
+        if v.is_free() {
+            let op = f.lone_descend(id)
+            if op == NIL { fail Unsupported.MalformedOp }
+            let hi = f.new_storage(pair.0)
+            let lo = f.new_storage(pair.1)
+            f.concat_pieces([hi, lo], id, op, true)
+            if (v.flags & VN_TYPELOCK) != 0 {
+                let def = f.vars[id.to_u64()].def
+                f.ops[def.to_u64()].flags |= OP_NOCOLLAPSE
+            } else {
+                f.vars[hi.to_u64()].flags |= VN_PRECISHI
+                f.vars[lo.to_u64()].flags |= VN_PRECISLO
+            }
+        }
+        if f.space_delay(l, pair.0.space) == f.heritage_pass {
+            let hi = f.new_storage(pair.0)
+            let lo = f.new_storage(pair.1)
+            let op = f.vars[id.to_u64()].def
+            f.split_pieces(id, [hi, lo], [pair.1.size, 0u32], op)
+            if (v.flags & VN_TYPELOCK) == 0 {
+                f.vars[hi.to_u64()].flags |= VN_PRECISHI
+                f.vars[lo.to_u64()].flags |= VN_PRECISLO
+            }
+        }
+    }
+}

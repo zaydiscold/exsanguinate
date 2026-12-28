@@ -30,7 +30,7 @@ def functions(tree):
     current, seen = None, set()
     for node in tree.iter('com'):
         w = (node.text or '').split()
-        if w[:2] == ['map', 'fun']:
+        if w[:2] in (['map', 'fun'], ['map', 'function']):
             current = w[3]
         if w and w[0] in ('lo', 'load') and len(w) == 3 and w[1] in ('fu', 'function'):
             current = w[2]
@@ -130,7 +130,7 @@ def records_and_declarations(commands, ptr):
         if not cmd.startswith('parse line '):
             continue
         decl = cmd[11:]
-        m = re.search(r'struct\s+(\w+)\s*\{(.*)\}', decl)
+        m = re.search(r'(?:struct|union)\s+(\w+)\s*\{(.*)\}', decl)
         if m:
             end, align = 0, 1
             for field in m[2].split(';'):
@@ -140,7 +140,11 @@ def records_and_declarations(commands, ptr):
                 count = re.search(r'\[(\d+)\]', field)
                 boundary = max(1, min(ptr, width))
                 align = max(align, boundary)
-                end = (end + boundary - 1) // boundary * boundary + width * (int(count[1]) if count else 1)
+                size = width * (int(count[1]) if count else 1)
+                if decl.startswith('union '):
+                    end = max(end, size)
+                else:
+                    end = (end + boundary - 1) // boundary * boundary + size
             records[m[1]] = (end + align - 1) // align * align
         fn = re.match(r'extern\s+(.+?)\b([\w:]+)\s*\((.*)\)\s*;', decl)
         if fn:
@@ -151,6 +155,8 @@ def records_and_declarations(commands, ptr):
 def descriptors(proto, decl, ptr, records):
     if proto is None or decl is None:
         return
+    if '...' in decl[1]:
+        yield 'varargs'
     result_width = type_info(decl[0], ptr, records)[0]
     hidden = proto.find("./input/pentry[@storage='hiddenret']/register")
     if hidden is not None and result_width > 2 * ptr:
@@ -199,7 +205,7 @@ def prepare(path, name, tree, code_path):
     extra, noreturn = [], set()
     for cmd in commands:
         w = cmd.split()
-        if w[:2] == ['map', 'fun']:
+        if w[:2] in (['map', 'fun'], ['map', 'function']):
             symbols[w[3]] = number(w[2].lstrip('r'))
         elif w[:2] == ['override', 'flow'] and w[-1] == 'callreturn':
             extra.append(f'tail:{number(w[2].lstrip("r"))}')
@@ -245,6 +251,17 @@ def prepare(path, name, tree, code_path):
         pop = proto.get('extrapop', '0')
         pop = 0xffffffff if pop == 'unknown' else number(pop) & 0xffffffff
         extra.append(f"sp:{sp.get('register')}:{pop}")
+    if proto is not None:
+        output = proto.find('output')
+        if output is not None and (output.get('killedbycall') == 'true' or output.find('rule') is None):
+            extra.append('kill_outputs')
+        for join in proto.findall("./output/pentry/addr[@space='join']"):
+            for key, value in join.attrib.items():
+                if key.startswith('piece') and ':' not in value:
+                    extra.append(f'effect:output:{value}')
+        for kind in ('input', 'output', 'unaffected', 'killedbycall', 'returnaddress'):
+            for reg in proto.findall(f'./{kind}//register'):
+                extra.append(f"effect:{kind}:{reg.get('name')}")
     records, decls = records_and_declarations(commands, ptr)
     if 'option readonly on' in commands:
         for c in image.iter('bytechunk'):
@@ -284,11 +301,20 @@ def check(path, name, tree, stages, show):
     try:
         with tempfile.TemporaryDirectory() as tmp:
             args = prepare(path, name, tree, Path(tmp) / 'bytes')
+            args.insert(4, stages[-1])
             result = subprocess.run([BINARY, *args], text=True, capture_output=True, timeout=15)
         if result.returncode:
             message = result.stderr.strip()[:250] or f'exit {result.returncode}'
             raise Unsupported(message)
-        actual = {'raw': result.stdout.splitlines()}
+        actual = {}
+        key = 'raw'
+        actual[key] = []
+        for line in result.stdout.splitlines():
+            if line in ('===heritage===', '===deadcode==='):
+                key = line.strip('=')
+                actual[key] = []
+            else:
+                actual[key].append(line)
     except (Unsupported, SystemExit, subprocess.TimeoutExpired) as exc:
         actual = {stage: Unsupported(str(exc)) for stage in stages}
     results = {}

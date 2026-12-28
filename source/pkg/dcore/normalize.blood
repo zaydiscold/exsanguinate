@@ -1,0 +1,104 @@
+/// Heritage::guardInput, normalizeReadSize and normalizeWriteSize from heritage.cc.
+namespace dcore
+
+@derive(Copy)
+struct Region {
+    loc: sleigh.Var
+    big: bool
+    addr_size: u32
+    id: u32
+}
+
+fn Funcdata.activate(mut f: Funcdata, vn: u32, r: Region) {
+    f.vars[vn.to_u64()].group = r.id
+    f.vars[vn.to_u64()].addl |= VA_ACTIVEHERITAGE
+}
+
+fn Funcdata.guard_input(mut f: Funcdata, r: Region, inputs: Vec<u32>) fails { Unsupported } {
+    let loc = r.loc
+    if inputs.len() == 0 || (inputs.len() == 1 && f.vars[inputs[0].to_u64()].size == loc.size) { return }
+    let pieces: Vec<u32> = []
+    let end = loc.offset + loc.size.to_u64()
+    let cur = loc.offset
+    let i = 0u64
+    while cur < end {
+        let stop = if i == inputs.len() { end } else { f.vars[inputs[i].to_u64()].offset }
+        if stop < cur { fail Unsupported.PartialOverlap }
+        let v = if stop == cur {
+            i += 1
+            inputs[i - 1]
+        } else {
+            let gap = f.new_varnode((stop - cur).to_u32(), loc.space, cur)
+            f.set_input_varnode(gap)
+        }
+        f.vars[v.to_u64()].addl |= VA_WRITEMASK
+        pieces.push(v)
+        cur += f.vars[v.to_u64()].size.to_u64()
+    }
+    let part = f.new_storage(loc)
+    f.concat_pieces(pieces, part, NIL, r.big)
+    f.activate(part, r)
+}
+
+fn Region.overlap(r: Region, v: Varnode) -> u32 {
+    let off = (v.offset - r.loc.offset).to_u32()
+    if r.big { r.loc.size - off - v.size } else { off }
+}
+
+fn Funcdata.sub_read(mut f: Funcdata, r: Region, small: u32, before: u32, overlap: u32) {
+    let pc = f.ops[before.to_u64()].seq.pc
+    let op = f.new_op(2, pc)
+    f.op_set_opcode(op, CPUI_SUBPIECE)
+    let big = f.new_storage(r.loc)
+    f.activate(big, r)
+    let skip = f.new_constant(r.addr_size, overlap.to_u64())
+    f.op_set_input(op, big, 0)
+    f.op_set_input(op, skip, 1)
+    f.op_set_output(op, small)
+    f.vars[small.to_u64()].addl |= VA_WRITEMASK
+    f.op_insert_before(op, before)
+}
+
+fn Funcdata.preserve_piece(mut f: Funcdata, r: Region, before: u32, size: u32, skip: u32) -> u32 {
+    let delta = if r.big { r.loc.size - size - skip } else { skip }
+    let addr = r.loc.offset + delta.to_u64()
+    let loc = sleigh.Var { space: r.loc.space, offset: addr, size: size }
+    if (f.ops[before.to_u64()].flags & OP_HAS_CALLSPEC) != 0 && f.effect(loc) != Effect.Unaffected {
+        let indirect = f.new_indirect(before, loc, OP_INDIRECT_CREATION)
+        return f.ops[indirect.to_u64()].out
+    }
+    let piece = f.new_storage(loc)
+    f.sub_read(r, piece, before, skip)
+    piece
+}
+
+fn Funcdata.glue(mut f: Funcdata, after: u32, loc: sleigh.Var, hi: u32, lo: u32) -> u32 {
+    let pc = f.ops[after.to_u64()].seq.pc
+    let op = f.new_op(2, pc)
+    f.op_set_opcode(op, CPUI_PIECE)
+    let dst = f.new_varnode_out(loc.size, loc.space, loc.offset, op)
+    f.op_set_input(op, hi, 0)
+    f.op_set_input(op, lo, 1)
+    f.op_insert_after(op, after)
+    dst
+}
+
+fn Funcdata.normalize_write(mut f: Funcdata, r: Region, vn: u32) -> u32 {
+    let v = f.vars[vn.to_u64()]
+    let lo = r.overlap(v)
+    let hi = r.loc.size - lo - v.size
+    let top = if hi == 0 { NIL } else { f.preserve_piece(r, v.def, hi, lo + v.size) }
+    let mid = vn
+    if lo != 0 {
+        let bottom = f.preserve_piece(r, v.def, lo, 0)
+        let addr = if r.big { v.offset } else { r.loc.offset }
+        let loc = sleigh.Var { space: v.space, offset: addr, size: lo + v.size }
+        mid = f.glue(v.def, loc, vn, bottom)
+    }
+    if hi != 0 {
+        let after = f.vars[mid.to_u64()].def
+        mid = f.glue(after, r.loc, top, mid)
+    }
+    f.vars[vn.to_u64()].addl |= VA_WRITEMASK
+    mid
+}

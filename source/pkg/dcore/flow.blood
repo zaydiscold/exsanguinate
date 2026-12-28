@@ -23,6 +23,7 @@ pub struct FunctionSymbol {
     pub inputs: Vec<Parameter>
     pub output: Option<sleigh.Var> = .None
     pub locked: bool = false
+    pub varargs: bool = false
     pub inline_body: bool = false
     pub override_site: bool = false
     pub noreturn: bool = false

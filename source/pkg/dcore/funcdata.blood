@@ -20,6 +20,7 @@ pub struct Varnode {
     pub def: u32 = NIL
     pub flags: u32 = 0
     pub addl: u32 = 0
+    group: u32 = NIL
     pub first_use: u32 = NIL
     pub last_use: u32 = NIL
     pub gone: bool = false
@@ -80,6 +81,8 @@ pub struct Funcdata {
     pub alive: OpList
     pub dead: OpList
     pub by_code: Vec<OpList>
+    pub effects: Vec<CallEffect>
+    pub kill_outputs: bool = false
     pub return_address: Option<sleigh.Var> = .None
     pub tables: Vec<JumpTable>
     pub calls: Vec<CallSpec>
@@ -99,7 +102,7 @@ pub fn Funcdata.new(entry: u64, code_space: u32, unique_space: u32) -> Funcdata 
     Funcdata {
         entry: entry, code_space: code_space, unique_space: unique_space,
         vars: [], ops: [], uses: [], inputs: [], blocks: [], alive: OpList {}, dead: OpList {},
-        calls: [], tables: [], readonly: [], fixups: [], joins: [], tracked: [], symbols: [], call_returns: [],
+        calls: [], effects: [], tables: [], readonly: [], fixups: [], joins: [], tracked: [], symbols: [], call_returns: [],
         stack_pointer: sleigh.Var { space: NIL, size: 0, offset: 0 },
         by_code: std.Vec.filled(CPUI_MAX.to_u64(), OpList {}),
     }

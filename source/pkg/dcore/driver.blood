@@ -17,6 +17,16 @@ fn run_dump(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { st
     action_varnode_props(mut f, l, e)
     let out = std.bytes.Bytes.new()
     f.print_raw(l, mut out)
+    if args.len() > 4 && args[4] != "raw" {
+        out.push_str("===heritage===\n")
+        action_heritage(mut f, l)?
+        f.print_raw(l, mut out)
+    }
+    if args.len() > 4 && args[4] == "deadcode" {
+        out.push_str("===deadcode===\n")
+        action_dead_code(mut f, l)
+        f.print_raw(l, mut out)
+    }
     std.sys.Stdio.write_out(out)?
     0
 }
@@ -42,7 +52,7 @@ fn register(l: sleigh.Language, name: str) -> sleigh.Var fails { Unsupported } {
 }
 
 fn configure(mut f: Funcdata, l: sleigh.Language, mut e: sleigh.Engine, args: Vec<str>) fails { Unsupported } {
-    for i in 4u64..args.len() {
+    for i in 5u64..args.len() {
         let a = std.text.split(args[i], ":")
         match a[0] {
             "context" => {
@@ -54,7 +64,18 @@ fn configure(mut f: Funcdata, l: sleigh.Language, mut e: sleigh.Engine, args: Ve
                 let t = Tracked { loc: register(l, a[1])?, value: number(a[2])? }
                 f.tracked.push(t)
             },
+            "effect" => {
+                let kind = match a[1] {
+                    "input" => Effect.Input, "output" => Effect.Output,
+                    "unaffected" => Effect.Unaffected, "killedbycall" => Effect.Killed,
+                    "returnaddress" => Effect.ReturnAddress, _ => fail Unsupported.InvalidSpec,
+                }
+                let reg = register(l, a[2])?
+                f.effects.push(CallEffect { kind: kind, loc: reg })
+            },
             "ra" => f.return_address = .Some(register(l, a[1])?),
+            "varargs" => { let k = f.symbols.len() - 1; f.symbols[k].varargs = true },
+            "kill_outputs" => f.kill_outputs = true,
             "inline" => { let k = f.symbols.len() - 1; f.symbols[k].inline_body = true },
             "sp" => {
                 f.stack_pointer = register(l, a[1])?

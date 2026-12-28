@@ -1,0 +1,197 @@
+/// Heritage::guardCalls, guardReturns, guardStores, guardLoads and Funcdata::newIndirectOp.
+namespace dcore
+
+@derive(Copy, Eq)
+pub enum Effect { Unknown, Unaffected, Killed, ReturnAddress, Input, Output }
+
+@derive(Copy)
+pub struct CallEffect { pub loc: sleigh.Var, pub kind: Effect }
+
+fn contains(outer: sleigh.Var, inner: sleigh.Var) -> bool {
+    outer.space == inner.space && outer.size >= inner.size && outer.offset <= inner.offset &&
+        inner.offset - outer.offset <= (outer.size - inner.size).to_u64()
+}
+
+fn Funcdata.effect(f: Funcdata, loc: sleigh.Var) -> Effect {
+    if loc.space == f.unique_space { return Effect.Unaffected }
+    for e in f.effects {
+        if e.kind != Effect.Input && e.kind != Effect.Output && contains(e.loc, loc) { return e.kind }
+    }
+    Effect.Unknown
+}
+
+fn Funcdata.candidate(f: Funcdata, r: Region, kind: Effect) -> Option<sleigh.Var> {
+    let best = sleigh.Var { space: NIL, size: 0, offset: 0 }
+    for e in f.effects {
+        if e.kind != kind { continue }
+        if contains(e.loc, r.loc) {
+            let off = if r.big { (e.loc.size - r.loc.size).to_u64() } else { 0u64 }
+            if kind == Effect.Output || e.loc.offset + off == r.loc.offset { return .Some(r.loc) }
+        } else if contains(r.loc, e.loc) && e.loc.size > best.size { best = e.loc }
+    }
+    if best.space == NIL { .None } else { .Some(best) }
+}
+
+fn Funcdata.add_trial(mut f: Funcdata, r: Region, op: u32, loc: sleigh.Var) {
+    let p = f.ops[op.to_u64()]
+    for i in 1u32..p.n_ins {
+        let v = f.vars[f.input(op, i).to_u64()]
+        if v.space == loc.space && v.offset == loc.offset && v.size == loc.size { return }
+    }
+    let v = f.new_storage(loc)
+    if loc.size == r.loc.size { f.activate(v, r) } else {
+        let whole = r
+        whole.addr_size = 4
+        let skip = r.overlap(f.vars[v.to_u64()])
+        f.sub_read(whole, v, op, skip)
+    }
+    f.op_insert_input(op, v, p.n_ins)
+}
+
+fn Funcdata.overlap_output(mut f: Funcdata, r: Region, op: u32, loc: sleigh.Var) -> u32 {
+    let front = (loc.offset - r.loc.offset).to_u32()
+    let back = r.loc.size - loc.size - front
+    let ind = f.new_indirect(op, loc, OP_INDIRECT_CREATION)
+    let src = f.input(ind, 0)
+    f.vars[src.to_u64()].flags &= ~VN_INDIRECT_CREATION
+    let mid = f.ops[ind.to_u64()].out
+    let after = op
+    if front != 0 {
+        let low = sleigh.Var { space: loc.space, offset: r.loc.offset, size: front }
+        let whole = sleigh.Var { space: loc.space, offset: r.loc.offset, size: front + loc.size }
+        let before = f.new_indirect(ind, low, OP_INDIRECT_CREATION)
+        let piece = f.ops[before.to_u64()].out
+        mid = f.glue(after, whole, if r.big { piece } else { mid }, if r.big { mid } else { piece })
+        after = f.vars[mid.to_u64()].def
+    }
+    if back != 0 {
+        let high = sleigh.Var { space: loc.space, offset: loc.offset + loc.size.to_u64(), size: back }
+        let tail = f.new_indirect(op, high, OP_INDIRECT_CREATION)
+        let piece = f.ops[tail.to_u64()].out
+        mid = f.glue(after, r.loc, if r.big { mid } else { piece }, if r.big { piece } else { mid })
+    }
+    f.activate(mid, r)
+    mid
+}
+
+pub fn Funcdata.new_indirect(mut f: Funcdata, target: u32, loc: sleigh.Var, flags: u32) -> u32 {
+    let create = (flags & OP_INDIRECT_CREATION) != 0
+    let src = if create { f.new_constant(loc.size, 0) } else { f.new_storage(loc) }
+    let pc = f.ops[target.to_u64()].seq.pc
+    let op = f.new_op(2, pc)
+    f.op_set_opcode(op, CPUI_INDIRECT)
+    f.ops[op.to_u64()].flags |= flags
+    let dst = f.new_varnode_out(loc.size, loc.space, loc.offset, op)
+    if create {
+        f.vars[dst.to_u64()].flags |= VN_INDIRECT_CREATION
+        f.vars[src.to_u64()].flags |= VN_INDIRECT_CREATION
+    }
+    let iop = f.new_varnode(8, IOP_SPACE, target.to_u64())
+    f.op_set_input(op, src, 0)
+    f.op_set_input(op, iop, 1)
+    f.op_insert_before(op, target)
+    op
+}
+
+fn Funcdata.guard_calls(mut f: Funcdata, r: Region, calls: Vec<u32>, mut writes: Vec<u32>) {
+    if r.loc.space == f.unique_space { return }
+    let effect = f.effect(r.loc)
+    for index in calls {
+        let site = f.calls[index.to_u64()]
+        let p = f.ops[site.op.to_u64()]
+        if p.out != NIL {
+            let out = f.vars[p.out.to_u64()]
+            if out.space == r.loc.space && out.size == r.loc.size && out.offset == r.loc.offset { continue }
+        }
+        let open = site.symbol == NIL || !f.symbols[site.symbol.to_u64()].locked
+        let possible = false
+        let handled = false
+        if open {
+            if f.candidate(r, Effect.Output) is .Some(loc) {
+                if loc.size < r.loc.size {
+                    let dst = f.overlap_output(r, site.op, loc)
+                    writes.push(dst)
+                    handled = true
+                } else { possible = true }
+            }
+        }
+        if open || f.symbols[site.symbol.to_u64()].varargs {
+            if f.candidate(r, Effect.Input) is .Some(loc) { f.add_trial(r, site.op, loc) }
+        }
+        if handled || effect == Effect.Unaffected { continue }
+        let flags = if effect == Effect.Killed || (possible && f.kill_outputs) { OP_INDIRECT_CREATION } else { 0u32 }
+        let op = f.new_indirect(site.op, r.loc, flags)
+        let dst = f.ops[op.to_u64()].out
+        let src = f.input(op, 0)
+        if flags == 0 { f.activate(src, r) }
+        if possible { f.vars[src.to_u64()].flags &= ~VN_INDIRECT_CREATION }
+        if effect == Effect.ReturnAddress { f.vars[dst.to_u64()].flags |= VN_RETURN_ADDRESS }
+        if r.loc.space == f.code_space { f.vars[dst.to_u64()].flags |= VN_ADDRFORCE }
+        f.activate(dst, r)
+        writes.push(dst)
+    }
+}
+
+fn Funcdata.guard_copy(mut f: Funcdata, r: Region, target: u32, flag: u32) -> u32 {
+    let pc = f.ops[target.to_u64()].seq.pc
+    let op = f.new_op(1, pc)
+    f.op_set_opcode(op, CPUI_COPY)
+    f.ops[op.to_u64()].flags |= flag
+    let v = f.new_varnode_out(r.loc.size, r.loc.space, r.loc.offset, op)
+    f.vars[v.to_u64()].flags |= VN_ADDRFORCE
+    let src = f.new_storage(r.loc)
+    f.activate(src, r)
+    f.activate(v, r)
+    f.op_set_input(op, src, 0)
+    f.op_insert_before(op, target)
+    v
+}
+
+fn Funcdata.guard_returns(mut f: Funcdata, r: Region) {
+    let sym = f.find_symbol(f.entry)
+    let open = sym == NIL || !f.symbols[sym.to_u64()].locked
+    let trial: Option<sleigh.Var> = if open { f.candidate(r, Effect.Output) } else { .None }
+    let global = r.loc.space == f.code_space
+    if !global && trial is .None { return }
+    let id = f.by_code[CPUI_RETURN.to_u64()].first
+    while id != NIL {
+        let p = f.ops[id.to_u64()]
+        if (p.flags & OP_DEAD) == 0 {
+            if (p.flags & (OP_NORETURN | OP_HALT | OP_BADINSTRUCTION | OP_UNIMPLEMENTED | OP_MISSING)) == 0 {
+                if trial is .Some(loc) { f.add_trial(r, id, loc) }
+            }
+            if global { let _ = f.guard_copy(r, id, OP_RETURN_COPY) }
+        }
+        id = p.code_next
+    }
+}
+
+fn Funcdata.guard_memory(mut f: Funcdata, r: Region, mut writes: Vec<u32>) {
+    if r.loc.space != f.code_space && r.loc.space != STACK_SPACE { return }
+    let id = f.by_code[CPUI_STORE.to_u64()].first
+    while id != NIL {
+        let p = f.ops[id.to_u64()]
+        if (p.flags & OP_DEAD) == 0 {
+            let space = f.vars[f.input(id, 0).to_u64()].offset.to_u32()
+            if space == r.loc.space || (r.loc.space == STACK_SPACE && space == f.code_space && (p.flags & OP_SPACEBASE_PTR) != 0) {
+                let op = f.new_indirect(id, r.loc, OP_INDIRECT_STORE)
+                let src = f.input(op, 0)
+                let dst = f.ops[op.to_u64()].out
+                f.activate(src, r)
+                f.activate(dst, r)
+                writes.push(dst)
+            }
+        }
+        id = p.code_next
+    }
+    if r.loc.space == STACK_SPACE {
+        id = f.by_code[CPUI_LOAD.to_u64()].first
+        while id != NIL {
+            let p = f.ops[id.to_u64()]
+            if (p.flags & (OP_DEAD | OP_SPACEBASE_PTR)) == OP_SPACEBASE_PTR {
+                let _ = f.guard_copy(r, id, 0)
+            }
+            id = p.code_next
+        }
+    }
+}

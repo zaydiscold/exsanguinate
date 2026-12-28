@@ -1,0 +1,115 @@
+/// Funcdata::calcNZMask and PcodeOp::getNZMaskLocal from funcdata_varnode.cc and op.cc.
+namespace dcore
+
+fn cover_mask(value: u64) -> u64 { if value == 0 { 0 } else { std.u64.MAX >> value.leading_zeros() } }
+fn low_bits(n: u64) -> u64 { if n >= 64 { std.u64.MAX } else { (1u64 << n) - 1 } }
+fn shift_left(x: u64, n: u64) -> u64 { if n >= 64 { 0 } else { x << n } }
+fn shift_right(x: u64, n: u64) -> u64 { if n >= 64 { 0 } else { x >> n } }
+
+fn product_mask(a: u64, b: u64, size: u32) -> u64 {
+    if size > 8 { return std.u64.MAX }
+    if a == 0 || b == 0 { return 0 }
+    let l = a.trailing_zeros()
+    let r = b.trailing_zeros()
+    let x = 64 - a.leading_zeros() - l
+    let y = 64 - b.leading_zeros() - r
+    let width = if x == 1 || y == 1 { x + y - 1 } else { x + y }
+    shift_left(low_bits(width), l + r) & calc_mask(size)
+}
+
+pub fn Funcdata.nz_mask_local(f: Funcdata, id: u32, clip_loop: bool) -> u64 {
+    let p = f.ops[id.to_u64()]
+    if p.out == NIL { return 0 }
+    let size = f.vars[p.out.to_u64()].size
+    let full = calc_mask(size)
+    if (p.flags & (OP_BOOLOUTPUT | OP_CALCULATED_BOOL)) != 0 { return 1 }
+    if p.n_ins == 0 { return full }
+    if p.code == CPUI_MULTIEQUAL {
+        let result = 0u64
+        for i in 0u32..p.n_ins {
+            if clip_loop && f.blocks[p.parent.to_u64()].pred[i.to_u64()] >= p.parent { continue }
+            result |= f.vars[f.input(id, i).to_u64()].nzmask
+        }
+        return result
+    }
+    let x = f.vars[f.input(id, 0).to_u64()]
+    let a = x.nzmask
+    let y = if p.n_ins > 1 { f.vars[f.input(id, 1).to_u64()] } else { x }
+    let b = y.nzmask
+    let sa = y.offset
+    let mask: u64 = match p.code {
+        1 | 17 => a,
+        18 => {
+            let m = calc_mask(x.size)
+            if (a & (m ^ (m >> 1))) == 0 { a } else { a | ~m }
+        },
+        19 => (a | b) | ((a | b) << 1),
+        26 | 28 => a | b,
+        27 => a & b,
+        29 => if y.is_constant() { shift_left(a, sa) } else { full },
+        30 => {
+            if !y.is_constant() { full }
+            else if x.size <= 8 { shift_right(a, sa) }
+            else if sa >= 64 { shift_right(calc_mask(x.size - 8), sa - 64) }
+            else { shift_right(a, sa) | ~low_bits(64 - sa) }
+        },
+        31 => {
+            if !y.is_constant() || size > 8 { full }
+            else if (a & (full ^ (full >> 1))) == 0 { shift_right(a, sa) }
+            else { shift_right(a, sa) | (full ^ shift_right(full, sa)) }
+        },
+        32 => product_mask(a, b, size),
+        33 => if y.is_constant() && b != 0 { cover_mask(a) >> (63 - b.leading_zeros()) } else { cover_mask(a) },
+        35 => cover_mask(b.wrapping_sub(1)),
+        62 => shift_left(a, 8 * y.size.to_u64()) | b,
+        63 => {
+            if sa >= 8 { if x.size > 8 { full } else { 0u64 } }
+            else {
+                let extra = if x.size > 8 { shift_left(full, 64 - 8 * sa) } else { 0u64 }
+                (a >> (sa * 8)) | extra
+            }
+        },
+        72 => cover_mask(a.popcount()),
+        73 => cover_mask(x.size.to_u64() * 8),
+        _ => full,
+    }
+    mask & full
+}
+
+pub fn action_nonzero_mask(mut f: Funcdata) {
+    for i in 0u64..f.vars.len() {
+        let v = f.vars[i]
+        if v.is_written() { continue }
+        let m = if v.is_constant() { v.offset } else { calc_mask(v.size) }
+        f.vars[i].nzmask = if (v.flags & VN_SPACEBASE) != 0 { m & ~255u64 } else { m }
+    }
+    let work: Vec<u32> = []
+    for b in 0u64..f.blocks.len() {
+        let id = f.blocks[b].first
+        while id != NIL {
+            let p = f.ops[id.to_u64()]
+            if p.out != NIL {
+                let m = f.nz_mask_local(id, true)
+                f.vars[p.out.to_u64()].nzmask = m
+                if p.code == CPUI_MULTIEQUAL { work.push(id) }
+            }
+            id = p.next
+        }
+    }
+    while work.len() > 0 {
+        let last = work.len() - 1
+        let op = work[last]
+        work.truncate(last)
+        let dst = f.ops[op.to_u64()].out
+        if dst == NIL { continue }
+        let mask = f.nz_mask_local(op, false)
+        if mask == f.vars[dst.to_u64()].nzmask { continue }
+        f.vars[dst.to_u64()].nzmask = mask
+        let use_id = f.vars[dst.to_u64()].first_use
+        while use_id != NIL {
+            let edge = f.uses[use_id.to_u64()]
+            work.push(edge.op)
+            use_id = edge.next
+        }
+    }
+}

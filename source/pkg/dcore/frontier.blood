@@ -1,0 +1,126 @@
+/// Heritage::buildADT, visitIncr and calcMultiequals from heritage.cc.
+namespace dcore
+
+struct DomTree {
+    children: Vec<Vec<u32>>
+    augment: Vec<Vec<u32>>
+    boundary: Vec<bool>
+    depth: Vec<u32>
+    max_depth: u32 = 0
+}
+
+fn empty_lists(n: u64) -> Vec<Vec<u32>> {
+    let lists: Vec<Vec<u32>> = []
+    for _ in 0u64..n { lists.push([]) }
+    lists
+}
+
+fn DomTree.build(f: Funcdata) -> DomTree {
+    let n = f.blocks.len()
+    let tree = DomTree { children: empty_lists(n), augment: empty_lists(n),
+        boundary: std.Vec.filled(n, false), depth: std.Vec.filled(n, 0u32) }
+    let edges: Vec<(u32, u32)> = []
+    let weight = std.Vec.filled(n, 0i64)
+    let size = std.Vec.filled(n, 1i64)
+    for i in 1u64..n {
+        let dom = f.blocks[i].idom.to_u64()
+        tree.children[dom].push(i.to_u32())
+        tree.depth[i] = tree.depth[dom] + 1
+        if tree.depth[i] > tree.max_depth { tree.max_depth = tree.depth[i] }
+    }
+    for i in 0u64..n {
+        for child in tree.children[i] {
+            for pred in f.blocks[child.to_u64()].pred {
+                if pred.to_u64() == i { continue }
+                edges.push((pred, child))
+                weight[pred.to_u64()] += 1
+                weight[i] -= 1
+            }
+        }
+    }
+    for k in 0u64..n {
+        let i = n - k - 1
+        for child in tree.children[i] {
+            weight[i] += weight[child.to_u64()]
+            size[i] += size[child.to_u64()]
+        }
+        if tree.children[i].len() == 0 || size[i] > weight[i] + 1 {
+            tree.boundary[i] = true
+            size[i] = 1
+        }
+    }
+    let parent = std.Vec.filled(n, NIL)
+    for i in 1u64..n {
+        let d = f.blocks[i].idom
+        parent[i] = if tree.boundary[d.to_u64()] { d } else { parent[d.to_u64()] }
+    }
+    for (start, end) in edges {
+        let limit = f.blocks[end.to_u64()].idom
+        let k = start
+        while k != NIL && k > limit {
+            tree.augment[k.to_u64()].push(end)
+            k = parent[k.to_u64()]
+        }
+    }
+    move tree
+}
+
+struct MergeQueue {
+    levels: Vec<Vec<u32>>
+    marked: Vec<bool>
+    merged: Vec<bool>
+    top: u64 = 0
+    result: Vec<u32>
+}
+
+fn MergeQueue.enqueue(mut q: MergeQueue, tree: DomTree, id: u32) {
+    if q.marked[id.to_u64()] { return }
+    q.marked[id.to_u64()] = true
+    let depth = tree.depth[id.to_u64()].to_u64()
+    q.levels[depth].push(id)
+    if depth > q.top { q.top = depth }
+}
+
+fn MergeQueue.visit(mut q: MergeQueue, f: Funcdata, tree: DomTree, root: u32) {
+    let stack: Vec<u32> = [root]
+    while stack.len() > 0 {
+        let top = stack.len() - 1
+        let i = stack[top].to_u64()
+        stack.truncate(top)
+        if i != root.to_u64() && q.marked[i] { continue }
+        for b in tree.augment[i] {
+            let k = b.to_u64()
+            if f.blocks[k].idom >= root { break }
+            if !q.merged[k] { q.result.push(b); q.merged[k] = true }
+            q.enqueue(tree, b)
+        }
+        if !tree.boundary[i] {
+            let n = tree.children[i].len()
+            for j in 0u64..n { stack.push(tree.children[i][n - 1 - j]) }
+        }
+    }
+}
+
+fn DomTree.merges(tree: DomTree, f: Funcdata, writes: Vec<u32>) -> Vec<u32> {
+    if writes.len() == 0 || f.blocks.len() <= 1 { return [] }
+    let q = MergeQueue { levels: empty_lists(tree.max_depth.to_u64() + 1),
+        marked: std.Vec.filled(f.blocks.len(), false), merged: std.Vec.filled(f.blocks.len(), false), result: [] }
+    for vn in writes {
+        let op = f.vars[vn.to_u64()].def
+        q.enqueue(tree, f.ops[op.to_u64()].parent)
+    }
+    q.enqueue(tree, 0)
+    loop {
+        let k = q.top
+        let n = q.levels[k].len()
+        if n == 0 {
+            if k == 0 { break }
+            q.top -= 1
+            continue
+        }
+        let b = q.levels[k][n - 1]
+        q.levels[k].truncate(n - 1)
+        q.visit(f, tree, b)
+    }
+    move q.result
+}
