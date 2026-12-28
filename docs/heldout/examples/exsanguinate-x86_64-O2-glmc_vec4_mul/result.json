@@ -1,0 +1,13 @@
+{
+  "config": "x86_64-O2",
+  "name": "glmc_vec4_mul",
+  "purpose": "Reports an untranslated instruction in a vector multiply.",
+  "result": {
+    "cause": "not complete: has an instruction with no translation",
+    "compiler_object": false,
+    "emitted": true,
+    "project": "cglm",
+    "status": "refused"
+  },
+  "tool": "exsanguinate"
+}

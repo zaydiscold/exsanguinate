@@ -1,0 +1,13 @@
+{
+  "config": "arm64-O2",
+  "name": "QuaternionIdentity",
+  "purpose": "Prints an invalid array return declarator.",
+  "result": {
+    "cause": "brackets are not allowed here; to declare an array, place the brackets after the identifier",
+    "compiler_object": false,
+    "emitted": true,
+    "project": "raylib",
+    "status": "compile_failed"
+  },
+  "tool": "ghidra"
+}

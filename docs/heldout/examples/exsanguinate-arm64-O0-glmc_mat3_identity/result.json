@@ -1,0 +1,13 @@
+{
+  "config": "arm64-O0",
+  "name": "glmc_mat3_identity",
+  "purpose": "Passes an integer address to the libc memory routine.",
+  "result": {
+    "cause": "incompatible integer to pointer conversion passing 'uint64_t' (aka 'unsigned long long') to parameter of type 'const void *' [-Wint-conversion]",
+    "compiler_object": false,
+    "emitted": true,
+    "project": "cglm",
+    "status": "compile_failed"
+  },
+  "tool": "exsanguinate"
+}

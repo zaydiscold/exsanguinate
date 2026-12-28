@@ -1,0 +1,13 @@
+{
+  "config": "arm64-O2",
+  "name": "Vector3Angle",
+  "purpose": "Sends eight arguments to the two-argument atan2f.",
+  "result": {
+    "cause": "too many arguments to function call, expected 2, have 8",
+    "compiler_object": false,
+    "emitted": true,
+    "project": "raylib",
+    "status": "compile_failed"
+  },
+  "tool": "exsanguinate"
+}

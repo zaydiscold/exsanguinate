@@ -1,0 +1,17 @@
+{
+  "config": "arm64-O2",
+  "name": "Vector3Add",
+  "purpose": "Returns a scalar float for a three-float result.",
+  "result": {
+    "cause": "first-difference 0 return 1 memory 0 expected-return 00004040000048400000404000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 actual-return 000038400000a03f0000903f00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "compiler_object": true,
+    "differing_calls": 24,
+    "emitted": true,
+    "matching_calls": 0,
+    "project": "raylib",
+    "status": "differs",
+    "tolerant_agrees": false,
+    "tolerant_matching_calls": 0
+  },
+  "tool": "ghidra"
+}

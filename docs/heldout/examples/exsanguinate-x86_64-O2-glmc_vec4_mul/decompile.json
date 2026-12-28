@@ -1,0 +1,11 @@
+{
+  "command": [
+    "$REPO/build/parallel/bench/v2/exsanguinate",
+    "decomp",
+    "$REPO/build/parallel/bench/v2/x86_64-O2/full.dylib",
+    "0x2d40"
+  ],
+  "status": 0,
+  "stderr": "",
+  "stdout": "// 0x2d40 not complete: has an instruction with no translation\nvoid glmc_vec4_mul(uint64_t a1, uint64_t a2, uint64_t a3) {\n    uint64_t v8;\n    uint64_t v9;\n    v8 = *(uint64_t *)a1;\n    v9 = *(uint64_t *)(a1 + 8);\n    *(uint64_t *)a3 = 0;\n    *(uint64_t *)(a3 + 8) = 0;\n    return;\n}\n\n"
+}

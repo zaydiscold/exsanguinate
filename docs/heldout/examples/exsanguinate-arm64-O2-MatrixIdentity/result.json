@@ -1,0 +1,13 @@
+{
+  "config": "arm64-O2",
+  "name": "MatrixIdentity",
+  "purpose": "Reports an unsupported hidden aggregate return.",
+  "result": {
+    "cause": "not complete: writes a large result through a hidden pointer",
+    "compiler_object": false,
+    "emitted": true,
+    "project": "raylib",
+    "status": "refused"
+  },
+  "tool": "exsanguinate"
+}

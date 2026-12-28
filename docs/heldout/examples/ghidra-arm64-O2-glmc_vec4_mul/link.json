@@ -1,0 +1,16 @@
+{
+  "command": [
+    "/opt/homebrew/opt/llvm/bin/clang",
+    "-arch",
+    "arm64",
+    "-dynamiclib",
+    "-Wl,-undefined,dynamic_lookup",
+    "$REPO/build/parallel/bench/v2/arm64-O2/ghidra/image.c",
+    "$REPO/build/parallel/bench/v2/examples/ghidra-arm64-O2-glmc_vec4_mul/single.o",
+    "-o",
+    "$REPO/build/parallel/bench/v2/examples/ghidra-arm64-O2-glmc_vec4_mul/single.dylib"
+  ],
+  "status": 0,
+  "stderr": "",
+  "stdout": ""
+}

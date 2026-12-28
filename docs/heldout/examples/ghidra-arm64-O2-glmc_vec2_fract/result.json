@@ -1,0 +1,17 @@
+{
+  "config": "arm64-O2",
+  "name": "glmc_vec2_fract",
+  "purpose": "Produces different bytes in the destination vector on a seeded input.",
+  "result": {
+    "cause": "first-difference 1 return 0 memory 1 expected-return 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 actual-return 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 slot 1 byte 2 expected 40 actual 80",
+    "compiler_object": true,
+    "differing_calls": 14,
+    "emitted": true,
+    "matching_calls": 10,
+    "project": "cglm",
+    "status": "differs",
+    "tolerant_agrees": false,
+    "tolerant_matching_calls": 10
+  },
+  "tool": "ghidra"
+}

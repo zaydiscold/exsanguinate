@@ -1,0 +1,13 @@
+{
+  "config": "arm64-O0",
+  "name": "QuaternionSlerp",
+  "purpose": "Refuses a call-result location.",
+  "result": {
+    "cause": "not complete: uses result 38 of a call",
+    "compiler_object": false,
+    "emitted": true,
+    "project": "raylib",
+    "status": "refused"
+  },
+  "tool": "exsanguinate"
+}

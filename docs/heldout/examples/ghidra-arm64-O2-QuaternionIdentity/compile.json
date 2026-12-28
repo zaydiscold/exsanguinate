@@ -1,0 +1,25 @@
+{
+  "command": [
+    "/opt/homebrew/opt/llvm/bin/clang",
+    "-arch",
+    "arm64",
+    "-O0",
+    "-std=gnu11",
+    "-w",
+    "-fwrapv",
+    "-fno-builtin",
+    "-fno-strict-aliasing",
+    "-ffp-contract=off",
+    "-I$REPO/build/parallel/bench/v2",
+    "-I$REPO/harness",
+    "-I$REPO/build/parallel/bench/v2/source/cglm-0.9.6/include",
+    "-I$REPO/build/parallel/bench/v2/source/zlib-1.3.1",
+    "-c",
+    "$REPO/build/parallel/bench/v2/examples/ghidra-arm64-O2-QuaternionIdentity/emitted.c",
+    "-o",
+    "$REPO/build/parallel/bench/v2/examples/ghidra-arm64-O2-QuaternionIdentity/single.o"
+  ],
+  "status": 1,
+  "stderr": "$REPO/build/parallel/bench/v2/examples/ghidra-arm64-O2-QuaternionIdentity/emitted.c:5:60: error: brackets are not allowed here; to declare an array, place the brackets after the identifier\n    5 | undefined1  [16] heldout_candidate_QuaternionIdentity(void)\n      |             ~~~~                                           ^\n      |                                                            [16]\n$REPO/build/parallel/bench/v2/examples/ghidra-arm64-O2-QuaternionIdentity/emitted.c:5:54: error: function cannot return array type 'undefined1[16]' (aka 'unsigned char[16]')\n    5 | undefined1  [16] heldout_candidate_QuaternionIdentity(void)\n      |                                                      ^\n2 errors generated.\n",
+  "stdout": ""
+}

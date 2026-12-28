@@ -1,0 +1,573 @@
+{
+  "details": {
+    "aggregate": {
+      "exsanguinate": {
+        "agrees": 827,
+        "compile_failed": 572,
+        "compiled": 870,
+        "differing_calls_completed": 805,
+        "differs": 43,
+        "emitted": 1496,
+        "matching_calls_completed": 20075,
+        "refused": 54,
+        "runtime_failures": 0,
+        "selected": 1496,
+        "tolerant_agrees": 827
+      },
+      "ghidra": {
+        "agrees": 646,
+        "compile_failed": 731,
+        "compiled": 765,
+        "differing_calls_completed": 1589,
+        "differs": 119,
+        "emitted": 1496,
+        "matching_calls_completed": 16651,
+        "runtime_failures": 5,
+        "selected": 1496,
+        "tolerant_agrees": 646
+      }
+    },
+    "failures": {
+      "exsanguinate": {
+        "compile_failed": {
+          "call argument count": 102,
+          "integer or pointer type mismatch": 444,
+          "missing type, global, or register temporary": 26
+        },
+        "differs": {
+          "return value": 43
+        },
+        "refused": {
+          "not complete: has an instruction with no translation": 37,
+          "not complete: passes on two results of a function that returns one": 4,
+          "not complete: reads or writes its caller's stack": 5,
+          "not complete: uses two results of a call": 8
+        }
+      },
+      "ghidra": {
+        "compile_failed": {
+          "call argument count": 396,
+          "integer or pointer type mismatch": 213,
+          "missing type, global, or register temporary": 26,
+          "other C diagnostic": 22,
+          "recovered aggregate used as scalar or invalid C array syntax": 40,
+          "unprovided intrinsic or callee declaration": 34
+        },
+        "differs": {
+          "argument memory": 2,
+          "candidate signal or timeout": 5,
+          "return value": 112
+        }
+      }
+    },
+    "paired_both_executed": {
+      "agrees/agrees": 565,
+      "agrees/differs": 95,
+      "differs/agrees": 13,
+      "differs/differs": 3,
+      "eligible": 676
+    },
+    "projects": {
+      "exsanguinate": {
+        "jsmn": {
+          "agrees": 16,
+          "selected": 16
+        },
+        "lz4": {
+          "agrees": 82,
+          "compile_failed": 83,
+          "refused": 3,
+          "selected": 168
+        },
+        "musl": {
+          "agrees": 499,
+          "compile_failed": 337,
+          "differs": 31,
+          "refused": 13,
+          "selected": 880
+        },
+        "utf8": {
+          "agrees": 153,
+          "compile_failed": 120,
+          "refused": 31,
+          "selected": 304
+        },
+        "xxhash": {
+          "agrees": 77,
+          "compile_failed": 32,
+          "differs": 12,
+          "refused": 7,
+          "selected": 128
+        }
+      },
+      "ghidra": {
+        "jsmn": {
+          "agrees": 12,
+          "compile_failed": 3,
+          "differs": 1,
+          "selected": 16
+        },
+        "lz4": {
+          "agrees": 54,
+          "compile_failed": 112,
+          "differs": 2,
+          "selected": 168
+        },
+        "musl": {
+          "agrees": 357,
+          "compile_failed": 432,
+          "differs": 91,
+          "selected": 880
+        },
+        "utf8": {
+          "agrees": 169,
+          "compile_failed": 124,
+          "differs": 11,
+          "selected": 304
+        },
+        "xxhash": {
+          "agrees": 54,
+          "compile_failed": 60,
+          "differs": 14,
+          "selected": 128
+        }
+      }
+    }
+  },
+  "matrix": {
+    "arm64-O0": {
+      "controls": {},
+      "discovery": {
+        "exsanguinate": {
+          "extras": 8,
+          "hits": 468,
+          "misses": 0
+        },
+        "ghidra": {
+          "extras": 8,
+          "hits": 467,
+          "misses": 1
+        }
+      },
+      "exsanguinate": {
+        "agrees": 104,
+        "compile_failed": 77,
+        "compiled": 109,
+        "differing_calls_completed": 97,
+        "differs": 5,
+        "emitted": 187,
+        "matching_calls_completed": 2519,
+        "refused": 1,
+        "runtime_failures": 0,
+        "selected": 187,
+        "tolerant_agrees": 104
+      },
+      "ghidra": {
+        "agrees": 97,
+        "compile_failed": 87,
+        "compiled": 100,
+        "differing_calls_completed": 11,
+        "differs": 3,
+        "emitted": 187,
+        "matching_calls_completed": 2389,
+        "runtime_failures": 0,
+        "selected": 187,
+        "tolerant_agrees": 97
+      },
+      "original_cases": 187,
+      "truth_starts": 468
+    },
+    "arm64-O1": {
+      "controls": {},
+      "discovery": {
+        "exsanguinate": {
+          "extras": 0,
+          "hits": 347,
+          "misses": 0
+        },
+        "ghidra": {
+          "extras": 7,
+          "hits": 343,
+          "misses": 4
+        }
+      },
+      "exsanguinate": {
+        "agrees": 109,
+        "compile_failed": 70,
+        "compiled": 115,
+        "differing_calls_completed": 124,
+        "differs": 6,
+        "emitted": 187,
+        "matching_calls_completed": 2636,
+        "refused": 2,
+        "runtime_failures": 0,
+        "selected": 187,
+        "tolerant_agrees": 109
+      },
+      "ghidra": {
+        "agrees": 91,
+        "compile_failed": 92,
+        "compiled": 95,
+        "differing_calls_completed": 48,
+        "differs": 4,
+        "emitted": 187,
+        "matching_calls_completed": 2208,
+        "runtime_failures": 1,
+        "selected": 187,
+        "tolerant_agrees": 91
+      },
+      "original_cases": 187,
+      "truth_starts": 347
+    },
+    "arm64-O2": {
+      "controls": {},
+      "discovery": {
+        "exsanguinate": {
+          "extras": 0,
+          "hits": 348,
+          "misses": 0
+        },
+        "ghidra": {
+          "extras": 7,
+          "hits": 340,
+          "misses": 8
+        }
+      },
+      "exsanguinate": {
+        "agrees": 103,
+        "compile_failed": 69,
+        "compiled": 109,
+        "differing_calls_completed": 124,
+        "differs": 6,
+        "emitted": 187,
+        "matching_calls_completed": 2492,
+        "refused": 9,
+        "runtime_failures": 0,
+        "selected": 187,
+        "tolerant_agrees": 103
+      },
+      "ghidra": {
+        "agrees": 84,
+        "compile_failed": 99,
+        "compiled": 88,
+        "differing_calls_completed": 74,
+        "differs": 4,
+        "emitted": 187,
+        "matching_calls_completed": 2038,
+        "runtime_failures": 0,
+        "selected": 187,
+        "tolerant_agrees": 84
+      },
+      "original_cases": 187,
+      "truth_starts": 348
+    },
+    "arm64-Os": {
+      "controls": {},
+      "discovery": {
+        "exsanguinate": {
+          "extras": 0,
+          "hits": 369,
+          "misses": 0
+        },
+        "ghidra": {
+          "extras": 6,
+          "hits": 369,
+          "misses": 0
+        }
+      },
+      "exsanguinate": {
+        "agrees": 101,
+        "compile_failed": 73,
+        "compiled": 106,
+        "differing_calls_completed": 100,
+        "differs": 5,
+        "emitted": 187,
+        "matching_calls_completed": 2444,
+        "refused": 8,
+        "runtime_failures": 0,
+        "selected": 187,
+        "tolerant_agrees": 101
+      },
+      "ghidra": {
+        "agrees": 87,
+        "compile_failed": 94,
+        "compiled": 93,
+        "differing_calls_completed": 120,
+        "differs": 6,
+        "emitted": 187,
+        "matching_calls_completed": 2112,
+        "runtime_failures": 0,
+        "selected": 187,
+        "tolerant_agrees": 87
+      },
+      "original_cases": 187,
+      "truth_starts": 369
+    },
+    "x86_64-O0": {
+      "controls": {},
+      "discovery": {
+        "exsanguinate": {
+          "extras": 8,
+          "hits": 462,
+          "misses": 0
+        },
+        "ghidra": {
+          "extras": 8,
+          "hits": 462,
+          "misses": 0
+        }
+      },
+      "exsanguinate": {
+        "agrees": 103,
+        "compile_failed": 79,
+        "compiled": 107,
+        "differing_calls_completed": 82,
+        "differs": 4,
+        "emitted": 187,
+        "matching_calls_completed": 2486,
+        "refused": 1,
+        "runtime_failures": 0,
+        "selected": 187,
+        "tolerant_agrees": 103
+      },
+      "ghidra": {
+        "agrees": 86,
+        "compile_failed": 80,
+        "compiled": 107,
+        "differing_calls_completed": 147,
+        "differs": 21,
+        "emitted": 187,
+        "matching_calls_completed": 2397,
+        "runtime_failures": 1,
+        "selected": 187,
+        "tolerant_agrees": 86
+      },
+      "original_cases": 187,
+      "truth_starts": 462
+    },
+    "x86_64-O1": {
+      "controls": {},
+      "discovery": {
+        "exsanguinate": {
+          "extras": 0,
+          "hits": 346,
+          "misses": 0
+        },
+        "ghidra": {
+          "extras": 3,
+          "hits": 346,
+          "misses": 0
+        }
+      },
+      "exsanguinate": {
+        "agrees": 109,
+        "compile_failed": 68,
+        "compiled": 115,
+        "differing_calls_completed": 111,
+        "differs": 6,
+        "emitted": 187,
+        "matching_calls_completed": 2649,
+        "refused": 4,
+        "runtime_failures": 0,
+        "selected": 187,
+        "tolerant_agrees": 109
+      },
+      "ghidra": {
+        "agrees": 71,
+        "compile_failed": 89,
+        "compiled": 98,
+        "differing_calls_completed": 427,
+        "differs": 27,
+        "emitted": 187,
+        "matching_calls_completed": 1925,
+        "runtime_failures": 0,
+        "selected": 187,
+        "tolerant_agrees": 71
+      },
+      "original_cases": 187,
+      "truth_starts": 346
+    },
+    "x86_64-O2": {
+      "controls": {},
+      "discovery": {
+        "exsanguinate": {
+          "extras": 0,
+          "hits": 348,
+          "misses": 0
+        },
+        "ghidra": {
+          "extras": 0,
+          "hits": 348,
+          "misses": 0
+        }
+      },
+      "exsanguinate": {
+        "agrees": 100,
+        "compile_failed": 64,
+        "compiled": 106,
+        "differing_calls_completed": 80,
+        "differs": 6,
+        "emitted": 187,
+        "matching_calls_completed": 2464,
+        "refused": 17,
+        "runtime_failures": 0,
+        "selected": 187,
+        "tolerant_agrees": 100
+      },
+      "ghidra": {
+        "agrees": 65,
+        "compile_failed": 97,
+        "compiled": 90,
+        "differing_calls_completed": 369,
+        "differs": 25,
+        "emitted": 187,
+        "matching_calls_completed": 1791,
+        "runtime_failures": 0,
+        "selected": 187,
+        "tolerant_agrees": 65
+      },
+      "original_cases": 187,
+      "truth_starts": 348
+    },
+    "x86_64-Os": {
+      "controls": {},
+      "discovery": {
+        "exsanguinate": {
+          "extras": 0,
+          "hits": 368,
+          "misses": 0
+        },
+        "ghidra": {
+          "extras": 0,
+          "hits": 368,
+          "misses": 0
+        }
+      },
+      "exsanguinate": {
+        "agrees": 98,
+        "compile_failed": 72,
+        "compiled": 103,
+        "differing_calls_completed": 87,
+        "differs": 5,
+        "emitted": 187,
+        "matching_calls_completed": 2385,
+        "refused": 12,
+        "runtime_failures": 0,
+        "selected": 187,
+        "tolerant_agrees": 98
+      },
+      "ghidra": {
+        "agrees": 65,
+        "compile_failed": 93,
+        "compiled": 94,
+        "differing_calls_completed": 393,
+        "differs": 29,
+        "emitted": 187,
+        "matching_calls_completed": 1791,
+        "runtime_failures": 3,
+        "selected": 187,
+        "tolerant_agrees": 65
+      },
+      "original_cases": 187,
+      "truth_starts": 368
+    }
+  },
+  "without_hints": {
+    "arm64-O0": {
+      "exsanguinate": {
+        "extras": 0,
+        "hits": 0,
+        "misses": 468
+      },
+      "ghidra": {
+        "extras": 8,
+        "hits": 458,
+        "misses": 10
+      }
+    },
+    "arm64-O1": {
+      "exsanguinate": {
+        "extras": 0,
+        "hits": 0,
+        "misses": 347
+      },
+      "ghidra": {
+        "extras": 7,
+        "hits": 173,
+        "misses": 174
+      }
+    },
+    "arm64-O2": {
+      "exsanguinate": {
+        "extras": 0,
+        "hits": 0,
+        "misses": 348
+      },
+      "ghidra": {
+        "extras": 6,
+        "hits": 174,
+        "misses": 174
+      }
+    },
+    "arm64-Os": {
+      "exsanguinate": {
+        "extras": 0,
+        "hits": 0,
+        "misses": 369
+      },
+      "ghidra": {
+        "extras": 6,
+        "hits": 194,
+        "misses": 175
+      }
+    },
+    "x86_64-O0": {
+      "exsanguinate": {
+        "extras": 0,
+        "hits": 0,
+        "misses": 462
+      },
+      "ghidra": {
+        "extras": 8,
+        "hits": 387,
+        "misses": 75
+      }
+    },
+    "x86_64-O1": {
+      "exsanguinate": {
+        "extras": 0,
+        "hits": 0,
+        "misses": 346
+      },
+      "ghidra": {
+        "extras": 3,
+        "hits": 239,
+        "misses": 107
+      }
+    },
+    "x86_64-O2": {
+      "exsanguinate": {
+        "extras": 0,
+        "hits": 0,
+        "misses": 348
+      },
+      "ghidra": {
+        "extras": 0,
+        "hits": 233,
+        "misses": 115
+      }
+    },
+    "x86_64-Os": {
+      "exsanguinate": {
+        "extras": 0,
+        "hits": 0,
+        "misses": 368
+      },
+      "ghidra": {
+        "extras": 0,
+        "hits": 346,
+        "misses": 22
+      }
+    }
+  }
+}

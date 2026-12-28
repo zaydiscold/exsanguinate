@@ -1,0 +1,25 @@
+{
+  "command": [
+    "/opt/homebrew/opt/llvm/bin/clang",
+    "-arch",
+    "x86_64",
+    "-O0",
+    "-std=gnu11",
+    "-w",
+    "-fwrapv",
+    "-fno-builtin",
+    "-fno-strict-aliasing",
+    "-ffp-contract=off",
+    "-I$REPO/build/parallel/bench/v2",
+    "-I$REPO/harness",
+    "-I$REPO/build/parallel/bench/v2/source/cglm-0.9.6/include",
+    "-I$REPO/build/parallel/bench/v2/source/zlib-1.3.1",
+    "-c",
+    "$REPO/build/parallel/bench/v2/examples/ghidra-x86_64-O2-glmc_vec3_cross/emitted.c",
+    "-o",
+    "$REPO/build/parallel/bench/v2/examples/ghidra-x86_64-O2-glmc_vec3_cross/single.o"
+  ],
+  "status": 1,
+  "stderr": "$REPO/build/parallel/bench/v2/examples/ghidra-x86_64-O2-glmc_vec3_cross/emitted.c:23:12: error: call to undeclared function 'insertps'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]\n   23 |   auVar7 = insertps(auVar7,ZEXT416((uint)fVar2),0x10);\n      |            ^\n$REPO/build/parallel/bench/v2/examples/ghidra-x86_64-O2-glmc_vec3_cross/emitted.c:23:10: error: array type 'undefined1[16]' (aka 'unsigned char[16]') is not assignable\n   23 |   auVar7 = insertps(auVar7,ZEXT416((uint)fVar2),0x10);\n      |   ~~~~~~ ^\n$REPO/build/parallel/bench/v2/examples/ghidra-x86_64-O2-glmc_vec3_cross/emitted.c:29:10: error: array type 'undefined1[16]' (aka 'unsigned char[16]') is not assignable\n   29 |   auVar8 = insertps(auVar8,ZEXT416((uint)fVar1),0x10);\n      |   ~~~~~~ ^\n3 errors generated.\n",
+  "stdout": ""
+}

@@ -1,0 +1,17 @@
+{
+  "config": "arm64-O2",
+  "name": "Vector2Add",
+  "purpose": "Returns one float for a two-float result.",
+  "result": {
+    "cause": "first-difference 0 return 1 memory 0 expected-return 00001040000038400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 actual-return 000010400000803f0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "compiler_object": true,
+    "differing_calls": 24,
+    "emitted": true,
+    "matching_calls": 0,
+    "project": "raylib",
+    "status": "differs",
+    "tolerant_agrees": false,
+    "tolerant_matching_calls": 0
+  },
+  "tool": "exsanguinate"
+}

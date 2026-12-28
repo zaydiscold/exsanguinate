@@ -1,0 +1,109 @@
+{
+  "aggregate": {
+    "exsanguinate": {
+      "agrees": 1780,
+      "compile_failed": 137,
+      "compiled": 2177,
+      "differing_calls_completed": 9448,
+      "differs": 397,
+      "emitted": 3432,
+      "matching_calls_completed": 42728,
+      "refused": 1118,
+      "runtime_failures": 3,
+      "selected": 3432
+    },
+    "ghidra": {
+      "agrees": 1408,
+      "compile_failed": 1079,
+      "compiled": 2353,
+      "differing_calls_completed": 18128,
+      "differs": 945,
+      "emitted": 3432,
+      "matching_calls_completed": 35200,
+      "runtime_failures": 131,
+      "selected": 3432
+    }
+  },
+  "failures": {
+    "exsanguinate": {
+      "compile_failed": {
+        "call argument count": 39,
+        "integer or pointer type mismatch": 60,
+        "unprovided intrinsic or callee declaration": 38
+      },
+      "differs": {
+        "candidate signal or timeout": 3,
+        "return value": 394
+      },
+      "refused": {
+        "not complete: has an instruction with no translation": 984,
+        "not complete: uses result of a call": 84,
+        "not complete: writes a large result through a hidden pointer": 50
+      }
+    },
+    "ghidra": {
+      "compile_failed": {
+        "call argument count": 7,
+        "missing type, global, or register temporary": 28,
+        "other C diagnostic": 68,
+        "recovered aggregate used as scalar or invalid C array syntax": 301,
+        "unbound data address": 406,
+        "unprovided intrinsic or callee declaration": 269
+      },
+      "differs": {
+        "argument memory": 232,
+        "candidate signal or timeout": 131,
+        "return value": 582
+      }
+    }
+  },
+  "paired_both_executed": {
+    "agrees/agrees": 1242,
+    "agrees/differs": 203,
+    "differs/differs": 317,
+    "eligible": 1762
+  },
+  "projects": {
+    "exsanguinate": {
+      "cglm": {
+        "agrees": 1536,
+        "compile_failed": 36,
+        "refused": 628,
+        "selected": 2200
+      },
+      "raylib": {
+        "agrees": 203,
+        "compile_failed": 58,
+        "differs": 397,
+        "refused": 486,
+        "selected": 1144
+      },
+      "zlib": {
+        "agrees": 41,
+        "compile_failed": 43,
+        "refused": 4,
+        "selected": 88
+      }
+    },
+    "ghidra": {
+      "cglm": {
+        "agrees": 1247,
+        "compile_failed": 584,
+        "differs": 369,
+        "selected": 2200
+      },
+      "raylib": {
+        "agrees": 128,
+        "compile_failed": 442,
+        "differs": 574,
+        "selected": 1144
+      },
+      "zlib": {
+        "agrees": 33,
+        "compile_failed": 53,
+        "differs": 2,
+        "selected": 88
+      }
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "command": [
+    "$REPO/build/parallel/bench/v2/arm64-O2/runner",
+    "$REPO/build/parallel/bench/v2/arm64-O2/full.dylib",
+    "$REPO/build/parallel/bench/v2/examples/ghidra-arm64-O2-MatrixIdentity/single.dylib",
+    "MatrixIdentity",
+    "0"
+  ],
+  "status": -10,
+  "stderr": "",
+  "stdout": "original MatrixIdentity 0\ncandidate MatrixIdentity 0\n"
+}

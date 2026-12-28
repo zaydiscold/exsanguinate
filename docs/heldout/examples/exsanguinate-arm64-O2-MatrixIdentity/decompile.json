@@ -1,0 +1,11 @@
+{
+  "command": [
+    "$REPO/build/parallel/bench/v2/exsanguinate",
+    "decomp",
+    "$REPO/build/parallel/bench/v2/arm64-O2/full.dylib",
+    "0x5ed8"
+  ],
+  "status": 0,
+  "stderr": "",
+  "stdout": "// 0x5ed8 not complete: writes a large result through a hidden pointer\nvoid MatrixIdentity(void) {\n    uint64_t v3;\n    v3 = 0 + 20;\n    *(uint64_t *)v3 = 0;\n    *(uint64_t *)(0 + 28) = 0;\n    *(uint64_t *)(0 + 36) = 0;\n    *(uint64_t *)(0 + 44) = 0;\n    *(uint64_t *)(0 + 52) = 0;\n    *(uint64_t *)(0 + 4) = 0;\n    *(uint64_t *)(0 + 12) = 0;\n    *(uint32_t *)0 = 0x3f800000u;\n    *(uint32_t *)v3 = 0x3f800000u;\n    *(uint32_t *)(0 + 40) = 0x3f800000u;\n    *(uint32_t *)(0 + 60) = 0x3f800000u;\n    return;\n}\n\n"
+}

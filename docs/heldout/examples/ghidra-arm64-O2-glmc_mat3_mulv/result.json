@@ -1,0 +1,17 @@
+{
+  "config": "arm64-O2",
+  "name": "glmc_mat3_mulv",
+  "purpose": "Changes bytes in the output buffer of a matrix-vector multiply.",
+  "result": {
+    "cause": "first-difference 0 return 0 memory 1 expected-return 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 actual-return 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 slot 2 byte 0 expected 00 actual ff",
+    "compiler_object": true,
+    "differing_calls": 24,
+    "emitted": true,
+    "matching_calls": 0,
+    "project": "cglm",
+    "status": "differs",
+    "tolerant_agrees": false,
+    "tolerant_matching_calls": 0
+  },
+  "tool": "ghidra"
+}

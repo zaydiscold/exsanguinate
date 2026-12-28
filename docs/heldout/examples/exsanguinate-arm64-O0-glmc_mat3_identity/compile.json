@@ -1,0 +1,25 @@
+{
+  "command": [
+    "/opt/homebrew/opt/llvm/bin/clang",
+    "-arch",
+    "arm64",
+    "-O0",
+    "-std=gnu11",
+    "-w",
+    "-fwrapv",
+    "-fno-builtin",
+    "-fno-strict-aliasing",
+    "-ffp-contract=off",
+    "-I$REPO/build/parallel/bench/v2",
+    "-I$REPO/harness",
+    "-I$REPO/build/parallel/bench/v2/source/cglm-0.9.6/include",
+    "-I$REPO/build/parallel/bench/v2/source/zlib-1.3.1",
+    "-c",
+    "$REPO/build/parallel/bench/v2/examples/exsanguinate-arm64-O0-glmc_mat3_identity/emitted.c",
+    "-o",
+    "$REPO/build/parallel/bench/v2/examples/exsanguinate-arm64-O0-glmc_mat3_identity/single.o"
+  ],
+  "status": 1,
+  "stderr": "$REPO/build/parallel/bench/v2/examples/exsanguinate-arm64-O0-glmc_mat3_identity/emitted.c:9:12: error: incompatible integer to pointer conversion passing 'uint64_t' (aka 'unsigned long long') to parameter of type 'const void *' [-Wint-conversion]\n    9 |     memset((uint64_t)(frame_end - 64), 0, 36);\n      |            ^~~~~~~~~~~~~~~~~~~~~~~~~~\n/Library/Developer/CommandLineTools/SDKs/MacOSX27.sdk/usr/include/secure/_string.h:244:40: note: expanded from macro 'memset'\n  244 | #define memset(...) __memset_chk_func (__VA_ARGS__)\n      |                                        ^~~~~~~~~~~\n/Library/Developer/CommandLineTools/SDKs/MacOSX27.sdk/usr/include/secure/_string.h:137:62: note: expanded from macro '__memset_chk_func'\n  137 |                 __builtin___memset_chk (dest, __VA_ARGS__, __darwin_obsz0 (dest))\n      |                                                                            ^~~~\n/Library/Developer/CommandLineTools/SDKs/MacOSX27.sdk/usr/include/secure/_common.h:40:55: note: expanded from macro '__darwin_obsz0'\n   40 | #define __darwin_obsz0(object) __builtin_object_size (object, 0)\n      |                                                       ^~~~~~\n$REPO/build/parallel/bench/v2/examples/exsanguinate-arm64-O0-glmc_mat3_identity/emitted.c:9:12: error: incompatible integer to pointer conversion passing 'uint64_t' (aka 'unsigned long long') to parameter of type 'void *' [-Wint-conversion]\n    9 |     memset((uint64_t)(frame_end - 64), 0, 36);\n      |            ^~~~~~~~~~~~~~~~~~~~~~~~~~\n/Library/Developer/CommandLineTools/SDKs/MacOSX27.sdk/usr/include/secure/_string.h:244:40: note: expanded from macro 'memset'\n  244 | #define memset(...) __memset_chk_func (__VA_ARGS__)\n      |                                        ^~~~~~~~~~~\n/Library/Developer/CommandLineTools/SDKs/MacOSX27.sdk/usr/include/secure/_string.h:137:27: note: expanded from macro '__memset_chk_func'\n  137 |                 __builtin___memset_chk (dest, __VA_ARGS__, __darwin_obsz0 (dest))\n      |                                         ^~~~\n2 errors generated.\n",
+  "stdout": ""
+}

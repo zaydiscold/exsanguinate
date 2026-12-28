@@ -1,0 +1,16 @@
+{
+  "command": [
+    "/opt/homebrew/opt/llvm/bin/clang",
+    "-arch",
+    "arm64",
+    "-dynamiclib",
+    "-Wl,-undefined,dynamic_lookup",
+    "$REPO/build/parallel/bench/v2/arm64-O2/exsanguinate/image.c",
+    "$REPO/build/parallel/bench/v2/examples/exsanguinate-arm64-O2-Vector2Add/single.o",
+    "-o",
+    "$REPO/build/parallel/bench/v2/examples/exsanguinate-arm64-O2-Vector2Add/single.dylib"
+  ],
+  "status": 0,
+  "stderr": "",
+  "stdout": ""
+}

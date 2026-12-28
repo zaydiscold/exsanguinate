@@ -1,0 +1,25 @@
+{
+  "command": [
+    "/opt/homebrew/opt/llvm/bin/clang",
+    "-arch",
+    "arm64",
+    "-O0",
+    "-std=gnu11",
+    "-w",
+    "-fwrapv",
+    "-fno-builtin",
+    "-fno-strict-aliasing",
+    "-ffp-contract=off",
+    "-I$REPO/build/parallel/bench/v2",
+    "-I$REPO/harness",
+    "-I$REPO/build/parallel/bench/v2/source/cglm-0.9.6/include",
+    "-I$REPO/build/parallel/bench/v2/source/zlib-1.3.1",
+    "-c",
+    "$REPO/build/parallel/bench/v2/examples/ghidra-arm64-O2-crc32_z/emitted.c",
+    "-o",
+    "$REPO/build/parallel/bench/v2/examples/ghidra-arm64-O2-crc32_z/single.o"
+  ],
+  "status": 1,
+  "stderr": "$REPO/build/parallel/bench/v2/examples/ghidra-arm64-O2-crc32_z/emitted.c:34:15: error: call to undeclared function 'crc32b'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]\n   34 |       uVar4 = crc32b(~param_1,(uint)*param_2,0x4c11db7);\n      |               ^\n$REPO/build/parallel/bench/v2/examples/ghidra-arm64-O2-crc32_z/emitted.c:34:15: note: did you mean 'crc32'?\n$REPO/build/parallel/bench/v2/source/zlib-1.3.1/zlib.h:1730:23: note: 'crc32' declared here\n 1730 | ZEXTERN uLong ZEXPORT crc32(uLong crc, const Bytef *buf, uInt len);\n      |                       ^\n$REPO/build/parallel/bench/v2/examples/ghidra-arm64-O2-crc32_z/emitted.c:81:10: error: use of undeclared identifier 'UNK_0001760f'\n   81 |     if (&UNK_0001760f < puVar14) {\n      |          ^~~~~~~~~~~~\n$REPO/build/parallel/bench/v2/examples/ghidra-arm64-O2-crc32_z/emitted.c:89:20: error: call to undeclared function 'crc32x'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]\n   89 |           uVar19 = crc32x((int)uVar11,*(undefined8 *)(pbVar12 + lVar5 + 0x7cb0),0x4c11db7);\n      |                    ^\n$REPO/build/parallel/bench/v2/examples/ghidra-arm64-O2-crc32_z/emitted.c:89:20: note: did you mean 'crc32'?\n$REPO/build/parallel/bench/v2/source/zlib-1.3.1/zlib.h:1730:23: note: 'crc32' declared here\n 1730 | ZEXTERN uLong ZEXPORT crc32(uLong crc, const Bytef *buf, uInt len);\n      |                       ^\n$REPO/build/parallel/bench/v2/examples/ghidra-arm64-O2-crc32_z/emitted.c:139:18: error: call to undeclared function 'crc32x'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]\n  139 |         uVar19 = crc32x((int)uVar11,*(undefined8 *)pbVar3,0x4c11db7);\n      |                  ^\n$REPO/build/parallel/bench/v2/examples/ghidra-arm64-O2-crc32_z/emitted.c:203:15: error: call to undeclared function 'crc32x'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]\n  203 |       uVar4 = crc32x((int)uVar11,*(undefined8 *)pbVar12,0x4c11db7);\n      |               ^\n$REPO/build/parallel/bench/v2/examples/ghidra-arm64-O2-crc32_z/emitted.c:209:15: error: call to undeclared function 'crc32b'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]\n  209 |       uVar4 = crc32b((int)uVar11,(uint)*pbVar3,0x4c11db7);\n      |               ^\n6 errors generated.\n",
+  "stdout": ""
+}

@@ -1,0 +1,14 @@
+{
+  "config": "arm64-O2",
+  "name": "MatrixIdentity",
+  "purpose": "Writes through an explicit output argument when the original uses a hidden return register.",
+  "result": {
+    "cause": "candidate runtime -10 at candidate MatrixIdentity 0",
+    "compiler_object": true,
+    "emitted": true,
+    "project": "raylib",
+    "runtime_failure": -10,
+    "status": "differs"
+  },
+  "tool": "ghidra"
+}

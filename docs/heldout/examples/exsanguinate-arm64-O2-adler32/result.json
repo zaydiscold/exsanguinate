@@ -1,0 +1,13 @@
+{
+  "config": "arm64-O2",
+  "name": "adler32",
+  "purpose": "Passes an integer in place of the checksum buffer pointer.",
+  "result": {
+    "cause": "incompatible integer to pointer conversion passing 'uint64_t' (aka 'unsigned long long') to parameter of type 'const unsigned char *' [-Wint-conversion]",
+    "compiler_object": false,
+    "emitted": true,
+    "project": "zlib",
+    "status": "compile_failed"
+  },
+  "tool": "exsanguinate"
+}

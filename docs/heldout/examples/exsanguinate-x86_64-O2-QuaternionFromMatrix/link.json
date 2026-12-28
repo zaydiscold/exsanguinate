@@ -1,0 +1,16 @@
+{
+  "command": [
+    "/opt/homebrew/opt/llvm/bin/clang",
+    "-arch",
+    "x86_64",
+    "-dynamiclib",
+    "-Wl,-undefined,dynamic_lookup",
+    "$REPO/build/parallel/bench/v2/x86_64-O2/exsanguinate/image.c",
+    "$REPO/build/parallel/bench/v2/examples/exsanguinate-x86_64-O2-QuaternionFromMatrix/single.o",
+    "-o",
+    "$REPO/build/parallel/bench/v2/examples/exsanguinate-x86_64-O2-QuaternionFromMatrix/single.dylib"
+  ],
+  "status": 0,
+  "stderr": "",
+  "stdout": ""
+}

@@ -1,0 +1,13 @@
+{
+  "config": "x86_64-O2",
+  "name": "Vector2Rotate",
+  "purpose": "Prints a call to the sine/cosine helper without the angle.",
+  "result": {
+    "cause": "call to undeclared function '___sincosf_stret'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]",
+    "compiler_object": false,
+    "emitted": true,
+    "project": "raylib",
+    "status": "compile_failed"
+  },
+  "tool": "ghidra"
+}

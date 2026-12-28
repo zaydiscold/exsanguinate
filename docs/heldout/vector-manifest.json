@@ -1,0 +1,7770 @@
+{
+  "architectures": [
+    "arm64",
+    "x86_64"
+  ],
+  "functions": [
+    {
+      "file": "cglm-0.9.6/src/mat2.c",
+      "line": 11,
+      "name": "glmc_mat2_copy",
+      "params": [
+        [
+          "mat2",
+          "mat"
+        ],
+        [
+          "mat2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat2.c",
+      "line": 71,
+      "name": "glmc_mat2_det",
+      "params": [
+        [
+          "mat2",
+          "mat"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat2.c",
+      "line": 17,
+      "name": "glmc_mat2_identity",
+      "params": [
+        [
+          "mat2",
+          "mat"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat2.c",
+      "line": 23,
+      "name": "glmc_mat2_identity_array",
+      "params": [
+        [
+          "mat2 *",
+          "mat"
+        ],
+        [
+          "size_t",
+          "count"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat2.c",
+      "line": 77,
+      "name": "glmc_mat2_inv",
+      "params": [
+        [
+          "mat2",
+          "mat"
+        ],
+        [
+          "mat2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat2.c",
+      "line": 101,
+      "name": "glmc_mat2_make",
+      "params": [
+        [
+          "float *",
+          "src"
+        ],
+        [
+          "mat2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat2.c",
+      "line": 35,
+      "name": "glmc_mat2_mul",
+      "params": [
+        [
+          "mat2",
+          "m1"
+        ],
+        [
+          "mat2",
+          "m2"
+        ],
+        [
+          "mat2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat2.c",
+      "line": 53,
+      "name": "glmc_mat2_mulv",
+      "params": [
+        [
+          "mat2",
+          "m"
+        ],
+        [
+          "vec2",
+          "v"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat2.c",
+      "line": 95,
+      "name": "glmc_mat2_rmc",
+      "params": [
+        [
+          "vec2",
+          "r"
+        ],
+        [
+          "mat2",
+          "m"
+        ],
+        [
+          "vec2",
+          "c"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat2.c",
+      "line": 65,
+      "name": "glmc_mat2_scale",
+      "params": [
+        [
+          "mat2",
+          "m"
+        ],
+        [
+          "float",
+          "s"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat2.c",
+      "line": 83,
+      "name": "glmc_mat2_swap_col",
+      "params": [
+        [
+          "mat2",
+          "mat"
+        ],
+        [
+          "int",
+          "col1"
+        ],
+        [
+          "int",
+          "col2"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat2.c",
+      "line": 89,
+      "name": "glmc_mat2_swap_row",
+      "params": [
+        [
+          "mat2",
+          "mat"
+        ],
+        [
+          "int",
+          "row1"
+        ],
+        [
+          "int",
+          "row2"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat2.c",
+      "line": 59,
+      "name": "glmc_mat2_trace",
+      "params": [
+        [
+          "mat2",
+          "m"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat2.c",
+      "line": 47,
+      "name": "glmc_mat2_transpose",
+      "params": [
+        [
+          "mat2",
+          "m"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat2.c",
+      "line": 41,
+      "name": "glmc_mat2_transpose_to",
+      "params": [
+        [
+          "mat2",
+          "m"
+        ],
+        [
+          "mat2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat2.c",
+      "line": 29,
+      "name": "glmc_mat2_zero",
+      "params": [
+        [
+          "mat2",
+          "mat"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat3.c",
+      "line": 11,
+      "name": "glmc_mat3_copy",
+      "params": [
+        [
+          "mat3",
+          "mat"
+        ],
+        [
+          "mat3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat3.c",
+      "line": 77,
+      "name": "glmc_mat3_det",
+      "params": [
+        [
+          "mat3",
+          "mat"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat3.c",
+      "line": 17,
+      "name": "glmc_mat3_identity",
+      "params": [
+        [
+          "mat3",
+          "mat"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat3.c",
+      "line": 29,
+      "name": "glmc_mat3_identity_array",
+      "params": [
+        [
+          "mat3 *",
+          "mat"
+        ],
+        [
+          "size_t",
+          "count"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat3.c",
+      "line": 83,
+      "name": "glmc_mat3_inv",
+      "params": [
+        [
+          "mat3",
+          "mat"
+        ],
+        [
+          "mat3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat3.c",
+      "line": 107,
+      "name": "glmc_mat3_make",
+      "params": [
+        [
+          "float *",
+          "src"
+        ],
+        [
+          "mat3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat3.c",
+      "line": 35,
+      "name": "glmc_mat3_mul",
+      "params": [
+        [
+          "mat3",
+          "m1"
+        ],
+        [
+          "mat3",
+          "m2"
+        ],
+        [
+          "mat3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat3.c",
+      "line": 53,
+      "name": "glmc_mat3_mulv",
+      "params": [
+        [
+          "mat3",
+          "m"
+        ],
+        [
+          "vec3",
+          "v"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat3.c",
+      "line": 65,
+      "name": "glmc_mat3_quat",
+      "params": [
+        [
+          "mat3",
+          "m"
+        ],
+        [
+          "versor",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat3.c",
+      "line": 101,
+      "name": "glmc_mat3_rmc",
+      "params": [
+        [
+          "vec3",
+          "r"
+        ],
+        [
+          "mat3",
+          "m"
+        ],
+        [
+          "vec3",
+          "c"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat3.c",
+      "line": 71,
+      "name": "glmc_mat3_scale",
+      "params": [
+        [
+          "mat3",
+          "m"
+        ],
+        [
+          "float",
+          "s"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat3.c",
+      "line": 89,
+      "name": "glmc_mat3_swap_col",
+      "params": [
+        [
+          "mat3",
+          "mat"
+        ],
+        [
+          "int",
+          "col1"
+        ],
+        [
+          "int",
+          "col2"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat3.c",
+      "line": 95,
+      "name": "glmc_mat3_swap_row",
+      "params": [
+        [
+          "mat3",
+          "mat"
+        ],
+        [
+          "int",
+          "row1"
+        ],
+        [
+          "int",
+          "row2"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat3.c",
+      "line": 59,
+      "name": "glmc_mat3_trace",
+      "params": [
+        [
+          "mat3",
+          "m"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat3.c",
+      "line": 47,
+      "name": "glmc_mat3_transpose",
+      "params": [
+        [
+          "mat3",
+          "m"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat3.c",
+      "line": 41,
+      "name": "glmc_mat3_transpose_to",
+      "params": [
+        [
+          "mat3",
+          "m"
+        ],
+        [
+          "mat3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat3.c",
+      "line": 23,
+      "name": "glmc_mat3_zero",
+      "params": [
+        [
+          "mat3",
+          "mat"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat4.c",
+      "line": 17,
+      "name": "glmc_mat4_copy",
+      "params": [
+        [
+          "mat4",
+          "mat"
+        ],
+        [
+          "mat4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat4.c",
+      "line": 125,
+      "name": "glmc_mat4_det",
+      "params": [
+        [
+          "mat4",
+          "mat"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat4.c",
+      "line": 23,
+      "name": "glmc_mat4_identity",
+      "params": [
+        [
+          "mat4",
+          "mat"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat4.c",
+      "line": 29,
+      "name": "glmc_mat4_identity_array",
+      "params": [
+        [
+          "mat4 *",
+          "mat"
+        ],
+        [
+          "size_t",
+          "count"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat4.c",
+      "line": 53,
+      "name": "glmc_mat4_ins3",
+      "params": [
+        [
+          "mat3",
+          "mat"
+        ],
+        [
+          "mat4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat4.c",
+      "line": 131,
+      "name": "glmc_mat4_inv",
+      "params": [
+        [
+          "mat4",
+          "mat"
+        ],
+        [
+          "mat4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat4.c",
+      "line": 143,
+      "name": "glmc_mat4_inv_fast",
+      "params": [
+        [
+          "mat4",
+          "mat"
+        ],
+        [
+          "mat4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat4.c",
+      "line": 137,
+      "name": "glmc_mat4_inv_precise",
+      "params": [
+        [
+          "mat4",
+          "mat"
+        ],
+        [
+          "mat4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat4.c",
+      "line": 167,
+      "name": "glmc_mat4_make",
+      "params": [
+        [
+          "float *",
+          "src"
+        ],
+        [
+          "mat4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat4.c",
+      "line": 59,
+      "name": "glmc_mat4_mul",
+      "params": [
+        [
+          "mat4",
+          "m1"
+        ],
+        [
+          "mat4",
+          "m2"
+        ],
+        [
+          "mat4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat4.c",
+      "line": 65,
+      "name": "glmc_mat4_mulN",
+      "params": [
+        [
+          "mat4 *[]",
+          "matrices"
+        ],
+        [
+          "uint32_t",
+          "len"
+        ],
+        [
+          "mat4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat4.c",
+      "line": 71,
+      "name": "glmc_mat4_mulv",
+      "params": [
+        [
+          "mat4",
+          "m"
+        ],
+        [
+          "vec4",
+          "v"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat4.c",
+      "line": 77,
+      "name": "glmc_mat4_mulv3",
+      "params": [
+        [
+          "mat4",
+          "m"
+        ],
+        [
+          "vec3",
+          "v"
+        ],
+        [
+          "float",
+          "last"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat4.c",
+      "line": 41,
+      "name": "glmc_mat4_pick3",
+      "params": [
+        [
+          "mat4",
+          "mat"
+        ],
+        [
+          "mat3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat4.c",
+      "line": 47,
+      "name": "glmc_mat4_pick3t",
+      "params": [
+        [
+          "mat4",
+          "mat"
+        ],
+        [
+          "mat3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat4.c",
+      "line": 95,
+      "name": "glmc_mat4_quat",
+      "params": [
+        [
+          "mat4",
+          "m"
+        ],
+        [
+          "versor",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat4.c",
+      "line": 161,
+      "name": "glmc_mat4_rmc",
+      "params": [
+        [
+          "vec4",
+          "r"
+        ],
+        [
+          "mat4",
+          "m"
+        ],
+        [
+          "vec4",
+          "c"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat4.c",
+      "line": 119,
+      "name": "glmc_mat4_scale",
+      "params": [
+        [
+          "mat4",
+          "m"
+        ],
+        [
+          "float",
+          "s"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat4.c",
+      "line": 113,
+      "name": "glmc_mat4_scale_p",
+      "params": [
+        [
+          "mat4",
+          "m"
+        ],
+        [
+          "float",
+          "s"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat4.c",
+      "line": 149,
+      "name": "glmc_mat4_swap_col",
+      "params": [
+        [
+          "mat4",
+          "mat"
+        ],
+        [
+          "int",
+          "col1"
+        ],
+        [
+          "int",
+          "col2"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat4.c",
+      "line": 155,
+      "name": "glmc_mat4_swap_row",
+      "params": [
+        [
+          "mat4",
+          "mat"
+        ],
+        [
+          "int",
+          "row1"
+        ],
+        [
+          "int",
+          "row2"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat4.c",
+      "line": 83,
+      "name": "glmc_mat4_trace",
+      "params": [
+        [
+          "mat4",
+          "m"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat4.c",
+      "line": 89,
+      "name": "glmc_mat4_trace3",
+      "params": [
+        [
+          "mat4",
+          "m"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat4.c",
+      "line": 107,
+      "name": "glmc_mat4_transpose",
+      "params": [
+        [
+          "mat4",
+          "m"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat4.c",
+      "line": 101,
+      "name": "glmc_mat4_transpose_to",
+      "params": [
+        [
+          "mat4",
+          "m"
+        ],
+        [
+          "mat4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat4.c",
+      "line": 11,
+      "name": "glmc_mat4_ucopy",
+      "params": [
+        [
+          "mat4",
+          "mat"
+        ],
+        [
+          "mat4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/mat4.c",
+      "line": 35,
+      "name": "glmc_mat4_zero",
+      "params": [
+        [
+          "mat4",
+          "mat"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 11,
+      "name": "glmc_vec2",
+      "params": [
+        [
+          "float *",
+          "v"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 270,
+      "name": "glmc_vec2_abs",
+      "params": [
+        [
+          "vec2",
+          "v"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 77,
+      "name": "glmc_vec2_add",
+      "params": [
+        [
+          "vec2",
+          "a"
+        ],
+        [
+          "vec2",
+          "b"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 131,
+      "name": "glmc_vec2_addadd",
+      "params": [
+        [
+          "vec2",
+          "a"
+        ],
+        [
+          "vec2",
+          "b"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 83,
+      "name": "glmc_vec2_adds",
+      "params": [
+        [
+          "vec2",
+          "v"
+        ],
+        [
+          "float",
+          "s"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 173,
+      "name": "glmc_vec2_addsub",
+      "params": [
+        [
+          "vec2",
+          "a"
+        ],
+        [
+          "vec2",
+          "b"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 234,
+      "name": "glmc_vec2_center",
+      "params": [
+        [
+          "vec2",
+          "a"
+        ],
+        [
+          "vec2",
+          "b"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 264,
+      "name": "glmc_vec2_clamp",
+      "params": [
+        [
+          "vec2",
+          "v"
+        ],
+        [
+          "float",
+          "minval"
+        ],
+        [
+          "float",
+          "maxval"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 336,
+      "name": "glmc_vec2_complex_conjugate",
+      "params": [
+        [
+          "vec2",
+          "a"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 330,
+      "name": "glmc_vec2_complex_div",
+      "params": [
+        [
+          "vec2",
+          "a"
+        ],
+        [
+          "vec2",
+          "b"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 324,
+      "name": "glmc_vec2_complex_mul",
+      "params": [
+        [
+          "vec2",
+          "a"
+        ],
+        [
+          "vec2",
+          "b"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 35,
+      "name": "glmc_vec2_copy",
+      "params": [
+        [
+          "vec2",
+          "a"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 59,
+      "name": "glmc_vec2_cross",
+      "params": [
+        [
+          "vec2",
+          "a"
+        ],
+        [
+          "vec2",
+          "b"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 246,
+      "name": "glmc_vec2_distance",
+      "params": [
+        [
+          "vec2",
+          "a"
+        ],
+        [
+          "vec2",
+          "b"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 240,
+      "name": "glmc_vec2_distance2",
+      "params": [
+        [
+          "vec2",
+          "a"
+        ],
+        [
+          "vec2",
+          "b"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 119,
+      "name": "glmc_vec2_div",
+      "params": [
+        [
+          "vec2",
+          "a"
+        ],
+        [
+          "vec2",
+          "b"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 125,
+      "name": "glmc_vec2_divs",
+      "params": [
+        [
+          "vec2",
+          "v"
+        ],
+        [
+          "float",
+          "s"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 53,
+      "name": "glmc_vec2_dot",
+      "params": [
+        [
+          "vec2",
+          "a"
+        ],
+        [
+          "vec2",
+          "b"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 23,
+      "name": "glmc_vec2_eq",
+      "params": [
+        [
+          "vec2",
+          "v"
+        ],
+        [
+          "float",
+          "val"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "bool"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 29,
+      "name": "glmc_vec2_eqv",
+      "params": [
+        [
+          "vec2",
+          "a"
+        ],
+        [
+          "vec2",
+          "b"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "bool"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 17,
+      "name": "glmc_vec2_fill",
+      "params": [
+        [
+          "vec2",
+          "v"
+        ],
+        [
+          "float",
+          "val"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 282,
+      "name": "glmc_vec2_floor",
+      "params": [
+        [
+          "vec2",
+          "v"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 276,
+      "name": "glmc_vec2_fract",
+      "params": [
+        [
+          "vec2",
+          "v"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 318,
+      "name": "glmc_vec2_lerp",
+      "params": [
+        [
+          "vec2",
+          "from"
+        ],
+        [
+          "vec2",
+          "to"
+        ],
+        [
+          "float",
+          "t"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 342,
+      "name": "glmc_vec2_make",
+      "params": [
+        [
+          "float *",
+          "src"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 155,
+      "name": "glmc_vec2_maxadd",
+      "params": [
+        [
+          "vec2",
+          "a"
+        ],
+        [
+          "vec2",
+          "b"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 191,
+      "name": "glmc_vec2_maxsub",
+      "params": [
+        [
+          "vec2",
+          "a"
+        ],
+        [
+          "vec2",
+          "b"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 252,
+      "name": "glmc_vec2_maxv",
+      "params": [
+        [
+          "vec2",
+          "a"
+        ],
+        [
+          "vec2",
+          "b"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 161,
+      "name": "glmc_vec2_minadd",
+      "params": [
+        [
+          "vec2",
+          "a"
+        ],
+        [
+          "vec2",
+          "b"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 197,
+      "name": "glmc_vec2_minsub",
+      "params": [
+        [
+          "vec2",
+          "a"
+        ],
+        [
+          "vec2",
+          "b"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 258,
+      "name": "glmc_vec2_minv",
+      "params": [
+        [
+          "vec2",
+          "a"
+        ],
+        [
+          "vec2",
+          "b"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 288,
+      "name": "glmc_vec2_mods",
+      "params": [
+        [
+          "vec2",
+          "v"
+        ],
+        [
+          "float",
+          "s"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 101,
+      "name": "glmc_vec2_mul",
+      "params": [
+        [
+          "vec2",
+          "a"
+        ],
+        [
+          "vec2",
+          "b"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 143,
+      "name": "glmc_vec2_muladd",
+      "params": [
+        [
+          "vec2",
+          "a"
+        ],
+        [
+          "vec2",
+          "b"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 149,
+      "name": "glmc_vec2_muladds",
+      "params": [
+        [
+          "vec2",
+          "a"
+        ],
+        [
+          "float",
+          "s"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 179,
+      "name": "glmc_vec2_mulsub",
+      "params": [
+        [
+          "vec2",
+          "a"
+        ],
+        [
+          "vec2",
+          "b"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 185,
+      "name": "glmc_vec2_mulsubs",
+      "params": [
+        [
+          "vec2",
+          "a"
+        ],
+        [
+          "float",
+          "s"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 210,
+      "name": "glmc_vec2_negate",
+      "params": [
+        [
+          "vec2",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 204,
+      "name": "glmc_vec2_negate_to",
+      "params": [
+        [
+          "vec2",
+          "v"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 71,
+      "name": "glmc_vec2_norm",
+      "params": [
+        [
+          "vec2",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 65,
+      "name": "glmc_vec2_norm2",
+      "params": [
+        [
+          "vec2",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 216,
+      "name": "glmc_vec2_normalize",
+      "params": [
+        [
+          "vec2",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 222,
+      "name": "glmc_vec2_normalize_to",
+      "params": [
+        [
+          "vec2",
+          "v"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 47,
+      "name": "glmc_vec2_one",
+      "params": [
+        [
+          "vec2",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 348,
+      "name": "glmc_vec2_reflect",
+      "params": [
+        [
+          "vec2",
+          "v"
+        ],
+        [
+          "vec2",
+          "n"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 354,
+      "name": "glmc_vec2_refract",
+      "params": [
+        [
+          "vec2",
+          "v"
+        ],
+        [
+          "vec2",
+          "n"
+        ],
+        [
+          "float",
+          "eta"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "bool"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 228,
+      "name": "glmc_vec2_rotate",
+      "params": [
+        [
+          "vec2",
+          "v"
+        ],
+        [
+          "float",
+          "angle"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 107,
+      "name": "glmc_vec2_scale",
+      "params": [
+        [
+          "vec2",
+          "v"
+        ],
+        [
+          "float",
+          "s"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 113,
+      "name": "glmc_vec2_scale_as",
+      "params": [
+        [
+          "vec2",
+          "v"
+        ],
+        [
+          "float",
+          "s"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 294,
+      "name": "glmc_vec2_step",
+      "params": [
+        [
+          "vec2",
+          "edge"
+        ],
+        [
+          "vec2",
+          "v"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 306,
+      "name": "glmc_vec2_stepr",
+      "params": [
+        [
+          "vec2",
+          "edge"
+        ],
+        [
+          "float",
+          "v"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 300,
+      "name": "glmc_vec2_steps",
+      "params": [
+        [
+          "float",
+          "edge"
+        ],
+        [
+          "vec2",
+          "v"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 89,
+      "name": "glmc_vec2_sub",
+      "params": [
+        [
+          "vec2",
+          "a"
+        ],
+        [
+          "vec2",
+          "b"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 137,
+      "name": "glmc_vec2_subadd",
+      "params": [
+        [
+          "vec2",
+          "a"
+        ],
+        [
+          "vec2",
+          "b"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 95,
+      "name": "glmc_vec2_subs",
+      "params": [
+        [
+          "vec2",
+          "v"
+        ],
+        [
+          "float",
+          "s"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 167,
+      "name": "glmc_vec2_subsub",
+      "params": [
+        [
+          "vec2",
+          "a"
+        ],
+        [
+          "vec2",
+          "b"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 312,
+      "name": "glmc_vec2_swizzle",
+      "params": [
+        [
+          "vec2",
+          "v"
+        ],
+        [
+          "int",
+          "mask"
+        ],
+        [
+          "vec2",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec2.c",
+      "line": 41,
+      "name": "glmc_vec2_zero",
+      "params": [
+        [
+          "vec2",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 11,
+      "name": "glmc_vec3",
+      "params": [
+        [
+          "vec4",
+          "v4"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 433,
+      "name": "glmc_vec3_abs",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 89,
+      "name": "glmc_vec3_add",
+      "params": [
+        [
+          "vec3",
+          "a"
+        ],
+        [
+          "vec3",
+          "b"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 143,
+      "name": "glmc_vec3_addadd",
+      "params": [
+        [
+          "vec3",
+          "a"
+        ],
+        [
+          "vec3",
+          "b"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 95,
+      "name": "glmc_vec3_adds",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ],
+        [
+          "float",
+          "s"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 185,
+      "name": "glmc_vec3_addsub",
+      "params": [
+        [
+          "vec3",
+          "a"
+        ],
+        [
+          "vec3",
+          "b"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 227,
+      "name": "glmc_vec3_angle",
+      "params": [
+        [
+          "vec3",
+          "a"
+        ],
+        [
+          "vec3",
+          "b"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 355,
+      "name": "glmc_vec3_broadcast",
+      "params": [
+        [
+          "float",
+          "val"
+        ],
+        [
+          "vec3",
+          "d"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 257,
+      "name": "glmc_vec3_center",
+      "params": [
+        [
+          "vec3",
+          "a"
+        ],
+        [
+          "vec3",
+          "b"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 287,
+      "name": "glmc_vec3_clamp",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ],
+        [
+          "float",
+          "minVal"
+        ],
+        [
+          "float",
+          "maxVal"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 17,
+      "name": "glmc_vec3_copy",
+      "params": [
+        [
+          "vec3",
+          "a"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 41,
+      "name": "glmc_vec3_cross",
+      "params": [
+        [
+          "vec3",
+          "a"
+        ],
+        [
+          "vec3",
+          "b"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 47,
+      "name": "glmc_vec3_crossn",
+      "params": [
+        [
+          "vec3",
+          "a"
+        ],
+        [
+          "vec3",
+          "b"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 263,
+      "name": "glmc_vec3_distance",
+      "params": [
+        [
+          "vec3",
+          "a"
+        ],
+        [
+          "vec3",
+          "b"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 269,
+      "name": "glmc_vec3_distance2",
+      "params": [
+        [
+          "vec3",
+          "a"
+        ],
+        [
+          "vec3",
+          "b"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 131,
+      "name": "glmc_vec3_div",
+      "params": [
+        [
+          "vec3",
+          "a"
+        ],
+        [
+          "vec3",
+          "b"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 137,
+      "name": "glmc_vec3_divs",
+      "params": [
+        [
+          "vec3",
+          "a"
+        ],
+        [
+          "float",
+          "s"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 35,
+      "name": "glmc_vec3_dot",
+      "params": [
+        [
+          "vec3",
+          "a"
+        ],
+        [
+          "vec3",
+          "b"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 367,
+      "name": "glmc_vec3_eq",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ],
+        [
+          "float",
+          "val"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "bool"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 379,
+      "name": "glmc_vec3_eq_all",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "bool"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 373,
+      "name": "glmc_vec3_eq_eps",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ],
+        [
+          "float",
+          "val"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "bool"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 385,
+      "name": "glmc_vec3_eqv",
+      "params": [
+        [
+          "vec3",
+          "a"
+        ],
+        [
+          "vec3",
+          "b"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "bool"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 391,
+      "name": "glmc_vec3_eqv_eps",
+      "params": [
+        [
+          "vec3",
+          "a"
+        ],
+        [
+          "vec3",
+          "b"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "bool"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 487,
+      "name": "glmc_vec3_faceforward",
+      "params": [
+        [
+          "vec3",
+          "n"
+        ],
+        [
+          "vec3",
+          "v"
+        ],
+        [
+          "vec3",
+          "nref"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 361,
+      "name": "glmc_vec3_fill",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ],
+        [
+          "float",
+          "val"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 445,
+      "name": "glmc_vec3_floor",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 439,
+      "name": "glmc_vec3_fract",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 469,
+      "name": "glmc_vec3_hadd",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 415,
+      "name": "glmc_vec3_isinf",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "bool"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 409,
+      "name": "glmc_vec3_isnan",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "bool"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 421,
+      "name": "glmc_vec3_isvalid",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "bool"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 299,
+      "name": "glmc_vec3_lerp",
+      "params": [
+        [
+          "vec3",
+          "from"
+        ],
+        [
+          "vec3",
+          "to"
+        ],
+        [
+          "float",
+          "t"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 305,
+      "name": "glmc_vec3_lerpc",
+      "params": [
+        [
+          "vec3",
+          "from"
+        ],
+        [
+          "vec3",
+          "to"
+        ],
+        [
+          "float",
+          "t"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 481,
+      "name": "glmc_vec3_make",
+      "params": [
+        [
+          "float *",
+          "src"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 397,
+      "name": "glmc_vec3_max",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 167,
+      "name": "glmc_vec3_maxadd",
+      "params": [
+        [
+          "vec3",
+          "a"
+        ],
+        [
+          "vec3",
+          "b"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 203,
+      "name": "glmc_vec3_maxsub",
+      "params": [
+        [
+          "vec3",
+          "a"
+        ],
+        [
+          "vec3",
+          "b"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 275,
+      "name": "glmc_vec3_maxv",
+      "params": [
+        [
+          "vec3",
+          "a"
+        ],
+        [
+          "vec3",
+          "b"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 403,
+      "name": "glmc_vec3_min",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 173,
+      "name": "glmc_vec3_minadd",
+      "params": [
+        [
+          "vec3",
+          "a"
+        ],
+        [
+          "vec3",
+          "b"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 209,
+      "name": "glmc_vec3_minsub",
+      "params": [
+        [
+          "vec3",
+          "a"
+        ],
+        [
+          "vec3",
+          "b"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 281,
+      "name": "glmc_vec3_minv",
+      "params": [
+        [
+          "vec3",
+          "a"
+        ],
+        [
+          "vec3",
+          "b"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 451,
+      "name": "glmc_vec3_mods",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ],
+        [
+          "float",
+          "s"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 113,
+      "name": "glmc_vec3_mul",
+      "params": [
+        [
+          "vec3",
+          "a"
+        ],
+        [
+          "vec3",
+          "b"
+        ],
+        [
+          "vec3",
+          "d"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 155,
+      "name": "glmc_vec3_muladd",
+      "params": [
+        [
+          "vec3",
+          "a"
+        ],
+        [
+          "vec3",
+          "b"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 161,
+      "name": "glmc_vec3_muladds",
+      "params": [
+        [
+          "vec3",
+          "a"
+        ],
+        [
+          "float",
+          "s"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 191,
+      "name": "glmc_vec3_mulsub",
+      "params": [
+        [
+          "vec3",
+          "a"
+        ],
+        [
+          "vec3",
+          "b"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 197,
+      "name": "glmc_vec3_mulsubs",
+      "params": [
+        [
+          "vec3",
+          "a"
+        ],
+        [
+          "float",
+          "s"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 349,
+      "name": "glmc_vec3_mulv",
+      "params": [
+        [
+          "vec3",
+          "a"
+        ],
+        [
+          "vec3",
+          "b"
+        ],
+        [
+          "vec3",
+          "d"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 215,
+      "name": "glmc_vec3_negate",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 221,
+      "name": "glmc_vec3_negate_to",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 53,
+      "name": "glmc_vec3_norm",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 71,
+      "name": "glmc_vec3_norm2",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 83,
+      "name": "glmc_vec3_norm_inf",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 77,
+      "name": "glmc_vec3_norm_one",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 65,
+      "name": "glmc_vec3_normalize",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 59,
+      "name": "glmc_vec3_normalize_to",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 29,
+      "name": "glmc_vec3_one",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 293,
+      "name": "glmc_vec3_ortho",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 251,
+      "name": "glmc_vec3_proj",
+      "params": [
+        [
+          "vec3",
+          "a"
+        ],
+        [
+          "vec3",
+          "b"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 493,
+      "name": "glmc_vec3_reflect",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ],
+        [
+          "vec3",
+          "n"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 499,
+      "name": "glmc_vec3_refract",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ],
+        [
+          "vec3",
+          "n"
+        ],
+        [
+          "float",
+          "eta"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "bool"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 233,
+      "name": "glmc_vec3_rotate",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ],
+        [
+          "float",
+          "angle"
+        ],
+        [
+          "vec3",
+          "axis"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 245,
+      "name": "glmc_vec3_rotate_m3",
+      "params": [
+        [
+          "mat3",
+          "m"
+        ],
+        [
+          "vec3",
+          "v"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 239,
+      "name": "glmc_vec3_rotate_m4",
+      "params": [
+        [
+          "mat4",
+          "m"
+        ],
+        [
+          "vec3",
+          "v"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 119,
+      "name": "glmc_vec3_scale",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ],
+        [
+          "float",
+          "s"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 125,
+      "name": "glmc_vec3_scale_as",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ],
+        [
+          "float",
+          "s"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 427,
+      "name": "glmc_vec3_sign",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 329,
+      "name": "glmc_vec3_smoothinterp",
+      "params": [
+        [
+          "vec3",
+          "from"
+        ],
+        [
+          "vec3",
+          "to"
+        ],
+        [
+          "float",
+          "t"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 335,
+      "name": "glmc_vec3_smoothinterpc",
+      "params": [
+        [
+          "vec3",
+          "from"
+        ],
+        [
+          "vec3",
+          "to"
+        ],
+        [
+          "float",
+          "t"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 323,
+      "name": "glmc_vec3_smoothstep",
+      "params": [
+        [
+          "vec3",
+          "edge0"
+        ],
+        [
+          "vec3",
+          "edge1"
+        ],
+        [
+          "vec3",
+          "x"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 317,
+      "name": "glmc_vec3_smoothstep_uni",
+      "params": [
+        [
+          "float",
+          "edge0"
+        ],
+        [
+          "float",
+          "edge1"
+        ],
+        [
+          "vec3",
+          "x"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 475,
+      "name": "glmc_vec3_sqrt",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 311,
+      "name": "glmc_vec3_step",
+      "params": [
+        [
+          "vec3",
+          "edge"
+        ],
+        [
+          "vec3",
+          "x"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 463,
+      "name": "glmc_vec3_stepr",
+      "params": [
+        [
+          "vec3",
+          "edge"
+        ],
+        [
+          "float",
+          "v"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 457,
+      "name": "glmc_vec3_steps",
+      "params": [
+        [
+          "float",
+          "edge"
+        ],
+        [
+          "vec3",
+          "v"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 101,
+      "name": "glmc_vec3_sub",
+      "params": [
+        [
+          "vec3",
+          "a"
+        ],
+        [
+          "vec3",
+          "b"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 149,
+      "name": "glmc_vec3_subadd",
+      "params": [
+        [
+          "vec3",
+          "a"
+        ],
+        [
+          "vec3",
+          "b"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 107,
+      "name": "glmc_vec3_subs",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ],
+        [
+          "float",
+          "s"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 179,
+      "name": "glmc_vec3_subsub",
+      "params": [
+        [
+          "vec3",
+          "a"
+        ],
+        [
+          "vec3",
+          "b"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 341,
+      "name": "glmc_vec3_swizzle",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ],
+        [
+          "int",
+          "mask"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec3.c",
+      "line": 23,
+      "name": "glmc_vec3_zero",
+      "params": [
+        [
+          "vec3",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 11,
+      "name": "glmc_vec4",
+      "params": [
+        [
+          "vec3",
+          "v3"
+        ],
+        [
+          "float",
+          "last"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 397,
+      "name": "glmc_vec4_abs",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 89,
+      "name": "glmc_vec4_add",
+      "params": [
+        [
+          "vec4",
+          "a"
+        ],
+        [
+          "vec4",
+          "b"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 143,
+      "name": "glmc_vec4_addadd",
+      "params": [
+        [
+          "vec4",
+          "a"
+        ],
+        [
+          "vec4",
+          "b"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 95,
+      "name": "glmc_vec4_adds",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ],
+        [
+          "float",
+          "s"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 185,
+      "name": "glmc_vec4_addsub",
+      "params": [
+        [
+          "vec4",
+          "a"
+        ],
+        [
+          "vec4",
+          "b"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 319,
+      "name": "glmc_vec4_broadcast",
+      "params": [
+        [
+          "float",
+          "val"
+        ],
+        [
+          "vec4",
+          "d"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 251,
+      "name": "glmc_vec4_clamp",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ],
+        [
+          "float",
+          "minVal"
+        ],
+        [
+          "float",
+          "maxVal"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 35,
+      "name": "glmc_vec4_copy",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 29,
+      "name": "glmc_vec4_copy3",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ],
+        [
+          "vec3",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 299,
+      "name": "glmc_vec4_cubic",
+      "params": [
+        [
+          "float",
+          "s"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 227,
+      "name": "glmc_vec4_distance",
+      "params": [
+        [
+          "vec4",
+          "a"
+        ],
+        [
+          "vec4",
+          "b"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 233,
+      "name": "glmc_vec4_distance2",
+      "params": [
+        [
+          "vec4",
+          "a"
+        ],
+        [
+          "vec4",
+          "b"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 131,
+      "name": "glmc_vec4_div",
+      "params": [
+        [
+          "vec4",
+          "a"
+        ],
+        [
+          "vec4",
+          "b"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 137,
+      "name": "glmc_vec4_divs",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ],
+        [
+          "float",
+          "s"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 47,
+      "name": "glmc_vec4_dot",
+      "params": [
+        [
+          "vec4",
+          "a"
+        ],
+        [
+          "vec4",
+          "b"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 331,
+      "name": "glmc_vec4_eq",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ],
+        [
+          "float",
+          "val"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "bool"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 343,
+      "name": "glmc_vec4_eq_all",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "bool"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 337,
+      "name": "glmc_vec4_eq_eps",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ],
+        [
+          "float",
+          "val"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "bool"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 349,
+      "name": "glmc_vec4_eqv",
+      "params": [
+        [
+          "vec4",
+          "a"
+        ],
+        [
+          "vec4",
+          "b"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "bool"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 355,
+      "name": "glmc_vec4_eqv_eps",
+      "params": [
+        [
+          "vec4",
+          "a"
+        ],
+        [
+          "vec4",
+          "b"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "bool"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 325,
+      "name": "glmc_vec4_fill",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ],
+        [
+          "float",
+          "val"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 409,
+      "name": "glmc_vec4_floor",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 403,
+      "name": "glmc_vec4_fract",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 433,
+      "name": "glmc_vec4_hadd",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 379,
+      "name": "glmc_vec4_isinf",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "bool"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 373,
+      "name": "glmc_vec4_isnan",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "bool"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 385,
+      "name": "glmc_vec4_isvalid",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "bool"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 257,
+      "name": "glmc_vec4_lerp",
+      "params": [
+        [
+          "vec4",
+          "from"
+        ],
+        [
+          "vec4",
+          "to"
+        ],
+        [
+          "float",
+          "t"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 263,
+      "name": "glmc_vec4_lerpc",
+      "params": [
+        [
+          "vec4",
+          "from"
+        ],
+        [
+          "vec4",
+          "to"
+        ],
+        [
+          "float",
+          "t"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 445,
+      "name": "glmc_vec4_make",
+      "params": [
+        [
+          "float *",
+          "src"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 361,
+      "name": "glmc_vec4_max",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 167,
+      "name": "glmc_vec4_maxadd",
+      "params": [
+        [
+          "vec4",
+          "a"
+        ],
+        [
+          "vec4",
+          "b"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 203,
+      "name": "glmc_vec4_maxsub",
+      "params": [
+        [
+          "vec4",
+          "a"
+        ],
+        [
+          "vec4",
+          "b"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 239,
+      "name": "glmc_vec4_maxv",
+      "params": [
+        [
+          "vec4",
+          "a"
+        ],
+        [
+          "vec4",
+          "b"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 367,
+      "name": "glmc_vec4_min",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 173,
+      "name": "glmc_vec4_minadd",
+      "params": [
+        [
+          "vec4",
+          "a"
+        ],
+        [
+          "vec4",
+          "b"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 209,
+      "name": "glmc_vec4_minsub",
+      "params": [
+        [
+          "vec4",
+          "a"
+        ],
+        [
+          "vec4",
+          "b"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 245,
+      "name": "glmc_vec4_minv",
+      "params": [
+        [
+          "vec4",
+          "a"
+        ],
+        [
+          "vec4",
+          "b"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 415,
+      "name": "glmc_vec4_mods",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ],
+        [
+          "float",
+          "s"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 113,
+      "name": "glmc_vec4_mul",
+      "params": [
+        [
+          "vec4",
+          "a"
+        ],
+        [
+          "vec4",
+          "b"
+        ],
+        [
+          "vec4",
+          "d"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 155,
+      "name": "glmc_vec4_muladd",
+      "params": [
+        [
+          "vec4",
+          "a"
+        ],
+        [
+          "vec4",
+          "b"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 161,
+      "name": "glmc_vec4_muladds",
+      "params": [
+        [
+          "vec4",
+          "a"
+        ],
+        [
+          "float",
+          "s"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 191,
+      "name": "glmc_vec4_mulsub",
+      "params": [
+        [
+          "vec4",
+          "a"
+        ],
+        [
+          "vec4",
+          "b"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 197,
+      "name": "glmc_vec4_mulsubs",
+      "params": [
+        [
+          "vec4",
+          "a"
+        ],
+        [
+          "float",
+          "s"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 313,
+      "name": "glmc_vec4_mulv",
+      "params": [
+        [
+          "vec4",
+          "a"
+        ],
+        [
+          "vec4",
+          "b"
+        ],
+        [
+          "vec4",
+          "d"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 215,
+      "name": "glmc_vec4_negate",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 221,
+      "name": "glmc_vec4_negate_to",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 53,
+      "name": "glmc_vec4_norm",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 71,
+      "name": "glmc_vec4_norm2",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 83,
+      "name": "glmc_vec4_norm_inf",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 77,
+      "name": "glmc_vec4_norm_one",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "float"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 65,
+      "name": "glmc_vec4_normalize",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 59,
+      "name": "glmc_vec4_normalize_to",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 23,
+      "name": "glmc_vec4_one",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 451,
+      "name": "glmc_vec4_reflect",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ],
+        [
+          "vec4",
+          "n"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 457,
+      "name": "glmc_vec4_refract",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ],
+        [
+          "vec4",
+          "n"
+        ],
+        [
+          "float",
+          "eta"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "bool"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 119,
+      "name": "glmc_vec4_scale",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ],
+        [
+          "float",
+          "s"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 125,
+      "name": "glmc_vec4_scale_as",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ],
+        [
+          "float",
+          "s"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 391,
+      "name": "glmc_vec4_sign",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 287,
+      "name": "glmc_vec4_smoothinterp",
+      "params": [
+        [
+          "vec4",
+          "from"
+        ],
+        [
+          "vec4",
+          "to"
+        ],
+        [
+          "float",
+          "t"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 293,
+      "name": "glmc_vec4_smoothinterpc",
+      "params": [
+        [
+          "vec4",
+          "from"
+        ],
+        [
+          "vec4",
+          "to"
+        ],
+        [
+          "float",
+          "t"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 281,
+      "name": "glmc_vec4_smoothstep",
+      "params": [
+        [
+          "vec4",
+          "edge0"
+        ],
+        [
+          "vec4",
+          "edge1"
+        ],
+        [
+          "vec4",
+          "x"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 275,
+      "name": "glmc_vec4_smoothstep_uni",
+      "params": [
+        [
+          "float",
+          "edge0"
+        ],
+        [
+          "float",
+          "edge1"
+        ],
+        [
+          "vec4",
+          "x"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 439,
+      "name": "glmc_vec4_sqrt",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 269,
+      "name": "glmc_vec4_step",
+      "params": [
+        [
+          "vec4",
+          "edge"
+        ],
+        [
+          "vec4",
+          "x"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 427,
+      "name": "glmc_vec4_stepr",
+      "params": [
+        [
+          "vec4",
+          "edge"
+        ],
+        [
+          "float",
+          "v"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 421,
+      "name": "glmc_vec4_steps",
+      "params": [
+        [
+          "float",
+          "edge"
+        ],
+        [
+          "vec4",
+          "v"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 101,
+      "name": "glmc_vec4_sub",
+      "params": [
+        [
+          "vec4",
+          "a"
+        ],
+        [
+          "vec4",
+          "b"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 149,
+      "name": "glmc_vec4_subadd",
+      "params": [
+        [
+          "vec4",
+          "a"
+        ],
+        [
+          "vec4",
+          "b"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 107,
+      "name": "glmc_vec4_subs",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ],
+        [
+          "float",
+          "s"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 179,
+      "name": "glmc_vec4_subsub",
+      "params": [
+        [
+          "vec4",
+          "a"
+        ],
+        [
+          "vec4",
+          "b"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 305,
+      "name": "glmc_vec4_swizzle",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ],
+        [
+          "int",
+          "mask"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 41,
+      "name": "glmc_vec4_ucopy",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ],
+        [
+          "vec4",
+          "dest"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "cglm-0.9.6/src/vec4.c",
+      "line": 17,
+      "name": "glmc_vec4_zero",
+      "params": [
+        [
+          "vec4",
+          "v"
+        ]
+      ],
+      "project": "cglm",
+      "ret": "void"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 178,
+      "name": "Clamp",
+      "params": [
+        [
+          "float",
+          "value"
+        ],
+        [
+          "float",
+          "min"
+        ],
+        [
+          "float",
+          "max"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "float"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 220,
+      "name": "FloatEquals",
+      "params": [
+        [
+          "float",
+          "x"
+        ],
+        [
+          "float",
+          "y"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "int"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 188,
+      "name": "Lerp",
+      "params": [
+        [
+          "float",
+          "start"
+        ],
+        [
+          "float",
+          "end"
+        ],
+        [
+          "float",
+          "amount"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "float"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1571,
+      "name": "MatrixAdd",
+      "params": [
+        [
+          "Matrix",
+          "left"
+        ],
+        [
+          "Matrix",
+          "right"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Matrix"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 2531,
+      "name": "MatrixDecompose",
+      "params": [
+        [
+          "Matrix",
+          "mat"
+        ],
+        [
+          "Vector3 *",
+          "translation"
+        ],
+        [
+          "Quaternion *",
+          "rotation"
+        ],
+        [
+          "Vector3 *",
+          "scale"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "void"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1459,
+      "name": "MatrixDeterminant",
+      "params": [
+        [
+          "Matrix",
+          "mat"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "float"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1842,
+      "name": "MatrixFrustum",
+      "params": [
+        [
+          "double",
+          "left"
+        ],
+        [
+          "double",
+          "right"
+        ],
+        [
+          "double",
+          "bottom"
+        ],
+        [
+          "double",
+          "top"
+        ],
+        [
+          "double",
+          "nearPlane"
+        ],
+        [
+          "double",
+          "farPlane"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Matrix"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1560,
+      "name": "MatrixIdentity",
+      "params": [],
+      "project": "raylib",
+      "ret": "Matrix"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1513,
+      "name": "MatrixInvert",
+      "params": [
+        [
+          "Matrix",
+          "mat"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Matrix"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1930,
+      "name": "MatrixLookAt",
+      "params": [
+        [
+          "Vector3",
+          "eye"
+        ],
+        [
+          "Vector3",
+          "target"
+        ],
+        [
+          "Vector3",
+          "up"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Matrix"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1622,
+      "name": "MatrixMultiply",
+      "params": [
+        [
+          "Matrix",
+          "left"
+        ],
+        [
+          "Matrix",
+          "right"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Matrix"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1901,
+      "name": "MatrixOrtho",
+      "params": [
+        [
+          "double",
+          "left"
+        ],
+        [
+          "double",
+          "right"
+        ],
+        [
+          "double",
+          "bottom"
+        ],
+        [
+          "double",
+          "top"
+        ],
+        [
+          "double",
+          "nearPlane"
+        ],
+        [
+          "double",
+          "farPlane"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Matrix"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1875,
+      "name": "MatrixPerspective",
+      "params": [
+        [
+          "double",
+          "fovY"
+        ],
+        [
+          "double",
+          "aspect"
+        ],
+        [
+          "double",
+          "nearPlane"
+        ],
+        [
+          "double",
+          "farPlane"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Matrix"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1659,
+      "name": "MatrixRotate",
+      "params": [
+        [
+          "Vector3",
+          "axis"
+        ],
+        [
+          "float",
+          "angle"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Matrix"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1704,
+      "name": "MatrixRotateX",
+      "params": [
+        [
+          "float",
+          "angle"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Matrix"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1765,
+      "name": "MatrixRotateXYZ",
+      "params": [
+        [
+          "Vector3",
+          "angle"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Matrix"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1724,
+      "name": "MatrixRotateY",
+      "params": [
+        [
+          "float",
+          "angle"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Matrix"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1744,
+      "name": "MatrixRotateZ",
+      "params": [
+        [
+          "float",
+          "angle"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Matrix"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1796,
+      "name": "MatrixRotateZYX",
+      "params": [
+        [
+          "Vector3",
+          "angle"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Matrix"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1831,
+      "name": "MatrixScale",
+      "params": [
+        [
+          "float",
+          "x"
+        ],
+        [
+          "float",
+          "y"
+        ],
+        [
+          "float",
+          "z"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Matrix"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1596,
+      "name": "MatrixSubtract",
+      "params": [
+        [
+          "Matrix",
+          "left"
+        ],
+        [
+          "Matrix",
+          "right"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Matrix"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1985,
+      "name": "MatrixToFloatV",
+      "params": [
+        [
+          "Matrix",
+          "mat"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "float16"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1480,
+      "name": "MatrixTrace",
+      "params": [
+        [
+          "Matrix",
+          "mat"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "float"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1647,
+      "name": "MatrixTranslate",
+      "params": [
+        [
+          "float",
+          "x"
+        ],
+        [
+          "float",
+          "y"
+        ],
+        [
+          "float",
+          "z"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Matrix"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1488,
+      "name": "MatrixTranspose",
+      "params": [
+        [
+          "Matrix",
+          "mat"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Matrix"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 196,
+      "name": "Normalize",
+      "params": [
+        [
+          "float",
+          "value"
+        ],
+        [
+          "float",
+          "start"
+        ],
+        [
+          "float",
+          "end"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "float"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 2014,
+      "name": "QuaternionAdd",
+      "params": [
+        [
+          "Quaternion",
+          "q1"
+        ],
+        [
+          "Quaternion",
+          "q2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Quaternion"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 2022,
+      "name": "QuaternionAddValue",
+      "params": [
+        [
+          "Quaternion",
+          "q"
+        ],
+        [
+          "float",
+          "add"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Quaternion"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 2221,
+      "name": "QuaternionCubicHermiteSpline",
+      "params": [
+        [
+          "Quaternion",
+          "q1"
+        ],
+        [
+          "Quaternion",
+          "outTangent1"
+        ],
+        [
+          "Quaternion",
+          "q2"
+        ],
+        [
+          "Quaternion",
+          "inTangent2"
+        ],
+        [
+          "float",
+          "t"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Quaternion"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 2128,
+      "name": "QuaternionDivide",
+      "params": [
+        [
+          "Quaternion",
+          "q1"
+        ],
+        [
+          "Quaternion",
+          "q2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Quaternion"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 2512,
+      "name": "QuaternionEquals",
+      "params": [
+        [
+          "Quaternion",
+          "p"
+        ],
+        [
+          "Quaternion",
+          "q"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "int"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 2372,
+      "name": "QuaternionFromAxisAngle",
+      "params": [
+        [
+          "Vector3",
+          "axis"
+        ],
+        [
+          "float",
+          "angle"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Quaternion"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 2454,
+      "name": "QuaternionFromEuler",
+      "params": [
+        [
+          "float",
+          "pitch"
+        ],
+        [
+          "float",
+          "yaw"
+        ],
+        [
+          "float",
+          "roll"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Quaternion"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 2274,
+      "name": "QuaternionFromMatrix",
+      "params": [
+        [
+          "Matrix",
+          "mat"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Quaternion"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 2246,
+      "name": "QuaternionFromVector3ToVector3",
+      "params": [
+        [
+          "Vector3",
+          "from"
+        ],
+        [
+          "Vector3",
+          "to"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Quaternion"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 2046,
+      "name": "QuaternionIdentity",
+      "params": [],
+      "project": "raylib",
+      "ret": "Quaternion"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 2079,
+      "name": "QuaternionInvert",
+      "params": [
+        [
+          "Quaternion",
+          "q"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Quaternion"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 2054,
+      "name": "QuaternionLength",
+      "params": [
+        [
+          "Quaternion",
+          "q"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "float"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 2136,
+      "name": "QuaternionLerp",
+      "params": [
+        [
+          "Quaternion",
+          "q1"
+        ],
+        [
+          "Quaternion",
+          "q2"
+        ],
+        [
+          "float",
+          "amount"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Quaternion"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 2099,
+      "name": "QuaternionMultiply",
+      "params": [
+        [
+          "Quaternion",
+          "q1"
+        ],
+        [
+          "Quaternion",
+          "q2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Quaternion"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 2149,
+      "name": "QuaternionNlerp",
+      "params": [
+        [
+          "Quaternion",
+          "q1"
+        ],
+        [
+          "Quaternion",
+          "q2"
+        ],
+        [
+          "float",
+          "amount"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Quaternion"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 2062,
+      "name": "QuaternionNormalize",
+      "params": [
+        [
+          "Quaternion",
+          "q"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Quaternion"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 2115,
+      "name": "QuaternionScale",
+      "params": [
+        [
+          "Quaternion",
+          "q"
+        ],
+        [
+          "float",
+          "mul"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Quaternion"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 2174,
+      "name": "QuaternionSlerp",
+      "params": [
+        [
+          "Quaternion",
+          "q1"
+        ],
+        [
+          "Quaternion",
+          "q2"
+        ],
+        [
+          "float",
+          "amount"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Quaternion"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 2030,
+      "name": "QuaternionSubtract",
+      "params": [
+        [
+          "Quaternion",
+          "q1"
+        ],
+        [
+          "Quaternion",
+          "q2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Quaternion"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 2038,
+      "name": "QuaternionSubtractValue",
+      "params": [
+        [
+          "Quaternion",
+          "q"
+        ],
+        [
+          "float",
+          "sub"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Quaternion"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 2416,
+      "name": "QuaternionToAxisAngle",
+      "params": [
+        [
+          "Quaternion",
+          "q"
+        ],
+        [
+          "Vector3 *",
+          "outAxis"
+        ],
+        [
+          "float *",
+          "outAngle"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "void"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 2475,
+      "name": "QuaternionToEuler",
+      "params": [
+        [
+          "Quaternion",
+          "q"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector3"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 2338,
+      "name": "QuaternionToMatrix",
+      "params": [
+        [
+          "Quaternion",
+          "q"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Matrix"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 2499,
+      "name": "QuaternionTransform",
+      "params": [
+        [
+          "Quaternion",
+          "q"
+        ],
+        [
+          "Matrix",
+          "mat"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Quaternion"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 204,
+      "name": "Remap",
+      "params": [
+        [
+          "float",
+          "value"
+        ],
+        [
+          "float",
+          "inputStart"
+        ],
+        [
+          "float",
+          "inputEnd"
+        ],
+        [
+          "float",
+          "outputStart"
+        ],
+        [
+          "float",
+          "outputEnd"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "float"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 252,
+      "name": "Vector2Add",
+      "params": [
+        [
+          "Vector2",
+          "v1"
+        ],
+        [
+          "Vector2",
+          "v2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector2"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 260,
+      "name": "Vector2AddValue",
+      "params": [
+        [
+          "Vector2",
+          "v"
+        ],
+        [
+          "float",
+          "add"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector2"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 325,
+      "name": "Vector2Angle",
+      "params": [
+        [
+          "Vector2",
+          "v1"
+        ],
+        [
+          "Vector2",
+          "v2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "float"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 502,
+      "name": "Vector2Clamp",
+      "params": [
+        [
+          "Vector2",
+          "v"
+        ],
+        [
+          "Vector2",
+          "min"
+        ],
+        [
+          "Vector2",
+          "max"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector2"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 513,
+      "name": "Vector2ClampValue",
+      "params": [
+        [
+          "Vector2",
+          "v"
+        ],
+        [
+          "float",
+          "min"
+        ],
+        [
+          "float",
+          "max"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector2"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 308,
+      "name": "Vector2Distance",
+      "params": [
+        [
+          "Vector2",
+          "v1"
+        ],
+        [
+          "Vector2",
+          "v2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "float"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 316,
+      "name": "Vector2DistanceSqr",
+      "params": [
+        [
+          "Vector2",
+          "v1"
+        ],
+        [
+          "Vector2",
+          "v2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "float"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 375,
+      "name": "Vector2Divide",
+      "params": [
+        [
+          "Vector2",
+          "v1"
+        ],
+        [
+          "Vector2",
+          "v2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector2"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 300,
+      "name": "Vector2DotProduct",
+      "params": [
+        [
+          "Vector2",
+          "v1"
+        ],
+        [
+          "Vector2",
+          "v2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "float"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 540,
+      "name": "Vector2Equals",
+      "params": [
+        [
+          "Vector2",
+          "p"
+        ],
+        [
+          "Vector2",
+          "q"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "int"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 493,
+      "name": "Vector2Invert",
+      "params": [
+        [
+          "Vector2",
+          "v"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector2"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 284,
+      "name": "Vector2Length",
+      "params": [
+        [
+          "Vector2",
+          "v"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "float"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 292,
+      "name": "Vector2LengthSqr",
+      "params": [
+        [
+          "Vector2",
+          "v"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "float"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 414,
+      "name": "Vector2Lerp",
+      "params": [
+        [
+          "Vector2",
+          "v1"
+        ],
+        [
+          "Vector2",
+          "v2"
+        ],
+        [
+          "float",
+          "amount"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector2"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 340,
+      "name": "Vector2LineAngle",
+      "params": [
+        [
+          "Vector2",
+          "start"
+        ],
+        [
+          "Vector2",
+          "end"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "float"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 449,
+      "name": "Vector2Max",
+      "params": [
+        [
+          "Vector2",
+          "v1"
+        ],
+        [
+          "Vector2",
+          "v2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector2"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 438,
+      "name": "Vector2Min",
+      "params": [
+        [
+          "Vector2",
+          "v1"
+        ],
+        [
+          "Vector2",
+          "v2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector2"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 474,
+      "name": "Vector2MoveTowards",
+      "params": [
+        [
+          "Vector2",
+          "v"
+        ],
+        [
+          "Vector2",
+          "target"
+        ],
+        [
+          "float",
+          "maxDistance"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector2"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 359,
+      "name": "Vector2Multiply",
+      "params": [
+        [
+          "Vector2",
+          "v1"
+        ],
+        [
+          "Vector2",
+          "v2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector2"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 367,
+      "name": "Vector2Negate",
+      "params": [
+        [
+          "Vector2",
+          "v"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector2"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 383,
+      "name": "Vector2Normalize",
+      "params": [
+        [
+          "Vector2",
+          "v"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector2"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 244,
+      "name": "Vector2One",
+      "params": [],
+      "project": "raylib",
+      "ret": "Vector2"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 425,
+      "name": "Vector2Reflect",
+      "params": [
+        [
+          "Vector2",
+          "v"
+        ],
+        [
+          "Vector2",
+          "normal"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector2"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 557,
+      "name": "Vector2Refract",
+      "params": [
+        [
+          "Vector2",
+          "v"
+        ],
+        [
+          "Vector2",
+          "n"
+        ],
+        [
+          "float",
+          "r"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector2"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 460,
+      "name": "Vector2Rotate",
+      "params": [
+        [
+          "Vector2",
+          "v"
+        ],
+        [
+          "float",
+          "angle"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector2"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 351,
+      "name": "Vector2Scale",
+      "params": [
+        [
+          "Vector2",
+          "v"
+        ],
+        [
+          "float",
+          "scale"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector2"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 268,
+      "name": "Vector2Subtract",
+      "params": [
+        [
+          "Vector2",
+          "v1"
+        ],
+        [
+          "Vector2",
+          "v2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector2"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 276,
+      "name": "Vector2SubtractValue",
+      "params": [
+        [
+          "Vector2",
+          "v"
+        ],
+        [
+          "float",
+          "sub"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector2"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 399,
+      "name": "Vector2Transform",
+      "params": [
+        [
+          "Vector2",
+          "v"
+        ],
+        [
+          "Matrix",
+          "mat"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector2"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 236,
+      "name": "Vector2Zero",
+      "params": [],
+      "project": "raylib",
+      "ret": "Vector2"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 598,
+      "name": "Vector3Add",
+      "params": [
+        [
+          "Vector3",
+          "v1"
+        ],
+        [
+          "Vector3",
+          "v2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector3"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 606,
+      "name": "Vector3AddValue",
+      "params": [
+        [
+          "Vector3",
+          "v"
+        ],
+        [
+          "float",
+          "add"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector3"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 733,
+      "name": "Vector3Angle",
+      "params": [
+        [
+          "Vector3",
+          "v1"
+        ],
+        [
+          "Vector3",
+          "v2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "float"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1021,
+      "name": "Vector3Barycenter",
+      "params": [
+        [
+          "Vector3",
+          "p"
+        ],
+        [
+          "Vector3",
+          "a"
+        ],
+        [
+          "Vector3",
+          "b"
+        ],
+        [
+          "Vector3",
+          "c"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector3"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1149,
+      "name": "Vector3Clamp",
+      "params": [
+        [
+          "Vector3",
+          "v"
+        ],
+        [
+          "Vector3",
+          "min"
+        ],
+        [
+          "Vector3",
+          "max"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector3"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1161,
+      "name": "Vector3ClampValue",
+      "params": [
+        [
+          "Vector3",
+          "v"
+        ],
+        [
+          "float",
+          "min"
+        ],
+        [
+          "float",
+          "max"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector3"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 646,
+      "name": "Vector3CrossProduct",
+      "params": [
+        [
+          "Vector3",
+          "v1"
+        ],
+        [
+          "Vector3",
+          "v2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector3"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 963,
+      "name": "Vector3CubicHermite",
+      "params": [
+        [
+          "Vector3",
+          "v1"
+        ],
+        [
+          "Vector3",
+          "tangent1"
+        ],
+        [
+          "Vector3",
+          "v2"
+        ],
+        [
+          "Vector3",
+          "tangent2"
+        ],
+        [
+          "float",
+          "amount"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector3"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 707,
+      "name": "Vector3Distance",
+      "params": [
+        [
+          "Vector3",
+          "v1"
+        ],
+        [
+          "Vector3",
+          "v2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "float"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 720,
+      "name": "Vector3DistanceSqr",
+      "params": [
+        [
+          "Vector3",
+          "v1"
+        ],
+        [
+          "Vector3",
+          "v2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "float"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 754,
+      "name": "Vector3Divide",
+      "params": [
+        [
+          "Vector3",
+          "v1"
+        ],
+        [
+          "Vector3",
+          "v2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector3"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 699,
+      "name": "Vector3DotProduct",
+      "params": [
+        [
+          "Vector3",
+          "v1"
+        ],
+        [
+          "Vector3",
+          "v2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "float"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1189,
+      "name": "Vector3Equals",
+      "params": [
+        [
+          "Vector3",
+          "p"
+        ],
+        [
+          "Vector3",
+          "q"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "int"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1140,
+      "name": "Vector3Invert",
+      "params": [
+        [
+          "Vector3",
+          "v"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector3"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 683,
+      "name": "Vector3Length",
+      "params": [
+        [
+          "Vector3",
+          "v"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "float"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 691,
+      "name": "Vector3LengthSqr",
+      "params": [
+        [
+          "Vector3",
+          "v"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "float"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 950,
+      "name": "Vector3Lerp",
+      "params": [
+        [
+          "Vector3",
+          "v1"
+        ],
+        [
+          "Vector3",
+          "v2"
+        ],
+        [
+          "float",
+          "amount"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector3"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1008,
+      "name": "Vector3Max",
+      "params": [
+        [
+          "Vector3",
+          "v1"
+        ],
+        [
+          "Vector3",
+          "v2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector3"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 996,
+      "name": "Vector3Min",
+      "params": [
+        [
+          "Vector3",
+          "v1"
+        ],
+        [
+          "Vector3",
+          "v2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector3"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 929,
+      "name": "Vector3MoveTowards",
+      "params": [
+        [
+          "Vector3",
+          "v"
+        ],
+        [
+          "Vector3",
+          "target"
+        ],
+        [
+          "float",
+          "maxDistance"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector3"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 638,
+      "name": "Vector3Multiply",
+      "params": [
+        [
+          "Vector3",
+          "v1"
+        ],
+        [
+          "Vector3",
+          "v2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector3"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 746,
+      "name": "Vector3Negate",
+      "params": [
+        [
+          "Vector3",
+          "v"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector3"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 762,
+      "name": "Vector3Normalize",
+      "params": [
+        [
+          "Vector3",
+          "v"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector3"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 590,
+      "name": "Vector3One",
+      "params": [],
+      "project": "raylib",
+      "ret": "Vector3"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 816,
+      "name": "Vector3OrthoNormalize",
+      "params": [
+        [
+          "Vector3 *",
+          "v1"
+        ],
+        [
+          "Vector3 *",
+          "v2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "void"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 654,
+      "name": "Vector3Perpendicular",
+      "params": [
+        [
+          "Vector3",
+          "v"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector3"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 780,
+      "name": "Vector3Project",
+      "params": [
+        [
+          "Vector3",
+          "v1"
+        ],
+        [
+          "Vector3",
+          "v2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector3"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 978,
+      "name": "Vector3Reflect",
+      "params": [
+        [
+          "Vector3",
+          "v"
+        ],
+        [
+          "Vector3",
+          "normal"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector3"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1207,
+      "name": "Vector3Refract",
+      "params": [
+        [
+          "Vector3",
+          "v"
+        ],
+        [
+          "Vector3",
+          "n"
+        ],
+        [
+          "float",
+          "r"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector3"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 797,
+      "name": "Vector3Reject",
+      "params": [
+        [
+          "Vector3",
+          "v1"
+        ],
+        [
+          "Vector3",
+          "v2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector3"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 877,
+      "name": "Vector3RotateByAxisAngle",
+      "params": [
+        [
+          "Vector3",
+          "v"
+        ],
+        [
+          "Vector3",
+          "axis"
+        ],
+        [
+          "float",
+          "angle"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector3"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 865,
+      "name": "Vector3RotateByQuaternion",
+      "params": [
+        [
+          "Vector3",
+          "v"
+        ],
+        [
+          "Quaternion",
+          "q"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector3"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 630,
+      "name": "Vector3Scale",
+      "params": [
+        [
+          "Vector3",
+          "v"
+        ],
+        [
+          "float",
+          "scalar"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector3"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 614,
+      "name": "Vector3Subtract",
+      "params": [
+        [
+          "Vector3",
+          "v1"
+        ],
+        [
+          "Vector3",
+          "v2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector3"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 622,
+      "name": "Vector3SubtractValue",
+      "params": [
+        [
+          "Vector3",
+          "v"
+        ],
+        [
+          "float",
+          "sub"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector3"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1128,
+      "name": "Vector3ToFloatV",
+      "params": [
+        [
+          "Vector3",
+          "v"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "float3"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 849,
+      "name": "Vector3Transform",
+      "params": [
+        [
+          "Vector3",
+          "v"
+        ],
+        [
+          "Matrix",
+          "mat"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector3"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1045,
+      "name": "Vector3Unproject",
+      "params": [
+        [
+          "Vector3",
+          "source"
+        ],
+        [
+          "Matrix",
+          "projection"
+        ],
+        [
+          "Matrix",
+          "view"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector3"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 582,
+      "name": "Vector3Zero",
+      "params": [],
+      "project": "raylib",
+      "ret": "Vector3"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1244,
+      "name": "Vector4Add",
+      "params": [
+        [
+          "Vector4",
+          "v1"
+        ],
+        [
+          "Vector4",
+          "v2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector4"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1255,
+      "name": "Vector4AddValue",
+      "params": [
+        [
+          "Vector4",
+          "v"
+        ],
+        [
+          "float",
+          "add"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector4"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1307,
+      "name": "Vector4Distance",
+      "params": [
+        [
+          "Vector4",
+          "v1"
+        ],
+        [
+          "Vector4",
+          "v2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "float"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1316,
+      "name": "Vector4DistanceSqr",
+      "params": [
+        [
+          "Vector4",
+          "v1"
+        ],
+        [
+          "Vector4",
+          "v2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "float"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1346,
+      "name": "Vector4Divide",
+      "params": [
+        [
+          "Vector4",
+          "v1"
+        ],
+        [
+          "Vector4",
+          "v2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector4"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1300,
+      "name": "Vector4DotProduct",
+      "params": [
+        [
+          "Vector4",
+          "v1"
+        ],
+        [
+          "Vector4",
+          "v2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "float"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1440,
+      "name": "Vector4Equals",
+      "params": [
+        [
+          "Vector4",
+          "p"
+        ],
+        [
+          "Vector4",
+          "q"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "int"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1433,
+      "name": "Vector4Invert",
+      "params": [
+        [
+          "Vector4",
+          "v"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector4"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1288,
+      "name": "Vector4Length",
+      "params": [
+        [
+          "Vector4",
+          "v"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "float"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1294,
+      "name": "Vector4LengthSqr",
+      "params": [
+        [
+          "Vector4",
+          "v"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "float"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1397,
+      "name": "Vector4Lerp",
+      "params": [
+        [
+          "Vector4",
+          "v1"
+        ],
+        [
+          "Vector4",
+          "v2"
+        ],
+        [
+          "float",
+          "amount"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector4"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1384,
+      "name": "Vector4Max",
+      "params": [
+        [
+          "Vector4",
+          "v1"
+        ],
+        [
+          "Vector4",
+          "v2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector4"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1371,
+      "name": "Vector4Min",
+      "params": [
+        [
+          "Vector4",
+          "v1"
+        ],
+        [
+          "Vector4",
+          "v2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector4"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1410,
+      "name": "Vector4MoveTowards",
+      "params": [
+        [
+          "Vector4",
+          "v"
+        ],
+        [
+          "Vector4",
+          "target"
+        ],
+        [
+          "float",
+          "maxDistance"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector4"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1332,
+      "name": "Vector4Multiply",
+      "params": [
+        [
+          "Vector4",
+          "v1"
+        ],
+        [
+          "Vector4",
+          "v2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector4"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1339,
+      "name": "Vector4Negate",
+      "params": [
+        [
+          "Vector4",
+          "v"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector4"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1353,
+      "name": "Vector4Normalize",
+      "params": [
+        [
+          "Vector4",
+          "v"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector4"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1238,
+      "name": "Vector4One",
+      "params": [],
+      "project": "raylib",
+      "ret": "Vector4"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1325,
+      "name": "Vector4Scale",
+      "params": [
+        [
+          "Vector4",
+          "v"
+        ],
+        [
+          "float",
+          "scale"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector4"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1266,
+      "name": "Vector4Subtract",
+      "params": [
+        [
+          "Vector4",
+          "v1"
+        ],
+        [
+          "Vector4",
+          "v2"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector4"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1277,
+      "name": "Vector4SubtractValue",
+      "params": [
+        [
+          "Vector4",
+          "v"
+        ],
+        [
+          "float",
+          "add"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "Vector4"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 1232,
+      "name": "Vector4Zero",
+      "params": [],
+      "project": "raylib",
+      "ret": "Vector4"
+    },
+    {
+      "file": "raylib-5.5/src/raymath.h",
+      "line": 212,
+      "name": "Wrap",
+      "params": [
+        [
+          "float",
+          "value"
+        ],
+        [
+          "float",
+          "min"
+        ],
+        [
+          "float",
+          "max"
+        ]
+      ],
+      "project": "raylib",
+      "ret": "float"
+    },
+    {
+      "file": "zlib-1.3.1/adler32.c",
+      "line": 128,
+      "name": "adler32",
+      "params": [
+        [
+          "uLong",
+          "state"
+        ],
+        [
+          "bytes",
+          "pointer"
+        ],
+        [
+          "uint32_t",
+          "length"
+        ]
+      ],
+      "project": "zlib",
+      "ret": "uLong"
+    },
+    {
+      "file": "zlib-1.3.1/adler32.c",
+      "line": 158,
+      "name": "adler32_combine",
+      "params": [
+        [
+          "uLong",
+          "state"
+        ],
+        [
+          "uLong",
+          "second"
+        ],
+        [
+          "z_off_t",
+          "length"
+        ]
+      ],
+      "project": "zlib",
+      "ret": "uLong"
+    },
+    {
+      "file": "zlib-1.3.1/adler32.c",
+      "line": 162,
+      "name": "adler32_combine64",
+      "params": [
+        [
+          "uLong",
+          "state"
+        ],
+        [
+          "uLong",
+          "second"
+        ],
+        [
+          "z_off64_t",
+          "length"
+        ]
+      ],
+      "project": "zlib",
+      "ret": "uLong"
+    },
+    {
+      "file": "zlib-1.3.1/adler32.c",
+      "line": 61,
+      "name": "adler32_z",
+      "params": [
+        [
+          "uLong",
+          "state"
+        ],
+        [
+          "bytes",
+          "pointer"
+        ],
+        [
+          "size_t",
+          "length"
+        ]
+      ],
+      "project": "zlib",
+      "ret": "uLong"
+    },
+    {
+      "file": "zlib-1.3.1/crc32.c",
+      "line": 1015,
+      "name": "crc32",
+      "params": [
+        [
+          "uLong",
+          "state"
+        ],
+        [
+          "bytes",
+          "pointer"
+        ],
+        [
+          "uint32_t",
+          "length"
+        ]
+      ],
+      "project": "zlib",
+      "ret": "uLong"
+    },
+    {
+      "file": "zlib-1.3.1/crc32.c",
+      "line": 1029,
+      "name": "crc32_combine",
+      "params": [
+        [
+          "uLong",
+          "state"
+        ],
+        [
+          "uLong",
+          "second"
+        ],
+        [
+          "z_off_t",
+          "length"
+        ]
+      ],
+      "project": "zlib",
+      "ret": "uLong"
+    },
+    {
+      "file": "zlib-1.3.1/crc32.c",
+      "line": 1021,
+      "name": "crc32_combine64",
+      "params": [
+        [
+          "uLong",
+          "state"
+        ],
+        [
+          "uLong",
+          "second"
+        ],
+        [
+          "z_off64_t",
+          "length"
+        ]
+      ],
+      "project": "zlib",
+      "ret": "uLong"
+    },
+    {
+      "file": "zlib-1.3.1/crc32.c",
+      "line": 1042,
+      "name": "crc32_combine_gen",
+      "params": [
+        [
+          "z_off_t",
+          "length"
+        ]
+      ],
+      "project": "zlib",
+      "ret": "uLong"
+    },
+    {
+      "file": "zlib-1.3.1/crc32.c",
+      "line": 1034,
+      "name": "crc32_combine_gen64",
+      "params": [
+        [
+          "z_off64_t",
+          "length"
+        ]
+      ],
+      "project": "zlib",
+      "ret": "uLong"
+    },
+    {
+      "file": "zlib-1.3.1/crc32.c",
+      "line": 1047,
+      "name": "crc32_combine_op",
+      "params": [
+        [
+          "uLong",
+          "state"
+        ],
+        [
+          "uLong",
+          "second"
+        ],
+        [
+          "uLong",
+          "op"
+        ]
+      ],
+      "project": "zlib",
+      "ret": "uLong"
+    },
+    {
+      "file": "zlib-1.3.1/crc32.c",
+      "line": 575,
+      "name": "crc32_z",
+      "params": [
+        [
+          "uLong",
+          "state"
+        ],
+        [
+          "bytes",
+          "pointer"
+        ],
+        [
+          "size_t",
+          "length"
+        ]
+      ],
+      "project": "zlib",
+      "ret": "uLong"
+    }
+  ],
+  "optimizations": [
+    "O0",
+    "O1",
+    "O2",
+    "Os"
+  ],
+  "seeds": [
+    338152897,
+    737789201,
+    1808513951,
+    3318275737
+  ],
+  "sources": {
+    "cglm": [
+      "recp/cglm",
+      "v0.9.6",
+      "cglm-0.9.6",
+      "be5e7d384561eb0fca59724a92b7fb44bf03e588a7eae5123a7d796002928184"
+    ],
+    "raylib": [
+      "raysan5/raylib",
+      "5.5",
+      "raylib-5.5",
+      "aea98ecf5bc5c5e0b789a76de0083a21a70457050ea4cc2aec7566935f5e258e"
+    ],
+    "zlib": [
+      "madler/zlib",
+      "v1.3.1",
+      "zlib-1.3.1",
+      "17e88863f3600672ab49182f217281b6fc4d3c762bde361935e436a95214d05c"
+    ]
+  },
+  "trials": 24
+}

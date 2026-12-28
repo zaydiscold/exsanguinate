@@ -1,0 +1,14 @@
+{
+  "config": "x86_64-O2",
+  "name": "QuaternionFromMatrix",
+  "purpose": "Crashes when called through the original signature.",
+  "result": {
+    "cause": "candidate runtime -11 at candidate QuaternionFromMatrix 0",
+    "compiler_object": true,
+    "emitted": true,
+    "project": "raylib",
+    "runtime_failure": -11,
+    "status": "differs"
+  },
+  "tool": "exsanguinate"
+}

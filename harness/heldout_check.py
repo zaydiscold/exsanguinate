@@ -331,7 +331,7 @@ static void prepare_ordinary(unsigned trial, int mode) {
     switch (mode) {
     case 2: case 3: case 4: {
         static const char *const strings[] = {
-            "Alpha beta:7,, tail", "abababa", "", "42", "  -217", "  +0", 
+            "Alpha beta:7,, tail", "abababa", "", "42", "  -217", "  +0",
             "aBc|ABC|abc", "zap-zoo", "\xC3\xA9" "clair \xCE\xBB"
         };
         const char *s = strings[trial % 9], *t = strings[(trial + 3) % 9];

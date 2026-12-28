@@ -1,0 +1,2497 @@
+{
+  "architectures": [
+    "arm64",
+    "x86_64"
+  ],
+  "corpus": "ordinary",
+  "functions": [
+    {
+      "args": [
+        "parser"
+      ],
+      "file": "jsmn-1.1.0/jsmn.h",
+      "mode": 8,
+      "name": "jsmn_init",
+      "project": "jsmn",
+      "ret": "void",
+      "symbol": "jsmn_init",
+      "upstream_name": "jsmn_init"
+    },
+    {
+      "args": [
+        "parser",
+        "(char *)bank[0]",
+        "strlen((char *)bank[0])",
+        "(jsmntok_t *)bank[1]",
+        "32u"
+      ],
+      "file": "jsmn-1.1.0/jsmn.h",
+      "mode": 8,
+      "name": "jsmn_parse",
+      "project": "jsmn",
+      "ret": "int",
+      "symbol": "jsmn_parse",
+      "upstream_name": "jsmn_parse"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]",
+        "amount"
+      ],
+      "file": "lz4-1.10.0/lib/lz4.c",
+      "mode": 5,
+      "name": "LZ4_compress",
+      "project": "lz4",
+      "ret": "int",
+      "symbol": "LZ4_compress",
+      "upstream_name": "LZ4_compress"
+    },
+    {
+      "args": [
+        "amount"
+      ],
+      "file": "lz4-1.10.0/lib/lz4.c",
+      "mode": 5,
+      "name": "LZ4_compressBound",
+      "project": "lz4",
+      "ret": "int",
+      "symbol": "LZ4_compressBound",
+      "upstream_name": "LZ4_compressBound"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]",
+        "amount"
+      ],
+      "file": "lz4-1.10.0/lib/lz4hc.c",
+      "mode": 5,
+      "name": "LZ4_compressHC",
+      "project": "lz4",
+      "ret": "int",
+      "symbol": "LZ4_compressHC",
+      "upstream_name": "LZ4_compressHC"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]",
+        "amount",
+        "1+(int)(trial%9)"
+      ],
+      "file": "lz4-1.10.0/lib/lz4hc.c",
+      "mode": 5,
+      "name": "LZ4_compressHC2",
+      "project": "lz4",
+      "ret": "int",
+      "symbol": "LZ4_compressHC2",
+      "upstream_name": "LZ4_compressHC2"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]",
+        "amount",
+        "512",
+        "1+(int)(trial%9)"
+      ],
+      "file": "lz4-1.10.0/lib/lz4hc.c",
+      "mode": 5,
+      "name": "LZ4_compressHC2_limitedOutput",
+      "project": "lz4",
+      "ret": "int",
+      "symbol": "LZ4_compressHC2_limitedOutput",
+      "upstream_name": "LZ4_compressHC2_limitedOutput"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]",
+        "amount",
+        "512"
+      ],
+      "file": "lz4-1.10.0/lib/lz4hc.c",
+      "mode": 5,
+      "name": "LZ4_compressHC_limitedOutput",
+      "project": "lz4",
+      "ret": "int",
+      "symbol": "LZ4_compressHC_limitedOutput",
+      "upstream_name": "LZ4_compressHC_limitedOutput"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]",
+        "amount",
+        "512",
+        "1+(int)(trial%9)"
+      ],
+      "file": "lz4-1.10.0/lib/lz4hc.c",
+      "mode": 5,
+      "name": "LZ4_compress_HC",
+      "project": "lz4",
+      "ret": "int",
+      "symbol": "LZ4_compress_HC",
+      "upstream_name": "LZ4_compress_HC"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]",
+        "amount",
+        "512"
+      ],
+      "file": "lz4-1.10.0/lib/lz4.c",
+      "mode": 5,
+      "name": "LZ4_compress_default",
+      "project": "lz4",
+      "ret": "int",
+      "symbol": "LZ4_compress_default",
+      "upstream_name": "LZ4_compress_default"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]",
+        "&len_slot",
+        "64"
+      ],
+      "file": "lz4-1.10.0/lib/lz4.c",
+      "mode": 5,
+      "name": "LZ4_compress_destSize",
+      "project": "lz4",
+      "ret": "int",
+      "symbol": "LZ4_compress_destSize",
+      "upstream_name": "LZ4_compress_destSize"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]",
+        "amount",
+        "512",
+        "1+(int)(trial%4)"
+      ],
+      "file": "lz4-1.10.0/lib/lz4.c",
+      "mode": 5,
+      "name": "LZ4_compress_fast",
+      "project": "lz4",
+      "ret": "int",
+      "symbol": "LZ4_compress_fast",
+      "upstream_name": "LZ4_compress_fast"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]",
+        "amount",
+        "512"
+      ],
+      "file": "lz4-1.10.0/lib/lz4.c",
+      "mode": 5,
+      "name": "LZ4_compress_limitedOutput",
+      "project": "lz4",
+      "ret": "int",
+      "symbol": "LZ4_compress_limitedOutput",
+      "upstream_name": "LZ4_compress_limitedOutput"
+    },
+    {
+      "args": [
+        "amount"
+      ],
+      "file": "lz4-1.10.0/lib/lz4.c",
+      "mode": 5,
+      "name": "LZ4_decoderRingBufferSize",
+      "project": "lz4",
+      "ret": "int",
+      "symbol": "LZ4_decoderRingBufferSize",
+      "upstream_name": "LZ4_decoderRingBufferSize"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]",
+        "compressed",
+        "512"
+      ],
+      "file": "lz4-1.10.0/lib/lz4.c",
+      "mode": 6,
+      "name": "LZ4_decompress_safe",
+      "project": "lz4",
+      "ret": "int",
+      "symbol": "LZ4_decompress_safe",
+      "upstream_name": "LZ4_decompress_safe"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]",
+        "compressed",
+        "amount/2",
+        "512"
+      ],
+      "file": "lz4-1.10.0/lib/lz4.c",
+      "mode": 6,
+      "name": "LZ4_decompress_safe_partial",
+      "project": "lz4",
+      "ret": "int",
+      "symbol": "LZ4_decompress_safe_partial",
+      "upstream_name": "LZ4_decompress_safe_partial"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]",
+        "compressed",
+        "amount/2",
+        "512",
+        "(char *)bank[4]",
+        "64"
+      ],
+      "file": "lz4-1.10.0/lib/lz4.c",
+      "mode": 6,
+      "name": "LZ4_decompress_safe_partial_usingDict",
+      "project": "lz4",
+      "ret": "int",
+      "symbol": "LZ4_decompress_safe_partial_usingDict",
+      "upstream_name": "LZ4_decompress_safe_partial_usingDict"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]",
+        "compressed",
+        "512",
+        "(char *)bank[4]",
+        "64"
+      ],
+      "file": "lz4-1.10.0/lib/lz4.c",
+      "mode": 6,
+      "name": "LZ4_decompress_safe_usingDict",
+      "project": "lz4",
+      "ret": "int",
+      "symbol": "LZ4_decompress_safe_usingDict",
+      "upstream_name": "LZ4_decompress_safe_usingDict"
+    },
+    {
+      "args": [],
+      "file": "lz4-1.10.0/lib/lz4.c",
+      "mode": 5,
+      "name": "LZ4_sizeofState",
+      "project": "lz4",
+      "ret": "int",
+      "symbol": "LZ4_sizeofState",
+      "upstream_name": "LZ4_sizeofState"
+    },
+    {
+      "args": [],
+      "file": "lz4-1.10.0/lib/lz4hc.c",
+      "mode": 5,
+      "name": "LZ4_sizeofStateHC",
+      "project": "lz4",
+      "ret": "int",
+      "symbol": "LZ4_sizeofStateHC",
+      "upstream_name": "LZ4_sizeofStateHC"
+    },
+    {
+      "args": [],
+      "file": "lz4-1.10.0/lib/lz4hc.c",
+      "mode": 5,
+      "name": "LZ4_sizeofStreamStateHC",
+      "project": "lz4",
+      "ret": "int",
+      "symbol": "LZ4_sizeofStreamStateHC",
+      "upstream_name": "LZ4_sizeofStreamStateHC"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]",
+        "compressed",
+        "512"
+      ],
+      "file": "lz4-1.10.0/lib/lz4.c",
+      "mode": 6,
+      "name": "LZ4_uncompress_unknownOutputSize",
+      "project": "lz4",
+      "ret": "int",
+      "symbol": "LZ4_uncompress_unknownOutputSize",
+      "upstream_name": "LZ4_uncompress_unknownOutputSize"
+    },
+    {
+      "args": [],
+      "file": "lz4-1.10.0/lib/lz4.c",
+      "mode": 5,
+      "name": "LZ4_versionNumber",
+      "project": "lz4",
+      "ret": "int",
+      "symbol": "LZ4_versionNumber",
+      "upstream_name": "LZ4_versionNumber"
+    },
+    {
+      "args": [
+        "(int)((int)(number()%2000000)-1000000)"
+      ],
+      "file": "musl-1.2.5/src/stdlib/abs.c",
+      "mode": 2,
+      "name": "musl_abs",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "abs",
+      "upstream_name": "abs"
+    },
+    {
+      "args": [
+        "(char *)bank[0]"
+      ],
+      "file": "musl-1.2.5/src/stdlib/atoi.c",
+      "mode": 2,
+      "name": "musl_atoi",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "atoi",
+      "upstream_name": "atoi"
+    },
+    {
+      "args": [
+        "(char *)bank[0]"
+      ],
+      "file": "musl-1.2.5/src/stdlib/atol.c",
+      "mode": 2,
+      "name": "musl_atol",
+      "project": "musl",
+      "ret": "long",
+      "symbol": "atol",
+      "upstream_name": "atol"
+    },
+    {
+      "args": [
+        "(char *)bank[0]"
+      ],
+      "file": "musl-1.2.5/src/stdlib/atoll.c",
+      "mode": 2,
+      "name": "musl_atoll",
+      "project": "musl",
+      "ret": "long long",
+      "symbol": "atoll",
+      "upstream_name": "atoll"
+    },
+    {
+      "args": [
+        "(void *)bank[0]",
+        "(const void *)bank[1]",
+        "(size_t)amount"
+      ],
+      "file": "musl-1.2.5/src/string/bcmp.c",
+      "mode": 2,
+      "name": "musl_bcmp",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "bcmp",
+      "upstream_name": "bcmp"
+    },
+    {
+      "args": [
+        "(void *)bank[0]",
+        "(void *)bank[1]",
+        "(size_t)amount"
+      ],
+      "file": "musl-1.2.5/src/string/bcopy.c",
+      "mode": 2,
+      "name": "musl_bcopy",
+      "project": "musl",
+      "ret": "void",
+      "symbol": "bcopy",
+      "upstream_name": "bcopy"
+    },
+    {
+      "args": [
+        "&sort_key",
+        "(void *)bank[1]",
+        "(size_t)amount",
+        "(size_t)1",
+        "cmp_byte"
+      ],
+      "file": "musl-1.2.5/src/stdlib/bsearch.c",
+      "mode": 9,
+      "name": "musl_bsearch",
+      "project": "musl",
+      "ret": "void *",
+      "symbol": "bsearch",
+      "upstream_name": "bsearch"
+    },
+    {
+      "args": [
+        "(void *)bank[0]",
+        "(size_t)amount"
+      ],
+      "file": "musl-1.2.5/src/string/bzero.c",
+      "mode": 2,
+      "name": "musl_bzero",
+      "project": "musl",
+      "ret": "void",
+      "symbol": "bzero",
+      "upstream_name": "bzero"
+    },
+    {
+      "args": [
+        "(int)((int)(number()%2000000)-1000000)",
+        "(int)(trial+1)"
+      ],
+      "file": "musl-1.2.5/src/stdlib/div.c",
+      "mode": 2,
+      "name": "musl_div",
+      "project": "musl",
+      "ret": "div_t",
+      "symbol": "div",
+      "upstream_name": "div"
+    },
+    {
+      "args": [
+        "(intmax_t)((int)(number()%2000000)-1000000)"
+      ],
+      "file": "musl-1.2.5/src/stdlib/imaxabs.c",
+      "mode": 2,
+      "name": "musl_imaxabs",
+      "project": "musl",
+      "ret": "intmax_t",
+      "symbol": "imaxabs",
+      "upstream_name": "imaxabs"
+    },
+    {
+      "args": [
+        "(intmax_t)((int)(number()%2000000)-1000000)",
+        "(intmax_t)(trial+1)"
+      ],
+      "file": "musl-1.2.5/src/stdlib/imaxdiv.c",
+      "mode": 2,
+      "name": "musl_imaxdiv",
+      "project": "musl",
+      "ret": "imaxdiv_t",
+      "symbol": "imaxdiv",
+      "upstream_name": "imaxdiv"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(trial%3 == 0 ? 0 : 'a' + trial%6)"
+      ],
+      "file": "musl-1.2.5/src/string/index.c",
+      "mode": 2,
+      "name": "musl_index",
+      "project": "musl",
+      "ret": "char *",
+      "symbol": "index",
+      "upstream_name": "index"
+    },
+    {
+      "args": [
+        "(int)(number()%256)"
+      ],
+      "file": "musl-1.2.5/src/ctype/isalnum.c",
+      "mode": 2,
+      "name": "musl_isalnum",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "isalnum",
+      "upstream_name": "isalnum"
+    },
+    {
+      "args": [
+        "(int)(number()%256)"
+      ],
+      "file": "musl-1.2.5/src/ctype/isalpha.c",
+      "mode": 2,
+      "name": "musl_isalpha",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "isalpha",
+      "upstream_name": "isalpha"
+    },
+    {
+      "args": [
+        "(int)(number()%256)"
+      ],
+      "file": "musl-1.2.5/src/ctype/isascii.c",
+      "mode": 2,
+      "name": "musl_isascii",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "isascii",
+      "upstream_name": "isascii"
+    },
+    {
+      "args": [
+        "(int)(number()%256)"
+      ],
+      "file": "musl-1.2.5/src/ctype/isblank.c",
+      "mode": 2,
+      "name": "musl_isblank",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "isblank",
+      "upstream_name": "isblank"
+    },
+    {
+      "args": [
+        "(int)(number()%256)"
+      ],
+      "file": "musl-1.2.5/src/ctype/iscntrl.c",
+      "mode": 2,
+      "name": "musl_iscntrl",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "iscntrl",
+      "upstream_name": "iscntrl"
+    },
+    {
+      "args": [
+        "(int)(number()%256)"
+      ],
+      "file": "musl-1.2.5/src/ctype/isdigit.c",
+      "mode": 2,
+      "name": "musl_isdigit",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "isdigit",
+      "upstream_name": "isdigit"
+    },
+    {
+      "args": [
+        "(int)(number()%256)"
+      ],
+      "file": "musl-1.2.5/src/ctype/isgraph.c",
+      "mode": 2,
+      "name": "musl_isgraph",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "isgraph",
+      "upstream_name": "isgraph"
+    },
+    {
+      "args": [
+        "(int)(number()%256)"
+      ],
+      "file": "musl-1.2.5/src/ctype/islower.c",
+      "mode": 2,
+      "name": "musl_islower",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "islower",
+      "upstream_name": "islower"
+    },
+    {
+      "args": [
+        "(int)(number()%256)"
+      ],
+      "file": "musl-1.2.5/src/ctype/isprint.c",
+      "mode": 2,
+      "name": "musl_isprint",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "isprint",
+      "upstream_name": "isprint"
+    },
+    {
+      "args": [
+        "(int)(number()%256)"
+      ],
+      "file": "musl-1.2.5/src/ctype/ispunct.c",
+      "mode": 2,
+      "name": "musl_ispunct",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "ispunct",
+      "upstream_name": "ispunct"
+    },
+    {
+      "args": [
+        "(int)(number()%256)"
+      ],
+      "file": "musl-1.2.5/src/ctype/isspace.c",
+      "mode": 2,
+      "name": "musl_isspace",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "isspace",
+      "upstream_name": "isspace"
+    },
+    {
+      "args": [
+        "(int)(number()%256)"
+      ],
+      "file": "musl-1.2.5/src/ctype/isupper.c",
+      "mode": 2,
+      "name": "musl_isupper",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "isupper",
+      "upstream_name": "isupper"
+    },
+    {
+      "args": [
+        "codepoint(trial)"
+      ],
+      "file": "musl-1.2.5/src/ctype/iswalnum.c",
+      "mode": 3,
+      "name": "musl_iswalnum",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "iswalnum",
+      "upstream_name": "iswalnum"
+    },
+    {
+      "args": [
+        "codepoint(trial)"
+      ],
+      "file": "musl-1.2.5/src/ctype/iswalpha.c",
+      "mode": 3,
+      "name": "musl_iswalpha",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "iswalpha",
+      "upstream_name": "iswalpha"
+    },
+    {
+      "args": [
+        "codepoint(trial)"
+      ],
+      "file": "musl-1.2.5/src/ctype/iswblank.c",
+      "mode": 3,
+      "name": "musl_iswblank",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "iswblank",
+      "upstream_name": "iswblank"
+    },
+    {
+      "args": [
+        "codepoint(trial)"
+      ],
+      "file": "musl-1.2.5/src/ctype/iswcntrl.c",
+      "mode": 3,
+      "name": "musl_iswcntrl",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "iswcntrl",
+      "upstream_name": "iswcntrl"
+    },
+    {
+      "args": [
+        "codepoint(trial)"
+      ],
+      "file": "musl-1.2.5/src/ctype/iswdigit.c",
+      "mode": 3,
+      "name": "musl_iswdigit",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "iswdigit",
+      "upstream_name": "iswdigit"
+    },
+    {
+      "args": [
+        "codepoint(trial)"
+      ],
+      "file": "musl-1.2.5/src/ctype/iswgraph.c",
+      "mode": 3,
+      "name": "musl_iswgraph",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "iswgraph",
+      "upstream_name": "iswgraph"
+    },
+    {
+      "args": [
+        "codepoint(trial)"
+      ],
+      "file": "musl-1.2.5/src/ctype/iswlower.c",
+      "mode": 3,
+      "name": "musl_iswlower",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "iswlower",
+      "upstream_name": "iswlower"
+    },
+    {
+      "args": [
+        "codepoint(trial)"
+      ],
+      "file": "musl-1.2.5/src/ctype/iswprint.c",
+      "mode": 3,
+      "name": "musl_iswprint",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "iswprint",
+      "upstream_name": "iswprint"
+    },
+    {
+      "args": [
+        "codepoint(trial)"
+      ],
+      "file": "musl-1.2.5/src/ctype/iswpunct.c",
+      "mode": 3,
+      "name": "musl_iswpunct",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "iswpunct",
+      "upstream_name": "iswpunct"
+    },
+    {
+      "args": [
+        "codepoint(trial)"
+      ],
+      "file": "musl-1.2.5/src/ctype/iswspace.c",
+      "mode": 3,
+      "name": "musl_iswspace",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "iswspace",
+      "upstream_name": "iswspace"
+    },
+    {
+      "args": [
+        "codepoint(trial)"
+      ],
+      "file": "musl-1.2.5/src/ctype/iswupper.c",
+      "mode": 3,
+      "name": "musl_iswupper",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "iswupper",
+      "upstream_name": "iswupper"
+    },
+    {
+      "args": [
+        "codepoint(trial)"
+      ],
+      "file": "musl-1.2.5/src/ctype/iswxdigit.c",
+      "mode": 3,
+      "name": "musl_iswxdigit",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "iswxdigit",
+      "upstream_name": "iswxdigit"
+    },
+    {
+      "args": [
+        "(int)(number()%256)"
+      ],
+      "file": "musl-1.2.5/src/ctype/isxdigit.c",
+      "mode": 2,
+      "name": "musl_isxdigit",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "isxdigit",
+      "upstream_name": "isxdigit"
+    },
+    {
+      "args": [
+        "(long)((int)(number()%2000000)-1000000)"
+      ],
+      "file": "musl-1.2.5/src/stdlib/labs.c",
+      "mode": 2,
+      "name": "musl_labs",
+      "project": "musl",
+      "ret": "long",
+      "symbol": "labs",
+      "upstream_name": "labs"
+    },
+    {
+      "args": [
+        "(long)((int)(number()%2000000)-1000000)",
+        "(long)(trial+1)"
+      ],
+      "file": "musl-1.2.5/src/stdlib/ldiv.c",
+      "mode": 2,
+      "name": "musl_ldiv",
+      "project": "musl",
+      "ret": "ldiv_t",
+      "symbol": "ldiv",
+      "upstream_name": "ldiv"
+    },
+    {
+      "args": [
+        "(long long)((int)(number()%2000000)-1000000)"
+      ],
+      "file": "musl-1.2.5/src/stdlib/llabs.c",
+      "mode": 2,
+      "name": "musl_llabs",
+      "project": "musl",
+      "ret": "long long",
+      "symbol": "llabs",
+      "upstream_name": "llabs"
+    },
+    {
+      "args": [
+        "(long long)((int)(number()%2000000)-1000000)",
+        "(long long)(trial+1)"
+      ],
+      "file": "musl-1.2.5/src/stdlib/lldiv.c",
+      "mode": 2,
+      "name": "musl_lldiv",
+      "project": "musl",
+      "ret": "lldiv_t",
+      "symbol": "lldiv",
+      "upstream_name": "lldiv"
+    },
+    {
+      "args": [
+        "(void *)bank[0]",
+        "(void *)bank[1]",
+        "text_digit(trial)",
+        "(size_t)amount"
+      ],
+      "file": "musl-1.2.5/src/string/memccpy.c",
+      "mode": 2,
+      "name": "musl_memccpy",
+      "project": "musl",
+      "ret": "void *",
+      "symbol": "memccpy",
+      "upstream_name": "memccpy"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "text_digit(trial)",
+        "(size_t)amount"
+      ],
+      "file": "musl-1.2.5/src/string/memchr.c",
+      "mode": 2,
+      "name": "musl_memchr",
+      "project": "musl",
+      "ret": "void *",
+      "symbol": "memchr",
+      "upstream_name": "memchr"
+    },
+    {
+      "args": [
+        "(void *)bank[0]",
+        "(const void *)bank[1]",
+        "(size_t)amount"
+      ],
+      "file": "musl-1.2.5/src/string/memcmp.c",
+      "mode": 2,
+      "name": "musl_memcmp",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "memcmp",
+      "upstream_name": "memcmp"
+    },
+    {
+      "args": [
+        "(void *)bank[0]",
+        "(void *)bank[1]",
+        "(size_t)amount"
+      ],
+      "file": "musl-1.2.5/src/string/memcpy.c",
+      "mode": 2,
+      "name": "musl_memcpy",
+      "project": "musl",
+      "ret": "void *",
+      "symbol": "memcpy",
+      "upstream_name": "memcpy"
+    },
+    {
+      "args": [
+        "(void *)bank[0]",
+        "(size_t)amount",
+        "(void *)bank[1]",
+        "(size_t)(trial%9)"
+      ],
+      "file": "musl-1.2.5/src/string/memmem.c",
+      "mode": 2,
+      "name": "musl_memmem",
+      "project": "musl",
+      "ret": "void *",
+      "symbol": "memmem",
+      "upstream_name": "memmem"
+    },
+    {
+      "args": [
+        "(void *)bank[0]",
+        "(void *)bank[1]",
+        "(size_t)amount"
+      ],
+      "file": "musl-1.2.5/src/string/memmove.c",
+      "mode": 2,
+      "name": "musl_memmove",
+      "project": "musl",
+      "ret": "void *",
+      "symbol": "memmove",
+      "upstream_name": "memmove"
+    },
+    {
+      "args": [
+        "(void *)bank[0]",
+        "(void *)bank[1]",
+        "(size_t)amount"
+      ],
+      "file": "musl-1.2.5/src/string/mempcpy.c",
+      "mode": 2,
+      "name": "musl_mempcpy",
+      "project": "musl",
+      "ret": "void *",
+      "symbol": "mempcpy",
+      "upstream_name": "mempcpy"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "text_digit(trial)",
+        "(size_t)amount"
+      ],
+      "file": "musl-1.2.5/src/string/memrchr.c",
+      "mode": 2,
+      "name": "musl_memrchr",
+      "project": "musl",
+      "ret": "void *",
+      "symbol": "memrchr",
+      "upstream_name": "memrchr"
+    },
+    {
+      "args": [
+        "(void *)bank[0]",
+        "text_digit(trial)",
+        "(size_t)amount"
+      ],
+      "file": "musl-1.2.5/src/string/memset.c",
+      "mode": 2,
+      "name": "musl_memset",
+      "project": "musl",
+      "ret": "void *",
+      "symbol": "memset",
+      "upstream_name": "memset"
+    },
+    {
+      "args": [
+        "(void *)bank[0]",
+        "(size_t)amount",
+        "(size_t)1",
+        "cmp_byte"
+      ],
+      "file": "musl-1.2.5/src/stdlib/qsort_nr.c",
+      "mode": 9,
+      "name": "musl_qsort",
+      "project": "musl",
+      "ret": "void",
+      "symbol": "qsort",
+      "upstream_name": "qsort"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(trial%3 == 0 ? 0 : 'a' + trial%6)"
+      ],
+      "file": "musl-1.2.5/src/string/rindex.c",
+      "mode": 2,
+      "name": "musl_rindex",
+      "project": "musl",
+      "ret": "char *",
+      "symbol": "rindex",
+      "upstream_name": "rindex"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]"
+      ],
+      "file": "musl-1.2.5/src/string/stpcpy.c",
+      "mode": 2,
+      "name": "musl_stpcpy",
+      "project": "musl",
+      "ret": "char *",
+      "symbol": "__stpcpy",
+      "upstream_name": "stpcpy"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]",
+        "(size_t)(trial%23)"
+      ],
+      "file": "musl-1.2.5/src/string/stpncpy.c",
+      "mode": 2,
+      "name": "musl_stpncpy",
+      "project": "musl",
+      "ret": "char *",
+      "symbol": "__stpncpy",
+      "upstream_name": "stpncpy"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]"
+      ],
+      "file": "musl-1.2.5/src/string/strcasecmp.c",
+      "mode": 2,
+      "name": "musl_strcasecmp",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "strcasecmp",
+      "upstream_name": "strcasecmp"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]"
+      ],
+      "file": "musl-1.2.5/src/string/strcasestr.c",
+      "mode": 2,
+      "name": "musl_strcasestr",
+      "project": "musl",
+      "ret": "char *",
+      "symbol": "strcasestr",
+      "upstream_name": "strcasestr"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]"
+      ],
+      "file": "musl-1.2.5/src/string/strcat.c",
+      "mode": 2,
+      "name": "musl_strcat",
+      "project": "musl",
+      "ret": "char *",
+      "symbol": "strcat",
+      "upstream_name": "strcat"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(trial%3 == 0 ? 0 : 'a' + trial%6)"
+      ],
+      "file": "musl-1.2.5/src/string/strchr.c",
+      "mode": 2,
+      "name": "musl_strchr",
+      "project": "musl",
+      "ret": "char *",
+      "symbol": "strchr",
+      "upstream_name": "strchr"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(trial%3 == 0 ? 0 : 'a' + trial%6)"
+      ],
+      "file": "musl-1.2.5/src/string/strchrnul.c",
+      "mode": 2,
+      "name": "musl_strchrnul",
+      "project": "musl",
+      "ret": "char *",
+      "symbol": "strchrnul",
+      "upstream_name": "strchrnul"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]"
+      ],
+      "file": "musl-1.2.5/src/string/strcmp.c",
+      "mode": 2,
+      "name": "musl_strcmp",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "strcmp",
+      "upstream_name": "strcmp"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]"
+      ],
+      "file": "musl-1.2.5/src/string/strcpy.c",
+      "mode": 2,
+      "name": "musl_strcpy",
+      "project": "musl",
+      "ret": "char *",
+      "symbol": "strcpy",
+      "upstream_name": "strcpy"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]"
+      ],
+      "file": "musl-1.2.5/src/string/strcspn.c",
+      "mode": 2,
+      "name": "musl_strcspn",
+      "project": "musl",
+      "ret": "size_t",
+      "symbol": "strcspn",
+      "upstream_name": "strcspn"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]",
+        "(size_t)(trial%33)"
+      ],
+      "file": "musl-1.2.5/src/string/strlcat.c",
+      "mode": 2,
+      "name": "musl_strlcat",
+      "project": "musl",
+      "ret": "size_t",
+      "symbol": "strlcat",
+      "upstream_name": "strlcat"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]",
+        "(size_t)(trial%33)"
+      ],
+      "file": "musl-1.2.5/src/string/strlcpy.c",
+      "mode": 2,
+      "name": "musl_strlcpy",
+      "project": "musl",
+      "ret": "size_t",
+      "symbol": "strlcpy",
+      "upstream_name": "strlcpy"
+    },
+    {
+      "args": [
+        "(char *)bank[0]"
+      ],
+      "file": "musl-1.2.5/src/string/strlen.c",
+      "mode": 2,
+      "name": "musl_strlen",
+      "project": "musl",
+      "ret": "size_t",
+      "symbol": "strlen",
+      "upstream_name": "strlen"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]",
+        "(size_t)(trial%23)"
+      ],
+      "file": "musl-1.2.5/src/string/strncasecmp.c",
+      "mode": 2,
+      "name": "musl_strncasecmp",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "strncasecmp",
+      "upstream_name": "strncasecmp"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]",
+        "(size_t)(trial%23)"
+      ],
+      "file": "musl-1.2.5/src/string/strncat.c",
+      "mode": 2,
+      "name": "musl_strncat",
+      "project": "musl",
+      "ret": "char *",
+      "symbol": "strncat",
+      "upstream_name": "strncat"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]",
+        "(size_t)(trial%23)"
+      ],
+      "file": "musl-1.2.5/src/string/strncmp.c",
+      "mode": 2,
+      "name": "musl_strncmp",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "strncmp",
+      "upstream_name": "strncmp"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]",
+        "(size_t)(trial%23)"
+      ],
+      "file": "musl-1.2.5/src/string/strncpy.c",
+      "mode": 2,
+      "name": "musl_strncpy",
+      "project": "musl",
+      "ret": "char *",
+      "symbol": "strncpy",
+      "upstream_name": "strncpy"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(size_t)(trial%23)"
+      ],
+      "file": "musl-1.2.5/src/string/strnlen.c",
+      "mode": 2,
+      "name": "musl_strnlen",
+      "project": "musl",
+      "ret": "size_t",
+      "symbol": "strnlen",
+      "upstream_name": "strnlen"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]"
+      ],
+      "file": "musl-1.2.5/src/string/strpbrk.c",
+      "mode": 2,
+      "name": "musl_strpbrk",
+      "project": "musl",
+      "ret": "char *",
+      "symbol": "strpbrk",
+      "upstream_name": "strpbrk"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(trial%3 == 0 ? 0 : 'a' + trial%6)"
+      ],
+      "file": "musl-1.2.5/src/string/strrchr.c",
+      "mode": 2,
+      "name": "musl_strrchr",
+      "project": "musl",
+      "ret": "char *",
+      "symbol": "strrchr",
+      "upstream_name": "strrchr"
+    },
+    {
+      "args": [
+        "&next_char",
+        "(char *)bank[1]"
+      ],
+      "file": "musl-1.2.5/src/string/strsep.c",
+      "mode": 2,
+      "name": "musl_strsep",
+      "project": "musl",
+      "ret": "char *",
+      "symbol": "strsep",
+      "upstream_name": "strsep"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]"
+      ],
+      "file": "musl-1.2.5/src/string/strspn.c",
+      "mode": 2,
+      "name": "musl_strspn",
+      "project": "musl",
+      "ret": "size_t",
+      "symbol": "strspn",
+      "upstream_name": "strspn"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]"
+      ],
+      "file": "musl-1.2.5/src/string/strstr.c",
+      "mode": 2,
+      "name": "musl_strstr",
+      "project": "musl",
+      "ret": "char *",
+      "symbol": "strstr",
+      "upstream_name": "strstr"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]",
+        "&next_char"
+      ],
+      "file": "musl-1.2.5/src/string/strtok_r.c",
+      "mode": 2,
+      "name": "musl_strtok_r",
+      "project": "musl",
+      "ret": "char *",
+      "symbol": "strtok_r",
+      "upstream_name": "strtok_r"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]"
+      ],
+      "file": "musl-1.2.5/src/string/strverscmp.c",
+      "mode": 2,
+      "name": "musl_strverscmp",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "strverscmp",
+      "upstream_name": "strverscmp"
+    },
+    {
+      "args": [
+        "(void *)bank[0]",
+        "(void *)bank[1]",
+        "(ssize_t)amount"
+      ],
+      "file": "musl-1.2.5/src/string/swab.c",
+      "mode": 2,
+      "name": "musl_swab",
+      "project": "musl",
+      "ret": "void",
+      "symbol": "swab",
+      "upstream_name": "swab"
+    },
+    {
+      "args": [
+        "(int)(number()%256)"
+      ],
+      "file": "musl-1.2.5/src/ctype/toascii.c",
+      "mode": 2,
+      "name": "musl_toascii",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "toascii",
+      "upstream_name": "toascii"
+    },
+    {
+      "args": [
+        "(int)(number()%256)"
+      ],
+      "file": "musl-1.2.5/src/ctype/tolower.c",
+      "mode": 2,
+      "name": "musl_tolower",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "tolower",
+      "upstream_name": "tolower"
+    },
+    {
+      "args": [
+        "(int)(number()%256)"
+      ],
+      "file": "musl-1.2.5/src/ctype/toupper.c",
+      "mode": 2,
+      "name": "musl_toupper",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "toupper",
+      "upstream_name": "toupper"
+    },
+    {
+      "args": [
+        "codepoint(trial)"
+      ],
+      "file": "musl-1.2.5/src/ctype/towctrans.c",
+      "mode": 3,
+      "name": "musl_towlower",
+      "project": "musl",
+      "ret": "wint_t",
+      "symbol": "towlower",
+      "upstream_name": "towlower"
+    },
+    {
+      "args": [
+        "codepoint(trial)"
+      ],
+      "file": "musl-1.2.5/src/ctype/towctrans.c",
+      "mode": 3,
+      "name": "musl_towupper",
+      "project": "musl",
+      "ret": "wint_t",
+      "symbol": "towupper",
+      "upstream_name": "towupper"
+    },
+    {
+      "args": [
+        "(wchar_t *)bank[0]",
+        "(wchar_t *)bank[1]"
+      ],
+      "file": "musl-1.2.5/src/string/wcpcpy.c",
+      "mode": 3,
+      "name": "musl_wcpcpy",
+      "project": "musl",
+      "ret": "wchar_t *",
+      "symbol": "wcpcpy",
+      "upstream_name": "wcpcpy"
+    },
+    {
+      "args": [
+        "(wchar_t *)bank[0]",
+        "(wchar_t *)bank[1]",
+        "(size_t)(trial%23)"
+      ],
+      "file": "musl-1.2.5/src/string/wcpncpy.c",
+      "mode": 3,
+      "name": "musl_wcpncpy",
+      "project": "musl",
+      "ret": "wchar_t *",
+      "symbol": "wcpncpy",
+      "upstream_name": "wcpncpy"
+    },
+    {
+      "args": [
+        "(wchar_t *)bank[0]",
+        "(wchar_t *)bank[1]"
+      ],
+      "file": "musl-1.2.5/src/string/wcscasecmp.c",
+      "mode": 3,
+      "name": "musl_wcscasecmp",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "wcscasecmp",
+      "upstream_name": "wcscasecmp"
+    },
+    {
+      "args": [
+        "(wchar_t *)bank[0]",
+        "(wchar_t *)bank[1]"
+      ],
+      "file": "musl-1.2.5/src/string/wcscat.c",
+      "mode": 3,
+      "name": "musl_wcscat",
+      "project": "musl",
+      "ret": "wchar_t *",
+      "symbol": "wcscat",
+      "upstream_name": "wcscat"
+    },
+    {
+      "args": [
+        "(wchar_t *)bank[0]",
+        "(wchar_t)(trial%2 ? 'a' : 0)"
+      ],
+      "file": "musl-1.2.5/src/string/wcschr.c",
+      "mode": 3,
+      "name": "musl_wcschr",
+      "project": "musl",
+      "ret": "wchar_t *",
+      "symbol": "wcschr",
+      "upstream_name": "wcschr"
+    },
+    {
+      "args": [
+        "(wchar_t *)bank[0]",
+        "(wchar_t *)bank[1]"
+      ],
+      "file": "musl-1.2.5/src/string/wcscmp.c",
+      "mode": 3,
+      "name": "musl_wcscmp",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "wcscmp",
+      "upstream_name": "wcscmp"
+    },
+    {
+      "args": [
+        "(wchar_t *)bank[0]",
+        "(wchar_t *)bank[1]"
+      ],
+      "file": "musl-1.2.5/src/string/wcscpy.c",
+      "mode": 3,
+      "name": "musl_wcscpy",
+      "project": "musl",
+      "ret": "wchar_t *",
+      "symbol": "wcscpy",
+      "upstream_name": "wcscpy"
+    },
+    {
+      "args": [
+        "(wchar_t *)bank[0]",
+        "(wchar_t *)bank[1]"
+      ],
+      "file": "musl-1.2.5/src/string/wcscspn.c",
+      "mode": 3,
+      "name": "musl_wcscspn",
+      "project": "musl",
+      "ret": "size_t",
+      "symbol": "wcscspn",
+      "upstream_name": "wcscspn"
+    },
+    {
+      "args": [
+        "(wchar_t *)bank[0]"
+      ],
+      "file": "musl-1.2.5/src/string/wcslen.c",
+      "mode": 3,
+      "name": "musl_wcslen",
+      "project": "musl",
+      "ret": "size_t",
+      "symbol": "wcslen",
+      "upstream_name": "wcslen"
+    },
+    {
+      "args": [
+        "(wchar_t *)bank[0]",
+        "(wchar_t *)bank[1]",
+        "(size_t)(trial%23)"
+      ],
+      "file": "musl-1.2.5/src/string/wcsncasecmp.c",
+      "mode": 3,
+      "name": "musl_wcsncasecmp",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "wcsncasecmp",
+      "upstream_name": "wcsncasecmp"
+    },
+    {
+      "args": [
+        "(wchar_t *)bank[0]",
+        "(wchar_t *)bank[1]",
+        "(size_t)(trial%23)"
+      ],
+      "file": "musl-1.2.5/src/string/wcsncat.c",
+      "mode": 3,
+      "name": "musl_wcsncat",
+      "project": "musl",
+      "ret": "wchar_t *",
+      "symbol": "wcsncat",
+      "upstream_name": "wcsncat"
+    },
+    {
+      "args": [
+        "(wchar_t *)bank[0]",
+        "(wchar_t *)bank[1]",
+        "(size_t)(trial%23)"
+      ],
+      "file": "musl-1.2.5/src/string/wcsncmp.c",
+      "mode": 3,
+      "name": "musl_wcsncmp",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "wcsncmp",
+      "upstream_name": "wcsncmp"
+    },
+    {
+      "args": [
+        "(wchar_t *)bank[0]",
+        "(wchar_t *)bank[1]",
+        "(size_t)(trial%23)"
+      ],
+      "file": "musl-1.2.5/src/string/wcsncpy.c",
+      "mode": 3,
+      "name": "musl_wcsncpy",
+      "project": "musl",
+      "ret": "wchar_t *",
+      "symbol": "wcsncpy",
+      "upstream_name": "wcsncpy"
+    },
+    {
+      "args": [
+        "(wchar_t *)bank[0]",
+        "(size_t)(trial%23)"
+      ],
+      "file": "musl-1.2.5/src/string/wcsnlen.c",
+      "mode": 3,
+      "name": "musl_wcsnlen",
+      "project": "musl",
+      "ret": "size_t",
+      "symbol": "wcsnlen",
+      "upstream_name": "wcsnlen"
+    },
+    {
+      "args": [
+        "(wchar_t *)bank[0]",
+        "(wchar_t *)bank[1]"
+      ],
+      "file": "musl-1.2.5/src/string/wcspbrk.c",
+      "mode": 3,
+      "name": "musl_wcspbrk",
+      "project": "musl",
+      "ret": "wchar_t *",
+      "symbol": "wcspbrk",
+      "upstream_name": "wcspbrk"
+    },
+    {
+      "args": [
+        "(wchar_t *)bank[0]",
+        "(wchar_t)(trial%2 ? 'a' : 0)"
+      ],
+      "file": "musl-1.2.5/src/string/wcsrchr.c",
+      "mode": 3,
+      "name": "musl_wcsrchr",
+      "project": "musl",
+      "ret": "wchar_t *",
+      "symbol": "wcsrchr",
+      "upstream_name": "wcsrchr"
+    },
+    {
+      "args": [
+        "(wchar_t *)bank[0]",
+        "(wchar_t *)bank[1]"
+      ],
+      "file": "musl-1.2.5/src/string/wcsspn.c",
+      "mode": 3,
+      "name": "musl_wcsspn",
+      "project": "musl",
+      "ret": "size_t",
+      "symbol": "wcsspn",
+      "upstream_name": "wcsspn"
+    },
+    {
+      "args": [
+        "(wchar_t *)bank[0]",
+        "(wchar_t *)bank[1]"
+      ],
+      "file": "musl-1.2.5/src/string/wcsstr.c",
+      "mode": 3,
+      "name": "musl_wcsstr",
+      "project": "musl",
+      "ret": "wchar_t *",
+      "symbol": "wcsstr",
+      "upstream_name": "wcsstr"
+    },
+    {
+      "args": [
+        "(wchar_t *)bank[0]",
+        "(wchar_t *)bank[1]",
+        "&next_wide"
+      ],
+      "file": "musl-1.2.5/src/string/wcstok.c",
+      "mode": 3,
+      "name": "musl_wcstok",
+      "project": "musl",
+      "ret": "wchar_t *",
+      "symbol": "wcstok",
+      "upstream_name": "wcstok"
+    },
+    {
+      "args": [
+        "(wchar_t *)bank[0]",
+        "(wchar_t *)bank[1]"
+      ],
+      "file": "musl-1.2.5/src/string/wcswcs.c",
+      "mode": 3,
+      "name": "musl_wcswcs",
+      "project": "musl",
+      "ret": "wchar_t *",
+      "symbol": "wcswcs",
+      "upstream_name": "wcswcs"
+    },
+    {
+      "args": [
+        "(wchar_t *)bank[0]",
+        "(size_t)amount"
+      ],
+      "file": "musl-1.2.5/src/ctype/wcswidth.c",
+      "mode": 3,
+      "name": "musl_wcswidth",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "wcswidth",
+      "upstream_name": "wcswidth"
+    },
+    {
+      "args": [
+        "codepoint(trial)"
+      ],
+      "file": "musl-1.2.5/src/ctype/wcwidth.c",
+      "mode": 3,
+      "name": "musl_wcwidth",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "wcwidth",
+      "upstream_name": "wcwidth"
+    },
+    {
+      "args": [
+        "(wchar_t *)bank[0]",
+        "(wchar_t)(trial%2 ? 'a' : 0)",
+        "(size_t)(trial%23)"
+      ],
+      "file": "musl-1.2.5/src/string/wmemchr.c",
+      "mode": 3,
+      "name": "musl_wmemchr",
+      "project": "musl",
+      "ret": "wchar_t *",
+      "symbol": "wmemchr",
+      "upstream_name": "wmemchr"
+    },
+    {
+      "args": [
+        "(wchar_t *)bank[0]",
+        "(wchar_t *)bank[1]",
+        "(size_t)(trial%23)"
+      ],
+      "file": "musl-1.2.5/src/string/wmemcmp.c",
+      "mode": 3,
+      "name": "musl_wmemcmp",
+      "project": "musl",
+      "ret": "int",
+      "symbol": "wmemcmp",
+      "upstream_name": "wmemcmp"
+    },
+    {
+      "args": [
+        "(wchar_t *)bank[0]",
+        "(wchar_t *)bank[1]",
+        "(size_t)(trial%23)"
+      ],
+      "file": "musl-1.2.5/src/string/wmemcpy.c",
+      "mode": 3,
+      "name": "musl_wmemcpy",
+      "project": "musl",
+      "ret": "wchar_t *",
+      "symbol": "wmemcpy",
+      "upstream_name": "wmemcpy"
+    },
+    {
+      "args": [
+        "(wchar_t *)bank[0]",
+        "(wchar_t *)bank[1]",
+        "(size_t)(trial%23)"
+      ],
+      "file": "musl-1.2.5/src/string/wmemmove.c",
+      "mode": 3,
+      "name": "musl_wmemmove",
+      "project": "musl",
+      "ret": "wchar_t *",
+      "symbol": "wmemmove",
+      "upstream_name": "wmemmove"
+    },
+    {
+      "args": [
+        "(wchar_t *)bank[0]",
+        "(wchar_t)codepoint(trial)",
+        "(size_t)(trial%23)"
+      ],
+      "file": "musl-1.2.5/src/string/wmemset.c",
+      "mode": 3,
+      "name": "musl_wmemset",
+      "project": "musl",
+      "ret": "wchar_t *",
+      "symbol": "wmemset",
+      "upstream_name": "wmemset"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8casecmp",
+      "project": "utf8",
+      "ret": "int",
+      "symbol": "utf8casecmp",
+      "upstream_name": "utf8casecmp"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8casestr",
+      "project": "utf8",
+      "ret": "char *",
+      "symbol": "utf8casestr",
+      "upstream_name": "utf8casestr"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8cat",
+      "project": "utf8",
+      "ret": "char *",
+      "symbol": "utf8cat",
+      "upstream_name": "utf8cat"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "codepoint(trial)",
+        "(size_t)6"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8catcodepoint",
+      "project": "utf8",
+      "ret": "char *",
+      "symbol": "utf8catcodepoint",
+      "upstream_name": "utf8catcodepoint"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "codepoint(trial)"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8chr",
+      "project": "utf8",
+      "ret": "char *",
+      "symbol": "utf8chr",
+      "upstream_name": "utf8chr"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8cmp",
+      "project": "utf8",
+      "ret": "int",
+      "symbol": "utf8cmp",
+      "upstream_name": "utf8cmp"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(int32_t *)bank[2]"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8codepoint",
+      "project": "utf8",
+      "ret": "char *",
+      "symbol": "utf8codepoint",
+      "upstream_name": "utf8codepoint"
+    },
+    {
+      "args": [
+        "(char *)bank[0]"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8codepointcalcsize",
+      "project": "utf8",
+      "ret": "size_t",
+      "symbol": "utf8codepointcalcsize",
+      "upstream_name": "utf8codepointcalcsize"
+    },
+    {
+      "args": [
+        "codepoint(trial)"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8codepointsize",
+      "project": "utf8",
+      "ret": "size_t",
+      "symbol": "utf8codepointsize",
+      "upstream_name": "utf8codepointsize"
+    },
+    {
+      "args": [
+        "codepoint(trial)"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8codepointvisualwidth",
+      "project": "utf8",
+      "ret": "int",
+      "symbol": "utf8codepointvisualwidth",
+      "upstream_name": "utf8codepointvisualwidth"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8cpy",
+      "project": "utf8",
+      "ret": "char *",
+      "symbol": "utf8cpy",
+      "upstream_name": "utf8cpy"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8cspn",
+      "project": "utf8",
+      "ret": "size_t",
+      "symbol": "utf8cspn",
+      "upstream_name": "utf8cspn"
+    },
+    {
+      "args": [
+        "codepoint(trial)"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8islower",
+      "project": "utf8",
+      "ret": "int",
+      "symbol": "utf8islower",
+      "upstream_name": "utf8islower"
+    },
+    {
+      "args": [
+        "codepoint(trial)"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8isupper",
+      "project": "utf8",
+      "ret": "int",
+      "symbol": "utf8isupper",
+      "upstream_name": "utf8isupper"
+    },
+    {
+      "args": [
+        "(char *)bank[0]"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8len",
+      "project": "utf8",
+      "ret": "size_t",
+      "symbol": "utf8len",
+      "upstream_name": "utf8len"
+    },
+    {
+      "args": [
+        "(char *)bank[0]"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8lwr",
+      "project": "utf8",
+      "ret": "void",
+      "symbol": "utf8lwr",
+      "upstream_name": "utf8lwr"
+    },
+    {
+      "args": [
+        "codepoint(trial)"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8lwrcodepoint",
+      "project": "utf8",
+      "ret": "int32_t",
+      "symbol": "utf8lwrcodepoint",
+      "upstream_name": "utf8lwrcodepoint"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(int32_t)'?'"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8makevalid",
+      "project": "utf8",
+      "ret": "int",
+      "symbol": "utf8makevalid",
+      "upstream_name": "utf8makevalid"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]",
+        "(size_t)(trial%23)"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8ncasecmp",
+      "project": "utf8",
+      "ret": "int",
+      "symbol": "utf8ncasecmp",
+      "upstream_name": "utf8ncasecmp"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "strlen((char *)bank[0])",
+        "(char *)bank[1]",
+        "strlen((char *)bank[1])"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8ncasestr",
+      "project": "utf8",
+      "ret": "char *",
+      "symbol": "utf8ncasestr",
+      "upstream_name": "utf8ncasestr"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]",
+        "(size_t)(trial%23)"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8ncat",
+      "project": "utf8",
+      "ret": "char *",
+      "symbol": "utf8ncat",
+      "upstream_name": "utf8ncat"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]",
+        "(size_t)(trial%23)"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8ncmp",
+      "project": "utf8",
+      "ret": "int",
+      "symbol": "utf8ncmp",
+      "upstream_name": "utf8ncmp"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(int32_t *)bank[2]",
+        "strlen((char *)bank[0])+1"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8ncodepoint",
+      "project": "utf8",
+      "ret": "char *",
+      "symbol": "utf8ncodepoint",
+      "upstream_name": "utf8ncodepoint"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]",
+        "(size_t)(trial%23)"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8ncpy",
+      "project": "utf8",
+      "ret": "char *",
+      "symbol": "utf8ncpy",
+      "upstream_name": "utf8ncpy"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(size_t)(trial%23)"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8nlen",
+      "project": "utf8",
+      "ret": "size_t",
+      "symbol": "utf8nlen",
+      "upstream_name": "utf8nlen"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(size_t)(trial%23)"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8nsize_lazy",
+      "project": "utf8",
+      "ret": "size_t",
+      "symbol": "utf8nsize_lazy",
+      "upstream_name": "utf8nsize_lazy"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "strlen((char *)bank[0])"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8nvalid",
+      "project": "utf8",
+      "ret": "char *",
+      "symbol": "utf8nvalid",
+      "upstream_name": "utf8nvalid"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8pbrk",
+      "project": "utf8",
+      "ret": "char *",
+      "symbol": "utf8pbrk",
+      "upstream_name": "utf8pbrk"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "codepoint(trial)"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8rchr",
+      "project": "utf8",
+      "ret": "char *",
+      "symbol": "utf8rchr",
+      "upstream_name": "utf8rchr"
+    },
+    {
+      "args": [
+        "(char *)bank[0]+strlen((char *)bank[0])",
+        "(int32_t *)bank[2]"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8rcodepoint",
+      "project": "utf8",
+      "ret": "char *",
+      "symbol": "utf8rcodepoint",
+      "upstream_name": "utf8rcodepoint"
+    },
+    {
+      "args": [
+        "&next_char",
+        "(char *)bank[1]"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8sep",
+      "project": "utf8",
+      "ret": "char *",
+      "symbol": "utf8sep",
+      "upstream_name": "utf8sep"
+    },
+    {
+      "args": [
+        "(char *)bank[0]"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8size",
+      "project": "utf8",
+      "ret": "size_t",
+      "symbol": "utf8size",
+      "upstream_name": "utf8size"
+    },
+    {
+      "args": [
+        "(char *)bank[0]"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8size_lazy",
+      "project": "utf8",
+      "ret": "size_t",
+      "symbol": "utf8size_lazy",
+      "upstream_name": "utf8size_lazy"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8spn",
+      "project": "utf8",
+      "ret": "size_t",
+      "symbol": "utf8spn",
+      "upstream_name": "utf8spn"
+    },
+    {
+      "args": [
+        "(char *)bank[0]",
+        "(char *)bank[1]"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8str",
+      "project": "utf8",
+      "ret": "char *",
+      "symbol": "utf8str",
+      "upstream_name": "utf8str"
+    },
+    {
+      "args": [
+        "(char *)bank[0]"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8upr",
+      "project": "utf8",
+      "ret": "void",
+      "symbol": "utf8upr",
+      "upstream_name": "utf8upr"
+    },
+    {
+      "args": [
+        "codepoint(trial)"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8uprcodepoint",
+      "project": "utf8",
+      "ret": "int32_t",
+      "symbol": "utf8uprcodepoint",
+      "upstream_name": "utf8uprcodepoint"
+    },
+    {
+      "args": [
+        "(char *)bank[0]"
+      ],
+      "file": "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc/utf8.h",
+      "mode": 4,
+      "name": "utf8valid",
+      "project": "utf8",
+      "ret": "char *",
+      "symbol": "utf8valid",
+      "upstream_name": "utf8valid"
+    },
+    {
+      "args": [
+        "(void *)bank[0]",
+        "(size_t)amount",
+        "(uint64_t)number()"
+      ],
+      "file": "xxHash-0.8.3/xxhash.c",
+      "mode": 7,
+      "name": "XXH128",
+      "project": "xxhash",
+      "ret": "XXH128_hash_t",
+      "symbol": "XXH128",
+      "upstream_name": "XXH128"
+    },
+    {
+      "args": [
+        "(XXH128_canonical_t *)bank[0]",
+        "*(XXH128_hash_t *)bank[1]"
+      ],
+      "file": "xxHash-0.8.3/xxhash.c",
+      "mode": 7,
+      "name": "XXH128_canonicalFromHash",
+      "project": "xxhash",
+      "ret": "void",
+      "symbol": "XXH128_canonicalFromHash",
+      "upstream_name": "XXH128_canonicalFromHash"
+    },
+    {
+      "args": [
+        "(void *)bank[0]",
+        "(void *)bank[1]"
+      ],
+      "file": "xxHash-0.8.3/xxhash.c",
+      "mode": 7,
+      "name": "XXH128_cmp",
+      "project": "xxhash",
+      "ret": "int",
+      "symbol": "XXH128_cmp",
+      "upstream_name": "XXH128_cmp"
+    },
+    {
+      "args": [
+        "(XXH128_canonical_t *)bank[0]"
+      ],
+      "file": "xxHash-0.8.3/xxhash.c",
+      "mode": 7,
+      "name": "XXH128_hashFromCanonical",
+      "project": "xxhash",
+      "ret": "XXH128_hash_t",
+      "symbol": "XXH128_hashFromCanonical",
+      "upstream_name": "XXH128_hashFromCanonical"
+    },
+    {
+      "args": [
+        "*(XXH128_hash_t *)bank[0]",
+        "*(XXH128_hash_t *)bank[1]"
+      ],
+      "file": "xxHash-0.8.3/xxhash.c",
+      "mode": 7,
+      "name": "XXH128_isEqual",
+      "project": "xxhash",
+      "ret": "int",
+      "symbol": "XXH128_isEqual",
+      "upstream_name": "XXH128_isEqual"
+    },
+    {
+      "args": [
+        "(void *)bank[0]",
+        "(size_t)amount",
+        "number()"
+      ],
+      "file": "xxHash-0.8.3/xxhash.c",
+      "mode": 7,
+      "name": "XXH32",
+      "project": "xxhash",
+      "ret": "XXH32_hash_t",
+      "symbol": "XXH32",
+      "upstream_name": "XXH32"
+    },
+    {
+      "args": [
+        "(XXH32_canonical_t *)bank[0]",
+        "*(XXH32_hash_t *)bank[1]"
+      ],
+      "file": "xxHash-0.8.3/xxhash.c",
+      "mode": 7,
+      "name": "XXH32_canonicalFromHash",
+      "project": "xxhash",
+      "ret": "void",
+      "symbol": "XXH32_canonicalFromHash",
+      "upstream_name": "XXH32_canonicalFromHash"
+    },
+    {
+      "args": [
+        "(XXH32_canonical_t *)bank[0]"
+      ],
+      "file": "xxHash-0.8.3/xxhash.c",
+      "mode": 7,
+      "name": "XXH32_hashFromCanonical",
+      "project": "xxhash",
+      "ret": "XXH32_hash_t",
+      "symbol": "XXH32_hashFromCanonical",
+      "upstream_name": "XXH32_hashFromCanonical"
+    },
+    {
+      "args": [
+        "(void *)bank[0]",
+        "(size_t)amount"
+      ],
+      "file": "xxHash-0.8.3/xxhash.c",
+      "mode": 7,
+      "name": "XXH3_128bits",
+      "project": "xxhash",
+      "ret": "XXH128_hash_t",
+      "symbol": "XXH3_128bits",
+      "upstream_name": "XXH3_128bits"
+    },
+    {
+      "args": [
+        "(void *)bank[0]",
+        "(size_t)amount",
+        "(uint64_t)number()"
+      ],
+      "file": "xxHash-0.8.3/xxhash.c",
+      "mode": 7,
+      "name": "XXH3_128bits_withSeed",
+      "project": "xxhash",
+      "ret": "XXH128_hash_t",
+      "symbol": "XXH3_128bits_withSeed",
+      "upstream_name": "XXH3_128bits_withSeed"
+    },
+    {
+      "args": [
+        "(void *)bank[0]",
+        "(size_t)amount"
+      ],
+      "file": "xxHash-0.8.3/xxhash.c",
+      "mode": 7,
+      "name": "XXH3_64bits",
+      "project": "xxhash",
+      "ret": "XXH64_hash_t",
+      "symbol": "XXH3_64bits",
+      "upstream_name": "XXH3_64bits"
+    },
+    {
+      "args": [
+        "(void *)bank[0]",
+        "(size_t)amount",
+        "(uint64_t)number()"
+      ],
+      "file": "xxHash-0.8.3/xxhash.c",
+      "mode": 7,
+      "name": "XXH3_64bits_withSeed",
+      "project": "xxhash",
+      "ret": "XXH64_hash_t",
+      "symbol": "XXH3_64bits_withSeed",
+      "upstream_name": "XXH3_64bits_withSeed"
+    },
+    {
+      "args": [
+        "(void *)bank[0]",
+        "(size_t)amount",
+        "(uint64_t)number()<<16"
+      ],
+      "file": "xxHash-0.8.3/xxhash.c",
+      "mode": 7,
+      "name": "XXH64",
+      "project": "xxhash",
+      "ret": "XXH64_hash_t",
+      "symbol": "XXH64",
+      "upstream_name": "XXH64"
+    },
+    {
+      "args": [
+        "(XXH64_canonical_t *)bank[0]",
+        "*(XXH64_hash_t *)bank[1]"
+      ],
+      "file": "xxHash-0.8.3/xxhash.c",
+      "mode": 7,
+      "name": "XXH64_canonicalFromHash",
+      "project": "xxhash",
+      "ret": "void",
+      "symbol": "XXH64_canonicalFromHash",
+      "upstream_name": "XXH64_canonicalFromHash"
+    },
+    {
+      "args": [
+        "(XXH64_canonical_t *)bank[0]"
+      ],
+      "file": "xxHash-0.8.3/xxhash.c",
+      "mode": 7,
+      "name": "XXH64_hashFromCanonical",
+      "project": "xxhash",
+      "ret": "XXH64_hash_t",
+      "symbol": "XXH64_hashFromCanonical",
+      "upstream_name": "XXH64_hashFromCanonical"
+    },
+    {
+      "args": [],
+      "file": "xxHash-0.8.3/xxhash.c",
+      "mode": 7,
+      "name": "XXH_versionNumber",
+      "project": "xxhash",
+      "ret": "unsigned",
+      "symbol": "XXH_versionNumber",
+      "upstream_name": "XXH_versionNumber"
+    }
+  ],
+  "optimizations": [
+    "O0",
+    "O1",
+    "O2",
+    "Os"
+  ],
+  "seeds": [
+    338152897,
+    737789201,
+    1808513951,
+    3318275737
+  ],
+  "sources": {
+    "jsmn": [
+      "https://codeload.github.com/zserge/jsmn/tar.gz/refs/tags/v1.1.0",
+      "jsmn-1.1.0",
+      "5f0913a10657fe7ec8d5794ccf00a01000e3e1f2f1e1f143c34a0f7b47edcb38"
+    ],
+    "lz4": [
+      "https://codeload.github.com/lz4/lz4/tar.gz/refs/tags/v1.10.0",
+      "lz4-1.10.0",
+      "537512904744b35e232912055ccf8ec66d768639ff3abe5788d90d792ec5f48b"
+    ],
+    "musl": [
+      "https://musl.libc.org/releases/musl-1.2.5.tar.gz",
+      "musl-1.2.5",
+      "a9a118bbe84d8764da0ea0d28b3ab3fae8477fc7e4085d90102b8596fc7c75e4"
+    ],
+    "utf8": [
+      "https://codeload.github.com/sheredom/utf8.h/tar.gz/7b5bb1c6da23e990769c81c55d90a7ee6a42cedc",
+      "utf8.h-7b5bb1c6da23e990769c81c55d90a7ee6a42cedc",
+      "f69f4759eaae0489c452a8e6495719b54a82c5e0830d24bbffaf275a6a731179"
+    ],
+    "xxhash": [
+      "https://codeload.github.com/Cyan4973/xxHash/tar.gz/refs/tags/v0.8.3",
+      "xxHash-0.8.3",
+      "aae608dfe8213dfd05d909a57718ef82f30722c392344583d3f39050c7f29a80"
+    ]
+  },
+  "trials": 24
+}

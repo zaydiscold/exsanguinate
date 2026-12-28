@@ -1,0 +1,25 @@
+{
+  "command": [
+    "/opt/homebrew/opt/llvm/bin/clang",
+    "-arch",
+    "x86_64",
+    "-O0",
+    "-std=gnu11",
+    "-w",
+    "-fwrapv",
+    "-fno-builtin",
+    "-fno-strict-aliasing",
+    "-ffp-contract=off",
+    "-I$REPO/build/parallel/bench/v2",
+    "-I$REPO/harness",
+    "-I$REPO/build/parallel/bench/v2/source/cglm-0.9.6/include",
+    "-I$REPO/build/parallel/bench/v2/source/zlib-1.3.1",
+    "-c",
+    "$REPO/build/parallel/bench/v2/examples/exsanguinate-x86_64-O2-QuaternionFromMatrix/emitted.c",
+    "-o",
+    "$REPO/build/parallel/bench/v2/examples/exsanguinate-x86_64-O2-QuaternionFromMatrix/single.o"
+  ],
+  "status": 0,
+  "stderr": "",
+  "stdout": ""
+}

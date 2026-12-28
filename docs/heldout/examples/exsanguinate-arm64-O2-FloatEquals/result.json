@@ -1,0 +1,13 @@
+{
+  "config": "arm64-O2",
+  "name": "FloatEquals",
+  "purpose": "Reports an untranslated instruction in a scalar comparison.",
+  "result": {
+    "cause": "not complete: has an instruction with no translation",
+    "compiler_object": false,
+    "emitted": true,
+    "project": "raylib",
+    "status": "refused"
+  },
+  "tool": "exsanguinate"
+}

@@ -1,0 +1,12 @@
+{
+  "command": [
+    "$REPO/build/parallel/bench/v2/x86_64-O2/runner",
+    "$REPO/build/parallel/bench/v2/x86_64-O2/full.dylib",
+    "$REPO/build/parallel/bench/v2/examples/exsanguinate-x86_64-O2-QuaternionFromMatrix/single.dylib",
+    "QuaternionFromMatrix",
+    "0"
+  ],
+  "status": -11,
+  "stderr": "",
+  "stdout": "original QuaternionFromMatrix 0\ncandidate QuaternionFromMatrix 0\n"
+}

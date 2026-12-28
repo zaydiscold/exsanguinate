@@ -1,0 +1,17 @@
+{
+  "config": "arm64-O2",
+  "name": "Vector3Normalize",
+  "purpose": "Changes the return bytes for normalized three-component output.",
+  "result": {
+    "cause": "first-difference 0 return 1 memory 0 expected-return 8242193f1e3b083f8242193f00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 actual-return 8242193f1e3b083f6288f03f00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "compiler_object": true,
+    "differing_calls": 24,
+    "emitted": true,
+    "matching_calls": 0,
+    "project": "raylib",
+    "status": "differs",
+    "tolerant_agrees": false,
+    "tolerant_matching_calls": 0
+  },
+  "tool": "exsanguinate"
+}

@@ -1,0 +1,1 @@
+Typed scalar, pointer, array and overlapping data alias checks passed. Byte-copy read/write, CONCAT17, one-ULP, and NaN handling passed.

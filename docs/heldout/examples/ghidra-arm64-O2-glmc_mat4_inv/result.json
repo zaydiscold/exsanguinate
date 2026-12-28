@@ -1,0 +1,13 @@
+{
+  "config": "arm64-O2",
+  "name": "glmc_mat4_inv",
+  "purpose": "Assigns the result to a C array.",
+  "result": {
+    "cause": "array type 'undefined1[16]' (aka 'unsigned char[16]') is not assignable",
+    "compiler_object": false,
+    "emitted": true,
+    "project": "cglm",
+    "status": "compile_failed"
+  },
+  "tool": "ghidra"
+}

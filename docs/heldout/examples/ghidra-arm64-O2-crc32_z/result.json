@@ -1,0 +1,13 @@
+{
+  "config": "arm64-O2",
+  "name": "crc32_z",
+  "purpose": "Prints an unresolved CRC32 instruction helper.",
+  "result": {
+    "cause": "call to undeclared function 'crc32b'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]",
+    "compiler_object": false,
+    "emitted": true,
+    "project": "zlib",
+    "status": "compile_failed"
+  },
+  "tool": "ghidra"
+}

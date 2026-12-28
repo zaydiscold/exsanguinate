@@ -1,0 +1,122 @@
+[
+  [
+    "exsanguinate",
+    "arm64-O2",
+    "MatrixIdentity",
+    "Reports an unsupported hidden aggregate return."
+  ],
+  [
+    "exsanguinate",
+    "arm64-O2",
+    "FloatEquals",
+    "Reports an untranslated instruction in a scalar comparison."
+  ],
+  [
+    "exsanguinate",
+    "x86_64-O2",
+    "glmc_vec4_mul",
+    "Reports an untranslated instruction in a vector multiply."
+  ],
+  [
+    "exsanguinate",
+    "arm64-O0",
+    "QuaternionSlerp",
+    "Refuses a call-result location."
+  ],
+  [
+    "exsanguinate",
+    "arm64-O2",
+    "Vector3Angle",
+    "Sends eight arguments to the two-argument atan2f."
+  ],
+  [
+    "exsanguinate",
+    "arm64-O2",
+    "adler32",
+    "Passes an integer in place of the checksum buffer pointer."
+  ],
+  [
+    "exsanguinate",
+    "arm64-O0",
+    "glmc_mat3_identity",
+    "Passes an integer address to the libc memory routine."
+  ],
+  [
+    "exsanguinate",
+    "arm64-O2",
+    "Vector2Add",
+    "Returns one float for a two-float result."
+  ],
+  [
+    "exsanguinate",
+    "arm64-O2",
+    "Vector3Normalize",
+    "Changes the return bytes for normalized three-component output."
+  ],
+  [
+    "exsanguinate",
+    "x86_64-O2",
+    "QuaternionFromMatrix",
+    "Crashes when called through the original signature."
+  ],
+  [
+    "ghidra",
+    "arm64-O2",
+    "MatrixIdentity",
+    "Writes through an explicit output argument when the original uses a hidden return register."
+  ],
+  [
+    "ghidra",
+    "arm64-O2",
+    "QuaternionIdentity",
+    "Prints an invalid array return declarator."
+  ],
+  [
+    "ghidra",
+    "arm64-O2",
+    "Vector3Add",
+    "Returns a scalar float for a three-float result."
+  ],
+  [
+    "ghidra",
+    "arm64-O2",
+    "glmc_mat3_mulv",
+    "Changes bytes in the output buffer of a matrix-vector multiply."
+  ],
+  [
+    "ghidra",
+    "arm64-O2",
+    "glmc_vec4_mul",
+    "Changes bytes in the output buffer of a component-wise multiply."
+  ],
+  [
+    "ghidra",
+    "arm64-O2",
+    "glmc_mat4_inv",
+    "Assigns the result to a C array."
+  ],
+  [
+    "ghidra",
+    "x86_64-O2",
+    "glmc_vec3_cross",
+    "The subpiece rewrite succeeds. The emitted insertps intrinsic still lacks a portable declaration."
+  ],
+  [
+    "ghidra",
+    "arm64-O2",
+    "glmc_vec2_fract",
+    "Produces different bytes in the destination vector on a seeded input."
+  ],
+  [
+    "ghidra",
+    "arm64-O2",
+    "crc32_z",
+    "Prints an unresolved CRC32 instruction helper."
+  ],
+  [
+    "ghidra",
+    "x86_64-O2",
+    "Vector2Rotate",
+    "Prints a call to the sine/cosine helper without the angle."
+  ]
+]
