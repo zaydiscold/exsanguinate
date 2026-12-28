@@ -18,6 +18,8 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parents[1]
 JUDGE = ROOT / 'build/oracle/decomp'
 GHIDRA = os.environ.get('GHIDRA_HOME', '/Applications/ghidra_12.0.3')
+# oracle_build.sh adds the Toy processor to a private copy of the tree, made of links.
+HOME = str(JUDGE.parent / 'home') if (JUDGE.parent / 'home').is_dir() else GHIDRA
 FIXTURES = Path(GHIDRA) / 'Ghidra/Features/Decompiler/src/decompile/datatests'
 
 
@@ -33,6 +35,10 @@ def setup(fixture, function):
             if here:
                 return kept
             continue
+        # `map function ADDRESS NAME` selects the function too, unless it has no code.
+        mapped = words[:1] == ['map'] and len(words) == 4 and words[1] in ('fun', 'function')
+        if mapped:
+            here = words[3] == function
         if load:
             here = words[2] == function
             if not here:
@@ -52,7 +58,7 @@ def run(fixture, function, commands):
         commands_in.write('\n'.join(script) + '\n')
         commands_in.seek(0)
         subprocess.run([JUDGE], stdin=commands_in, stdout=out, stderr=subprocess.DEVNULL,
-                       timeout=30, env=dict(os.environ, SLEIGHHOME=GHIDRA))
+                       timeout=30, env=dict(os.environ, SLEIGHHOME=HOME))
         out.seek(0)
         text = out.read()
     parts, name = [], None
@@ -71,7 +77,7 @@ def following(fixture, function, action):
     listed = [line for name, lines in run(fixture, function, ['list action']) if name == 'list action' for line in lines]
     rows, path = [], []
     for line in listed:
-        m = re.match(r'(\d+ (?:repeat| {6})[ !]*?)(\w+)\s*$', line)
+        m = re.match(r'(\s*\d+ (?:repeat| {6})[ !]*?)(\w+)\s*$', line)
         if m:
             depth = len(m[1])
             if depth % 5 != 2:  # rules are indented apart from actions; they belong to the pool above

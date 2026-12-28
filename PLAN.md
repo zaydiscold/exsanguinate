@@ -10,7 +10,7 @@ The native C printer [retained 169 checks and gained 204](docs/run/native-change
 
 ## The decompiler engine
 
-The current printer was developed against the fixtures that score it, so more text matches there would not mean more of Ghidra ported. Work has moved to a [port of the engine itself](docs/decompiler-port.md). Ghidra's C++ build lists 219 named passes and groups. In its own fixtures 144 of them change a function, in 29,719 traced steps. The fixtures hold 157 functions, one of which produces no trace. A pass counts once the function state after it is identical to the C++ on every fixture that reaches it.
+The current printer was developed against the fixtures that score it, so more text matches there would not mean more of Ghidra ported. Work has moved to a [port of the engine itself](docs/decompiler-port.md). Ghidra's C++ build lists 219 named passes and groups. In its own fixtures 144 of them change a function, in 29,839 traced steps across 158 functions. A pass counts once the function state after it is identical to the C++ on every fixture that reaches it.
 
 ## What the next build has to demonstrate
 

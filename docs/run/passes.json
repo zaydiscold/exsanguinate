@@ -1,24 +1,19 @@
 {
- "functions": 157,
- "untraced": [
-  [
-   "skipnext2.xml",
-   "skipinst"
-  ]
- ],
- "steps": 29719,
+ "functions": 158,
+ "untraced": [],
+ "steps": 29839,
  "listed": 219,
  "firing": 144,
  "passes": [
   {
    "name": "earlyremoval",
-   "steps": 10796,
-   "functions": 156
+   "steps": 10839,
+   "functions": 158
   },
   {
    "name": "propagatecopy",
-   "steps": 7439,
-   "functions": 156
+   "steps": 7468,
+   "functions": 158
   },
   {
    "name": "addmultcollapse",
@@ -27,33 +22,33 @@
   },
   {
    "name": "andmask",
-   "steps": 839,
-   "functions": 103
+   "steps": 840,
+   "functions": 104
   },
   {
    "name": "collapseconstants",
-   "steps": 683,
-   "functions": 128
+   "steps": 687,
+   "functions": 130
   },
   {
    "name": "piece2zext",
-   "steps": 683,
-   "functions": 97
+   "steps": 685,
+   "functions": 98
   },
   {
    "name": "sub2add",
-   "steps": 657,
-   "functions": 126
+   "steps": 661,
+   "functions": 128
   },
   {
    "name": "subzext",
-   "steps": 651,
-   "functions": 97
+   "steps": 652,
+   "functions": 98
   },
   {
    "name": "loadvarnode",
-   "steps": 589,
-   "functions": 112
+   "steps": 590,
+   "functions": 113
   },
   {
    "name": "storevarnode",
@@ -62,28 +57,28 @@
   },
   {
    "name": "identityel",
-   "steps": 543,
-   "functions": 103
+   "steps": 544,
+   "functions": 104
   },
   {
    "name": "subvar_zext",
-   "steps": 473,
-   "functions": 84
+   "steps": 476,
+   "functions": 85
   },
   {
    "name": "ptrarith",
-   "steps": 386,
-   "functions": 79
+   "steps": 387,
+   "functions": 80
   },
   {
    "name": "deadcode",
-   "steps": 320,
-   "functions": 156
+   "steps": 322,
+   "functions": 158
   },
   {
    "name": "heritage",
-   "steps": 288,
-   "functions": 156
+   "steps": 290,
+   "functions": 158
   },
   {
    "name": "collect_terms",
@@ -92,13 +87,13 @@
   },
   {
    "name": "termorder",
-   "steps": 222,
-   "functions": 62
+   "steps": 223,
+   "functions": 63
   },
   {
    "name": "boolnegate",
-   "steps": 205,
-   "functions": 69
+   "steps": 209,
+   "functions": 71
   },
   {
    "name": "dumptyhump",
@@ -112,8 +107,8 @@
   },
   {
    "name": "prototypetypes",
-   "steps": 160,
-   "functions": 153
+   "steps": 162,
+   "functions": 155
   },
   {
    "name": "indirectcollapse",
@@ -122,13 +117,13 @@
   },
   {
    "name": "constbase",
-   "steps": 152,
-   "functions": 145
+   "steps": 153,
+   "functions": 146
   },
   {
    "name": "equal2zero",
-   "steps": 111,
-   "functions": 48
+   "steps": 115,
+   "functions": 50
   },
   {
    "name": "divopt",
@@ -142,8 +137,13 @@
   },
   {
    "name": "funclink",
-   "steps": 82,
-   "functions": 76
+   "steps": 83,
+   "functions": 77
+  },
+  {
+   "name": "condnegate",
+   "steps": 80,
+   "functions": 51
   },
   {
    "name": "subnormal",
@@ -151,19 +151,14 @@
    "functions": 11
   },
   {
-   "name": "condnegate",
-   "steps": 78,
-   "functions": 49
-  },
-  {
    "name": "intlessequal",
-   "steps": 73,
-   "functions": 21
+   "steps": 74,
+   "functions": 22
   },
   {
    "name": "extrapopsetup",
-   "steps": 73,
-   "functions": 68
+   "steps": 74,
+   "functions": 69
   },
   {
    "name": "subcancel",
@@ -172,8 +167,8 @@
   },
   {
    "name": "activeparam",
-   "steps": 70,
-   "functions": 45
+   "steps": 71,
+   "functions": 46
   },
   {
    "name": "modopt",
@@ -182,8 +177,8 @@
   },
   {
    "name": "returnrecovery",
-   "steps": 62,
-   "functions": 58
+   "steps": 63,
+   "functions": 59
   },
   {
    "name": "subcommute",
@@ -207,8 +202,8 @@
   },
   {
    "name": "sborrow",
-   "steps": 41,
-   "functions": 24
+   "steps": 42,
+   "functions": 25
   },
   {
    "name": "varnodeprops",
@@ -251,14 +246,14 @@
    "functions": 21
   },
   {
+   "name": "lessequal",
+   "steps": 22,
+   "functions": 13
+  },
+  {
    "name": "prefercomplement",
    "steps": 22,
    "functions": 20
-  },
-  {
-   "name": "lessequal",
-   "steps": 21,
-   "functions": 12
   },
   {
    "name": "divtermadd",
@@ -276,12 +271,12 @@
    "functions": 12
   },
   {
-   "name": "redundbranch",
-   "steps": 17,
-   "functions": 12
+   "name": "structoffset0",
+   "steps": 18,
+   "functions": 13
   },
   {
-   "name": "structoffset0",
+   "name": "redundbranch",
    "steps": 17,
    "functions": 12
   },
@@ -296,13 +291,18 @@
    "functions": 8
   },
   {
+   "name": "notdistribute",
+   "steps": 15,
+   "functions": 8
+  },
+  {
    "name": "donothing",
    "steps": 15,
    "functions": 10
   },
   {
-   "name": "notdistribute",
-   "steps": 14,
+   "name": "logic2bool",
+   "steps": 13,
    "functions": 7
   },
   {
@@ -316,11 +316,6 @@
    "functions": 9
   },
   {
-   "name": "logic2bool",
-   "steps": 12,
-   "functions": 6
-  },
-  {
    "name": "stringcopy",
    "steps": 12,
    "functions": 7
@@ -329,6 +324,11 @@
    "name": "condconst",
    "steps": 10,
    "functions": 10
+  },
+  {
+   "name": "start",
+   "steps": 10,
+   "functions": 9
   },
   {
    "name": "doublesub",
@@ -347,11 +347,6 @@
   },
   {
    "name": "humptydumpty",
-   "steps": 9,
-   "functions": 8
-  },
-  {
-   "name": "start",
    "steps": 9,
    "functions": 8
   },
@@ -386,6 +381,11 @@
    "functions": 6
   },
   {
+   "name": "booleannegate",
+   "steps": 7,
+   "functions": 5
+  },
+  {
    "name": "deindirect",
    "steps": 7,
    "functions": 6
@@ -409,11 +409,6 @@
    "name": "dominantcopy",
    "steps": 6,
    "functions": 6
-  },
-  {
-   "name": "booleannegate",
-   "steps": 6,
-   "functions": 4
   },
   {
    "name": "spacebase",

@@ -25,6 +25,8 @@ def functions():
             words = (com.text or '').split()
             if len(words) == 3 and words[0] in ('lo', 'load'):
                 current = words[2]
+            if len(words) == 4 and words[0] == 'map' and words[1] in ('fun', 'function'):
+                current = words[3]
             if len(words) == 1 and words[0].startswith('dec') and current and current not in seen:
                 seen.add(current)
                 yield path.name, current
