@@ -28,12 +28,13 @@ Checked on 2026-12-28 by running both programs on the same input. Each command a
 | `dinfer` | 3 pointer rules, 7,800 graphs | 0 | `harness/dinfer_check.py --build` |
 | `dinfer` | Type inference, 20,800 snapshots | 0 | same |
 | `dcall` | Stack pointer tracking, 5,200 generated cases and 158 of 158 fixture functions | 0 | `harness/dcall_check.py` |
+| `dmerge` | 12 variable merging actions on 158 of 158 fixture functions, and 20,000 generated pipelines | 0 | `harness/dmerge_check.py --fixtures --self-test` |
 | `dprint` | C text of 158 of 158 fixture functions, byte for byte, starting from Ghidra's own final state | 0 | `harness/dprint_check.py --fixtures` |
 | `demit` | 100,000 each of expressions, token streams and literals | 0 | `harness/demit_check.py expr --count 100000`, then `tokens`, `literal` |
 
 Each rule runs alone in these checks, on graphs built to make it fire, and most of the graphs do. `RuleSignForm2` changes an operand and still reports that it did nothing, in Ghidra as here, so its check compares the changed operands. `RuleTransformCpool` is only checked with an empty constant pool.
 
-Of the 144 passes that do something in the [trace](run/passes.json), 101 now match Ghidra on their own: 99 of these rules, SSA construction and dead code removal. They account for 28,866 of the 29,839 traced steps (97%). That is not yet a 97% match of the trace, because the passes have not been joined and run in Ghidra's order.
+Of the 144 passes that do something in the [trace](run/passes.json), 103 now match Ghidra on their own: 99 of these rules, two merging actions, SSA construction and dead code removal. They account for 28,894 of the 29,839 traced steps (97%). That is not yet a 97% match of the trace, because the passes have not been joined and run in Ghidra's order.
 
 The 12,504 differences are one bug in Ghidra 12.0.3. Its `udiv128` writes one digit past the quotient when a four-digit number is divided by a one-digit number, which damages the numerator. The check computes each of those cases a third way, with the C compiler's own 128-bit division, and that agrees with the port every time. See [the package notes](../source/pkg/drange/API.md).
 
