@@ -1,0 +1,136 @@
+/// InjectPayload::decodePayloadAttributes, SegmentOp::decode and JumpAssistOp::decode from pcodeinject.cc and userop.cc.
+namespace dspec
+
+pub struct Parameter {
+    pub name: str
+    pub size: i32
+}
+
+pub struct Injection {
+    pub name: str
+    pub kind: u32
+    pub dynamic: bool
+    pub incidental_copy: bool
+    pub shift: i32
+    pub inputs: Vec<Parameter> = []
+    pub outputs: Vec<Parameter> = []
+    pub targets: Vec<str> = []
+    pub body: str = ""
+}
+
+pub struct Segment {
+    pub space: u32
+    pub userop: str
+    pub far_pointer: bool
+    pub resolve: dproto.StorageRange = dproto.StorageRange {}
+    pub payload: u32
+    pub inner_size: i32
+    pub base_size: i32 = 0
+}
+
+pub struct JumpAssist {
+    pub name: str
+    pub index_to_case: u32 = dproto.NIL
+    pub index_to_address: u32 = dproto.NIL
+    pub default_address: u32 = dproto.NIL
+    pub calculate_size: u32 = dproto.NIL
+}
+
+fn read_payload(d: dproto.SpecDocument, n: dproto.SpecNode, name: str, kind: u32) -> Injection fails { dproto.SpecError } {
+    let p = Injection { name: name.clone(), kind: kind, dynamic: flag(n, "dynamic"),
+        incidental_copy: flag(n, "incidentalcopy"), shift: number(n, "paramshift", 0)?.to_i32() }
+    if n.has("inject") {
+        p.name = if n.attr("inject") == "uponentry" { "$name@@inject_uponentry" } else { "$name@@inject_uponreturn" }
+    }
+    for id in n.children {
+        let item = d.nodes[id.to_u64()]
+        if item.name == "body" { p.body = item.text.clone(); continue }
+        let param = Parameter { name: required(item, "name")?, size: number(item, "size", 0)?.to_i32() }
+        if item.name == "input" { p.inputs.push(move param) } else { p.outputs.push(move param) }
+    }
+    if !p.dynamic && p.body.trim().is_empty() { fail dproto.SpecError.Invalid { reason: "Missing pcode body: $name" } }
+    move p
+}
+
+fn decode_payload(mut s: Specification, a: dproto.Architecture, d: dproto.SpecDocument, n: dproto.SpecNode)
+    fails { dproto.SpecError } {
+    let name = if n.name == "callotherfixup" { required(n, "targetop")? }
+        else if n.name == "segmentop" { if n.has("userop") { n.attr("userop") } else { "segment" } }
+        else { required(n, "name")? }
+    let start = s.injections.len()
+    if n.name == "jumpassist" {
+        let jump = JumpAssist { name: name.clone() }
+        for id in n.children {
+            let item = d.nodes[id.to_u64()]
+            let k = s.injections.len().to_u32()
+            let suffix = match item.name {
+                "addr_pcode" if jump.index_to_address == dproto.NIL => { jump.index_to_address = k; "index2addr" },
+                "case_pcode" if jump.index_to_case == dproto.NIL => { jump.index_to_case = k; "index2case" },
+                "default_pcode" if jump.default_address == dproto.NIL => { jump.default_address = k; "defaultaddr" },
+                "size_pcode" if jump.calculate_size == dproto.NIL => { jump.calculate_size = k; "calcsize" },
+                _ => fail dproto.SpecError.Invalid { reason: "Duplicate <${item.name}> in jumpassist" },
+            }
+            s.injections.push(read_payload(d, item, "${name}_$suffix", 4)?)
+        }
+        if jump.index_to_address == dproto.NIL || jump.default_address == dproto.NIL {
+            fail dproto.SpecError.Invalid { reason: "Missing addr_pcode or default_pcode in $name" }
+        }
+        s.jumps.push(move jump)
+        return
+    }
+    let kind = match n.name { "callfixup" => 1u32, "callotherfixup" => 2u32, "prototype" => 3u32, _ => 4u32 }
+    let key = if kind == 4 { "${name}_pcode" } else { name.clone() }
+    for id in n.children {
+        let item = d.nodes[id.to_u64()]
+        if item.name != "pcode" { continue }
+        let p = read_payload(d, item, key, kind)?
+        if kind == 1 {
+            for k in n.children {
+                let t = d.nodes[k.to_u64()]
+                if t.name == "target" { p.targets.push(required(t, "name")?) }
+            }
+        }
+        if kind == 4 {
+            if p.outputs.len() != 1 || p.inputs.is_empty() || p.inputs.len() > 2 {
+                fail dproto.SpecError.Invalid { reason: "Invalid segmentop parameters: $name" }
+            }
+            let seg = Segment { space: space(a, n)?, userop: name.clone(), far_pointer: n.has("farpointer"),
+                payload: s.injections.len().to_u32(), inner_size: p.inputs[p.inputs.len() - 1].size }
+            if p.inputs.len() == 2 { seg.base_size = p.inputs[0].size }
+            for k in n.children {
+                let r = d.nodes[k.to_u64()]
+                if r.name == "constresolve" && !r.children.is_empty() { seg.resolve = storage(a, d.nodes[r.children[0].to_u64()])? }
+            }
+            s.segments.push(move seg)
+        }
+        s.injections.push(move p)
+    }
+    if n.name != "prototype" && start == s.injections.len() { fail dproto.SpecError.Invalid { reason: "Missing pcode in $name" } }
+}
+
+fn Specification.bind_userop(mut s: Specification, language: sleigh.Language, name: str) fails { dproto.SpecError } {
+    if s.userops.contains(name) { fail dproto.SpecError.Invalid { reason: "Redefining userop $name" } }
+    for i in 0u64..language.symbols.len() {
+        let sym = language.symbols[i]
+        if sym.kind != sleigh.SymKind.Userop { continue }
+        if (std.bytes.to_str(language.name(i)) ?? "") == name {
+            s.userops.insert(name.clone(), sym.a)
+            return
+        }
+    }
+    fail dproto.SpecError.Invalid { reason: "Unknown userop: $name" }
+}
+
+fn Specification.bind(mut s: Specification, language: sleigh.Language) fails { dproto.SpecError } {
+    let names: Vec<str> = []
+    for seg in s.segments { names.push(seg.userop.clone()) }
+    for jump in s.jumps { names.push(jump.name.clone()) }
+    for p in s.injections { if p.kind == 2 { names.push(p.name.clone()) } }
+    for name in names { s.bind_userop(language, name)? }
+    for value in s.context {
+        let found = for field in language.fields {
+            if field.name == value.name { break true }
+        } else { false }
+        if !found { fail dproto.SpecError.Invalid { reason: "Unknown context: ${value.name}" } }
+    }
+}

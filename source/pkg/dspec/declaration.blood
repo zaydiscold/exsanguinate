@@ -1,0 +1,113 @@
+/// Script declaration subset for fspec.cc parameter storage and type.cc record layout.
+namespace dspec
+
+@derive(Copy)
+struct Layout {
+    width: u64
+    align: u64 = 1
+    floating: bool = false
+    signed: bool = false
+}
+
+fn rounded(value: u64, alignment: u64) -> u64 {
+    (value + alignment - 1) / alignment * alignment
+}
+
+fn layout(s: Specification, text: str, aligned: bool, records: Map<str, Layout>) -> Layout {
+    if records.lookup(text) is .Some(rec) { return rec }
+    let width = match text {
+        "*" => s.pointer_bytes,
+        "bool" | "char" | "byte" => 1u64,
+        _ => {
+            let digits = text.strip_prefix("uint") ?? text.strip_prefix("int") ?? text.strip_prefix("float") ?? ""
+            std.num.parse_u64(digits) ?? 0
+        },
+    }
+    let align = if aligned && width > 0 { s.arch.type_alignment(width.to_i32()).to_u64() }
+        else { std.num.max(1u64, std.num.min(s.pointer_bytes, width)) }
+    Layout { width: width, align: align, floating: text.starts_with("float"), signed: text.starts_with("int") }
+}
+
+fn record(s: Specification, words: Vec<str>, aligned: bool, mut records: Map<str, Layout>) fails { dproto.SpecError } {
+    if words.len() < 3 { fail dproto.SpecError.Invalid { reason: "Bad record" } }
+    let rec = Layout { width: 0 }
+    for i in 3u64..words.len() {
+        let field = words[i].split(",")
+        let ty = layout(s, field[0], aligned, records)
+        let count = if field.len() > 1 { integer(field[1])? } else { 1u64 }
+        let size = count * (if aligned { rounded(ty.width, ty.align) } else { ty.width })
+        rec.align = std.num.max(rec.align, ty.align)
+        if words[2] == "union" { rec.width = std.num.max(rec.width, size) }
+        else { rec.width = rounded(rec.width, ty.align) + size }
+    }
+    rec.width = rounded(rec.width, rec.align)
+    records.insert(words[1].clone(), rec)
+}
+
+fn declaration(s: Specification, id: u32, words: Vec<str>, aligned: bool, records: Map<str, Layout>, mut out: Vec<str>)
+    fails { dproto.SpecError } {
+    if words.len() < 2 { fail dproto.SpecError.Invalid { reason: "Bad declaration" } }
+    let doc = s.arch.compiler_spec
+    let proto = doc.nodes[id.to_u64()]
+    let ptr = s.pointer_bytes
+    if words.contains("...") { out.push("varargs") }
+    let input = child(doc, proto, "input")
+    if input != dproto.NIL && layout(s, words[1], aligned, records).width > 2 * ptr {
+        for k in doc.nodes[input.to_u64()].children {
+            let p = doc.nodes[k.to_u64()]
+            if p.name != "pentry" || p.attr("storage") != "hiddenret" { continue }
+            let reg = named_register(doc, p)
+            if !reg.is_empty() { out.push("arg:$reg:$ptr:0:0"); break }
+        }
+    }
+    for side in 0u64..2 {
+        let list = if side == 0 { child(doc, proto, "output") } else { input }
+        if list == dproto.NIL { continue }
+        let label = if side == 0 { "result" } else { "arg" }
+        let candidates = entries(doc, doc.nodes[list.to_u64()])
+        let used: Vec<u32> = []
+        let stack = 0u64
+        let end = if side == 0 { 2u64 } else { words.len() }
+        for i in (side + 1)..end {
+            let ty = layout(s, words[i], aligned, records)
+            let width = ty.width
+            if width == 0 { continue }
+            for pair in candidates {
+                let (index, group) = pair
+                let p = doc.nodes[index.to_u64()]
+                if used.contains(group) || p.attr("storage") == "hiddenret" { continue }
+                if width < number(p, "minsize", 1)? || width > number(p, "maxsize", 0)? { continue }
+                if class_name(p) == "float" && !ty.floating { continue }
+                let reg = named_register(doc, p)
+                if !reg.is_empty() {
+                    used.push(group)
+                    let ext = match p.attr("extension") {
+                        "zero" => 17u32, "sign" => 18u32, "inttype" => if ty.signed { 18u32 } else { 17u32 }, _ => 0u32,
+                    }
+                    out.push("$label:$reg:$width:$ext:0")
+                    break
+                }
+                let addr = child(doc, p, "addr")
+                if addr == dproto.NIL { continue }
+                let n = doc.nodes[addr.to_u64()]
+                if side == 0 && n.attr("space") == "join" {
+                    let parts: Vec<str> = ["join"]
+                    for j in 1u64..n.attrs.len() {
+                        if n.has("piece$j") { parts.push(n.attr("piece$j")) }
+                    }
+                    out.push(std.text.join(parts, ":"))
+                    break
+                }
+                if n.attr("space") == "stack" {
+                    let step = number(p, "align", ptr)?
+                    if step == 0 { fail dproto.SpecError.Invalid { reason: "Zero stack alignment" } }
+                    if aligned { stack = rounded(stack, ty.align) }
+                    let offset = number(n, "offset", 0)? + stack
+                    stack += rounded(width, step)
+                    out.push("$label:stack:$width:0:$offset")
+                    break
+                }
+            }
+        }
+    }
+}

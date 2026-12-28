@@ -1,0 +1,116 @@
+/// LanguageDescription and CompilerTag from sleigh_arch.cc.
+namespace dspec
+
+pub struct Selection {
+    pub language: str
+    pub compiler: str
+    pub sla: str
+    pub pspec: str
+    pub cspec: str
+    pub pointer_bytes: u64
+    pub truncations: Vec<dproto.SpaceTruncation> = []
+}
+
+pub struct Catalog {
+    pub entries: Vec<Selection> = []
+}
+
+fn required(node: dproto.SpecNode, key: str) -> str fails { dproto.SpecError } {
+    let value = node.attr(key)
+    if value.is_empty() { fail dproto.SpecError.Invalid { reason: "Missing $key in <${node.name}>" } }
+    move value
+}
+
+@overflow(wrap)
+fn integer(text: str) -> u64 fails { dproto.SpecError } {
+    let negative = text.starts_with("-")
+    let digits = if negative { text.strip_prefix("-") ?? "" } else { text.clone() }
+    let hex = digits.starts_with("0x") || digits.starts_with("0X")
+    let value = if hex { digits.strip_prefix("0x") ?? digits.strip_prefix("0X") ?? "" } else { digits.clone() }
+    let radix = if hex { 16u8 } else if value.starts_with("0") { 8u8 } else { 10u8 }
+    let n = std.num.parse_u64_radix(value, radix) ?? fail dproto.SpecError.Invalid { reason: "Bad integer: $text" }
+    if negative { 0u64 - n } else { n }
+}
+
+fn number(node: dproto.SpecNode, key: str, fallback: u64) -> u64 fails { dproto.SpecError } {
+    if !node.has(key) { return fallback }
+    integer(node.attr(key))?
+}
+
+fn flag(node: dproto.SpecNode, key: str) -> bool {
+    let v = node.attr(key)
+    v == "true" || v == "yes" || v == "1"
+}
+
+fn file(base: str, dir: str, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, dproto.SpecError } {
+    if name.contains("/") || name.contains("\\") || name == "." || name == ".." {
+        fail dproto.SpecError.Invalid { reason: "Bad spec file name: $name" }
+    }
+    if base != dir && std.sys.Fs.exists("$dir/$name")? { return "$dir/$name" }
+    "$base/$name"
+}
+
+fn Catalog.scan(mut c: Catalog, base: str, dir: str, depth: u32)
+    needs { std.sys.Fs } fails { std.sys.IoError, dproto.SpecError } {
+    for entry in std.sys.Fs.list(dir)? {
+        let path = "$dir/${entry.name}"
+        if entry.kind == std.sys.FileKind.Dir {
+            if depth >= 32 { fail dproto.SpecError.Invalid { reason: "Nested language directories: $path" } }
+            c.scan(base, path, depth + 1)?
+            continue
+        }
+        if !entry.name.ends_with(".ldefs") { continue }
+        let bytes = std.sys.Fs.read(path)?
+        let d = dproto.SpecDocument.read(bytes.view_of())?
+        validate(d, "language_definitions")?
+        for id in d.nodes[0].children {
+            let n = d.nodes[id.to_u64()]
+            for child in n.children {
+                let comp = d.nodes[child.to_u64()]
+                if comp.name != "compiler" { continue }
+                let sel = Selection { language: required(n, "id")?, compiler: required(comp, "id")?,
+                    sla: file(base, dir, required(n, "slafile")?)?,
+                    pspec: file(base, dir, required(n, "processorspec")?)?,
+                    cspec: file(base, dir, required(comp, "spec")?)?,
+                    pointer_bytes: integer(required(n, "size")?)? / 8 }
+                for k in n.children {
+                    let t = d.nodes[k.to_u64()]
+                    if t.name == "truncate_space" {
+                        sel.truncations.push(dproto.SpaceTruncation { name: required(t, "space")?,
+                            address_size: integer(required(t, "size")?)?.to_i32() })
+                    }
+                }
+                c.entries.push(move sel)
+            }
+        }
+    }
+}
+
+pub fn Catalog.read(root: str) -> Catalog needs { std.sys.Fs } fails { std.sys.IoError, dproto.SpecError } {
+    let c = Catalog {}
+    for entry in std.sys.Fs.list(root)? {
+        let dir = "$root/${entry.name}/data/languages"
+        if std.sys.Fs.exists(dir)? { c.scan(dir, dir, 0)? }
+    }
+    if c.entries.is_empty() { fail dproto.SpecError.Invalid { reason: "No language definitions in $root" } }
+    move c
+}
+
+/// The script interface accepts a unique compiler prefix and the first compiler as default.
+pub fn Catalog.resolve(c: Catalog, target: str) -> u64 fails { dproto.SpecError } {
+    let first = c.entries.len()
+    let prefix = first
+    let matches = 0u64
+    for i in 0u64..c.entries.len() {
+        let s = c.entries[i]
+        let key = "${s.language}:"
+        if !target.starts_with(key) { continue }
+        if first == c.entries.len() { first = i }
+        let compiler = target.strip_prefix(key) ?? ""
+        if compiler == s.compiler { return i }
+        if !compiler.is_empty() && s.compiler.starts_with(compiler) { prefix = i; matches += 1 }
+    }
+    if matches == 1 { return prefix }
+    if first < c.entries.len() && target.ends_with(":default") { return first }
+    fail dproto.SpecError.Invalid { reason: "Unknown or ambiguous language/compiler: $target" }
+}

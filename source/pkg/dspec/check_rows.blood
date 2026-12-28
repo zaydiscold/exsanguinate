@@ -1,0 +1,139 @@
+/// Independent Architecture, ProtoModel, ContextDatabase and TypeFactory observations.
+namespace dspec
+
+fn bit(value: bool) -> u32 { if value { 1 } else { 0 } }
+
+fn location(a: dproto.Architecture, r: dproto.StorageRange) -> str {
+    if r.space == dproto.NIL { return "-" }
+    "${a.space_name(r.space)}:${r.offset}:${r.size}"
+}
+
+fn convention(a: dproto.Architecture, id: u32) -> str {
+    if id == dproto.NIL { return "-" }
+    a.models[id.to_u64()].name.clone()
+}
+
+fn ranges(mut out: std.bytes.Bytes, a: dproto.Architecture, prefix: str, list: Vec<dproto.ScopeRange>) {
+    for r in list { row(mut out, "$prefix ${a.space_name(r.space)} ${r.first} ${r.last}") }
+}
+
+fn dump_prototypes(a: dproto.Architecture, mut out: std.bytes.Bytes) {
+    for m in a.models {
+        let name = m.name
+        let parent = convention(a, m.alias_parent)
+        row(mut out, "proto $name ${m.extrapop} ${bit(m.output.auto_killed_by_call)} ${bit(m.has_this)} ${bit(m.constructor)} ${bit(!m.members.is_empty())} $parent")
+        row(mut out, "flags $name ${bit(m.printed)} ${bit(m.stack_grows_negative)} ${m.input.max_delay} ${m.output.max_delay}")
+        for i in 0u64..m.members.len() { row(mut out, "member $name $i ${convention(a, m.members[i])}") }
+        ranges(mut out, a, "local $name", m.local_ranges)
+        ranges(mut out, a, "param $name", m.param_ranges)
+        for e in m.effects {
+            let code = match e.effect {
+                dproto.Effect.Unaffected => 1u32, dproto.Effect.KilledByCall => 2u32,
+                dproto.Effect.ReturnAddress => 3u32, dproto.Effect.Unknown => 4u32,
+            }
+            row(mut out, "effect $name $code ${location(a, e.range)}")
+        }
+        for r in m.likely_trash { row(mut out, "trash $name ${location(a, r)}") }
+        for r in m.internal_storage { row(mut out, "internal $name ${location(a, r)}") }
+    }
+}
+
+fn payload(s: Specification, id: u32) -> str {
+    if id == dproto.NIL { return "-" }
+    s.injections[id.to_u64()].name.clone()
+}
+
+fn dump_injections(s: Specification, mut out: std.bytes.Bytes) {
+    for p in s.injections {
+        let line = "inject ${p.kind} ${p.name} ${p.shift} ${bit(p.dynamic)} ${bit(p.incidental_copy)}"
+        for item in p.inputs { line.push(" i:${item.name}:${item.size}") }
+        for item in p.outputs { line.push(" o:${item.name}:${item.size}") }
+        row(mut out, line)
+        if !p.body.is_empty() {
+            out.push_str("body ")
+            for i in 0u64..p.body.len() { out.push_hex(p.body.byte(i).to_u64(), 2, .Lower) }
+            out.push_byte(10)
+        }
+        for name in p.targets { row(mut out, "target ${p.name} $name") }
+    }
+    s.userops.for_each { name, index => row(mut out, "userop $name $index") }
+    for seg in s.segments {
+        let name = s.arch.space_name(seg.space)
+        row(mut out, "segment $name ${seg.userop} ${bit(seg.far_pointer)} ${seg.inner_size} ${seg.base_size} ${location(s.arch, seg.resolve)}")
+    }
+    for j in s.jumps {
+        row(mut out, "jump ${j.name} ${payload(s, j.index_to_case)} ${payload(s, j.index_to_address)} ${payload(s, j.default_address)} ${payload(s, j.calculate_size)}")
+    }
+}
+
+fn dump_context(s: Specification, mut out: std.bytes.Bytes) {
+    let a = s.arch
+    for c in s.context {
+        let points: Vec<u64> = [c.scope.first, c.scope.last]
+        for point in points {
+            let value = c.value
+            for v in s.context {
+                if v.name == c.name && v.scope.space == c.scope.space && v.scope.first <= point && point <= v.scope.last {
+                    value = v.value
+                }
+            }
+            row(mut out, "context ${a.space_name(c.scope.space)}:$point ${c.name} $value")
+        }
+    }
+    for r in s.tracked_scopes {
+        let points: Vec<u64> = [r.first, r.last]
+        for point in points {
+            for t in a.tracked_at(r.space, point) {
+                row(mut out, "track ${a.space_name(r.space)}:$point ${location(a, t.register)} ${t.value}")
+            }
+        }
+    }
+}
+
+fn dump(s: Specification, mut out: std.bytes.Bytes) {
+    let a = s.arch
+    let def = convention(a, a.default_model)
+    let cur = convention(a, a.eval_current_model)
+    let called = convention(a, a.eval_called_model)
+    let ra = location(a, a.default_return)
+    row(mut out, "arch ${a.space_name(a.code_space)} ${a.space_name(a.data_space)} ${s.funcptr_align} ${bit(s.aggressive_trim)} $ra $def $cur $called")
+    let o = s.organization
+    row(mut out, "types ${o.enum_size} ${bit(o.enum_signed)} ${o.max_base_size} ${o.word_size} ${o.address_size} ${bit(o.big_endian)}")
+    let line = "layout ${o.int_size} ${o.long_size} ${o.char_size} ${o.wchar_size} ${o.pointer_size} ${o.alt_pointer_size}"
+    for size in 1u64..65 { line.push(" ${o.alignments[std.num.min(size, o.alignments.len() - 1)]}") }
+    row(mut out, line)
+    for i in 0u64..a.spaces.len() {
+        let sp = a.spaces[i]
+        if sp.name == "" || sp.name == "OTHER" || i == 0 || i == a.unique_space.to_u64() { continue }
+        let r = s.pointer_bounds(i.to_u32())
+        let delay = s.deadcode_delay(i.to_u32())
+        row(mut out, "space ${sp.name} ${sp.address_size} ${sp.word_size} ${sp.highest} $delay ${r.first} ${r.last}")
+        if sp.backing_space != dproto.NIL {
+            row(mut out, "base ${sp.name} ${a.space_name(sp.backing_space)} ${location(a, sp.base_register)} ${bit(sp.grows_negative)} ${bit(sp.reverse_justify)}")
+        }
+    }
+    dump_prototypes(a, mut out)
+    for r in s.splits {
+        row(mut out, "split ${a.space_name(r.loc.space)}:${r.loc.offset}:${r.loc.size} ${r.split_offset}")
+    }
+    for i in 0u64..s.lane_masks.len() {
+        if s.lane_masks[i] != 0 { row(mut out, "lane $i ${s.lane_masks[i]}") }
+    }
+    ranges(mut out, a, "nohigh", s.no_high_ptr)
+    ranges(mut out, a, "global", a.global_ranges)
+    ranges(mut out, a, "volatile", a.volatile_ranges)
+    ranges(mut out, a, "readonly", s.readonly)
+    for reg in s.incidental {
+        row(mut out, "incidental ${a.space_name(reg.space)} ${reg.offset} ${reg.offset + (reg.size - 1).to_u64()}")
+    }
+    for sym in s.symbols {
+        let r = sym.location
+        row(mut out, "symbol ${location(a, r)} ${sym.name}")
+    }
+    if !s.volatile_input.is_empty() {
+        row(mut out, "volatileop ${s.volatile_input} ${bit(s.functional_volatile)}")
+        row(mut out, "volatileop ${s.volatile_output} ${bit(s.functional_volatile)}")
+    }
+    dump_injections(s, mut out)
+    dump_context(s, mut out)
+}

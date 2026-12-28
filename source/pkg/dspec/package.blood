@@ -1,0 +1,12 @@
+/// Processor and compiler configuration from architecture.cc.
+Package {
+    name: "dspec"
+    src: "."
+    deps: [
+        Dep { name: "dcore", caps: [.Fs, .Env, .Stdio] },
+        Dep { name: "dproto", caps: [.Fs, .Env, .Stdio] },
+        Dep { name: "dtypes", caps: [] },
+        Dep { name: "sleigh", caps: [] },
+    ]
+    caps: [.Fs, .Env, .Stdio]
+}

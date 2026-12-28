@@ -1,0 +1,52 @@
+/// Child elements dispatched by architecture.cc, fspec.cc, modelrules.cc, userop.cc and type.cc.
+namespace dspec
+
+fn children(parent: str) -> str {
+    match parent {
+        "language_definitions" => "language",
+        "language" => "description compiler external_name truncate_space",
+        "processor_spec" => "programcounter volatile incidentalcopy context_data jumpassist segmentop register_data data_space inferptrbounds segmented_address default_symbols default_memory_blocks address_shift_amount properties",
+        "compiler_spec" => "default_proto prototype stackpointer returnaddress spacebase nohighptr prefersplit aggressivetrim data_organization enum global segmentop readonly context_data resolveprototype eval_current_prototype eval_called_prototype callfixup callotherfixup funcptr deadcodedelay inferptrbounds modelalias",
+        "context_data" => "context_set tracked_set",
+        "context_set" | "tracked_set" => "set",
+        "default_symbols" => "symbol",
+        "default_memory_blocks" => "memory_block",
+        "properties" => "property",
+        "register_data" => "register",
+        "global" | "volatile" | "readonly" | "nohighptr" | "inferptrbounds" | "localrange" | "paramrange" => "range register",
+        "incidentalcopy" | "prefersplit" | "returnaddress" | "unaffected" | "killedbycall" | "likelytrash" |
+            "internal_storage" | "constresolve" | "pentry" => "register varnode addr",
+        "default_proto" => "prototype",
+        "resolveprototype" => "model",
+        "prototype" => "input output unaffected killedbycall likelytrash returnaddress internal_storage localrange paramrange pcode",
+        "input" | "output" => "pentry group rule",
+        "group" => "pentry",
+        "rule" => "datatype position varargs datatype_at consume_extra consume_remaining extra_stack goto_stack convert_to_ptr join join_per_primitive join_dual_class consume hidden_return",
+        "datatype_at" => "datatype",
+        "data_organization" => "absolute_max_alignment bitfield_packing char_size char_type default_alignment default_pointer_alignment double_size float_size integer_size long_double_size long_long_size long_size machine_alignment pointer_shift pointer_size short_size size_alignment_map wchar_size",
+        "size_alignment_map" => "entry",
+        "bitfield_packing" => "use_MS_convention",
+        "callfixup" => "target pcode",
+        "callotherfixup" => "pcode",
+        "jumpassist" => "case_pcode addr_pcode default_pcode size_pcode",
+        "segmentop" => "constresolve pcode",
+        "pcode" | "case_pcode" | "addr_pcode" | "default_pcode" | "size_pcode" => "input output body",
+        _ => "",
+    }
+}
+
+fn validate(d: dproto.SpecDocument, root: str) fails { dproto.SpecError } {
+    if d.nodes[0].name != root {
+        fail dproto.SpecError.Invalid { reason: "Expected <$root>, found <${d.nodes[0].name}>" }
+    }
+    for n in d.nodes {
+        if n.children.is_empty() { continue }
+        let allowed = " ${children(n.name)} "
+        for id in n.children {
+            let tag = d.nodes[id.to_u64()].name
+            if !allowed.contains(" $tag ") {
+                fail dproto.SpecError.Invalid { reason: "Unknown element <$tag> in <${n.name}>" }
+            }
+        }
+    }
+}

@@ -1,0 +1,57 @@
+/// Configuration checks against architecture.cc and funcdata.cc.
+namespace dspec
+
+fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio }
+    fails { dproto.SpecError, std.sys.IoError, dcore.Unsupported } {
+    if args.len() < 2 { fail dproto.SpecError.Invalid { reason: "Expected mode and processors directory" } }
+    let out = std.bytes.Bytes.new()
+    let catalog = Catalog.read(args[1])?
+    if args[0] == "catalog" {
+        for sel in catalog.entries {
+            row(mut out, "${sel.language}:${sel.compiler}\t${sel.pointer_bytes}\t${sel.sla}\t${sel.pspec}\t${sel.cspec}")
+        }
+        std.sys.Stdio.write_out(out)?
+        return
+    }
+    if args[0] == "pairs" {
+        for i in 2u64..args.len() {
+            let target = args[i]
+            row(mut out, "PAIR $target")
+            let s = try { catalog.entries[catalog.resolve(target)?].load()? } catch {
+                dproto.SpecError.Invalid { reason } => { row(mut out, "ERR $reason"); continue },
+                err => fail err,
+            }
+            dump(s, mut out)
+        }
+        std.sys.Stdio.write_out(out)?
+        return
+    }
+    if args.len() < 4 { fail dproto.SpecError.Invalid { reason: "Expected target and cases file" } }
+    let sel = catalog.entries[catalog.resolve(args[2])?]
+    let spec = sel.load()?
+    let bytes = std.sys.Fs.read(args[3])?
+    let text = std.bytes.to_str(bytes.view_of()) ?? fail dproto.SpecError.Invalid { reason: "Invalid case data" }
+    for line in text.split("\n") {
+        if line.is_empty() { continue }
+        let config = line.split("\t")
+        let settings = spec.arguments(config)?
+        let c = spec.read_case(config)?
+        c.f.verify()?
+        if c.f.funcptr_align != spec.funcptr_align { fail dcore.Unsupported.InvalidSpec }
+        row(mut out, std.text.join(settings, "\t"))
+    }
+    std.sys.Stdio.write_out(out)?
+}
+
+fn row(mut out: std.bytes.Bytes, text: str) { out.push_str(text); out.push_byte(10) }
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio } {
+        try { run(std.os.args())?; 0u8 } catch {
+            std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln(kind.message()); 2 },
+            dproto.SpecError.Invalid { reason } => { std.sys.Stdio.eprintln(reason); 1 },
+            dproto.SpecError.Xml { offset } => { std.sys.Stdio.eprintln("Invalid XML at $offset"); 1 },
+            err => { std.sys.Stdio.eprintln("$err"); 1 },
+        }
+    }
+}

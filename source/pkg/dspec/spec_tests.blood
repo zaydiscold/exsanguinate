@@ -1,0 +1,54 @@
+/// Specification decoding checks for architecture.cc, sleigh_arch.cc and pcodeinject.cc.
+namespace dspec
+
+fn choice(name: str) -> Selection {
+    Selection { language: "example", compiler: name.clone(), sla: "", pspec: "", cspec: "", pointer_bytes: 4 }
+}
+
+test "compiler selection distinguishes exact, unique prefix, first and ambiguous" {
+    let c = Catalog { entries: [choice("alpha"), choice("alpha2"), choice("beta")] }
+    assert c.resolve("example:alpha")? == 0
+    assert c.resolve("example:be")? == 2
+    assert c.resolve("example:default")? == 0
+    let failed = try { let _ = c.resolve("example:al")?; false } catch {
+        dproto.SpecError.Invalid { reason } => reason.contains("ambiguous"),
+        err => fail err,
+    }
+    assert failed
+}
+
+test "nested extensions are rejected with their own name" {
+    let bytes = std.bytes.of_str("<compiler_spec><default_proto><prototype><input><group><surprise/></group></input></prototype></default_proto></compiler_spec>")
+    let d = dproto.SpecDocument.read(bytes.view_of())?
+    let failed = try { validate(d, "compiler_spec")?; false } catch {
+        dproto.SpecError.Invalid { reason } => reason == "Unknown element <surprise> in <group>",
+        err => fail err,
+    }
+    assert failed
+}
+
+test "payload preserves typed parameters, operation attributes and source" {
+    let bytes = std.bytes.of_str("<pcode inject='uponentry' paramshift='2' incidentalcopy='true'><input name='x' size='8'/><output name='y' size='4'/><body><![CDATA[y = x:4;]]></body></pcode>")
+    let d = dproto.SpecDocument.read(bytes.view_of())?
+    let p = read_payload(d, d.nodes[0], "abi", 3)?
+    assert p.name == "abi@@inject_uponentry" && p.shift == 2 && p.incidental_copy
+    assert p.inputs[0].name == "x" && p.inputs[0].size == 8
+    assert p.outputs[0].name == "y" && p.outputs[0].size == 4
+    assert p.body == "y = x:4;"
+}
+
+test "a nonvolatile symbol splits an existing volatile region" {
+    let a = dproto.Architecture { volatile_ranges: [dproto.ScopeRange { space: 2, first: 2, last: 11 }] }
+    let loc = dproto.StorageRange { space: 2, offset: 5, size: 4 }
+    let entries: Vec<DefaultSymbol> = [DefaultSymbol { name: "slot", location: loc, volatile: .Some(false) }]
+    apply_symbol_properties(mut a, entries)?
+    assert a.volatile_ranges.len() == 2
+    assert a.volatile_ranges[0].last == 4 && a.volatile_ranges[1].first == 9
+}
+
+test "range values use base prefixes and two's complement" {
+    assert integer("-1")? == std.u64.MAX
+    assert integer("017")? == 15
+    assert integer("0x10")? == 16
+    assert integer("0XFE")? == 254
+}

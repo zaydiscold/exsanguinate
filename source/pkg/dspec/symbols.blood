@@ -1,0 +1,76 @@
+/// SleighArchitecture::buildSymbols, AddrSpaceManager::parseAddressSimple and AddrSpace::calcScaleMask.
+namespace dspec
+
+pub struct DefaultSymbol {
+    pub name: str
+    pub location: dproto.StorageRange
+    pub volatile: Option<bool> = .None
+}
+
+fn symbols(a: dproto.Architecture, d: dproto.SpecDocument, node: dproto.SpecNode)
+    -> Vec<DefaultSymbol> fails { dproto.SpecError } {
+    let result: Vec<DefaultSymbol> = []
+    let last = dproto.StorageRange {}
+    for id in node.children {
+        let n = d.nodes[id.to_u64()]
+        let address = required(n, "address")?
+        let loc = dproto.StorageRange {}
+        if address == "next" && last.space != dproto.NIL {
+            loc.space = last.space
+            loc.offset = last.offset + last.size.to_u64()
+        } else {
+            let fields = address.split(":")
+            loc.space = if fields.len() == 1 { a.data_space } else { a.space_index(fields[0]) }
+            if loc.space.to_u64() >= a.spaces.len() { fail dproto.SpecError.Invalid { reason: "Unknown symbol space: $address" } }
+            let text = fields[fields.len() - 1]
+            let hex = text.strip_prefix("0x") ?? text.clone()
+            let unit = std.num.parse_u64_radix(hex, 16) ?? fail dproto.SpecError.Invalid { reason: "Bad symbol address: $address" }
+            loc.offset = unit * a.spaces[loc.space.to_u64()].word_size
+        }
+        loc.size = number(n, "size", 0)?.to_i32()
+        if loc.size == 0 { loc.size = a.spaces[loc.space.to_u64()].word_size.to_i32() }
+        let symbol = DefaultSymbol { name: required(n, "name")?, location: loc }
+        if n.has("volatile") { symbol.volatile = .Some(flag(n, "volatile")) }
+        result.push(move symbol)
+        last = loc
+    }
+    move result
+}
+
+@overflow(wrap)
+pub fn Specification.pointer_bounds(s: Specification, id: u32) -> dproto.ScopeRange {
+    let sp = s.arch.spaces[id.to_u64()]
+    let margin = if sp.address_size < 3 { 256u64 } else { 4096u64 }
+    let r = dproto.ScopeRange { space: id, first: margin, last: sp.highest - margin }
+    for item in s.infer_bounds { if item.space == id { r = item } }
+    r
+}
+
+pub fn Specification.deadcode_delay(s: Specification, id: u32) -> u32 {
+    let count = s.arch.spaces[id.to_u64()].delay
+    for item in s.delays { if item.space == id { count = item.delay } }
+    count
+}
+
+/// Default symbols may either assert or clear the volatile property inherited from a range.
+fn apply_symbol_properties(mut a: dproto.Architecture, entries: Vec<DefaultSymbol>) fails { dproto.SpecError } {
+    for sym in entries {
+        let .Some(enable) = sym.volatile else { continue }
+        let r = sym.location
+        if r.size < 1 || (r.size - 1).to_u64() > std.u64.MAX - r.offset {
+            fail dproto.SpecError.Invalid { reason: "Invalid symbol size: ${sym.name}" }
+        }
+        let last = r.offset + (r.size - 1).to_u64()
+        if enable {
+            a.volatile_ranges.push(dproto.ScopeRange { space: r.space, first: r.offset, last: last })
+            continue
+        }
+        let keep: Vec<dproto.ScopeRange> = []
+        for old in a.volatile_ranges {
+            if old.space != r.space || old.first > last || old.last < r.offset { keep.push(old); continue }
+            if old.first < r.offset { keep.push(dproto.ScopeRange { space: r.space, first: old.first, last: r.offset - 1 }) }
+            if old.last > last { keep.push(dproto.ScopeRange { space: r.space, first: last + 1, last: old.last }) }
+        }
+        a.volatile_ranges = move keep
+    }
+}
