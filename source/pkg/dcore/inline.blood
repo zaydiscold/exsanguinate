@@ -1,0 +1,78 @@
+/// FlowInfo::inlineClone, inlineEZClone and testHardInlineRestrictions from flow.cc and funcdata_op.cc.
+namespace dcore
+
+fn Funcdata.raw_delete(mut f: Funcdata, op: u32) {
+    f.op_destroy(op)
+    f.remove_bank(op)
+    f.remove_code(op)
+    f.ops[op.to_u64()].gone = true
+}
+
+fn Funcdata.jump_to(mut f: Funcdata, op: u32, pc: u64, size: u32) {
+    f.op_set_opcode(op, CPUI_BRANCH)
+    let dest = f.new_varnode(size, f.code_space, pc)
+    f.vars[dest.to_u64()].flags |= VN_ANNOTATION
+    f.op_set_input(op, dest, 0)
+}
+
+fn Funcdata.splice_straight(mut f: Funcdata, mut flow: FlowInfo, op: u32, first: u32) fails { Unsupported } {
+    let p = f.ops[op.to_u64()]
+    let prev = op
+    let id = first
+    while id != NIL {
+        let i = id.to_u64()
+        let next = f.ops[i].bank_next
+        if f.ops[i].code == CPUI_RETURN { f.raw_delete(id); break }
+        f.remove_bank(id)
+        let after = f.ops[prev.to_u64()].bank_next
+        f.ops[prev.to_u64()].bank_next = id
+        f.ops[i].bank_prev = prev
+        f.ops[i].bank_next = after
+        if after != NIL { f.ops[after.to_u64()].bank_prev = id } else { f.dead.last = id }
+        f.ops[i].seq.pc = p.seq.pc
+        f.ops[i].flags &= ~OP_STARTBASIC
+        prev = id
+        id = next
+    }
+    let replacement = f.ops[op.to_u64()].bank_next
+    if replacement != NIL {
+        f.ops[replacement.to_u64()].flags |= p.flags & OP_STARTBASIC
+        let v = flow.visited.get(p.seq.pc) ?? fail Unsupported.NoTarget
+        if v.first == op {
+            v.first = replacement
+            flow.visited.insert(p.seq.pc, v)
+        }
+    }
+    f.raw_delete(op)
+}
+
+fn Funcdata.inline_calls(mut f: Funcdata, l: sleigh.Language, mut e: sleigh.Engine, mut flow: FlowInfo) fails { Unsupported } {
+    let pos = 0u64
+    let size = l.spaces[l.code_space.to_u64()].size
+    while pos < f.calls.len() {
+        let site = f.calls[pos]
+        pos += 1
+        if site.symbol == NIL || !f.symbols[site.symbol.to_u64()].inline_body || flow.visited.contains(site.entry) { continue }
+        let call = f.ops[site.op.to_u64()]
+        if call.bank_next == NIL { continue }
+        let resume = f.ops[call.bank_next.to_u64()].seq.pc
+        let nested = FlowInfo.new(site.entry)
+        let first = f.ops.len().to_u32()
+        f.expand_flow(l, mut e, mut nested)?
+        let hard = for i in first.to_u64()..f.ops.len() {
+            if (f.ops[i].flags & (OP_BRANCH | OP_CALL)) != 0 { break true }
+        } else { false }
+        if !hard {
+            f.splice_straight(mut flow, site.op, first)?
+            continue
+        }
+        if resume == call.seq.pc { fail Unsupported.NoTarget }
+        f.mark_start(call.bank_next)
+        for i in first.to_u64()..f.ops.len() {
+            if f.ops[i].code == CPUI_RETURN { f.jump_to(i.to_u32(), resume, size) }
+        }
+        for (pc, v) in nested.visited.entries() { flow.visited.insert(pc, v) }
+        for pc in nested.starts { flow.starts.push(pc) }
+        f.jump_to(site.op, site.entry, size)
+    }
+}

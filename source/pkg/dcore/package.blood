@@ -1,0 +1,7 @@
+/// Function data and SSA from Ghidra's funcdata.hh and heritage.hh.
+Package {
+    name: "dcore"
+    src: "."
+    deps: [Dep { name: "sleigh", caps: [] }]
+    caps: [.Fs, .Env, .Stdio]
+}

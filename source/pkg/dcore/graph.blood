@@ -1,0 +1,82 @@
+/// BlockGraph::findSpanningTree and calcForwardDominator from block.cc. ActionUnreachable in coreaction.cc.
+namespace dcore
+
+fn Funcdata.rpo(f: Funcdata) -> Vec<u32> {
+    let seen = std.Vec.filled(f.blocks.len(), false)
+    let cursor = std.Vec.filled(f.blocks.len(), 0u64)
+    let stack: Vec<u32> = [f.entry_block]
+    let post: Vec<u32> = []
+    seen[f.entry_block.to_u64()] = true
+    while stack.len() > 0 {
+        let top = stack.len() - 1
+        let b = stack[top].to_u64()
+        if cursor[b] == f.blocks[b].succ.len() {
+            post.push(b.to_u32())
+            stack.truncate(top)
+        } else {
+            let child = f.blocks[b].succ[cursor[b]]
+            cursor[b] += 1
+            if !seen[child.to_u64()] {
+                seen[child.to_u64()] = true
+                stack.push(child)
+            }
+        }
+    }
+    post
+}
+
+pub fn Funcdata.dominators(mut f: Funcdata) {
+    if f.blocks.len() == 0 { return }
+    f.blocks[0].idom = 0
+    let changed = true
+    while changed {
+        changed = false
+        for i in 1u64..f.blocks.len() {
+            let root = NIL
+            for pred in f.blocks[i].pred {
+                if f.blocks[pred.to_u64()].idom == NIL { continue }
+                if root == NIL { root = pred; continue }
+                let other = pred
+                while root != other {
+                    if root > other { root = f.blocks[root.to_u64()].idom }
+                    else { other = f.blocks[other.to_u64()].idom }
+                }
+            }
+            if root != f.blocks[i].idom {
+                changed = true
+                f.blocks[i].idom = root
+            }
+        }
+    }
+    f.blocks[0].idom = NIL
+}
+
+pub fn action_unreachable(mut f: Funcdata) {
+    if f.blocks.len() == 0 { return }
+    let post = f.rpo()
+    let ids = std.Vec.filled(f.blocks.len(), NIL)
+    let ordered: Vec<BlockBasic> = []
+    for i in 0u64..post.len() {
+        let b = post[post.len() - 1 - i].to_u64()
+        ids[b] = i.to_u32()
+        ordered.push(BlockBasic { index: i.to_u32(), start: f.blocks[b].start, stop: f.blocks[b].stop,
+            first: f.blocks[b].first, last: f.blocks[b].last, pred: [], succ: [] })
+    }
+    for b in 0u64..f.blocks.len() {
+        let index = ids[b]
+        let op = f.blocks[b].first
+        while op != NIL {
+            let next = f.ops[op.to_u64()].next
+            if index == NIL { f.op_destroy(op) } else { f.ops[op.to_u64()].parent = index }
+            op = next
+        }
+        if index == NIL { continue }
+        for pred in f.blocks[b].pred {
+            if ids[pred.to_u64()] != NIL { ordered[index.to_u64()].pred.push(ids[pred.to_u64()]) }
+        }
+        for succ in f.blocks[b].succ { ordered[index.to_u64()].succ.push(ids[succ.to_u64()]) }
+    }
+    f.entry_block = 0
+    f.blocks = move ordered
+    f.dominators()
+}

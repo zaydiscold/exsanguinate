@@ -1,0 +1,130 @@
+/// ActionPrototypeTypes, ActionExtraPopSetup, ActionFuncLink and opStackLoad from coreaction.cc and funcdata_op.cc.
+namespace dcore
+
+fn Funcdata.stack_load(mut f: Funcdata, call: u32, offset: u64, size: u32) -> u32 {
+    let sp = f.stack_pointer
+    let pc = f.ops[call.to_u64()].seq.pc
+    let add = f.new_op(2, pc)
+    f.op_set_opcode(add, CPUI_INT_ADD)
+    let addr = f.new_unique_out(sp.size, add)
+    let base = f.new_storage(sp)
+    let delta = f.new_constant(sp.size, offset)
+    f.op_set_input(add, base, 0)
+    f.op_set_input(add, delta, 1)
+    f.op_insert_before(add, call)
+    let load = f.new_op(2, pc)
+    f.op_set_opcode(load, CPUI_LOAD)
+    let space = f.new_constant(8, f.code_space.to_u64())
+    f.op_set_input(load, space, 0)
+    f.op_set_input(load, addr, 1)
+    let v = f.new_unique_out(size, load)
+    f.op_insert_after(load, add)
+    v
+}
+
+fn Funcdata.extra_pop_setup(mut f: Funcdata, call: u32) {
+    if f.extra_pop == 0 || f.stack_pointer.space == NIL { return }
+    let pc = f.ops[call.to_u64()].seq.pc
+    let op = f.new_op(2, pc)
+    let sp = f.stack_pointer
+    let dst = f.new_storage(sp)
+    let src = f.new_storage(sp)
+    f.op_set_output(op, dst)
+    f.op_set_input(op, src, 0)
+    if f.extra_pop == NIL {
+        f.op_set_opcode(op, CPUI_INDIRECT)
+        let iop = f.new_varnode(8, IOP_SPACE, call.to_u64())
+        f.op_set_input(op, iop, 1)
+        f.op_insert_before(op, call)
+    } else {
+        f.op_set_opcode(op, CPUI_INT_ADD)
+        let delta = f.new_constant(sp.size, f.extra_pop.to_u64())
+        f.op_set_input(op, delta, 1)
+        f.op_insert_after(op, call)
+    }
+}
+
+fn Funcdata.link_call(mut f: Funcdata, k: u64) {
+    let c = f.calls[k]
+    let slot = 1u32
+    let need_placeholder = f.stack_pointer.space != NIL
+    if c.symbol != NIL {
+        let sym = c.symbol.to_u64()
+        for j in 0u64..f.symbols[sym].inputs.len() {
+            let p = f.symbols[sym].inputs[j]
+            let v = if p.loc.space == STACK_SPACE {
+                let load = f.stack_load(c.op, p.loc.offset, p.loc.size)
+                if need_placeholder { f.vars[load.to_u64()].addl |= VA_SPACEBASE_PLACEHOLDER }
+                need_placeholder = false
+                load
+            } else { f.new_storage(p.loc) }
+            f.op_insert_input(c.op, v, slot)
+            slot += 1
+        }
+        if f.symbols[sym].output is .Some(loc) {
+            if loc.space != STACK_SPACE {
+                let v = f.new_storage(loc)
+                f.op_set_output(c.op, v)
+            }
+        }
+    }
+    if need_placeholder {
+        let load = f.stack_load(c.op, 0, 1)
+        f.vars[load.to_u64()].addl |= VA_SPACEBASE_PLACEHOLDER
+        f.op_insert_input(c.op, load, slot)
+        f.calls[k].placeholder = slot
+    }
+}
+
+pub fn action_prototype_types(mut f: Funcdata, big: bool) {
+    let order: Vec<u32> = []
+    for i in 0u64..f.calls.len() {
+        if f.ops[f.calls[i].op.to_u64()].parent != NIL && (f.ops[f.calls[i].op.to_u64()].flags & OP_HAS_CALLSPEC) != 0 { order.push(i.to_u32()) }
+    }
+    order.sort_by(|a: u32, b: u32| -> Ordering {
+        let x = f.ops[f.calls[a.to_u64()].op.to_u64()]
+        let y = f.ops[f.calls[b.to_u64()].op.to_u64()]
+        x.parent.cmp(y.parent).then(x.seq.order.cmp(y.seq.order))
+    })
+    for id in order {
+        let op = f.calls[id.to_u64()].op
+        f.extra_pop_setup(op)
+    }
+    let here = f.find_symbol(f.entry)
+    let ret = f.by_code[CPUI_RETURN.to_u64()].first
+    while ret != NIL {
+        let p = f.ops[ret.to_u64()]
+        if (p.flags & OP_DEAD) == 0 {
+            let v = f.vars[f.input(ret, 0).to_u64()]
+            if !v.is_constant() {
+                let c = f.new_constant(v.size, 0)
+                f.op_set_input(ret, c, 0)
+            }
+            if here != NIL && (p.flags & (OP_HALT | OP_NORETURN | OP_BADINSTRUCTION | OP_MISSING | OP_UNIMPLEMENTED)) == 0 {
+                if f.symbols[here.to_u64()].output is .Some(loc) {
+                    let res = f.new_storage(loc)
+                    f.vars[res.to_u64()].flags |= VN_TYPELOCK
+                    f.op_insert_input(ret, res, p.n_ins)
+                }
+            }
+        }
+        ret = p.code_next
+    }
+    if here != NIL {
+        for i in 0u64..f.symbols[here.to_u64()].inputs.len() {
+            let param = f.symbols[here.to_u64()].inputs[i]
+            let raw = f.new_storage(param.loc)
+            let v = f.set_input_varnode(raw)
+            f.vars[v.to_u64()].addl |= VA_LOCKED_INPUT
+            if param.extend == 0 || param.loc.size >= param.full_size { continue }
+            let off = if big { param.loc.offset - (param.full_size - param.loc.size).to_u64() } else { param.loc.offset }
+            let pc = f.blocks[0].start
+            let op = f.new_op(1, pc)
+            let _ = f.new_varnode_out(param.full_size, param.loc.space, off, op)
+            f.op_set_opcode(op, param.extend)
+            f.op_set_input(op, v, 0)
+            f.op_insert_begin(op, 0)
+        }
+    }
+    for id in order { f.link_call(id.to_u64()) }
+}

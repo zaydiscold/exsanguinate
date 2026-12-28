@@ -1,0 +1,177 @@
+/// PcodeOpBank, BlockBasic and Funcdata insertion from op.cc, block.cc and funcdata_op.cc.
+namespace dcore
+
+fn Funcdata.append_bank(mut f: Funcdata, op: u32, alive: bool) {
+    let list = if alive { f.alive } else { f.dead }
+    if list.last == NIL { list.first = op } else { f.ops[list.last.to_u64()].bank_next = op }
+    f.ops[op.to_u64()].bank_prev = list.last
+    f.ops[op.to_u64()].bank_next = NIL
+    list.last = op
+    if alive {
+        f.alive = list
+        f.ops[op.to_u64()].flags &= ~OP_DEAD
+    } else {
+        f.dead = list
+        f.ops[op.to_u64()].flags |= OP_DEAD
+    }
+}
+
+fn Funcdata.remove_bank(mut f: Funcdata, op: u32) {
+    let p = f.ops[op.to_u64()]
+    let alive = (p.flags & OP_DEAD) == 0
+    let list = if alive { f.alive } else { f.dead }
+    if p.bank_prev == NIL { list.first = p.bank_next } else { f.ops[p.bank_prev.to_u64()].bank_next = p.bank_next }
+    if p.bank_next == NIL { list.last = p.bank_prev } else { f.ops[p.bank_next.to_u64()].bank_prev = p.bank_prev }
+    if alive { f.alive = list } else { f.dead = list }
+}
+
+pub fn Funcdata.new_op(mut f: Funcdata, n_ins: u32, pc: u64) -> u32 {
+    let id = f.ops.len().to_u32()
+    let start = f.inputs.len().to_u32()
+    for _ in 0u32..n_ins { f.inputs.push(NIL) }
+    f.ops.push(PcodeOp { seq: SeqNum { pc: pc, time: id }, n_ins: n_ins, ins: start })
+    f.append_bank(id, false)
+    id
+}
+
+fn Funcdata.remove_code(mut f: Funcdata, op: u32) {
+    let p = f.ops[op.to_u64()]
+    if p.code == 0 { return }
+    let k = p.code.to_u64()
+    if p.code_prev == NIL { f.by_code[k].first = p.code_next } else { f.ops[p.code_prev.to_u64()].code_next = p.code_next }
+    if p.code_next == NIL { f.by_code[k].last = p.code_prev } else { f.ops[p.code_next.to_u64()].code_prev = p.code_prev }
+}
+
+pub fn Funcdata.op_set_opcode(mut f: Funcdata, op: u32, code: u8) {
+    f.remove_code(op)
+    let k = code.to_u64()
+    let i = op.to_u64()
+    let prev = f.by_code[k].last
+    if prev == NIL { f.by_code[k].first = op } else { f.ops[prev.to_u64()].code_next = op }
+    f.by_code[k].last = op
+    f.ops[i].code_prev = prev
+    f.ops[i].code_next = NIL
+    f.ops[i].code = code
+    f.ops[i].flags &= ~(OP_BRANCH | OP_CALL | OP_CODEREF | OP_COMMUTATIVE | OP_RETURNS | OP_NOCOLLAPSE |
+        OP_MARKER | OP_BOOLOUTPUT | OP_UNARY | OP_BINARY | OP_TERNARY | OP_SPECIAL | OP_HAS_CALLSPEC | OP_RETURN_COPY)
+    f.ops[i].flags |= opcode_flags(code)
+}
+
+pub fn Funcdata.new_block(mut f: Funcdata, start: u64, stop: u64) -> u32 {
+    let id = f.blocks.len().to_u32()
+    f.blocks.push(BlockBasic { index: id, start: start, stop: stop, pred: [], succ: [] })
+    id
+}
+
+pub fn Funcdata.add_edge(mut f: Funcdata, src: u32, dest: u32) {
+    f.blocks[src.to_u64()].succ.push(dest)
+    f.blocks[dest.to_u64()].pred.push(src)
+}
+
+fn Funcdata.renumber(mut f: Funcdata, b: u64) {
+    let i = f.blocks[b].first
+    let count = 0u32
+    while i != NIL {
+        count += 1
+        i = f.ops[i.to_u64()].next
+    }
+    let step = (std.u32.MAX / count) - 1
+    i = f.blocks[b].first
+    let order = 0u32
+    while i != NIL {
+        order += step
+        f.ops[i.to_u64()].seq.order = order
+        i = f.ops[i.to_u64()].next
+    }
+}
+
+fn Funcdata.insert_at(mut f: Funcdata, op: u32, block: u32, next: u32) {
+    let b = block.to_u64()
+    let i = op.to_u64()
+    let prev = if next == NIL { f.blocks[b].last } else { f.ops[next.to_u64()].prev }
+    f.remove_bank(op)
+    f.append_bank(op, true)
+    f.ops[i].parent = block
+    f.ops[i].prev = prev
+    f.ops[i].next = next
+    if prev == NIL { f.blocks[b].first = op } else { f.ops[prev.to_u64()].next = op }
+    if next == NIL { f.blocks[b].last = op } else { f.ops[next.to_u64()].prev = op }
+    let lo = if prev == NIL { 2u32 } else { f.ops[prev.to_u64()].seq.order }
+    let hi = if next != NIL { f.ops[next.to_u64()].seq.order } else if lo >= 0xFF000000 { std.u32.MAX } else { lo + 0x1000000 }
+    if hi - lo <= 1 { f.renumber(b) } else { f.ops[i].seq.order = hi / 2 + lo / 2 }
+}
+
+pub fn Funcdata.op_insert_before(mut f: Funcdata, op: u32, follow: u32) {
+    let pos = follow
+    if f.ops[op.to_u64()].code != CPUI_INDIRECT {
+        loop {
+            let prev = f.ops[pos.to_u64()].prev
+            if prev == NIL || f.ops[prev.to_u64()].code != CPUI_INDIRECT { break }
+            pos = prev
+        }
+    }
+    let parent = f.ops[pos.to_u64()].parent
+    f.insert_at(op, parent, pos)
+}
+
+fn Funcdata.skip_phis(f: Funcdata, op: u32, first: u32) -> u32 {
+    let pos = first
+    if f.ops[op.to_u64()].code != CPUI_MULTIEQUAL {
+        while pos != NIL && f.ops[pos.to_u64()].code == CPUI_MULTIEQUAL { pos = f.ops[pos.to_u64()].next }
+    }
+    pos
+}
+
+pub fn Funcdata.op_insert_after(mut f: Funcdata, op: u32, previous: u32) {
+    let p = f.ops[previous.to_u64()]
+    if p.code == CPUI_INDIRECT && f.input(previous, 1) != NIL {
+        let refnode = f.vars[f.input(previous, 1).to_u64()]
+        if refnode.space == IOP_SPACE && (f.ops[refnode.offset].flags & OP_DEAD) == 0 { p = f.ops[refnode.offset] }
+    }
+    let pos = f.skip_phis(op, p.next)
+    f.insert_at(op, p.parent, pos)
+}
+
+pub fn Funcdata.op_insert_begin(mut f: Funcdata, op: u32, block: u32) {
+    let pos = f.skip_phis(op, f.blocks[block.to_u64()].first)
+    f.insert_at(op, block, pos)
+}
+
+pub fn Funcdata.op_insert_end(mut f: Funcdata, op: u32, block: u32) {
+    let last = f.blocks[block.to_u64()].last
+    let pos = if last != NIL && (f.ops[last.to_u64()].flags & (OP_BRANCH | OP_RETURNS)) != 0 { last } else { NIL }
+    f.insert_at(op, block, pos)
+}
+
+pub fn Funcdata.op_uninsert(mut f: Funcdata, op: u32) {
+    let p = f.ops[op.to_u64()]
+    if p.parent == NIL { return }
+    f.remove_bank(op)
+    f.append_bank(op, false)
+    let b = p.parent.to_u64()
+    if p.prev == NIL { f.blocks[b].first = p.next } else { f.ops[p.prev.to_u64()].next = p.next }
+    if p.next == NIL { f.blocks[b].last = p.prev } else { f.ops[p.next.to_u64()].prev = p.prev }
+    f.ops[op.to_u64()].parent = NIL
+    f.ops[op.to_u64()].prev = NIL
+    f.ops[op.to_u64()].next = NIL
+}
+
+pub fn Funcdata.op_destroy(mut f: Funcdata, op: u32) {
+    let p = f.ops[op.to_u64()]
+    if p.out != NIL {
+        f.op_unset_output(op)
+        f.vars[p.out.to_u64()].gone = true
+    }
+    for i in 0u32..p.n_ins { f.op_unset_input(op, i) }
+    f.op_uninsert(op)
+}
+
+/// Final reclamation from the dead and opcode lists, after rule iterators finish.
+pub fn Funcdata.destroy_dead(mut f: Funcdata) {
+    while f.dead.first != NIL {
+        let op = f.dead.first
+        f.remove_code(op)
+        f.remove_bank(op)
+        f.ops[op.to_u64()].gone = true
+    }
+}

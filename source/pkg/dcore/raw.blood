@@ -1,0 +1,327 @@
+/// Raw listings from typeop.cc, varnode.cc, block.cc, space.cc and sleighbase.cc.
+namespace dcore
+
+fn operator_name(code: u8) -> str {
+    match code {
+        1 => "copy",
+        2 => "load",
+        3 => "store",
+        4 => "goto",
+        5 => "goto",
+        6 => "switch",
+        7 => "call",
+        8 => "callind",
+        9 => "syscall",
+        10 => "return",
+        11 => "==",
+        12 => "!=",
+        13 => "<",
+        14 => "<=",
+        15 => "<",
+        16 => "<=",
+        17 => "ZEXT",
+        18 => "SEXT",
+        19 => "+",
+        20 => "-",
+        21 => "CARRY",
+        22 => "SCARRY",
+        23 => "SBORROW",
+        24 => "-",
+        25 => "~",
+        26 => "^",
+        27 => "&",
+        28 => "|",
+        29 => "<<",
+        30 => ">>",
+        31 => "s>>",
+        32 => "*",
+        33 => "/",
+        34 => "/",
+        35 => "%",
+        36 => "%",
+        37 => "!",
+        38 => "^^",
+        39 => "&&",
+        40 => "||",
+        41 => "==",
+        42 => "!=",
+        43 => "<",
+        44 => "<=",
+        46 => "NAN",
+        47 => "+",
+        48 => "/",
+        49 => "*",
+        50 => "-",
+        51 => "-",
+        52 => "ABS",
+        53 => "SQRT",
+        54 => "INT2FLOAT",
+        55 => "FLOAT2FLOAT",
+        56 => "TRUNC",
+        57 => "CEIL",
+        58 => "FLOOR",
+        59 => "ROUND",
+        60 => "?",
+        61 => "[]",
+        62 => "CONCAT",
+        63 => "SUB",
+        64 => "(cast)",
+        65 => "+",
+        66 => "->",
+        67 => "segmentop",
+        68 => "cpoolref",
+        69 => "new",
+        70 => "INSERT",
+        71 => "EXTRACT",
+        72 => "POPCOUNT",
+        73 => "LZCOUNT",
+        _ => "",
+    }
+}
+
+struct Names { regs: Vec<u32>, shortcuts: Vec<u8> }
+
+fn Names.new(l: sleigh.Language) -> Names {
+    let regs: Vec<u32> = []
+    for i in 0u64..l.symbols.len() {
+        let s = l.symbols[i]
+        if s.kind == sleigh.SymKind.Varnode && s.scope == 0 { regs.push(i.to_u32()) }
+    }
+    regs.sort_by(|a: u32, b: u32| -> Ordering {
+        let x = l.symbols[a.to_u64()]
+        let y = l.symbols[b.to_u64()]
+        x.a.cmp(y.a).then(x.offset.cmp(y.offset)).then(y.size.cmp(x.size))
+    })
+    let shortcuts: Vec<u8> = []
+    for sp in l.spaces {
+        let ch: u8 = if sp.kind == sleigh.SpaceKind.Constant { '#' }
+            else if sp.kind == sleigh.SpaceKind.Unique { 'u' }
+            else if sp.name == "register" { '%' }
+            else if sp.name.len == 0 { 'x' } else { sp.name.byte(0) }
+        if ch >= 'A' && ch <= 'Z' { ch += 32 }
+        for _ in 0u64..26 {
+            let used = for c in shortcuts { if ch == c { break true } } else { false }
+            if !used { break }
+            ch = if ch >= 'z' || ch < 'a' { 'a' } else { ch + 1 }
+        }
+        shortcuts.push(ch)
+    }
+    Names { regs: move regs, shortcuts: move shortcuts }
+}
+
+fn Names.register(names: Names, l: sleigh.Language, v: Varnode) -> u32 {
+    let lo = 0u64
+    let hi = names.regs.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let s = l.symbols[names.regs[mid].to_u64()]
+        if s.a < v.space || (s.a == v.space && (s.offset < v.offset || (s.offset == v.offset && s.size >= v.size))) {
+            lo = mid + 1
+        } else { hi = mid }
+    }
+    if lo == 0 { return NIL }
+    let base = l.symbols[names.regs[lo - 1].to_u64()].offset
+    while lo != 0 {
+        lo -= 1
+        let s = l.symbols[names.regs[lo].to_u64()]
+        if s.a != v.space || s.offset != base { break }
+        if v.offset - base + v.size.to_u64() <= s.size.to_u64() { return names.regs[lo] }
+    }
+    NIL
+}
+
+fn address(mut out: std.bytes.Bytes, value: u64, width: u32, unit: u64) {
+    let size = width
+    if size > 4 && value >> 32 == 0 { size = 4 }
+    else if size > 4 && value >> 48 == 0 { size = 6 }
+    let offset = value / unit
+    let digits = if offset == 0 { 1u64 } else { (67 - offset.leading_zeros()) / 4 }
+    out.push_str("0x")
+    if size.to_u64() * 2 > digits { for _ in digits..(size.to_u64() * 2) { out.push_byte('0') } }
+    sleigh.push_hex(mut out, offset)
+    if value % unit != 0 { out.push_byte('+'); sleigh.push_hex(mut out, value % unit) }
+}
+
+fn pc_address(mut out: std.bytes.Bytes, l: sleigh.Language, pc: u64) {
+    let i = l.code_space.to_u64()
+    address(mut out, pc, l.spaces[i].size, l.spaces[i].unit)
+}
+
+fn sequence(mut out: std.bytes.Bytes, l: sleigh.Language, seq: SeqNum) {
+    pc_address(mut out, l, seq.pc)
+    out.push_byte(':')
+    sleigh.push_hex(mut out, seq.time.to_u64())
+}
+
+fn Funcdata.print_vn(f: Funcdata, l: sleigh.Language, names: Names, mut out: std.bytes.Bytes, id: u32) {
+    if id == NIL { out.push_str("<null>"); return }
+    let v = f.vars[id.to_u64()]
+    let expect = l.spaces[l.code_space.to_u64()].size
+    let reg = if v.space == 0 || v.space == l.unique_space || v.space >= JOIN_SPACE { NIL } else { names.register(l, v) }
+    let decimal = false
+    if reg != NIL {
+        let s = l.symbols[reg.to_u64()]
+        out.push_bytes(l.name(reg.to_u64()))
+        expect = s.size
+        if s.offset != v.offset {
+            out.push_byte('+')
+            out.push_u64(v.offset - s.offset)
+            decimal = true
+        }
+    } else if v.space == 0 {
+        out.push_str("#0x")
+        sleigh.push_hex(mut out, v.offset)
+    } else if v.space == IOP_SPACE {
+        out.push_byte('i')
+        sequence(mut out, l, f.ops[v.offset].seq)
+    } else if v.space == FSPEC_SPACE {
+        out.push_byte('f')
+        let call = f.calls[v.offset]
+        if call.symbol != NIL { out.push_str(f.symbols[call.symbol.to_u64()].name) }
+        else { out.push_str("func_"); pc_address(mut out, l, call.entry) }
+    } else if v.space == JOIN_SPACE {
+        let pair = f.joins[v.offset]
+        out.push_str("j{")
+        address(mut out, pair.0.offset, l.spaces[pair.0.space.to_u64()].size, 1)
+        out.push_byte(',')
+        address(mut out, pair.1.offset, l.spaces[pair.1.space.to_u64()].size, 1)
+        out.push_byte('}')
+    } else if v.space == STACK_SPACE {
+        out.push_byte('s')
+        address(mut out, v.offset, f.stack_pointer.size, 1)
+    } else {
+        let k = v.space.to_u64()
+        out.push_byte(names.shortcuts[k])
+        address(mut out, v.offset, l.spaces[k].size, l.spaces[k].unit)
+    }
+    if expect != v.size {
+        out.push_byte(':')
+        if decimal { out.push_u64(v.size.to_u64()) } else { sleigh.push_hex(mut out, v.size.to_u64()) }
+    }
+    if v.is_input() { out.push_str("(i)") }
+    if v.is_written() {
+        out.push_byte('(')
+        sequence(mut out, l, f.ops[v.def.to_u64()].seq)
+        out.push_byte(')')
+    }
+    if (v.flags & (VN_INSERT | VN_CONSTANT)) == 0 { out.push_str("(free)") }
+}
+
+fn Funcdata.short_header(f: Funcdata, l: sleigh.Language, mut out: std.bytes.Bytes, block: u32) {
+    out.push_str("Block_")
+    out.push_u64(block.to_u64())
+    out.push_byte(':')
+    pc_address(mut out, l, f.blocks[block.to_u64()].start)
+}
+
+fn Funcdata.print_args(f: Funcdata, l: sleigh.Language, names: Names, mut out: std.bytes.Bytes, id: u32, first: u32) {
+    let n = f.ops[id.to_u64()].n_ins
+    for i in first..n {
+        if i != first { out.push_byte(',') }
+        f.print_vn(l, names, mut out, f.input(id, i))
+    }
+}
+
+fn Funcdata.print_op(f: Funcdata, l: sleigh.Language, names: Names, mut out: std.bytes.Bytes, id: u32) {
+    let p = f.ops[id.to_u64()]
+    let code = p.code
+    let a = f.input(id, 0)
+    let b = f.input(id, 1)
+    if p.out != NIL { f.print_vn(l, names, mut out, p.out); out.push_str(" = ") }
+    if code == CPUI_COPY {
+        f.print_vn(l, names, mut out, a)
+    } else if code == CPUI_LOAD || code == CPUI_STORE {
+        out.push_str("*(")
+        out.push_str(l.spaces[f.vars[a.to_u64()].offset].name)
+        out.push_byte(',')
+        f.print_vn(l, names, mut out, b)
+        out.push_byte(')')
+        if code == CPUI_STORE { out.push_str(" = "); f.print_vn(l, names, mut out, f.input(id, 2)) }
+    } else if code == CPUI_CBRANCH || code == CPUI_BRANCH {
+        let k = p.parent.to_u64()
+        out.push_str("goto ")
+        f.short_header(l, mut out, f.blocks[k].succ[if code == CPUI_CBRANCH { 1u64 } else { 0 }])
+        if code == CPUI_CBRANCH {
+            out.push_str(" if (")
+            f.print_vn(l, names, mut out, b)
+            out.push_str(if (p.flags & OP_BOOLEAN_FLIP) == 0 { " != 0) else " } else { " == 0) else " })
+            f.short_header(l, mut out, f.blocks[k].succ[0])
+        }
+    } else if code == CPUI_BRANCHIND {
+        out.push_str("switch ")
+        f.print_vn(l, names, mut out, a)
+    } else if code == CPUI_RETURN {
+        out.push_str("return(")
+        f.print_vn(l, names, mut out, a)
+        out.push_byte(')')
+        if p.n_ins > 1 { out.push_byte(' '); f.print_args(l, names, mut out, id, 1) }
+    } else if code == CPUI_CALL || code == CPUI_CALLIND || code == CPUI_CALLOTHER {
+        if code == CPUI_CALLOTHER {
+            for i in 0u64..l.symbols.len() {
+                let s = l.symbols[i]
+                if s.kind == sleigh.SymKind.Userop && s.a.to_u64() == f.vars[a.to_u64()].offset {
+                    out.push_bytes(l.name(i))
+                    break
+                }
+            }
+        } else {
+            out.push_str(if code == CPUI_CALL { "call " } else { "callind" })
+            f.print_vn(l, names, mut out, a)
+        }
+        if p.n_ins > 1 { out.push_byte('('); f.print_args(l, names, mut out, id, 1); out.push_byte(')') }
+    } else if code == CPUI_MULTIEQUAL {
+        f.print_vn(l, names, mut out, a)
+        if p.n_ins == 1 { out.push_str(" ?") }
+        for k in 1u32..p.n_ins { out.push_str(" ? "); f.print_vn(l, names, mut out, f.input(id, k)) }
+    } else if code == CPUI_INDIRECT {
+        if (p.flags & OP_INDIRECT_CREATION) != 0 { out.push_str("[create] ") }
+        else { f.print_vn(l, names, mut out, a); out.push_str(" [] ") }
+        f.print_vn(l, names, mut out, b)
+    } else if code == 17 || code == 18 || (code >= 21 && code <= 23) || code == 46 ||
+        (code >= 52 && code <= 59) || code == 62 || code == 63 || code >= 70 {
+        out.push_str(operator_name(code))
+        if code == 17 || code == 18 || code == 62 || code == 63 || (code >= 21 && code <= 23) {
+            out.push_u64(f.vars[a.to_u64()].size.to_u64())
+            if code == 62 { out.push_u64(f.vars[b.to_u64()].size.to_u64()) }
+            else if code == 17 || code == 18 || code == 63 { out.push_u64(f.vars[p.out.to_u64()].size.to_u64()) }
+        }
+        out.push_byte('(')
+        f.print_args(l, names, mut out, id, 0)
+        out.push_byte(')')
+    } else {
+        if p.n_ins == 2 { f.print_vn(l, names, mut out, a); out.push_byte(' ') }
+        out.push_str(operator_name(code))
+        out.push_byte(' ')
+        f.print_vn(l, names, mut out, if p.n_ins == 2 { b } else { a })
+    }
+}
+
+pub fn Funcdata.print_raw(f: Funcdata, l: sleigh.Language, mut out: std.bytes.Bytes) {
+    let names = Names.new(l)
+    out.push_str("0\n")
+    for i in 0u64..f.blocks.len() {
+        out.push_str("Basic Block ")
+        out.push_u64(i)
+        out.push_byte(' ')
+        pc_address(mut out, l, f.blocks[i].start)
+        out.push_byte('-')
+        pc_address(mut out, l, f.blocks[i].stop)
+        out.push_byte('\n')
+        let op = f.blocks[i].first
+        while op != NIL {
+            sequence(mut out, l, f.ops[op.to_u64()].seq)
+            out.push_str(":\t")
+            f.print_op(l, names, mut out, op)
+            out.push_byte('\n')
+            op = f.ops[op.to_u64()].next
+        }
+        let last = f.blocks[i].last
+        if i + 1 < f.blocks.len() && f.blocks[i].succ.len() == 1 && f.blocks[i].succ[0].to_u64() != i + 1 &&
+            (last == NIL || (f.ops[last.to_u64()].flags & OP_BRANCH) == 0) {
+            pc_address(mut out, l, f.blocks[i].stop)
+            out.push_str(":   \t[ goto ")
+            f.short_header(l, mut out, f.blocks[i].succ[0])
+            out.push_str(" ]\n")
+        }
+    }
+}

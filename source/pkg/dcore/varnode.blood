@@ -1,0 +1,200 @@
+/// VarnodeBank and the edge operations of varnode.cc, funcdata_varnode.cc and funcdata_op.cc.
+namespace dcore
+
+pub const IOP_SPACE: u32 = 0xFFFF_FFFE
+pub const FSPEC_SPACE: u32 = 0xFFFF_FFFD
+pub const STACK_SPACE: u32 = 0xFFFF_FFFC
+
+pub fn calc_mask(size: u32) -> u64 {
+    if size >= 8 { std.u64.MAX } else { (1u64 << (8 * size.to_u64())) - 1 }
+}
+
+pub fn Funcdata.new_varnode(mut f: Funcdata, size: u32, space: u32, offset: u64) -> u32 {
+    let id = f.vars.len().to_u32()
+    let flags = if space == 0 { VN_CONSTANT } else if space == IOP_SPACE || space == FSPEC_SPACE {
+        VN_ANNOTATION | VN_COVERDIRTY
+    } else { VN_COVERDIRTY }
+    f.vars.push(Varnode { size: size, space: space, offset: offset, flags: flags,
+        consume: std.u64.MAX, nzmask: if space == 0 { offset } else { std.u64.MAX } })
+    id
+}
+
+pub fn Funcdata.new_constant(mut f: Funcdata, size: u32, value: u64) -> u32 { f.new_varnode(size, 0, value) }
+
+pub fn Funcdata.new_unique(mut f: Funcdata, size: u32) -> u32 {
+    let at = f.unique_base
+    f.unique_base += size.to_u64()
+    f.new_varnode(size, f.unique_space, at)
+}
+
+pub fn Funcdata.new_unique_out(mut f: Funcdata, size: u32, op: u32) -> u32 {
+    let v = f.new_unique(size)
+    f.op_set_output(op, v)
+    v
+}
+
+pub fn Funcdata.new_varnode_out(mut f: Funcdata, size: u32, space: u32, offset: u64, op: u32) -> u32 {
+    let v = f.new_varnode(size, space, offset)
+    f.op_set_output(op, v)
+    v
+}
+
+fn Funcdata.compare_nodes(f: Funcdata, a: u32, b: u32, loc_first: bool) -> Ordering {
+    let x = f.vars[a.to_u64()]
+    let y = f.vars[b.to_u64()]
+    let loc = x.space.cmp(y.space).then(x.offset.cmp(y.offset)).then(x.size.cmp(y.size))
+    let k = (x.flags & (VN_INPUT | VN_WRITTEN)).wrapping_sub(1)
+    let j = (y.flags & (VN_INPUT | VN_WRITTEN)).wrapping_sub(1)
+    let d = if k == j && x.is_written() {
+        let p = f.ops[x.def.to_u64()].seq
+        let q = f.ops[y.def.to_u64()].seq
+        p.pc.cmp(q.pc).then(p.time.cmp(q.time))
+    } else { k.cmp(j) }
+    let c = if loc_first { loc.then(d) } else { d.then(loc) }
+    if x.is_free() && y.is_free() { c.then(a.cmp(b)) } else { c }
+}
+
+fn Funcdata.node_order(f: Funcdata, loc_first: bool) -> Vec<u32> {
+    let ids: Vec<u32> = []
+    for i in 0u64..f.vars.len() { if !f.vars[i].gone { ids.push(i.to_u32()) } }
+    ids.sort_by(|a: u32, b: u32| -> Ordering { f.compare_nodes(a, b, loc_first) })
+    ids
+}
+
+pub fn Funcdata.location_order(f: Funcdata) -> Vec<u32> { f.node_order(true) }
+pub fn Funcdata.definition_order(f: Funcdata) -> Vec<u32> { f.node_order(false) }
+
+pub fn Funcdata.input(f: Funcdata, op: u32, slot: u32) -> u32 {
+    let p = f.ops[op.to_u64()]
+    if slot >= p.n_ins { NIL } else { f.inputs[(p.ins + slot).to_u64()] }
+}
+
+pub fn Funcdata.get_slot(f: Funcdata, op: u32, vn: u32) -> u32 {
+    for i in 0u32..f.ops[op.to_u64()].n_ins { if f.input(op, i) == vn { return i } }
+    NIL
+}
+
+pub fn Funcdata.lone_descend(f: Funcdata, vn: u32) -> u32 {
+    let v = f.vars[vn.to_u64()]
+    if v.first_use == NIL || v.first_use != v.last_use { NIL } else { f.uses[v.first_use.to_u64()].op }
+}
+
+pub fn Funcdata.descendants(f: Funcdata, vn: u32) -> Vec<u32> {
+    let result: Vec<u32> = []
+    let i = f.vars[vn.to_u64()].first_use
+    while i != NIL {
+        let u = f.uses[i.to_u64()]
+        result.push(u.op)
+        i = u.next
+    }
+    result
+}
+
+pub fn Funcdata.op_unset_input(mut f: Funcdata, op: u32, slot: u32) {
+    let vn = f.input(op, slot)
+    if vn == NIL { return }
+    let at = vn.to_u64()
+    let prev = NIL
+    let id = f.vars[at].first_use
+    while f.uses[id.to_u64()].op != op {
+        prev = id
+        id = f.uses[id.to_u64()].next
+    }
+    let next = f.uses[id.to_u64()].next
+    if prev == NIL { f.vars[at].first_use = next } else { f.uses[prev.to_u64()].next = next }
+    if next == NIL { f.vars[at].last_use = prev }
+    f.uses[id.to_u64()] = Use { op: NIL }
+    f.vars[at].flags |= VN_COVERDIRTY
+    let i = f.ops[op.to_u64()].ins + slot
+    f.inputs[i.to_u64()] = NIL
+}
+
+pub fn Funcdata.op_set_input(mut f: Funcdata, op: u32, vn: u32, slot: u32) {
+    if f.input(op, slot) == vn { return }
+    let v = f.vars[vn.to_u64()]
+    let at = if v.is_constant() && !v.has_no_descend() && (v.flags & VN_SPACEBASE) == 0 {
+        f.new_constant(v.size, v.offset).to_u64()
+    } else { vn.to_u64() }
+    f.op_unset_input(op, slot)
+    let last = f.vars[at].last_use
+    let id = f.uses.len().to_u32()
+    f.uses.push(Use { op: op })
+    if last == NIL { f.vars[at].first_use = id } else { f.uses[last.to_u64()].next = id }
+    f.vars[at].last_use = id
+    f.vars[at].flags |= VN_COVERDIRTY
+    let i = f.ops[op.to_u64()].ins + slot
+    f.inputs[i.to_u64()] = at.to_u32()
+}
+
+pub fn Funcdata.op_swap_input(mut f: Funcdata, op: u32, a: u32, b: u32) {
+    let start = f.ops[op.to_u64()].ins
+    let left = f.input(op, a)
+    f.inputs[(start + a).to_u64()] = f.input(op, b)
+    f.inputs[(start + b).to_u64()] = left
+}
+
+pub fn Funcdata.op_remove_input(mut f: Funcdata, op: u32, slot: u32) {
+    f.op_unset_input(op, slot)
+    let p = f.ops[op.to_u64()]
+    for i in (slot + 1)..p.n_ins {
+        let j = (p.ins + i).to_u64()
+        f.inputs[j - 1] = f.inputs[j]
+    }
+    f.ops[op.to_u64()].n_ins -= 1
+}
+
+pub fn Funcdata.op_insert_input(mut f: Funcdata, op: u32, vn: u32, slot: u32) {
+    let start = f.inputs.len().to_u32()
+    let n = f.ops[op.to_u64()].n_ins
+    for i in 0u32..(n + 1) {
+        let value = if i == slot { NIL } else if i < slot { f.input(op, i) } else { f.input(op, i - 1) }
+        f.inputs.push(value)
+    }
+    f.ops[op.to_u64()].ins = start
+    f.ops[op.to_u64()].n_ins += 1
+    f.op_set_input(op, vn, slot)
+}
+
+pub fn Funcdata.op_unset_output(mut f: Funcdata, op: u32) {
+    let vn = f.ops[op.to_u64()].out
+    if vn == NIL { return }
+    f.ops[op.to_u64()].out = NIL
+    f.vars[vn.to_u64()].def = NIL
+    f.vars[vn.to_u64()].flags &= ~(VN_INSERT | VN_INPUT | VN_WRITTEN | VN_INDIRECT_CREATION)
+    f.vars[vn.to_u64()].flags |= VN_COVERDIRTY
+}
+
+pub fn Funcdata.op_set_output(mut f: Funcdata, op: u32, vn: u32) {
+    if f.ops[op.to_u64()].out == vn { return }
+    f.op_unset_output(op)
+    let old = f.vars[vn.to_u64()].def
+    if old != NIL { f.op_unset_output(old) }
+    f.vars[vn.to_u64()].def = op
+    f.vars[vn.to_u64()].flags |= VN_WRITTEN | VN_INSERT | VN_COVERDIRTY
+    f.ops[op.to_u64()].out = vn
+}
+
+pub fn Funcdata.total_replace(mut f: Funcdata, old: u32, replacement: u32) {
+    if old == replacement { return }
+    while !f.vars[old.to_u64()].has_no_descend() {
+        let id = f.vars[old.to_u64()].first_use
+        let op = f.uses[id.to_u64()].op
+        let slot = f.get_slot(op, old)
+        f.op_set_input(op, replacement, slot)
+    }
+}
+
+pub fn Funcdata.set_input_varnode(mut f: Funcdata, vn: u32) -> u32 {
+    let v = f.vars[vn.to_u64()]
+    if v.is_input() { return vn }
+    for i in 0u64..f.vars.len() {
+        let x = f.vars[i]
+        if !x.gone && x.is_input() && v.space == x.space && v.offset == x.offset && v.size == x.size {
+            f.total_replace(vn, i.to_u32())
+            f.vars[vn.to_u64()].gone = true
+            return i.to_u32()
+        }
+    }
+    f.vars[vn.to_u64()].flags |= VN_INPUT | VN_INSERT | VN_COVERDIRTY
+    vn
+}

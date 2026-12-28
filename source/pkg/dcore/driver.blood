@@ -1,0 +1,108 @@
+/// Raw function dump driver for funcdata.cc.
+namespace dcore
+
+fn run_dump(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Unsupported } {
+    if args.len() < 4 { fail Unsupported.InvalidSpec }
+    let file = std.sys.Fs.read(args[0])?
+    let code = std.sys.Fs.read(args[1])?
+    let base = std.num.parse_u64(args[2]) ?? fail Unsupported.InvalidSpec
+    let entry = std.num.parse_u64(args[3]) ?? fail Unsupported.InvalidSpec
+    let l = try { sleigh.Language.read(file.view_of())? } catch { _ => fail Unsupported.InvalidSpec }
+    let f = Funcdata.new(entry, l.code_space, l.unique_space)
+    let e = sleigh.Engine.new(l, move code, base)
+    configure(mut f, l, mut e, args)?
+    action_start(mut f, l, mut e)?
+    action_constbase(mut f)
+    action_prototype_types(mut f, l.big)
+    action_varnode_props(mut f, l, e)
+    let out = std.bytes.Bytes.new()
+    f.print_raw(l, mut out)
+    std.sys.Stdio.write_out(out)?
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio } {
+        try { run_dump(std.os.args())? } catch { std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln(kind.message()); 2 }, err => { std.sys.Stdio.eprintln("${err}"); 1 } }
+    }
+}
+
+fn number(s: str) -> u64 fails { Unsupported } { std.num.parse_u64(s) ?? fail Unsupported.InvalidSpec }
+
+fn register(l: sleigh.Language, name: str) -> sleigh.Var fails { Unsupported } {
+    for i in 0u64..l.symbols.len() {
+        let s = l.symbols[i]
+        if s.kind != sleigh.SymKind.Varnode || s.scope != 0 { continue }
+        let text = l.name(i)
+        if text.len() != name.len { continue }
+        let equal = for j in 0u64..name.len { if name.byte(j) != text[j] { break false } } else { true }
+        if equal { return sleigh.Var { space: s.a, offset: s.offset, size: s.size } }
+    }
+    fail Unsupported.UnknownRegister
+}
+
+fn configure(mut f: Funcdata, l: sleigh.Language, mut e: sleigh.Engine, args: Vec<str>) fails { Unsupported } {
+    for i in 4u64..args.len() {
+        let a = std.text.split(args[i], ":")
+        match a[0] {
+            "context" => {
+                let val = number(a[2])?.to_u32()
+                let ok = if a.len() == 3 { e.set_default(l, a[1], val) } else { e.set_region(l, a[1], val, number(a[3])?, number(a[4])?) }
+                if !ok { fail Unsupported.InvalidSpec }
+            },
+            "track" => {
+                let t = Tracked { loc: register(l, a[1])?, value: number(a[2])? }
+                f.tracked.push(t)
+            },
+            "ra" => f.return_address = .Some(register(l, a[1])?),
+            "inline" => { let k = f.symbols.len() - 1; f.symbols[k].inline_body = true },
+            "sp" => {
+                f.stack_pointer = register(l, a[1])?
+                f.extra_pop = number(a[2])?.to_u32()
+            },
+            "tail" => f.call_returns.push(number(a[1])?),
+            "readonly" => f.readonly.push((number(a[1])?, number(a[2])?)),
+            "copyfix" | "callfix" => {
+                let key = if a[0] == "copyfix" {
+                    let mutkey = NIL
+                    for j in 0u64..l.symbols.len() {
+                        let s = l.symbols[j]
+                        if s.kind != sleigh.SymKind.Userop { continue }
+                        let text = std.bytes.to_str(l.name(j)) ?? fail Unsupported.InvalidSpec
+                        if text == a[1] { mutkey = s.a; break }
+                    }
+                    mutkey.to_u64()
+                } else { number(a[1])? }
+                let fix = Fixup { userop: a[0] == "copyfix", key: key, reg: register(l, a[2])? }
+                f.fixups.push(fix)
+            },
+            "join" => {
+                let pair = (register(l, a[1])?, register(l, a[2])?)
+                let loc = sleigh.Var { space: JOIN_SPACE, offset: f.joins.len(), size: pair.0.size + pair.1.size }
+                f.joins.push(pair)
+                let k = f.symbols.len() - 1
+                f.symbols[k].output = .Some(loc)
+            },
+            "site" | "symbol" => {
+                let sym = FunctionSymbol { name: a[2].clone(), override_site: a[0] == "site", addr: number(a[1])?, inputs: [], locked: a[3] == "1", noreturn: a[4] == "1" }
+                f.symbols.push(move sym)
+            },
+            "arg" | "result" => {
+                let size = number(a[2])?.to_u32()
+                let loc = if a[1] == "stack" { sleigh.Var { space: STACK_SPACE, offset: number(a[4])?, size: size } }
+                    else { register(l, a[1])? }
+                let full = loc.size
+                if size > full { fail Unsupported.JoinStorage }
+                if l.big { loc.offset += (full - size).to_u64() }
+                loc.size = size
+                let k = f.symbols.len() - 1
+                if a[0] == "result" { f.symbols[k].output = .Some(loc) }
+                else {
+                    let p = Parameter { loc: loc, extend: number(a[3])?.to_u8(), full_size: full }
+                    f.symbols[k].inputs.push(p)
+                }
+            },
+            _ => fail Unsupported.InvalidSpec,
+        }
+    }
+}

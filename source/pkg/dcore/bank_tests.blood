@@ -1,0 +1,62 @@
+/// Invariants for varnode.cc, op.cc, block.cc and funcdata_op.cc.
+namespace dcore
+
+test "duplicate inputs erase the first matching read and preserve intervening uses" {
+    let f = Funcdata.new(0, 1, 2)
+    let a = f.new_op(0, 0)
+    let b = f.new_op(2, 1)
+    let c = f.new_op(1, 2)
+    let x = f.new_unique_out(4, a)
+    f.op_set_input(b, x, 0)
+    f.op_set_input(c, x, 0)
+    f.op_set_input(b, x, 1)
+    assert f.descendants(x) == [b, c, b]
+    f.op_remove_input(b, 1)
+    assert f.descendants(x) == [c, b]
+    f.op_insert_input(b, x, 0)
+    f.op_swap_input(b, 0, 1)
+    assert f.descendants(x) == [c, b, b]
+    let y = f.new_constant(4, 9)
+    f.total_replace(x, y)
+    assert f.vars[x.to_u64()].has_no_descend()
+    assert f.lone_descend(y) == c
+    assert f.input(b, 0) != f.input(b, 1)
+    assert f.vars[f.input(b, 1).to_u64()].offset == 9
+}
+
+test "bank order, opcode moves and marker insertion" {
+    let f = Funcdata.new(0, 1, 2)
+    let block = f.new_block(0, 4)
+    let ret = f.new_op(0, 3)
+    let phi = f.new_op(0, 0)
+    let copy = f.new_op(0, 2)
+    f.op_set_opcode(ret, CPUI_RETURN)
+    f.op_set_opcode(phi, CPUI_MULTIEQUAL)
+    f.op_set_opcode(copy, CPUI_RETURN)
+    f.op_set_opcode(copy, CPUI_COPY)
+    assert f.by_code[10].last == ret
+    f.op_insert_end(ret, block)
+    f.op_insert_begin(phi, block)
+    f.op_insert_begin(copy, block)
+    assert f.blocks[0].first == phi && f.blocks[0].last == ret
+    assert f.ops[copy.to_u64()].next == ret && f.ops[copy.to_u64()].prev == phi
+    assert f.alive.first == ret && f.alive.last == copy && f.dead.first == NIL
+    f.op_destroy(copy)
+    assert f.ops[phi.to_u64()].next == ret && f.dead.first == copy
+    f.destroy_dead()
+    assert f.ops[copy.to_u64()].gone && f.by_code[1].first == NIL
+}
+
+test "both varnode trees distinguish free reads and sort writes by pc then time" {
+    let f = Funcdata.new(0, 1, 2)
+    let p = f.new_op(0, 8)
+    let q = f.new_op(0, 7)
+    let a = f.new_varnode(4, 3, 0)
+    let b = f.new_varnode_out(4, 3, 0, p)
+    let c = f.new_varnode_out(4, 3, 0, q)
+    let d = f.new_varnode(4, 3, 0)
+    let e = f.new_varnode(4, 3, 8)
+    let i = f.set_input_varnode(e)
+    assert f.location_order() == [c, b, a, d, i]
+    assert f.definition_order() == [i, c, b, a, d]
+}

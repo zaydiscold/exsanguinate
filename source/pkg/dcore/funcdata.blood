@@ -1,0 +1,106 @@
+/// Function arenas from funcdata.hh, varnode.hh, op.hh, address.hh and block.hh.
+namespace dcore
+
+pub const NIL: u32 = 0xFFFF_FFFF
+
+@derive(Copy)
+pub struct SeqNum {
+    pub pc: u64
+    pub time: u32
+    pub order: u32 = 0
+}
+
+@derive(Copy)
+pub struct Varnode {
+    pub offset: u64
+    pub nzmask: u64
+    pub consume: u64 = 0
+    pub space: u32
+    pub size: u32
+    pub def: u32 = NIL
+    pub flags: u32 = 0
+    pub addl: u32 = 0
+    pub first_use: u32 = NIL
+    pub last_use: u32 = NIL
+    pub gone: bool = false
+}
+
+pub fn Varnode.is_constant(v: Varnode) -> bool { (v.flags & VN_CONSTANT) != 0 }
+pub fn Varnode.is_written(v: Varnode) -> bool { (v.flags & VN_WRITTEN) != 0 }
+pub fn Varnode.is_input(v: Varnode) -> bool { (v.flags & VN_INPUT) != 0 }
+pub fn Varnode.is_free(v: Varnode) -> bool { (v.flags & (VN_INPUT | VN_WRITTEN)) == 0 }
+pub fn Varnode.has_no_descend(v: Varnode) -> bool { v.first_use == NIL }
+
+@derive(Copy)
+pub struct Use { pub op: u32, pub next: u32 = NIL }
+
+@derive(Copy)
+pub struct OpList { pub first: u32 = NIL, pub last: u32 = NIL }
+
+@derive(Copy)
+pub struct PcodeOp {
+    pub seq: SeqNum
+    pub code: u8 = 0
+    pub flags: u32 = OP_DEAD
+    pub addl: u32 = 0
+    pub out: u32 = NIL
+    pub parent: u32 = NIL
+    pub prev: u32 = NIL
+    pub next: u32 = NIL
+    pub bank_prev: u32 = NIL
+    pub bank_next: u32 = NIL
+    pub code_prev: u32 = NIL
+    pub code_next: u32 = NIL
+    pub n_ins: u32
+    ins: u32
+    pub gone: bool = false
+}
+
+pub struct BlockBasic {
+    pub index: u32
+    pub start: u64
+    pub stop: u64
+    pub first: u32 = NIL
+    pub last: u32 = NIL
+    pub pred: Vec<u32>
+    pub succ: Vec<u32>
+    pub idom: u32 = NIL
+}
+
+pub struct Funcdata {
+    pub entry: u64
+    pub code_space: u32
+    pub unique_space: u32
+    pub unique_base: u64 = 0x10000000
+    pub vars: Vec<Varnode>
+    pub ops: Vec<PcodeOp>
+    pub uses: Vec<Use>
+    inputs: Vec<u32>
+    pub blocks: Vec<BlockBasic>
+    pub alive: OpList
+    pub dead: OpList
+    pub by_code: Vec<OpList>
+    pub return_address: Option<sleigh.Var> = .None
+    pub tables: Vec<JumpTable>
+    pub calls: Vec<CallSpec>
+    pub readonly: Vec<(u64, u64)>
+    pub fixups: Vec<Fixup>
+    pub joins: Vec<(sleigh.Var, sleigh.Var)>
+    pub tracked: Vec<Tracked>
+    pub symbols: Vec<FunctionSymbol>
+    pub call_returns: Vec<u64>
+    pub stack_pointer: sleigh.Var
+    pub extra_pop: u32 = 0
+    pub entry_block: u32 = 0
+    pub heritage_pass: u32 = 0
+}
+
+pub fn Funcdata.new(entry: u64, code_space: u32, unique_space: u32) -> Funcdata {
+    Funcdata {
+        entry: entry, code_space: code_space, unique_space: unique_space,
+        vars: [], ops: [], uses: [], inputs: [], blocks: [], alive: OpList {}, dead: OpList {},
+        calls: [], tables: [], readonly: [], fixups: [], joins: [], tracked: [], symbols: [], call_returns: [],
+        stack_pointer: sleigh.Var { space: NIL, size: 0, offset: 0 },
+        by_code: std.Vec.filled(CPUI_MAX.to_u64(), OpList {}),
+    }
+}

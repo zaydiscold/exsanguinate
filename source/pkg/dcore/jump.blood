@@ -1,0 +1,157 @@
+/// Relative address tables and saved returns from jumptable.cc and FlowInfo::recoverJumpTables in flow.cc.
+namespace dcore
+
+pub struct JumpTable {
+    pub op: u32
+    pub addresses: Vec<u64>
+}
+
+fn same_loc(a: Varnode, b: Varnode) -> bool {
+    a.space == b.space && a.offset == b.offset && a.size == b.size
+}
+
+fn Funcdata.last_write(f: Funcdata, before: u32, vn: u32) -> u32 {
+    if vn == NIL { return NIL }
+    let v = f.vars[vn.to_u64()]
+    if v.is_constant() { return NIL }
+    let id = f.ops[before.to_u64()].bank_prev
+    while id != NIL {
+        let p = f.ops[id.to_u64()]
+        if p.out != NIL && same_loc(f.vars[p.out.to_u64()], v) { return id }
+        id = p.bank_prev
+    }
+    NIL
+}
+
+fn Funcdata.known_value(f: Funcdata, before: u32, vn: u32, depth: u32) -> Option<u64> {
+    if vn == NIL || depth == 0 { return .None }
+    let v = f.vars[vn.to_u64()]
+    if v.is_constant() { return .Some(v.offset) }
+    let id = f.last_write(before, vn)
+    if id == NIL { return .None }
+    let p = f.ops[id.to_u64()]
+    if p.n_ins == 0 || p.code == CPUI_LOAD || p.n_ins > 2 { return .None }
+    let a = f.input(id, 0)
+    let b = f.input(id, 1)
+    if p.code == CPUI_INT_XOR && same_loc(f.vars[a.to_u64()], f.vars[b.to_u64()]) { return .Some(0) }
+    let x = f.known_value(id, a, depth - 1)?
+    let y = if b == NIL { 0u64 } else { f.known_value(id, b, depth - 1)? }
+    sleigh.evaluate(p.code.to_u64(), v.size.to_u64(), f.vars[a.to_u64()].size.to_u64(), x, y, 0)
+}
+
+fn Funcdata.pointer_base(f: Funcdata, before: u32, ptr: u32) -> (u32, u64) {
+    let v = ptr
+    let op = before
+    let sum = 0u64
+    loop {
+        let id = f.last_write(op, v)
+        if id == NIL { break }
+        let code = f.ops[id.to_u64()].code
+        if code == CPUI_INT_ADD && f.vars[f.input(id, 1).to_u64()].is_constant() {
+            sum = sum.wrapping_add(f.vars[f.input(id, 1).to_u64()].offset)
+        } else if code != CPUI_COPY { break }
+        v = f.input(id, 0)
+        op = id
+    }
+    (v, sum)
+}
+
+fn Funcdata.saved_return(f: Funcdata, branch: u32) -> bool {
+    let .Some(ra) = f.return_address else { return false }
+    let op = branch
+    let v = f.input(op, 0)
+    loop {
+        let r = f.vars[v.to_u64()]
+        if r.space == ra.space && r.offset == ra.offset && r.size == ra.size { return true }
+        op = f.last_write(op, v)
+        if op == NIL { return false }
+        let p = f.ops[op.to_u64()]
+        if p.code == CPUI_LOAD {
+            let (base, off) = f.pointer_base(op, f.input(op, 1))
+            let store = p.bank_prev
+            while store != NIL {
+                let q = f.ops[store.to_u64()]
+                if q.code == CPUI_STORE {
+                    let (other, delta) = f.pointer_base(store, f.input(store, 1))
+                    if delta == off && same_loc(f.vars[other.to_u64()], f.vars[base.to_u64()]) {
+                        let saved = f.vars[f.input(store, 2).to_u64()]
+                        return saved.space == ra.space && saved.offset == ra.offset && saved.size == ra.size
+                    }
+                }
+                store = q.bank_prev
+            }
+            return false
+        }
+        if p.code == CPUI_INT_AND {
+            let slot = if f.known_value(op, f.input(op, 0), 5) is .Some(_) { 1u32 } else { 0u32 }
+            v = f.input(op, slot)
+        } else if p.code == CPUI_COPY { v = f.input(op, 0) }
+        else { return false }
+    }
+}
+
+fn Funcdata.table_bound(f: Funcdata, branch: u32) -> u64 fails { Unsupported } {
+    let id = branch
+    let guard = false
+    let inclusive = false
+    while id != NIL {
+        let p = f.ops[id.to_u64()]
+        if p.code == CPUI_CBRANCH { guard = true }
+        if guard && p.code == CPUI_BOOL_OR { inclusive = true }
+        if guard && (p.code == CPUI_INT_LESS || p.code == CPUI_INT_LESSEQUAL) {
+            let bound = f.vars[f.input(id, 1).to_u64()]
+            if bound.is_constant() && bound.offset < 65536 {
+                return if inclusive || p.code == CPUI_INT_LESSEQUAL { bound.offset + 1 } else { bound.offset }
+            }
+        }
+        id = p.bank_prev
+    }
+    fail Unsupported.JumpTable
+}
+
+fn Funcdata.recover_table(mut f: Funcdata, l: sleigh.Language, e: sleigh.Engine, id: u32, mut flow: FlowInfo) fails { Unsupported } {
+    if f.saved_return(id) { f.op_set_opcode(id, CPUI_RETURN); return }
+    let add = f.last_write(id, f.input(id, 0))
+    if add == NIL || f.ops[add.to_u64()].code != CPUI_INT_ADD { fail Unsupported.JumpTable }
+    let base = f.known_value(add, f.input(add, 1), 8) ?? fail Unsupported.JumpTable
+    let op = f.last_write(add, f.input(add, 0))
+    while op != NIL && f.ops[op.to_u64()].code != CPUI_LOAD {
+        let c = f.ops[op.to_u64()].code
+        if c != CPUI_COPY && c != CPUI_INT_ZEXT && c != CPUI_INT_SEXT { fail Unsupported.JumpTable }
+        op = f.last_write(op, f.input(op, 0))
+    }
+    if op == NIL { fail Unsupported.JumpTable }
+    let width = f.vars[f.ops[op.to_u64()].out.to_u64()].size
+    if width == 0 || width > 8 { fail Unsupported.JumpTable }
+    let ptr = f.last_write(op, f.input(op, 1))
+    if ptr == NIL || f.ops[ptr.to_u64()].code != CPUI_INT_ADD { fail Unsupported.JumpTable }
+    let left = f.known_value(ptr, f.input(ptr, 0), 10)
+    let right = f.known_value(ptr, f.input(ptr, 1), 10)
+    if left != .Some(base) && right != .Some(base) { fail Unsupported.JumpTable }
+    let limit = f.table_bound(id)?
+    let start = 0u64
+    if left is .Some(x) && right is .Some(y) {
+        let index = (x.wrapping_add(y).wrapping_sub(base) & calc_mask(l.spaces[l.code_space.to_u64()].size)) / width.to_u64()
+        start = if index < limit { index } else { 0 }
+        limit = start + 1
+    }
+    if base < e.base || base - e.base > e.code.len() || limit * width.to_u64() > e.code.len() - (base - e.base) {
+        fail Unsupported.JumpTable
+    }
+    let targets: Vec<u64> = []
+    for index in start..limit {
+        let at = base - e.base + width.to_u64() * index
+        let value = 0u64
+        for j in 0u64..width.to_u64() {
+            let pos = if l.big { j } else { width.to_u64() - j - 1 }
+            value = (value << 8) | e.code[at + pos].to_u64()
+        }
+        let delta = sleigh.evaluate(18, 8, width.to_u64(), value, 0, 0) ?? fail Unsupported.JumpTable
+        let pc = base.wrapping_add(delta) & l.spaces[l.code_space.to_u64()].highest
+        if pc < e.base || pc - e.base >= e.code.len() { fail Unsupported.JumpTable }
+        targets.push(pc)
+        flow.starts.push(pc)
+        flow.pending.push(pc)
+    }
+    f.tables.push(JumpTable { op: id, addresses: move targets })
+}
