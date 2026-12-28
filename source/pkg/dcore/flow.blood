@@ -59,7 +59,7 @@ pub fn Funcdata.new_storage(mut f: Funcdata, loc: sleigh.Var) -> u32 {
 fn Funcdata.emit_input(mut f: Funcdata, op: u32, slot: u32, loc: sleigh.Var) {
     let ref = slot == 0 && (f.ops[op.to_u64()].flags & OP_CODEREF) != 0
     let v = if ref { f.new_varnode(1, loc.space, loc.offset) } else { f.new_storage(loc) }
-    if ref { f.vars[v.to_u64()].flags |= VN_ANNOTATION }
+    if ref { f.vars[v.to_u64()].flags = VN_ANNOTATION | (f.vars[v.to_u64()].flags & (VN_CONSTANT | VN_COVERDIRTY)) }
     f.op_set_input(op, v, slot)
 }
 
@@ -190,8 +190,24 @@ fn Funcdata.xref_control(mut f: Funcdata, mut flow: FlowInfo, first: u32, limit:
             }
         } else if code == CPUI_BRANCHIND { flow.indirect.push(id) }
         else if code == CPUI_CALL || code == CPUI_CALLIND {
+            if code == CPUI_CALLIND {
+                for (site, target) in f.indirect_overrides {
+                    if site != pc { continue }
+                    if parent != NIL {
+                        let (caller, _) = flow.inject[parent.to_u64()]
+                        if f.ops[caller.to_u64()].code == CPUI_CALL {
+                            let refid = f.input(caller, 0)
+                            if f.calls[f.vars[refid.to_u64()].offset].entry == target { break }
+                        }
+                    }
+                    f.op_set_opcode(id, CPUI_CALL)
+                    let dst = f.new_varnode(1, f.code_space, target)
+                    f.op_set_input(id, dst, 0)
+                    break
+                }
+            }
             let noreturn = f.setup_call(id)
-            if code == CPUI_CALL { flow.inject.push((id, parent)) }
+            if f.ops[i].code == CPUI_CALL { flow.inject.push((id, parent)) }
             let override = for at in f.call_returns { if at == pc { break true } } else { false }
             if override {
                 let _ = f.halt(pc, 0)
@@ -256,7 +272,10 @@ fn Funcdata.split_basic(mut f: Funcdata, flow: FlowInfo) fails { Unsupported } {
             let loc = f.vars[f.input(id, 0).to_u64()]
             let rel = flow.relative.get(id) ?? NIL
             let target = if loc.space != 0 { flow.target(loc.offset)? } else if rel == NIL { flow.target(v.fall)? } else { rel }
-            while flow.replaced.contains(target) { target = flow.replaced.get(target) ?? fail Unsupported.NoTarget }
+            loop {
+                let .Some(next) = flow.replaced.lookup(target) else { break }
+                target = next
+            }
             let dest = f.ops[target.to_u64()].parent
             f.add_edge(src, dest)
         }

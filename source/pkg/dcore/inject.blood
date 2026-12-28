@@ -135,7 +135,7 @@ fn Funcdata.do_injection(mut f: Funcdata, mut flow: FlowInfo, op: u32, payload: 
     let starts = (p.flags & OP_STARTBASIC) != 0
     let limit = f.ops.len().to_u32()
     let (_, after) = f.xref_control(mut flow, first, limit, p.seq.pc, mut starts, parent)?
-    if starts && p.bank_next != NIL { f.mark_start(p.bank_next) }
+    if starts { f.mark_start(f.ops[op.to_u64()].bank_next) }
     if payload.incidental {
         for i in first.to_u64()..after.to_u64() {
             if f.ops[i].code == CPUI_COPY { f.ops[i].addl |= OA_INCIDENTAL_COPY }
@@ -151,8 +151,7 @@ fn Funcdata.do_injection(mut f: Funcdata, mut flow: FlowInfo, op: u32, payload: 
         f.ops[last.to_u64()].bank_next = p.bank_next
         f.ops[p.bank_next.to_u64()].bank_prev = last
     }
-    if flow.visited.contains(p.seq.pc) {
-        let v = flow.visited.get(p.seq.pc) ?? fail Unsupported.NoTarget
+    if flow.visited.lookup(p.seq.pc) is .Some(v) {
         if v.first == op {
             flow.visited.insert(p.seq.pc, Visit { first: first, after: after, fall: v.fall })
         }

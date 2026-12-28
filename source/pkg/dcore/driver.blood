@@ -24,7 +24,7 @@ pub fn read_case(args: Vec<str>) -> AnalysisCase needs { std.sys.Fs } fails { st
     AnalysisCase { f: move f, l: move l, e: move e }
 }
 
-fn finish_first(mut f: Funcdata, l: sleigh.Language) {
+pub fn finish_first(mut f: Funcdata, l: sleigh.Language) {
     action_direct_write(mut f, l.big, true)
     action_active_param(mut f, l.big)
     action_return_recovery(mut f, l.big)

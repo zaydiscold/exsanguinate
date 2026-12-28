@@ -118,17 +118,17 @@ fn Funcdata.guard_calls(mut f: Funcdata, r: Region, calls: Vec<u32>, mut writes:
         }
         let translated = r
         let can_register = true
+        let handled = false
         if r.loc.space == STACK_SPACE {
             if site.stack_offset is .Some(off) {
                 translated.loc.offset = r.loc.offset.wrapping_sub(off) & calc_mask(f.stack_pointer.size)
-                if f.guard_stack_result(site, r, off, mut writes) { continue }
+                handled = f.guard_stack_result(site, r, off, mut writes)
             } else { can_register = false }
         }
         let effect = f.call_effect(site, translated.loc)
         let open = site.symbol == NIL || !f.symbols[site.symbol.to_u64()].locked
         let possible = false
-        let handled = false
-        if open && can_register {
+        if !handled && open && can_register {
             if f.candidate(translated, Effect.Output) is .Some(loc) {
                 let caller = loc
                 caller.offset = r.loc.offset + (loc.offset - translated.loc.offset)

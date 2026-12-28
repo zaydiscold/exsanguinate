@@ -160,6 +160,12 @@ pub fn Funcdata.op_uninsert(mut f: Funcdata, op: u32) {
     f.ops[op.to_u64()].next = NIL
 }
 
+pub fn Funcdata.op_unlink(mut f: Funcdata, op: u32) {
+    f.op_unset_output(op)
+    for slot in 0u32..f.ops[op.to_u64()].n_ins { f.op_unset_input(op, slot) }
+    f.op_uninsert(op)
+}
+
 pub fn Funcdata.op_destroy(mut f: Funcdata, op: u32) {
     let p = f.ops[op.to_u64()]
     if p.out != NIL {

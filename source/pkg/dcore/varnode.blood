@@ -203,8 +203,10 @@ pub fn Funcdata.set_input_varnode(mut f: Funcdata, vn: u32) -> u32 {
     for i in 0u64..f.vars.len() {
         let x = f.vars[i]
         if !x.gone && x.is_input() && v.space == x.space && v.offset == x.offset && v.size == x.size {
-            f.total_replace(vn, i.to_u32())
-            f.vars[vn.to_u64()].gone = true
+            if !v.has_no_descend() {
+                f.total_replace(vn, i.to_u32())
+                f.vars[vn.to_u64()].gone = true
+            }
             return i.to_u32()
         }
     }

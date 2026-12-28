@@ -19,7 +19,7 @@ fn Funcdata.split_record(f: Funcdata, v: Varnode, offset: u32) -> bool {
     false
 }
 
-fn Funcdata.split_parts(mut f: Funcdata, id: u32, offset: u32, size: u32, big: bool, high: bool, low: bool) -> SplitPair {
+priv fn Funcdata.split_parts(mut f: Funcdata, id: u32, offset: u32, size: u32, big: bool, high: bool, low: bool) -> SplitPair {
     let v = f.vars[id.to_u64()]
     let lo = if big { size - offset } else { offset }
     let hi = size - lo
@@ -88,7 +88,7 @@ fn Funcdata.split_memory(mut f: Funcdata, l: sleigh.Language, op: u32, pair: Spl
     f.op_set_input(lo, if big { next } else { ptr }, 1)
 }
 
-fn Funcdata.can_split_def(f: Funcdata, op: u32, offset: u32, big: bool, temp: bool) -> bool {
+priv fn Funcdata.can_split_def(f: Funcdata, op: u32, offset: u32, big: bool, temp: bool) -> bool {
     let p = f.ops[op.to_u64()]
     let input = f.vars[f.input(op, 0).to_u64()]
     match p.code {
@@ -124,7 +124,12 @@ fn Funcdata.split_def(mut f: Funcdata, l: sleigh.Language, vn: u32, offset: u32,
     let dst = f.split_parts(vn, offset, v.size, big, true, true)
     if p.code == CPUI_LOAD { f.split_memory(l, op, dst, offset); return dst }
     let src = if p.code == CPUI_PIECE {
-        SplitPair { hi: arg, lo: f.input(op, 1) }
+        let hi = f.vars[arg.to_u64()]
+        let second = f.input(op, 1)
+        let lo = f.vars[second.to_u64()]
+        let high = if hi.is_constant() { f.new_constant(hi.size, hi.offset) } else { arg }
+        let low = if lo.is_constant() { f.new_constant(lo.size, lo.offset) } else { second }
+        SplitPair { hi: high, lo: low }
     } else if p.code == CPUI_INT_ZEXT && !f.vars[arg.to_u64()].is_constant() {
         let n = if big { offset } else { v.size - offset }
         let zero = f.new_constant(n, 0)
@@ -179,12 +184,11 @@ pub fn Funcdata.prefer_split(mut f: Funcdata, l: sleigh.Language) -> Vec<u32> fa
         let rec = f.preferred_splits[k]
         if rec.split_offset == 0 || rec.split_offset >= rec.loc.size { fail Unsupported.InvalidSpec }
         loop {
-            let changed = false
-            for id in f.location_order() {
+            let changed = for id in f.location_order() {
                 let v = f.vars[id.to_u64()]
                 if v.space != rec.loc.space || v.size != rec.loc.size || v.offset != rec.loc.offset { continue }
-                if f.split_register(l, id, rec.split_offset, mut temps) { changed = true; break }
-            }
+                if f.split_register(l, id, rec.split_offset, mut temps) { break true }
+            } else { false }
             if !changed { break }
         }
     }

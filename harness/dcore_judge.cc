@@ -30,8 +30,16 @@ uint4 space(const AddrSpace *s) {
 
 uintb address(const Varnode *v) {
   auto type = v->getSpace()->getType();
+  if ((type == IPTR_IOP || type == IPTR_FSPEC) && v->hasNoDescend()) return nil;
   if (type == IPTR_IOP) return PcodeOp::getOpFromConst(v->getAddr())->getTime();
   if (type == IPTR_FSPEC) return FuncCallSpecs::getFspecFromConst(v->getAddr())->getOp()->getTime();
+  if (v->isConstant() && v->hasNoDescend() && v->getSize() == sizeof(AddrSpace *)) {
+    auto *manager = v->getSpace()->getManager();
+    for (int i=0; i<manager->numSpaces(); ++i) {
+      auto *s = manager->getSpace(i);
+      if (s && uintb(uintp(s)) == v->getOffset()) return space(s);
+    }
+  }
   if (v->isConstant() && !v->hasNoDescend()) {
     auto *op = *v->beginDescend();
     if ((op->code() == CPUI_LOAD || op->code() == CPUI_STORE) && op->getIn(0) == v)
@@ -48,6 +56,13 @@ void node(ostream &out, const Varnode *v) {
       << ' ' << v->getFlags() << ' ' << v->addlflags << ' ' << nz << ' ' << v->getConsume();
 }
 
+void live_node(ostream &out, const Varnode *v) {
+  node(out,v);
+  if (!v || v->hasNoDescend() || std::next(v->beginDescend()) == v->endDescend()) return;
+  out << " U";
+  for (auto i=v->beginDescend(); i!=v->endDescend(); ++i) out << ' ' << (*i)->getTime();
+}
+
 // Never dereference a stale guard when a previous action retired its op.
 void ranges(ostream &out, const Funcdata &fd) {
   auto &h = fd.heritage;
@@ -55,8 +70,12 @@ void ranges(ostream &out, const Funcdata &fd) {
   int n = 0;
   for (auto &info : h.infolist) if (info.space) ++n;
   out << ' ' << n;
-  for (auto &info : h.infolist) if (info.space)
-    out << ' ' << space(info.space) << ' ' << info.deadcodedelay << ' ' << (info.deadremoved > 0);
+  auto &overrides = fd.localoverride.deadcodedelay;
+  for (auto &info : h.infolist) if (info.space) {
+    auto index = info.space->getIndex();
+    out << ' ' << space(info.space) << ' ' << info.deadcodedelay << ' ' << (info.deadremoved > 0)
+        << ' ' << (index < overrides.size() ? uint4(overrides[index]) : nil);
+  }
   auto &hist = h.globaldisjoint.themap;
   out << ' ' << hist.size();
   for (auto &r : hist)
@@ -185,7 +204,8 @@ string snapshot(const string &action, const Funcdata &fd) {
   for (int i = 0; i < cfg.getSize(); ++i) {
     auto *b = static_cast<BlockBasic *>(cfg.getBlock(i));
     out << ' ' << std::distance(b->beginOp(), b->endOp());
-    for (auto it = b->beginOp(); it != b->endOp(); ++it) out << ' ' << (*it)->getTime();
+    for (auto it = b->beginOp(); it != b->endOp(); ++it)
+      out << ' ' << (*it)->getTime() << ' ' << (*it)->getSeqNum().getOrder();
   }
   for (auto it = fd.beginOpAlive(); it != fd.endOpAlive(); ++it) out << ' ' << (*it)->getTime();
   return out.str();
@@ -207,12 +227,12 @@ string state(const Funcdata &fd) {
     for (auto it = b->beginOp(); it != b->endOp(); ++it) {
       auto *p = *it;
       out << " O " << p->getTime() << ' ' << p->getAddr().getOffset() << ' ' << int(p->code())
-          << ' ' << p->flags << ' ' << p->addlflags;
-      node(out, p->getOut());
+          << ' ' << p->getSeqNum().getOrder() << ' ' << p->flags << ' ' << p->addlflags;
+      live_node(out, p->getOut());
       for (int j = 0; j < p->numInput(); ++j) {
         auto *v = p->getIn(j);
         if (v->isWritten()) out << " @" << v->getDef()->getTime();
-        else node(out, v);
+        else live_node(out, v);
       }
     }
   }
@@ -224,6 +244,16 @@ string state(const Funcdata &fd) {
            std::make_tuple(space(b->getSpace()), b->getOffset(), b->getSize());
   });
   for (auto *v : inputs) { out << " I"; node(out, v); }
+  vector<string> free;
+  for (auto it=fd.beginLoc(); it!=fd.endLoc(); ++it) {
+    auto *v = *it;
+    if (!v->isFree() || !v->hasNoDescend()) continue;
+    ostringstream item;
+    node(item,v);
+    free.push_back(item.str());
+  }
+  sort(free.begin(),free.end());
+  for (auto &s : free) out << " F" << s;
   out << " A";
   for (auto it = fd.beginOpAlive(); it != fd.endOpAlive(); ++it) out << ' ' << (*it)->getTime();
   return out.str();
@@ -266,9 +296,10 @@ void generated(Funcdata &fd, int mode, uintb salt) {
   auto loc = [&](int n, uintb offset) { return fd.newVarnode(n, Address(ss, offset)); };
   auto temp = [&](int n) { return fd.newUnique(n); };
   if (mode >= 20) {
-    auto reg = arch.translate->getRegister("EAX");
-    auto other = arch.translate->getRegister("EDX");
-    auto pointer = arch.translate->getRegister("ECX");
+    bool big = ram->isBigEndian();
+    auto reg = arch.translate->getRegister(big ? "r3" : "EAX");
+    auto other = arch.translate->getRegister(big ? "r4" : "EDX");
+    auto pointer = arch.translate->getRegister(big ? "r5" : "ECX");
     auto raw = [&](VarnodeData v) { return fd.newVarnode(v.size, v.getAddr()); };
     arch.splitrecords.clear();
     arch.splitrecords.push_back({reg, 2});
@@ -366,13 +397,26 @@ void generated(Funcdata &fd, int mode, uintb salt) {
     emit(tail, CPUI_INT_XOR, dst, {read, fd.newConstant(size, 5)});
     read = dst;
   }
-  emit(tail, CPUI_RETURN, nullptr, {fd.newConstant(4, 0), read});
+  auto *ret = emit(tail, CPUI_RETURN, nullptr, {fd.newConstant(4, 0), read});
   fd.structureReset();
   fd.heritage.buildInfoList();
   fd.opHeritage();
   deadcalls[&fd] = 1;
   ActionHeritage h("base");
   ActionDeadCode d("deadcode");
+  if (mode >= 4) {
+    fd.opHeritage();
+    deadcalls[&fd] = 0;
+    d.reset(fd);
+    d.perform(fd);
+    // A transformation introduces a read of a stack location after cleanup.
+    int bytes = (mode & 2) ? 1 : size;
+    auto *copy = fd.newOp(1,ret->getAddr());
+    fd.opSetOpcode(copy,CPUI_COPY);
+    fd.opSetInput(copy,loc(bytes,base + ((mode & 2) ? size - 1 : 0)),0);
+    fd.opSetOutput(copy,temp(bytes));
+    fd.opInsertBefore(copy,ret);
+  }
   h.reset(fd); d.reset(fd);
   h.perform(fd);
   d.perform(fd);
@@ -382,10 +426,21 @@ void generated(Funcdata &fd, int mode, uintb salt) {
 #include "dcore_inject.hh"
 
 namespace ghidra {
-void dcore_values(const Funcdata &fd, ValueSetSolver &solver, const vector<PcodeOp *> &reads, bool full) {
+void dcore_values(const Funcdata &fd, ValueSetSolver &solver, const vector<PcodeOp *> &reads, bool full, int updates, int second) {
   ostringstream row, result;
   row << snapshot(full ? "full" : "partial", fd) << ' ' << reads.size();
-  result << "V " << solver.getNumIterations();
+  result << "V " << solver.getNumIterations() << ' ' << updates << ' ' << second;
+  vector<Varnode *> vars(fd.beginLoc(), fd.endLoc());
+  sort(vars.begin(), vars.end(), [](Varnode *a, Varnode *b) { return a->getCreateIndex() < b->getCreateIndex(); });
+  map<Varnode *,uint4> ids;
+  for (auto *v : vars) ids.emplace(v,ids.size());
+  for (auto it=solver.beginValueSets(); it!=solver.endValueSets(); ++it) {
+    auto &r = it->getRange();
+    result << " N " << ids.at(it->getVarnode()) << ' ' << it->getTypeCode() << ' ' << it->isLeftStable()
+           << ' ' << it->isRightStable() << ' ' << r.isEmpty();
+    if (!r.isEmpty())
+      result << ' ' << r.getMin() << ' ' << r.getEnd() << ' ' << r.getStep() << ' ' << r.getMask();
+  }
   int loads = 0, stores = 0;
   for (auto *op : reads) {
     row << ' ' << op->getTime();
@@ -437,11 +492,12 @@ void dcore_after(const string &name, const Funcdata &fd) {
 } // namespace ghidra
 
 int main(int argc, char **argv) {
-  if (argc != 3 || string(argv[1]) != "generated") return dcore_console(argc, argv);
+  if (argc != 4 || string(argv[1]) != "generated") return dcore_console(argc, argv);
   try {
     startDecompilerLibrary(argv[2]);
     DocumentStorage store;
-    istringstream image(R"(<binaryimage arch="x86:LE:32:default:gcc"><bytechunk space="ram" offset="0">c3</bytechunk></binaryimage>)");
+    istringstream image(string("<binaryimage arch='") + argv[3] +
+                        "'><bytechunk space='ram' offset='0'>00000000</bytechunk></binaryimage>");
     store.registerTag(store.parseDocument(image)->getRoot());
     std::unique_ptr<Architecture> arch(ArchitectureCapability::getCapability("xml")->buildArchitecture("dcore", "", &cerr));
     arch->init(store);

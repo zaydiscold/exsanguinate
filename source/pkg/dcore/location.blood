@@ -35,7 +35,8 @@ fn Funcdata.note_revisit(mut f: Funcdata, l: sleigh.Language, space: u32) {
     if delay == NIL || f.deadcode_delay(l, space) != delay { return }
     for key in f.seen_dead {
         if key == space {
-            f.set_deadcode_delay(space, delay + 1)
+            for (key, _) in f.deadcode_overrides { if key == space { return } }
+            f.deadcode_overrides.push((space, delay + 1))
             f.restart_pending = true
             return
         }
@@ -53,9 +54,7 @@ fn Funcdata.revisit_marker(mut f: Funcdata, vn: u32, r: Region) {
     } else if p.code == CPUI_MULTIEQUAL {
         while pos != NIL && f.ops[pos.to_u64()].code == CPUI_MULTIEQUAL { pos = f.ops[pos.to_u64()].next }
     } else {
-        let src = f.input(v.def, 0)
-        f.total_replace(vn, src)
-        f.op_destroy(v.def)
+        f.op_unlink(v.def)
         return
     }
     f.op_uninsert(v.def)
@@ -122,6 +121,10 @@ fn Funcdata.init_delays(mut f: Funcdata, l: sleigh.Language) {
     }
     let stack_delay = f.deadcode_delay(l, STACK_SPACE)
     f.set_deadcode_delay(STACK_SPACE, stack_delay)
+    for k in 0u64..f.deadcode_overrides.len() {
+        let (space, delay) = f.deadcode_overrides[k]
+        f.set_deadcode_delay(space, delay)
+    }
 }
 
 pub fn Funcdata.num_heritage_passes(f: Funcdata, l: sleigh.Language, space: u32) -> i64 fails { Unsupported } {

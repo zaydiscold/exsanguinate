@@ -25,6 +25,8 @@ pub enum Widener { None, Full }
 pub struct ValueSetSolver {
     pub values: Vec<ValueSet>
     pub iterations: u32 = 0
+    pub partition_updates: u32 = 0
+    pub second_updates: u32 = 0
     work: Vec<u32>
     order: Vec<u32>
     equations: Vec<Vec<Equation>>
@@ -243,7 +245,11 @@ fn ValueSetSolver.iterate(mut s: ValueSetSolver, f: Funcdata, i: u64, full: bool
     let next = s.transfer(f, i, code, n, mut v)
     if next is .Some(range) {
         if range.same(v.range) { s.values[i] = v; return false }
-        if full && v.stop != NIL { next = s.widen(i, v, range) }
+        if v.stop != NIL {
+            s.partition_updates += 1
+            if v.count == 2 { s.second_updates += 1 }
+            if full { next = s.widen(i, v, range) }
+        }
     }
     if next is .Some(result) { v.range = result }
     else { v.relative = false; v.range.set_full(node.size.to_i64()) }
@@ -254,6 +260,8 @@ fn ValueSetSolver.iterate(mut s: ValueSetSolver, f: Funcdata, i: u64, full: bool
 pub fn ValueSetSolver.solve(mut s: ValueSetSolver, f: Funcdata, max: u32, widener: Widener) {
     let full = widener is .Full
     s.iterations = 0
+    s.partition_updates = 0
+    s.second_updates = 0
     for id in s.work { s.values[id.to_u64()].count = 0 }
     let active: Vec<(u64, bool)> = []
     let at = s.order.len()

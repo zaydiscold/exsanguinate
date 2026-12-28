@@ -54,10 +54,22 @@ void dcore_after(const string &, const Funcdata &);''', 1).replace(marker, '''  
         text = (CPP / 'heritage.cc').read_text()
         for marker, change in [
             ('namespace ghidra {', '''namespace ghidra {
-void dcore_values(const Funcdata &, ValueSetSolver &, const vector<PcodeOp *> &, bool);
+template <class Base> struct ObservedWidener : Base {
+  int updates = 0, second = 0;
+  bool doWidening(const ValueSet &v, CircleRange &r, const CircleRange &next) override {
+    ++updates;
+    if (v.getCount() == 2) ++second;
+    return Base::doWidening(v,r,next);
+  }
+};
+void dcore_values(const Funcdata &, ValueSetSolver &, const vector<PcodeOp *> &, bool, int, int);
 void dcore_split(PreferSplitManager &, bool);'''),
-            ('vsSolver.solve(10000,widener);', 'vsSolver.solve(10000,widener); dcore_values(*fd,vsSolver,reads,false);'),
-            ('vsSolver.solve(10000, fullWidener);', 'vsSolver.solve(10000, fullWidener); dcore_values(*fd,vsSolver,reads,true);'),
+            ('WidenerNone widener;', 'ObservedWidener<WidenerNone> widener;'),
+            ('WidenerFull fullWidener;', 'ObservedWidener<WidenerFull> fullWidener;'),
+            ('vsSolver.solve(10000,widener);', 'vsSolver.solve(10000,widener); '
+             'dcore_values(*fd,vsSolver,reads,false,widener.updates,widener.second);'),
+            ('vsSolver.solve(10000, fullWidener);', 'vsSolver.solve(10000, fullWidener); '
+             'dcore_values(*fd,vsSolver,reads,true,fullWidener.updates,fullWidener.second);'),
             ('splitmanage.split();', 'dcore_split(splitmanage,false);'),
             ('splitmanage.splitAdditional();', 'dcore_split(splitmanage,true);'),
         ]:
@@ -112,7 +124,7 @@ def fixtures(jobs):
             raw = invoke([JUDGE], command.encode())
             label = f'{path.name} {name}'
             rows = list(capture(raw, label))
-            if b'Decompilation complete' not in raw and not rows:
+            if b'Decompilation complete' not in raw or not rows:
                 raise RuntimeError(f'{label} {raw[-400:]!r}')
             result.append((arch, rows))
         return result
@@ -120,17 +132,19 @@ def fixtures(jobs):
 
 SUITES = {
     'later': (range(4), ('heritage', 'deadcode')),
+    'revisit': (range(4, 8), ('heritage', 'deadcode')),
     'guards': (range(10, 20), ('partial', 'full', 'heritage')),
     'inject': (range(40, 50), ('inject',)),
     'splits': (range(20, 34), ('split', 'additional')),
+    'splits-be': (range(20, 34), ('split', 'additional')),
 }
 
 
-def generated(count, suite):
+def generated(arch, count, suite):
     modes, keys = SUITES[suite]
     data = ''.join(f'{modes[i % len(modes)]} {i * 33461 + 421}\n' for i in range(count))
     with slot('ghidra'):
-        raw = invoke([JUDGE, 'generated', oracle.HOME], data.encode())
+        raw = invoke([JUDGE, 'generated', oracle.HOME, arch], data.encode())
     rows = list(capture(raw, 'generated'))
     calls = Counter(row[1].split(b' ', 1)[0].decode() for row in rows)
     if any(calls[key] != count for key in keys if key != 'full'):
@@ -150,15 +164,16 @@ def plant(rows):
     if len(rows) < 3:
         raise RuntimeError('Three exact controls required')
     ix = [0, len(rows) // 2, len(rows) - 1]
-    if got[0].startswith(b'I '):
-        got[ix[0]] = got[ix[0]].replace(b'I ', b'I 99 ', 1)
-        got[ix[1]] = got[ix[1]].replace(b' O ', b' O 99 ', 1)
-    elif got[0].startswith(b'V '):
-        got[ix[0]] = got[ix[0]].replace(b'V ', b'V 99 ', 1)
-        got[ix[1]] = got[ix[1]].replace(b' R ', b' R 99 ', 1)
-    else:
-        got[ix[0]] = got[ix[0]].replace(b' B ', b' B 99 ', 1)
-        got[ix[1]] = got[ix[1]].replace(b' O ', b' O 99 ', 1)
+    # Keep arity and field positions intact for the two numeric corruptions.
+    for index, marker, offset in zip(ix, *{
+            b'I': ((b'I', b'O'), (2, 4)),
+            b'V': ((b'N', b'R'), (2, 4)),
+            b'H': ((b'B', b'O'), (1, 5)),
+    }[got[0][:1]]):
+        words = got[index].split()
+        pos = words.index(marker) + offset
+        words[pos] = str(int(words[pos]) ^ 1).encode()
+        got[index] = b' '.join(words)
     got[ix[2]] = got[ix[2]].rsplit(b' ', 1)[0]
     if differences(want, got) != ix:
         raise RuntimeError('Missed planted differences')
@@ -179,12 +194,26 @@ def check(arch, rows, counts, args):
             key = record.split(b' ', 1)[0].decode()
             tally = counts[key]
             tally['calls'] += 1
+            if key == 'inject':
+                fields = record.split()
+                site, nc = int(fields[4]), int(fields[7])
+                direct = any(int(fields[j]) == site for j in range(8, 8 + nc * 3, 3))
+                tally['call' if direct else 'userop'] += 1
+                tally['shifted'] += any(int(x.split()[2]) != 0 for x in ref.split(b' C ')[1:])
             if key in ('partial', 'full'):
+                _, iterations, updates, second, _ = ref.split(b' ', 4)
+                tally['cyclic_updates'] += int(updates) > 0
+                if key == 'full':
+                    tally['widening_attempts'] += int(second) > 0
+                tally['nodes'] += ref.count(b' N ')
                 for item in ref.split(b' R ')[1:]:
                     fields = item.split()
                     tally['loads' if fields[1] == b'2' else 'stores'] += 1
                     if len(fields) == 10 and fields[6] != fields[7]:
                         tally['bounded_reads'] += 1
+            if key in ('heritage', 'deadcode'):
+                tally['max_pass_before'] = max(tally['max_pass_before'], int(record.split(b' ', 8)[7]))
+                tally['restart'] += int(ref.split(b' ', 3)[2])
             tally['changed'] += changed
             if i in wrong:
                 tally['different'] += 1
@@ -199,9 +228,9 @@ def check(arch, rows, counts, args):
         for key, tally in counts.items():
             if not tally['planted']:
                 controls = [actual[i] for i, r in enumerate(batch)
-                            if i not in wrong and r[1].startswith(key.encode() + b' ')]
-                if len(controls) >= 3:
-                    tally['planted'] = plant(controls)
+                            if i not in wrong and r[2] and r[1].startswith(key.encode() + b' ')]
+                if controls:
+                    tally['planted'] = plant(controls if len(controls) >= 3 else controls * 3)
 
 
 def main():
@@ -220,14 +249,23 @@ def main():
         return 0
     failed = False
     if args.cases is None:
-        args.cases = {'later': 2400, 'guards': 10200, 'splits': 7280, 'inject': 4400}[args.suite]
+        args.cases = {'later': 2400, 'revisit': 2400, 'guards': 10200, 'splits': 7280, 'splits-be': 7280, 'inject': 7000}[args.suite]
     if args.cases:
         counts = {key: Counter() for key in SUITES[args.suite][1]}
-        check(ARCH, generated(args.cases, args.suite), counts, args)
+        arch = 'PowerPC:BE:32:default:default' if args.suite == 'splits-be' else ARCH
+        check(arch, generated(arch, args.cases, args.suite), counts, args)
         for key, c in counts.items():
             print(key, 'generated', dict(c), flush=True)
             failed |= c['different'] > 0 or not c['calls'] or (args.cases >= 2000 and
                 (c['changed'] < 2000 or not c['planted']))
+            if args.suite == 'revisit' and args.cases >= 2000:
+                failed |= c['restart'] < 2000
+            if key == 'full' and args.cases >= 10000:
+                failed |= c['widening_attempts'] < 2000
+            if key == 'inject' and args.cases >= 4000:
+                failed |= c['call'] < 2000 or c['userop'] < 2000 or not c['shifted']
+            if key == 'inject' and args.cases >= 7000:
+                failed |= c['shifted'] < 2000
             if key in ('partial', 'full') and args.cases >= 5000:
                 failed |= c['loads'] < 2000 or c['stores'] < 2000
     if not args.no_fixtures:
@@ -249,7 +287,9 @@ def main():
             check(arch, rows, counts, args)
         for key, c in counts.items():
             print(key, 'fixtures', len(jobs), 'functions', dict(c), flush=True)
-            failed |= c['different'] > 0 or (key in ('heritage', 'deadcode') and not c['calls'])
+            failed |= c['different'] > 0 or (key in ('heritage', 'deadcode') and c['no_call'] > 0)
+            if not args.fixtures:
+                failed |= not c['calls'] or (c['changed'] and not c['planted'])
     print(f'{time.monotonic()-start:.2f}s')
     return int(failed)
 

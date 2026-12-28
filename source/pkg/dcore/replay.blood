@@ -70,6 +70,8 @@ fn ReplayReader.metadata(mut r: ReplayReader, mut f: Funcdata) -> u64 fails { Un
         let space = r.id()?
         f.set_deadcode_delay(space, r.id()?)
         if r.id()? != 0 { f.seen_dead.push(space) }
+        let change = r.id()?
+        if change != NIL { f.deadcode_overrides.push((space, change)) }
     }
     let nh = r.word()?
     for _ in 0u64..nh { f.heritage_ranges.push(LocationPass { loc: r.loc()?, pass: r.id()? }) }
@@ -176,7 +178,13 @@ fn ReplayReader.graph(mut r: ReplayReader, mut f: Funcdata, next: u64) fails { U
     f.pad_ops(next)?
     for b in 0u64..nb {
         let n = r.word()?
-        for _ in 0u64..n { f.insert_at(r.id()?, b.to_u32(), NIL) }
+        let orders: Vec<(u32, u32)> = []
+        for _ in 0u64..n {
+            let id = r.id()?
+            orders.push((id, r.id()?))
+            f.insert_at(id, b.to_u32(), NIL)
+        }
+        for (id, value) in orders { f.ops[id.to_u64()].seq.order = value }
     }
     f.alive = OpList {}
     for _ in 0u64..no { f.append_bank(r.id()?, true) }
@@ -194,12 +202,21 @@ fn replay_node(f: Funcdata, id: u32, mut out: std.bytes.Bytes) {
     if id == NIL { out.push_str(" -"); return }
     let v = f.vars[id.to_u64()]
     small_field(mut out, v.space)
-    field(mut out, v.offset)
+    let detached = v.has_no_descend() && (v.space == IOP_SPACE || v.space == FSPEC_SPACE)
+    field(mut out, if detached { NIL.to_u64() } else { v.offset })
     small_field(mut out, v.size)
     small_field(mut out, v.flags)
     small_field(mut out, v.addl)
     field(mut out, v.nzmask)
     field(mut out, v.consume)
+    if v.first_use != v.last_use {
+        out.push_str(" U")
+        let edge = v.first_use
+        while edge != NIL {
+            small_field(mut out, f.uses[edge.to_u64()].op)
+            edge = f.uses[edge.to_u64()].next
+        }
+    }
 }
 
 fn replay_guards(f: Funcdata, guards: Vec<LoadGuard>, mut out: std.bytes.Bytes) {
@@ -226,6 +243,8 @@ fn replay_state(f: Funcdata, mut out: std.bytes.Bytes) {
         small_field(mut out, delay)
         let seen = for key in f.seen_dead { if key == space { break true } } else { false }
         field(mut out, if seen { 1u64 } else { 0u64 })
+        let change = for (key, value) in f.deadcode_overrides { if key == space { break value } } else { NIL }
+        small_field(mut out, change)
     }
     field(mut out, f.heritage_ranges.len())
     for item in f.heritage_ranges {
@@ -257,6 +276,7 @@ fn replay_state(f: Funcdata, mut out: std.bytes.Bytes) {
             small_field(mut out, p.seq.time)
             field(mut out, p.seq.pc)
             field(mut out, p.code.to_u64())
+            small_field(mut out, p.seq.order)
             small_field(mut out, p.flags)
             small_field(mut out, p.addl)
             replay_node(f, p.out, mut out)
@@ -273,11 +293,34 @@ fn replay_state(f: Funcdata, mut out: std.bytes.Bytes) {
         let v = f.vars[id.to_u64()]
         if v.is_input() && v.has_no_descend() { out.push_str(" I"); replay_node(f, id, mut out) }
     }
+    let free: Vec<str> = []
+    for i in 0u64..f.vars.len() {
+        let v = f.vars[i]
+        if v.gone || !v.is_free() || !v.has_no_descend() { continue }
+        let item = std.bytes.Bytes.new()
+        replay_node(f, i.to_u32(), mut item)
+        free.push(std.bytes.to_str(item.view_of()) ?? "")
+    }
+    free.sort_by(|a: str, b: str| -> Ordering { a.cmp(b) })
+    for item in free { out.push_str(" F"); out.push_str(item) }
     out.push_str(" A")
     let op = f.alive.first
     while op != NIL {
         small_field(mut out, op)
         op = f.ops[op.to_u64()].bank_next
+    }
+}
+
+fn replay_value(v: ValueSet, mut out: std.bytes.Bytes) {
+    field(mut out, if v.relative { 1u64 } else { 0u64 })
+    field(mut out, if v.left_stable { 1u64 } else { 0u64 })
+    field(mut out, if v.right_stable { 1u64 } else { 0u64 })
+    field(mut out, if v.range.empty { 1u64 } else { 0u64 })
+    if !v.range.empty {
+        field(mut out, v.range.left)
+        field(mut out, v.range.right)
+        field(mut out, v.range.step)
+        field(mut out, v.range.mask)
     }
 }
 
@@ -295,21 +338,19 @@ fn replay_values(mut r: ReplayReader, f: Funcdata, full: bool, mut out: std.byte
     if full { solver.solve(f, 10000, Widener.Full) }
     out.push_str("V")
     small_field(mut out, solver.iterations)
+    small_field(mut out, solver.partition_updates)
+    small_field(mut out, solver.second_updates)
+    for id in solver.work {
+        out.push_str(" N")
+        small_field(mut out, id)
+        replay_value(solver.values[id.to_u64()], mut out)
+    }
     for op in ids {
         let v = solver.read(f, op) ?? fail Unsupported.MalformedOp
         out.push_str(" R")
         small_field(mut out, op)
         field(mut out, f.ops[op.to_u64()].code.to_u64())
-        field(mut out, if v.relative { 1u64 } else { 0u64 })
-        field(mut out, if v.left_stable { 1u64 } else { 0u64 })
-        field(mut out, if v.right_stable { 1u64 } else { 0u64 })
-        field(mut out, if v.range.empty { 1u64 } else { 0u64 })
-        if !v.range.empty {
-            field(mut out, v.range.left)
-            field(mut out, v.range.right)
-            field(mut out, v.range.step)
-            field(mut out, v.range.mask)
-        }
+        replay_value(v, mut out)
     }
 }
 
@@ -371,6 +412,26 @@ fn raw_location(f: Funcdata, id: u32, mut out: std.bytes.Bytes) {
     small_field(mut out, v.space)
     if v.space == FSPEC_SPACE { small_field(mut out, f.calls[v.offset].op) } else { field(mut out, v.offset) }
     small_field(mut out, v.size)
+    small_field(mut out, v.flags)
+    small_field(mut out, v.addl)
+    field(mut out, v.nzmask)
+    field(mut out, v.consume)
+}
+
+fn ReplayReader.raw_var(mut r: ReplayReader, mut f: Funcdata) -> u32 fails { Unsupported } {
+    let loc = r.loc()?
+    if loc.space == FSPEC_SPACE {
+        let index = for k in 0u64..f.calls.len() {
+            if f.calls[k].op.to_u64() == loc.offset { break k }
+        } else { fail Unsupported.InvalidSpec }
+        loc.offset = index
+    }
+    let id = f.new_storage(loc)
+    f.vars[id.to_u64()].flags = r.id()?
+    f.vars[id.to_u64()].addl = r.id()?
+    f.vars[id.to_u64()].nzmask = r.word()?
+    f.vars[id.to_u64()].consume = r.word()?
+    id
 }
 
 fn replay_injection(mut r: ReplayReader, mut f: Funcdata, mut out: std.bytes.Bytes) fails { Unsupported } {
@@ -389,7 +450,7 @@ fn replay_injection(mut r: ReplayReader, mut f: Funcdata, mut out: std.bytes.Byt
         let code = r.id()?
         let flags = r.id()?
         let addl = r.id()?
-        let dst = if r.id()? != 0 { f.new_storage(r.loc()?) } else { NIL }
+        let dst = if r.id()? != 0 { r.raw_var(mut f)? } else { NIL }
         let n = r.id()?
         let op = f.new_op(n, pc)
         f.op_set_opcode(op, code.to_u8())
@@ -397,12 +458,7 @@ fn replay_injection(mut r: ReplayReader, mut f: Funcdata, mut out: std.bytes.Byt
         f.ops[time].addl = addl
         if dst != NIL { f.op_set_output(op, dst) }
         for slot in 0u32..n {
-            let loc = r.loc()?
-            if loc.space == FSPEC_SPACE {
-                let index = for k in 0u64..nc { if f.calls[k].op.to_u64() == loc.offset { break k } } else { fail Unsupported.InvalidSpec }
-                loc.offset = index
-            }
-            let vn = f.new_storage(loc)
+            let vn = r.raw_var(mut f)?
             f.op_set_input(op, vn, slot)
         }
     }
@@ -415,6 +471,8 @@ fn replay_injection(mut r: ReplayReader, mut f: Funcdata, mut out: std.bytes.Byt
     let key = if user { refid } else { f.calls[refid].entry }
     let payload = InjectPayload { userop: user, key: key, incidental_copy: r.id()? != 0,
         paramshift: r.id()?, input_sizes: r.ids()?, ops: [] }
+    let overrides = r.word()?
+    for _ in 0u64..overrides { f.indirect_overrides.push((r.word()?, r.word()?)) }
     let size = r.id()?
     if size != NIL { payload.output_size = .Some(size) }
     let n = r.word()?

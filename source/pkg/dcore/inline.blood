@@ -2,6 +2,13 @@
 namespace dcore
 
 fn Funcdata.raw_delete(mut f: Funcdata, op: u32) {
+    for slot in 0u32..f.ops[op.to_u64()].n_ins {
+        let arg = f.input(op, slot)
+        if arg != NIL {
+            f.op_unset_input(op, slot)
+            f.vars[arg.to_u64()].gone = true
+        }
+    }
     f.op_destroy(op)
     f.remove_bank(op)
     f.remove_code(op)
@@ -11,7 +18,7 @@ fn Funcdata.raw_delete(mut f: Funcdata, op: u32) {
 fn Funcdata.jump_to(mut f: Funcdata, op: u32, pc: u64, size: u32) {
     f.op_set_opcode(op, CPUI_BRANCH)
     let dest = f.new_varnode(size, f.code_space, pc)
-    f.vars[dest.to_u64()].flags |= VN_ANNOTATION
+    f.vars[dest.to_u64()].flags = VN_ANNOTATION | VN_COVERDIRTY
     f.op_set_input(op, dest, 0)
 }
 
@@ -60,10 +67,10 @@ fn Funcdata.inline_calls(mut f: Funcdata, l: sleigh.Language, mut e: sleigh.Engi
         let first = f.ops.len().to_u32()
         f.expand_flow(l, mut e, mut nested)?
         let hard = for i in first.to_u64()..f.ops.len() {
-            if (f.ops[i].flags & (OP_BRANCH | OP_CALL)) != 0 { break true }
+            if !f.ops[i].gone && (f.ops[i].flags & (OP_BRANCH | OP_CALL)) != 0 { break true }
         } else { false }
         if !hard {
-            f.splice_straight(mut flow, site.op, first)?
+            f.splice_straight(mut flow, site.op, nested.target(site.entry)?)?
             pos -= 1
             f.delete_call_spec(pos)
             continue
@@ -71,7 +78,7 @@ fn Funcdata.inline_calls(mut f: Funcdata, l: sleigh.Language, mut e: sleigh.Engi
         if resume == call.seq.pc { fail Unsupported.NoTarget }
         f.mark_start(call.bank_next)
         for i in first.to_u64()..f.ops.len() {
-            if f.ops[i].code == CPUI_RETURN { f.jump_to(i.to_u32(), resume, 1) }
+            if !f.ops[i].gone && f.ops[i].code == CPUI_RETURN { f.jump_to(i.to_u32(), resume, 1) }
         }
         for (pc, v) in nested.visited.entries() { flow.visited.insert(pc, v) }
         for (id, dst) in nested.relative.entries() { flow.relative.insert(id, dst) }

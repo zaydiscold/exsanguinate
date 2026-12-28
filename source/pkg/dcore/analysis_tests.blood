@@ -216,12 +216,17 @@ test "the stack return is translated to the caller and preserves bytes on both s
     let target = f.new_varnode(8, FSPEC_SPACE, 0)
     f.op_set_input(op, target, 0)
     f.op_insert_end(op, b)
-    f.calls.push(CallSpec { op: op, entry: 8, symbol: 0, stack_offset: .Some(16u64) })
+    let area = sleigh.Var { space: STACK_SPACE, offset: 0, size: 16 }
+    f.calls.push(CallSpec { op: op, entry: 8, symbol: 0, stack_offset: .Some(16u64),
+        input_active: true, stack_input: .Some(area), stack_align: 4 })
     let loc = sleigh.Var { space: STACK_SPACE, offset: 16, size: 8 }
     let r = Region { loc: loc, id: 0, big: false, addr_size: 4 }
     let writes: Vec<u32> = []
     f.guard_calls(r, [0u32], mut writes)
     assert writes.len() == 1
+    assert f.ops[op.to_u64()].n_ins == 2
+    let arg = f.vars[f.input(op, 1).to_u64()]
+    assert arg.space == STACK_SPACE && arg.offset == loc.offset && arg.size == loc.size
     let call_out = f.vars[f.ops[op.to_u64()].out.to_u64()]
     assert call_out.offset == 18 && call_out.size == 4
     let joined = f.vars[writes[0].to_u64()]
@@ -382,4 +387,112 @@ test "guard ranges retain steps, discard pure width bounds and clip at wraparoun
     g.establish_range(GuardRange { minimum: 0xfff0, count: 4, left_stable: true }, 0xffff)
     g.finalize_range(GuardRange { minimum: 0xfff0, end: 4, count: 20 }, 0xffff)
     assert g.maximum == 0xffff && !g.bounded
+}
+
+test "injected relative branch falls through within a moved sequence and retargets its caller" {
+    let f = Funcdata.new(0, 1, 2)
+    let flow = FlowInfo.new(0)
+    let op = f.new_op(2, 0)
+    f.op_set_opcode(op, CPUI_CALLOTHER)
+    let code = f.new_constant(4, 7)
+    let flag = f.new_varnode(1, 3, 1)
+    f.op_set_all_input(op, [code, flag])
+    f.mark_start(op)
+    let end = f.halt(0, 0)
+    flow.visited.insert(0, Visit { first: op, after: end + 1, fall: 1 })
+    let skip = InjectOperand { loc: sleigh.Var { space: 0, size: 4, offset: 2 } }
+    let cond = InjectOperand { loc: sleigh.Var { space: 3, size: 1, offset: 0 }, binding: .Input }
+    let dst = InjectOperand { loc: sleigh.Var { space: 3, size: 1, offset: 2 } }
+    let branch = InjectOp { code: CPUI_CBRANCH, inputs: [skip, cond] }
+    let a = InjectOp { code: CPUI_COPY, out: .Some(dst), inputs: [cond] }
+    let b = InjectOp { code: CPUI_COPY, out: .Some(dst), inputs: [cond] }
+    f.injections.push(InjectPayload { userop: true, key: 7, input_sizes: [1],
+        incidental_copy: true, ops: [move branch, move a, move b] })
+    flow.inject.push((op, NIL))
+    f.inject_pcode(mut flow)?
+    let first = flow.target(0)?
+    assert first == end + 1 && f.ops[op.to_u64()].gone
+    assert f.vars[f.input(first, 0).to_u64()].size == 1
+    assert f.vars[f.input(first, 1).to_u64()].offset == 1
+    assert f.ops[first.to_u64()].addl == 0
+    assert (f.ops[(first + 1).to_u64()].addl & OA_INCIDENTAL_COPY) != 0
+    f.split_basic(flow)?
+    assert f.blocks.len() == 3
+    assert f.blocks[0].succ == [1, 2]
+    assert f.blocks[1].succ == [2]
+    assert f.blocks[2].last == end
+    assert valid(f)
+}
+
+test "an injection cannot reapply its own call fixup and a surviving call keeps its reference" {
+    let f = Funcdata.new(0, 1, 2)
+    let flow = FlowInfo.new(0)
+    for i in 0u32..2 {
+        let op = f.new_op(1, 0)
+        f.op_set_opcode(op, CPUI_CALL)
+        let target = f.new_varnode(1, 1, i.to_u64() + 1)
+        f.op_set_input(op, target, 0)
+        let _ = f.setup_call(op)
+    }
+    let target = InjectOperand { binding: .Target, loc: sleigh.Var { space: 1, size: 4, offset: 0 } }
+    let call = InjectOp { code: CPUI_CALL, inputs: [target] }
+    f.injections.push(InjectPayload { userop: false, key: 1, input_sizes: [], ops: [move call], paramshift: 1 })
+    flow.inject.push((0, NIL))
+    f.inject_pcode(mut flow)?
+    assert f.calls.len() == 2 && f.ops.len() == 3
+    assert f.calls[1].entry == 1 && f.calls[1].paramshift == 1
+    assert f.vars[f.input(1, 0).to_u64()].offset == 0
+    assert f.vars[f.input(2, 0).to_u64()].offset == 1
+    let block = f.new_block(0, 0)
+    f.op_insert_end(2, block)
+    f.op_insert_end(1, block)
+    f.sort_call_specs()
+    assert f.calls[0].op == 2 && f.calls[1].op == 1
+    assert f.vars[f.input(1, 0).to_u64()].offset == 1
+    assert f.vars[f.input(2, 0).to_u64()].offset == 0
+    assert valid(f)
+}
+
+test "invalid operand sizes fail before the raw op bank changes" {
+    let f = Funcdata.new(0, 1, 2)
+    let flow = FlowInfo.new(0)
+    let op = f.new_op(2, 0)
+    f.op_set_opcode(op, CPUI_CALLOTHER)
+    let key = f.new_constant(4, 5)
+    let arg = f.new_varnode(1, 3, 1)
+    f.op_set_all_input(op, [key, arg])
+    let src = InjectOperand { binding: .Input, loc: sleigh.Var { space: 0, size: 4, offset: 0 } }
+    let ret = InjectOp { code: CPUI_RETURN, inputs: [src] }
+    f.injections.push(InjectPayload { userop: true, key: 5, input_sizes: [4], ops: [move ret] })
+    flow.inject.push((op, NIL))
+    let error = try { f.inject_pcode(mut flow)?; false } catch { err => err == Unsupported.InvalidSpec }
+    assert error && f.ops.len() == 1 && f.dead.first == op && f.dead.last == op
+    assert valid(f)
+}
+
+test "value set reads retain the stack base and exclusive upper bound through both solves" {
+    let f = Funcdata.new(0, 1, 2)
+    let block = f.new_block(0, 0)
+    let sp = f.new_varnode(4, 3, 0)
+    let _ = f.set_input_varnode(sp)
+    let add = f.new_op(2, 0)
+    f.op_set_opcode(add, CPUI_INT_ADD)
+    let delta = f.new_constant(4, 12)
+    f.op_set_all_input(add, [sp, delta])
+    let ptr = f.new_unique_out(4, add)
+    f.op_insert_end(add, block)
+    let store = f.new_op(3, 0)
+    f.op_set_opcode(store, CPUI_STORE)
+    let space = f.new_constant(8, 1)
+    let value = f.new_constant(4, 0)
+    f.op_set_all_input(store, [space, ptr, value])
+    f.op_insert_end(store, block)
+    let solver = ValueSetSolver.establish(f, [ptr], [store], sp, false)
+    for pass in 0u32..2 {
+        solver.solve(f, 100, if pass == 0 { Widener.None } else { Widener.Full })
+        let v = solver.read(f, store) ?? fail Unsupported.MalformedOp
+        assert v.relative && v.left_stable && v.right_stable
+        assert v.range.left == 12 && v.range.right == 13
+    }
+    assert valid(f)
 }

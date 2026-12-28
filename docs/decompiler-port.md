@@ -17,6 +17,9 @@ Checked on 2026-12-28 by running both programs on the same input. Each command a
 | `dcore` | Raw state after flow following, 158 of 158 fixture functions | 0 | `harness/dcore_check.py --quiet --stage all` |
 | `dcore` | State after SSA construction, 158 of 158 | 0 | same |
 | `dcore` | State after dead code removal, 158 of 158 | 0 | same |
+| `dcore` | Later rounds of SSA construction and dead code removal: 1,981 fixture steps and 9,600 generated graphs | 0 | `harness/dcore_replay.py --suite later`, then `--suite revisit --no-fixtures` |
+| `dcore` | Value ranges that guard memory reads: 8 fixture steps and 18,360 generated graphs | 0 | `harness/dcore_replay.py --suite guards --no-fixtures` |
+| `dcore` | Splitting preferred registers, 14,560 graphs in both byte orders. Injected instruction bodies, 7,000 graphs and 8 fixture steps | 0 | `--suite splits`, `splits-be` and `inject`, each with `--no-fixtures` |
 | `dproto` | 2,666,770 rows of parameter assignment, register effects and recovery over all 271 processor and compiler selections | 6 to 8 | `harness/dproto_check.py --skip-build --details 0` |
 | `dtypes` | 1,049,773 lines of layout, ordering, casts and declarations | 0 | `harness/dtypes_check.py --self-test` |
 | `dblocks` | 23,417 control flow graphs, 162 of them from the fixtures | 0 | `harness/dblocks_check.py --count 20500 --stress --fixtures --large` |
