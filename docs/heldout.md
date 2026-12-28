@@ -5,7 +5,7 @@ Neither program had seen these functions before. We compiled released C librarie
 **Where Exsanguinate loses**
 
 - It refused 1,118 of 3,432 vector and checksum configurations and 54 of 1,496 ordinary ones. Ghidra refused none.
-- With function-start and unwind hints removed, it found 0 of 3,483 function starts in the first corpus and 0 of 3,056 in the second. Ghidra found 2,214 and 2,204. With the hints present both find nearly all of them.
+- With function-start and unwind hints removed, it found 0 of 3,483 function starts in the first corpus and 0 of 3,056 in the second. Ghidra found 2,214 and 2,204. With the hints present both find nearly all of them. A [later version](lanes/discover.md) finds 3,406 and 2,506, but it also reports 594 false starts in the second corpus, where Ghidra reports 38.
 - It covers far less. The C it does print is often wrong or does not compile either: 408 of its 2,215 compiled vector outputs behave differently.
 
 **Where it wins**

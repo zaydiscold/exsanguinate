@@ -9,8 +9,10 @@ fn reached_calls(im: Image, bytes: [u8], mut starts: Vec<u64>, mut patterns: Map
         let size = if im.regions[i].exec { im.code(bytes, i).len } else { 0 }
         regions.push(VisitRegion { seen: Vec.filled(size, 0u8) })
     }
-    let infer = im.kind == "ELF64" && !im.listed && im.starts.len() == 0
-    let backward: Vec<(u64, u64)> = []
+    if !im.listed && im.starts.len() == 0 && (im.kind == "Mach-O 64" || im.kind == "ELF64" || im.kind == "PE") {
+        discover(im, bytes, mut starts, mut patterns, move regions)
+        return
+    }
     let work: Vec<(u64, bool)> = []
     for seed in starts { work.push((seed, false)) }
     let known_end: Map<u64, bool> = Map.new()
@@ -55,7 +57,6 @@ fn reached_calls(im: Image, bytes: [u8], mut starts: Vec<u64>, mut patterns: Map
             } else if last.k == Il.Jump || last.k == Il.CJump {
                 if last.a is Arg.Const(to) {
                     work.push((to, false))
-                    if infer && to < pc && to >= base { backward.push((pc, to)) }
                 }
                 if last.k == Il.Jump { break }
             } else if last.k == Il.Return {
@@ -64,105 +65,4 @@ fn reached_calls(im: Image, bytes: [u8], mut starts: Vec<u64>, mut patterns: Map
             } else if last.k == Il.Trap || last.k == Il.Unknown { break }
         }
     }
-    if !infer { return }
-    // Only cross an independently known boundary. Never let one inferred
-    // tail transfer justify another, or split at the back edge of a loop.
-    starts.sort_unstable()
-    let original = starts.len()
-    for (pc, to) in backward {
-        let low = 0u64
-        let high = original
-        while low < high {
-            let mid = low + (high - low) / 2
-            if starts[mid] < to { low = mid + 1 } else { high = mid }
-        }
-        if low == original || starts[low] == to || starts[low] > pc { continue }
-        let r = im.exec_region(to) ?? continue
-        let off = to - im.regions[r].addr
-        let code = im.code(bytes, r)
-        if off >= code.len || regions[r].seen[off] == 0 || regions[r].seen[off] == 2 { continue }
-        if off != 0 && !after_return(im.arch, code, off, regions[r].seen, true) { continue }
-        starts.push(to)
-        patterns.insert(to, "tail-branch")
-    }
-    for r in 0u64..im.regions.len() {
-        if !im.regions[r].exec { continue }
-        let code = im.code(bytes, r)
-        let base = im.regions[r].addr
-        let align: u64 = if im.arch == Arch.A64 { 4 } else { 16 }
-        let at = (align - (base % align)) % align
-        while at + 4 <= code.len {
-            if regions[r].seen[at] == 0 && frame_header(im.arch, code, at) && after_return(im.arch, code, at, regions[r].seen, false) &&
-                framed_leaf(im.arch, code, at, base + at, regions[r].seen, mut decoder) {
-                starts.push(base + at)
-                patterns.insert(base + at, "pattern")
-            }
-            at += align
-        }
-    }
-}
-
-// Strict subset of Ghidra x86-64gcc and AARCH64_LE pattern pairs. Require
-// a return before the alignment run, then a matching frame restore and return.
-// Keep this separate from proven entry records and reachable call targets.
-priv fn framed_leaf(arch: Arch, bytes: [u8], off: u64, pc: u64, seen: Vec<u8>, mut decoder: Lifter) -> bool {
-    let inst = Lifted.new()
-    let at = off
-    for _ in 0u64..128 {
-        if at >= bytes.len { return false }
-        inst.ops.clear()
-        let (n, translated) = decoder.step(arch, bytes, at, pc + (at - off), mut inst)
-        if !translated || n == 0 || n > bytes.len - at { return false }
-        for j in at..at + n { if seen[j] != 0 { return false } }
-        for op in inst.ops {
-            if op.k == Il.Return {
-                if at - off < 5 { return false }
-                if arch == Arch.A64 {
-                    if std.bytes.load_u32_le(bytes, at) != 0xd65f03c0 { return false }
-                    let setup = std.bytes.load_u32_le(bytes, off)
-                    let restore = std.bytes.load_u32_le(bytes, at - 4)
-                    if setup == 0xa9bf7bfd { return restore == 0xa8c17bfd }
-                    return restore == (setup ^ 0x40000000)
-                }
-                return bytes[at] == 0xc3 && (bytes[at - 1] == 0x5d || bytes[at - 1] == 0xc9)
-            }
-            if op.k == Il.Trap || op.k == Il.Unknown || op.k == Il.Jump || op.k == Il.CJump || op.k == Il.Call { return false }
-        }
-        at += n
-    }
-    false
-}
-
-priv fn frame_header(arch: Arch, bytes: [u8], at: u64) -> bool {
-    let word = std.bytes.load_u32_le(bytes, at)
-    if arch != Arch.A64 { return word == 0xe5894855 }
-    // AARCH64_LE_patterns.xml also allows SUB SP, SP, #imm. Require
-    // a positive ABI-aligned allocation and the matching ADD before RET.
-    word == 0xa9bf7bfd || (word & 0xffe03fff) == 0xd10003ff && (word & 0x001fc000) != 0
-}
-
-priv fn after_return(arch: Arch, bytes: [u8], at: u64, seen: Vec<u8>, reached: bool) -> bool {
-    let before = at
-    if arch == Arch.A64 {
-        while before >= 4 && at - before <= 8 {
-            let word = std.bytes.load_u32_le(bytes, before - 4)
-            if word == 0xd65f03c0 { return !reached || seen[before - 4] == 3 }
-            if word != 0xd503201f { break }
-            before -= 4
-        }
-        return false
-    }
-    let decoder = X86.new()
-    while before > 0 && at - before <= 15 {
-        before -= 1
-        if bytes[before] != 0xc3 || reached && seen[before] != 3 { continue }
-        let i = before + 1
-        while i < at {
-            let n = decoder.decode(bytes, i, i)
-            if n == 0 || !(decoder.op == 0x90 || decoder.op == 0x0f && decoder.op2 == 0x1f) { break }
-            i += n
-        }
-        return i == at
-    }
-    false
 }

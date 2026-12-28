@@ -13,6 +13,7 @@ pub struct Func {
 pub fn functions(im: Image, bytes: [u8]) -> Vec<Func> {
     let at: Vec<u64> = []
     for s in im.starts { at.push(s) }
+    for s in im.exports { at.push(s) }
     if im.entry is .Some(e) { at.push(e) }
     for s in im.syms { if s.function { at.push(s.addr) } }
     at.sort_unstable()
@@ -38,6 +39,7 @@ pub fn functions(im: Image, bytes: [u8]) -> Vec<Func> {
         if count > 0 && out[count - 1].end > a { out[count - 1].end = a }
         while seed < seeds.len() && seeds[seed] < a { seed += 1 }
         let evidence = if im.entry == .Some(a) { "entry" }
+            else if (patterns.get(a) ?? "") == "export" { "export" }
             else if seed < seeds.len() && seeds[seed] == a { "file" }
             else { patterns.get_cloned(a) ?? "reachable-call" }
         out.push(Func { addr: a, end: r.addr + r.len, sym: sym, evidence: evidence.clone() })

@@ -176,7 +176,7 @@ fn desk_core(mut out: std.bytes.Bytes) {
     out.push_str("  if(f){\n")
     out.push_str("    el('title').textContent=displayName(f).slice(0,512)+' · '+f.address;\n")
     out.push_str("    const naming=f.named_by_file===true?'File symbol':f.named_by_file===false?'Generated name':'Name source unknown';\n")
-    out.push_str("    const source=({'entry':'Program entry','file':'File record','pattern':'Pattern match · unconfirmed','reachable-call':'Reachable call'})[f.start_evidence]||'Start unconfirmed';    el('origin').textContent=!project.functions.length?'Raw range · No function boundaries':(displayName(f)!==originalName(f)?'Renamed from '+originalName(f).slice(0,160)+' · ':'')+naming+(f.import?' · Import':'')+' · '+source+' · End unconfirmed';\n")
+    out.push_str("    const source=({'entry':'Program entry','file':'File record','pattern':'Pattern match · unconfirmed','reachable-call':'Reachable call','export':'Export record','initializer':'Initializer address · unconfirmed','pointer-table':'Pointer table · unconfirmed','initial-callback':'Initial callback · unconfirmed','tail-branch':'Tail branch · unconfirmed','section-start':'Section start · unconfirmed','after-terminator':'After terminator · unconfirmed','return-pattern':'Return pattern · unconfirmed'})[f.start_evidence]||'Start unconfirmed';    el('origin').textContent=!project.functions.length?'Raw range · No function boundaries':(displayName(f)!==originalName(f)?'Renamed from '+originalName(f).slice(0,160)+' · ':'')+naming+(f.import?' · Import':'')+' · '+source+' · End unconfirmed';\n")
     out.push_str("  }\n")
     out.push_str("  else{el('title').textContent='No function selected';el('origin').textContent='';}\n")
     out.push_str("  renderProgram(i);\n")

@@ -33,6 +33,10 @@ pub struct Image {
     pub starts: Vec<u64>
     /// The file has a list of every function: `starts` is complete.
     pub listed: bool
+    /// Public entry records can be present without a complete start table.
+    pub exports: Vec<u64> = []
+    pub islands: Vec<(u64, u64)> = []
+    pub rebases: Map<u64, u64> = Map.new()
 }
 
 /// The bytes of a region, cut short if the file ends early.
@@ -131,9 +135,16 @@ priv fn load_elf(bytes: [u8]) -> Option<Image> {
             let .Some(home) = s.section else { continue }
             if kind == 3 || kind == 4 || s.name.len == 0 || s.name.starts_with("$") { continue }
             let at: u64 = s.value + (if rel && home < file.shdrs.len() { file.shdrs[home].sh_offset } else { 0 })
-            if kind == 2 { im.starts.push(at) }
+            if kind == 2 {
+                if !rel && !im.listed && file.shdrs[s.table].sh_type == 11 { im.exports.push(at) }
+                else { im.starts.push(at) }
+            }
             im.syms.push(Sym { addr: at, name: s.name.clone() })
         }
+    }
+    if im.starts.len() > 0 {
+        for addr in im.exports { im.starts.push(addr) }
+        im.exports.clear()
     }
     if !rel { elf_stubs(bytes, file, mut im) }
     .Some(im)
@@ -213,6 +224,7 @@ priv fn load_macho(bytes: [u8], want: Arch) -> Option<Image> {
     for s in file.sections {
         let zero = (s.flags & 255) == 1 || (s.flags & 255) == 12
         if zero || s.size == 0 { continue }
+        if s.name() == "__unwind_info" || s.name() == "__eh_frame" { im.listed = true }
         im.regions.push(Region {
             name: "${s.segment_name()},${s.name()}", addr: s.addr, off: off + s.offset.to_u64(), len: s.size,
             exec: (s.flags & 0x8000_0400) != 0, write: s.segment_name().starts_with("__DATA"),
@@ -233,7 +245,6 @@ priv fn load_macho(bytes: [u8], want: Arch) -> Option<Image> {
         while c.next(bytes) is .Some(cmd) {
             if cmd.cmd == binfmt.LC_SEGMENT_64 { stubs(bytes, off, cmd.at, file, mut im) }
             if cmd.cmd != 0x26 { continue }
-            im.listed = true
             let b = part(bytes, off + u32_at(bytes, cmd.at + 8).to_u64(), u32_at(bytes, cmd.at + 12).to_u64())
             let at: u64 = 0
             let pc = im.base
@@ -241,11 +252,43 @@ priv fn load_macho(bytes: [u8], want: Arch) -> Option<Image> {
                 let step = uleb(b, mut at)
                 if step == 0 { break }
                 pc += step
+                im.listed = true
                 im.starts.push(pc)
             }
         }
     }
+    if !im.listed && file.header.filetype != binfmt.MH_OBJECT {
+        macho_exports(bytes, file, mut im)
+        macho_tables(bytes, file, mut im)
+    }
     .Some(im)
+}
+
+/// The format reader validates the whole trie, including cycles and byte budgets.
+/// Read the addresses of regular local definitions, skipping re-exports and TLS.
+priv fn macho_exports(bytes: [u8], file: binfmt.Mach64File, mut im: Image) {
+    let .Some(range) = file.export_trie else { return }
+    if range.1 == 0 || binfmt.dyld_exported_symbols(bytes, file) is .None { return }
+    let trie = part(bytes, file.slice_offset + range.0.to_u64(), range.1.to_u64())
+    let todo: Vec<u64> = [0]
+    while todo.len() > 0 {
+        let pos = todo.pop() ?? break
+        let size = uleb(trie, mut pos)
+        let end = pos + size
+        if size > 0 {
+            let flags = uleb(trie, mut pos)
+            if (flags & 11) == 0 {
+                let offset = uleb(trie, mut pos)
+                if offset <= std.u64.MAX - im.base { im.exports.push(im.base + offset) }
+            }
+        }
+        if end >= trie.len { return }
+        pos = end + 1
+        for _ in 0u64..trie[end].to_u64() {
+            pos = std.bytes.find_byte(trie, pos, trie.len, 0) + 1
+            todo.push(uleb(trie, mut pos))
+        }
+    }
 }
 
 /// Names the import stubs of one segment through the indirect symbol table.
@@ -282,8 +325,8 @@ priv fn load_pe(bytes: [u8]) -> Option<Image> {
     for s in file.sections {
         let len: u64 = if s.virtual_size != 0 && s.virtual_size < s.size_of_raw_data { s.virtual_size.to_u64() } else { s.size_of_raw_data.to_u64() }
         if len == 0 { continue }
+        if s.name() == ".pdata" { im.listed = true }
         if s.name() == ".pdata" && im.arch == Arch.X64 {
-            im.listed = true
             let b = part(bytes, s.pointer_to_raw_data.to_u64(), len)
             for k in 0u64..b.len / 12 {
                 let begin = u32_at(b, k * 12)
@@ -299,7 +342,12 @@ priv fn load_pe(bytes: [u8]) -> Option<Image> {
         })
     }
     if binfmt.parse_exports(bytes, file) is .Some(exports) {
-        for e in exports { if e.forwarder is .None && e.name is .Some(name) { im.syms.push(Sym { function: true, addr: base + e.rva.to_u64(), name: name.clone() }) } }
+        for e in exports {
+            if e.forwarder is .Some(_) { continue }
+            let addr = base + e.rva.to_u64()
+            if !im.listed { im.exports.push(addr) }
+            if e.name is .Some(name) { im.syms.push(Sym { function: true, addr: addr, name: name.clone() }) }
+        }
     }
     let table = file.header.pointer_to_symbol_table.to_u64()
     if table != 0 {
@@ -317,4 +365,59 @@ priv fn load_pe(bytes: [u8]) -> Option<Image> {
         }
     }
     .Some(im)
+}
+
+/// Exclude embedded data and resolve only slots on declared 64-bit rebase chains.
+priv fn macho_tables(bytes: [u8], file: binfmt.Mach64File, mut im: Image) {
+    let slice = part(bytes, file.slice_offset, file.slice_size)
+    if binfmt.load_commands(file) is .Some(bounds) {
+        let c = bounds.cursor()
+        while c.next(bytes) is .Some(cmd) {
+            if cmd.cmd != 0x29 { continue }
+            let b = part(slice, u32_at(bytes, cmd.at + 8).to_u64(), u32_at(bytes, cmd.at + 12).to_u64())
+            for j in 0u64..b.len / 8 {
+                let offset = u32_at(b, j * 8).to_u64()
+                let size = (u32_at(b, j * 8 + 4) & 65535).to_u64()
+                if offset <= std.u64.MAX - im.base { im.islands.push((im.base + offset, size)) }
+            }
+        }
+    }
+    let .Some(fix) = file.chained_fixups else { return }
+    let b = part(slice, fix.dataoff.to_u64(), fix.datasize.to_u64())
+    if b.len < 28 || u32_at(b, 0) != 0 { return }
+    let start = u32_at(b, 4).to_u64()
+    let count = u32_at(b, start).to_u64()
+    if count > file.segments.len() || start + 4 + count * 4 > b.len { return }
+    for i in 0u64..count {
+        let rel = u32_at(b, start + 4 + i * 4).to_u64()
+        if rel == 0 { continue }
+        let pos = start + rel
+        let size = u32_at(b, pos).to_u64()
+        if size < 22 || pos + size > b.len { continue }
+        let header = u32_at(b, pos + 4)
+        let format = header >> 16
+        let page = (header & 65535).to_u64()
+        if (format != 6 && format != 2) || page == 0 { continue }
+        let pages = (u32_at(b, pos + 20) & 65535).to_u64()
+        if 22 + pages * 2 > size { continue }
+        let seg = file.segments[i]
+        let data = part(slice, seg.fileoff, seg.filesize)
+        for j in 0u64..pages {
+            let k = pos + 22 + j * 2
+            let first = b[k].to_u64() | (b[k + 1].to_u64() << 8)
+            if first >= page || first >= 32768 { continue }
+            let off = j * page + first
+            while off + 8 <= data.len && off + 8 <= (j + 1) * page {
+                let word = u64_at(data, off)
+                if (word >> 63) == 0 && off <= std.u64.MAX - seg.vmaddr {
+                    let addr = word & 0xfffffffff
+                    if format == 6 { addr = addr.wrapping_add(im.base) }
+                    im.rebases.insert(seg.vmaddr + off, addr)
+                }
+                let delta = ((word >> 51) & 4095) * 4
+                if delta == 0 { break }
+                off += delta
+            }
+        }
+    }
 }
