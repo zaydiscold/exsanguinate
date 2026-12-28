@@ -1,0 +1,174 @@
+/// Ghidra printc.cc and block.cc. Cases with uncommon operations and control flow.
+namespace dprint
+
+fn number(x: u64) -> Value {
+    Value { id: 0, offset: x, size: 4, type_id: 0, high_type: 0, flags: 1 }
+}
+
+fn identifier(name: str) -> Value {
+    Value { id: 1, size: 4, type_id: 0, high_type: 0, flags: 4, symbol: Symbol { name: name.clone(), type_id: 0 } }
+}
+
+fn simple_function() -> PrintInput {
+    let f = PrintInput { name: "calculate", output: 0 }
+    f.types.push(Type { meta: .Uint, size: 4, stride: 4, name: "uint4" })
+    f.blocks.push(Block { kind: 2, children: [1] })
+    f.blocks.push(Block { kind: 1, ops: [0], last: 0 })
+    f
+}
+
+fn expression_text(code: u8, move inputs: Vec<Value>) -> str fails { PrintError } {
+    let f = simple_function()
+    f.ops.push(Operation { code, out: identifier("r"), inputs: move inputs })
+    doc_function(f)?
+}
+
+test "functional operators preserve widths and argument order" {
+    assert expression_text(62, [number(1), number(2)])? == "\nuint4 calculate(void)\n\n{\n  r = CONCAT44(1,2);\n}\n"
+    assert expression_text(63, [number(1), number(2)])?.contains("r = SUB44(1,2);")
+    assert expression_text(21, [number(1), number(2)])?.contains("r = CARRY4(1,2);")
+    assert expression_text(22, [number(1), number(2)])?.contains("r = SCARRY4(1,2);")
+    assert expression_text(23, [number(1), number(2)])?.contains("r = SBORROW4(1,2);")
+    assert expression_text(70, [identifier("x"), number(2), number(5), number(3)])?.contains("INSERT(x,2,5,3)")
+    assert expression_text(71, [identifier("x"), number(5), number(3)])?.contains("EXTRACT(x,5,3)")
+    assert expression_text(72, [number(7)])?.contains("POPCOUNT(7)")
+    assert expression_text(73, [number(7)])?.contains("LZCOUNT(7)")
+    assert expression_text(69, [number(8)])?.contains("new(8)")
+    assert expression_text(69, [identifier("ptr"), number(8)])?.contains("new uint4[8]")
+    assert expression_text(68, [number(0)])?.contains("UNKNOWNREF")
+    assert expression_text(67, [number(0), number(2), number(3)])?.contains("r = 3;")
+}
+
+test "a negated implied comparison flips its operator" {
+    let f = simple_function()
+    f.ops.push(Operation { code: 37, out: identifier("b"), inputs: [Value { def: 1, flags: 2 }] })
+    f.ops.push(Operation { code: 13, inputs: [identifier("left"), identifier("right")] })
+    assert doc_function(f)?.contains("b = left >= right;")
+}
+
+test "a named equate is selected before base formatting" {
+    let x = number(8)
+    x.equate = .Some(7)
+    x.symbol = Symbol { name: "LIMIT", type_id: 0 }
+    assert expression_text(1, [move x])?.contains("r = LIMIT + 1;")
+}
+
+test "empty scope and function pointer declaration" {
+    let f = simple_function()
+    f.types.push(Type { meta: .Code, component: 0, params: [0], variadic: true })
+    f.types.push(Type { meta: .Ptr, component: 1, size: 8 })
+    f.params.push(Symbol { name: "callback", type_id: 2 })
+    f.ops.push(Operation { code: 10, inputs: [number(0), number(1)] })
+    assert doc_function(f)?.contains("calculate(uint4 (*callback)(uint4,...))")
+}
+
+test "switch chains sort together and preserve dispatch slots" {
+    let tree = dblocks.BlockGraph.new()
+    for i in 0u32..4 {
+        let _ = tree.add_block(i)
+        tree.blocks[i.to_u64()].original = i
+    }
+    tree.blocks[3].kind = .Switch
+    tree.blocks[3].cases = [
+        dblocks.CaseOrder { block: 0, basic: 0, slot: 0, chain: 2, is_default: false, is_exit: false, goto_type: 0 },
+        dblocks.CaseOrder { block: 1, basic: 1, slot: 1, is_default: true, is_exit: true, goto_type: 0 },
+        dblocks.CaseOrder { block: 2, basic: 2, slot: 2, is_default: false, is_exit: true, goto_type: 0 },
+    ]
+    let labels: Vec<Vec<u64>> = [[9], [5], [1, 3]]
+    order_cases(mut tree, 3, labels)?
+    let b = Block {}
+    b.switch_cases(tree, 3, [7, 8, 9], labels, 0)?
+    assert b.cases[0].is_default && b.cases[0].block == 8
+    assert b.cases[1].labels[0] == 9 && b.cases[2].labels[1] == 3
+}
+
+test "statement motion respects dependencies and indirect writes" {
+    let f = simple_function()
+    f.blocks[1].ops = [0, 1, 2]
+    f.blocks[1].last = 2
+    f.ops.push(Operation { code: 19, parent: 1, inputs: [number(1), number(2)], out: identifier("a") })
+    f.ops.push(Operation { code: 1, parent: 1, inputs: [number(5)], out: identifier("b") })
+    f.ops.push(Operation { code: 3, parent: 1, flags: 8, inputs: [number(0), number(0), Value { def: 0 }] })
+    assert f.is_moveable(0, 1)
+    assert !f.is_moveable(0, 2)
+    f.ops[0].code = 2
+    f.ops[0].flags = 8
+    f.ops[1].out.flags = 128
+    assert !f.is_moveable(0, 1)
+}
+
+test "truncated and overflowing snapshot input fails before emission" {
+    assert (try decode("0 4 ")).is_err()
+    assert (try decode("18446744073709551616 ")).is_err()
+}
+
+test "global declarations and named aggregates" {
+    let f = simple_function()
+    let s = Symbol { type_id: 0, scope: ["inner", "outer"], name: "count" }
+    assert doc_single_global(f, s)? == "\nuint4 outer::inner::count;\n"
+    let all: Vec<Symbol> = [move s, Symbol { exclusions: 1, name: "piece" }]
+    assert doc_all_globals(f, all)? == "\nuint4 outer::inner::count;\n"
+    f.types.push(Type { meta: .Struct, name: "Pair", fields: [
+        dtypes.TypeField { name: "x", type_id: 0 }, dtypes.TypeField { name: "y", type_id: 0 },
+    ] })
+    f.types.push(Type { meta: .Uint, size: 4, name: "Flag", enumerators: [
+        dtypes.Enumerator { name: "Active", value: 1 },
+    ] })
+    let text = doc_type_definitions(f, [1, 2])?
+    assert text == "\ntypedef struct {\n  uint4 x,\n  uint4 y\n} Pair;\ntypedef enum {\n  Active = 1;\n} Flag;"
+}
+
+test "in-place assignment follows high variable identity" {
+    let f = simple_function()
+    f.inplace = true
+    f.cpp_comments = true
+    f.headers.push("header")
+    f.ops.push(Operation { code: 19, out: identifier("counter"), inputs: [identifier("counter"), number(1)] })
+    f.ops[0].out.high = 3
+    f.ops[0].inputs[0].high = 3
+    assert doc_function(f)?.contains("counter += 1;")
+    assert doc_function(f)?.contains("// header")
+    f.ops[0].out.high = 4
+    assert doc_function(f)?.contains("counter = counter + 1;")
+}
+
+test "enum terms, complements, shifted pieces and numeric fallback" {
+    let f = simple_function()
+    f.types[0].size = 1
+    f.types[0].enumerators = [
+        dtypes.Enumerator { name: "NONE", value: 0 },
+        dtypes.Enumerator { name: "A", value: 1 },
+        dtypes.Enumerator { name: "B", value: 2 },
+        dtypes.Enumerator { name: "C", value: 256 },
+    ]
+    f.ops.push(Operation { code: 1, out: identifier("mask"), inputs: [number(3)] })
+    assert doc_function(f)?.contains("mask = B|A;")
+    f.ops[0].inputs[0].offset = 254
+    assert doc_function(f)?.contains("mask = ~A;")
+    f.ops[0].inputs[0].offset = 4
+    assert doc_function(f)?.contains("mask = 4;")
+    f.ops[0].inputs[0].offset = 0
+    assert doc_function(f)?.contains("mask = NONE;")
+    f.types[0].enum_shift = 8
+    f.types[0].enum_size = 2
+    f.ops[0].inputs[0].offset = 1
+    assert doc_function(f)?.contains("mask = C >> 8;")
+}
+
+test "unconditional loop and object construction" {
+    let f = simple_function()
+    f.blocks[0].children = [2]
+    f.blocks.push(Block { kind: 12, children: [1] })
+    f.ops.push(Operation { code: 7, flags: 4, inputs: [number(0), Value { def: 1 }, number(3)] })
+    f.ops.push(Operation { code: 69, out: identifier("obj"), inputs: [number(4)] })
+    let s = doc_function(f)?
+    assert s.contains("obj = new uint4(3);")
+    assert s.contains("} while( true );")
+}
+
+test "boolean xor and rounding operators" {
+    assert expression_text(38, [identifier("x"), identifier("y")])?.contains("x ^^ y")
+    assert expression_text(57, [identifier("x")])?.contains("CEIL(x)")
+    assert expression_text(58, [identifier("x")])?.contains("FLOOR(x)")
+    assert expression_text(59, [identifier("x")])?.contains("ROUND(x)")
+}

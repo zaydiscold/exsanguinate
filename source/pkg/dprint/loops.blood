@@ -1,0 +1,239 @@
+/// Ghidra block.cc, op.cc, variable.cc and funcdata_op.cc (Apache-2.0).
+namespace dprint
+
+fn PrintInput.terminal(f: PrintInput, block: u32) -> u32 {
+    let list = f.block(block).ops
+    if list.is_empty() { return NIL }
+    let last = list[list.len() - 1]
+    if !f.op(last).branch() { return last }
+    if list.len() < 2 { NIL } else { list[list.len() - 2] }
+}
+
+fn PrintInput.position(f: PrintInput, id: u32) -> u64 {
+    let list = f.block(f.op(id).parent).ops
+    for i in 0..list.len() { if list[i] == id { return i } }
+    list.len()
+}
+
+fn overlaps(a: Value, b: Value) -> bool {
+    if a.storage != b.storage { return false }
+    if a.offset <= b.offset { b.offset - a.offset < a.size.to_u64() }
+    else { a.offset - b.offset < b.size.to_u64() }
+}
+
+pub fn PrintInput.is_moveable(f: PrintInput, id: u32, point: u32) -> bool {
+    if id == NIL || point == NIL { return false }
+    if id == point { return true }
+    let op = f.op(id)
+    let load = op.code == dcore.CPUI_LOAD
+    if op.flags & 8 != 0 && !load { return false }
+    if op.parent != f.op(point).parent { return false }
+    let list = f.block(op.parent).ops
+    let start = f.position(id)
+    let end = f.position(point)
+    if start >= end || end >= list.len() { return false }
+    let cross_calls = op.flags & 8 == 0 && op.out.id != NIL && op.out.flags & 384 == 0
+    let tied = false
+    for v in op.inputs {
+        if v.flags & 384 != 0 { cross_calls = false }
+        if v.tied() { tied = true }
+    }
+    for i in 0..(end + 1) {
+        let next = f.op(list[i])
+        for v in next.inputs { if v.def == id { return false } }
+        if i <= start { continue }
+        if next.flags & 8 != 0 {
+            match next.code {
+                2 => { if op.out.tied() { return false } },
+                3 => { if load || tied || op.out.tied() { return false } },
+                61 | 67 | 68 => (),
+                7 | 8 | 69 => { if !cross_calls { return false } },
+                _ => return false,
+            }
+        }
+        if next.out.id != NIL {
+            if load && next.out.tied() { return false }
+            for v in op.inputs { if v.tied() && overlaps(v, next.out) { return false } }
+        }
+    }
+    true
+}
+
+fn PrintInput.move_after(mut f: PrintInput, id: u32, point: u32) {
+    if id == point { return }
+    let start = f.position(id)
+    let end = f.position(point)
+    let b = f.op(id).parent.to_u64()
+    for i in start..end {
+        let next = f.blocks[b].ops[i + 1]
+        f.blocks[b].ops[i] = next
+    }
+    f.blocks[b].ops[end] = id
+    for i in 0..f.blocks.len() {
+        if f.blocks[i].last == point { f.blocks[i].last = id }
+    }
+}
+
+fn PrintInput.find_loop_variable(f: PrintInput, id: u32, head: u32, tail: u32, slot: u64, last: u32, depth: u32) -> u32 {
+    if id == NIL || depth > 3 || f.op(id).flags & 48 != 0 { return NIL }
+    for input in f.op(id).inputs {
+        if input.def == NIL { continue }
+        let def = f.op(input.def)
+        if def.code == dcore.CPUI_MULTIEQUAL {
+            if def.parent != head || slot >= def.inputs.len() { continue }
+            let candidate = def.inputs[slot].def
+            if candidate == NIL || f.op(candidate).parent != tail || f.op(candidate).flags & 32 != 0 { continue }
+            if f.is_moveable(candidate, last) { return input.def }
+        } else {
+            let found = f.find_loop_variable(input.def, head, tail, slot, last, depth + 1)
+            if found != NIL { return found }
+        }
+    }
+    NIL
+}
+
+fn PrintInput.initializer(f: PrintInput, phi: u32, tail_slot: u64) -> u32 {
+    let head = f.block(f.op(phi).parent)
+    if head.pred.len() != 2 || tail_slot > 1 || f.op(phi).inputs.len() != 2 { return NIL }
+    let slot = 1 - tail_slot
+    let candidate = f.op(phi).inputs[slot].def
+    if candidate == NIL || f.op(candidate).flags & 32 != 0 { return NIL }
+    let parent = f.op(candidate).parent
+    if parent != head.pred[slot] || f.block(parent).succ.len() != 1 || f.terminal(parent) == NIL { return NIL }
+    candidate
+}
+
+fn PrintInput.back_slot(f: PrintInput, head: u32, tail: u32) -> u64 {
+    let edges = f.block(head).pred
+    for i in 0..edges.len() { if edges[i] == tail { return i } }
+    edges.len()
+}
+
+/// Called before variable merging, after the two children have been transformed.
+pub fn PrintInput.final_transform(mut f: PrintInput, id: u32) {
+    let idx = id.to_u64()
+    if !f.analyze_for_loops || f.block(id).kind != 9 || f.block(id).overflow { return }
+    let leaf = f.block(id).front
+    if leaf == NIL || f.block(leaf).kind != 3 { return }
+    let head = f.block(leaf).children[0]
+    let end = f.block(f.block(id).children[1]).last
+    let branch = f.block(f.block(id).children[0]).last
+    if end == NIL || branch == NIL || f.op(branch).code != dcore.CPUI_CBRANCH { return }
+    let tail = f.op(end).parent
+    if f.block(tail).succ.len() != 1 || f.block(tail).succ[0] != head { return }
+    let last = f.terminal(tail)
+    if last == NIL { return }
+    let slot = f.back_slot(head, tail)
+    let phi = f.find_loop_variable(f.op(branch).inputs[1].def, head, tail, slot, last, 0)
+    if phi == NIL { return }
+    let it = f.op(phi).inputs[slot].def
+    f.blocks[idx].loop_def = phi
+    f.blocks[idx].iterate = it
+    f.move_after(it, last)
+    let init = f.initializer(phi, slot)
+    if init != NIL {
+        let point = f.terminal(f.op(init).parent)
+        if f.is_moveable(init, point) {
+            f.blocks[idx].initialize = init
+            f.move_after(init, point)
+        }
+    }
+}
+
+fn PrintInput.mark_expression(f: PrintInput, root: u32, mut marked: Map<u32, bool>) -> bool {
+    marked.insert(f.op(root).out.high, true)
+    let indirect = false
+    let pending: Vec<u32> = [root]
+    let visited: Map<u32, bool> = Map.new()
+    while !pending.is_empty() {
+        let id = pending.pop() ?? NIL
+        if visited.contains(id) { continue }
+        visited.insert(id, true)
+        let op = f.op(id)
+        if op.flags & 16 != 0 || op.code == dcore.CPUI_LOAD { indirect = true }
+        for v in op.inputs {
+            if v.annotation() { continue }
+            if v.explicit() { marked.insert(v.high, true) }
+            else if v.def != NIL { pending.push(v.def) }
+        }
+    }
+    indirect
+}
+
+pub fn PrintInput.move_respecting_cover(mut f: PrintInput, id: u32, point: u32) -> bool {
+    if id == NIL || point == NIL { return false }
+    if id == point { return true }
+    if f.op(id).flags & 16 != 0 || f.op(id).parent != f.op(point).parent { return false }
+    let start = f.position(id)
+    let end = f.position(point)
+    let parent = f.op(id).parent
+    if start >= end || end >= f.block(parent).ops.len() { return false }
+    let previous = NIL
+    if f.op(id).code == dcore.CPUI_CAST && !f.op(id).inputs[0].explicit() {
+        previous = f.op(id).inputs[0].def
+        if previous == NIL || f.op(previous).flags & 16 != 0 || start == 0 ||
+            f.block(parent).ops[start - 1] != previous { return false }
+    }
+    let marked: Map<u32, bool> = Map.new()
+    let indirect = f.mark_expression(id, mut marked)
+    for i in (start + 1)..(end + 1) {
+        let next = f.op(f.block(parent).ops[i])
+        if next.code != dcore.CPUI_COPY && next.code != dcore.CPUI_CAST { return false }
+        if next.inputs[0].def == id || marked.contains(next.out.high) || (indirect && next.out.tied()) { return false }
+    }
+    f.move_after(id, point)
+    if previous != NIL { f.move_after(previous, point) }
+    true
+}
+
+fn PrintInput.test_terminal(mut f: PrintInput, phi: u32, slot: u64) -> u32 {
+    if slot >= f.op(phi).inputs.len() { return NIL }
+    let final_op = f.op(phi).inputs[slot].def
+    if final_op == NIL { return NIL }
+    let result = final_op
+    if f.op(final_op).code == dcore.CPUI_COPY && f.op(final_op).hidden() {
+        result = f.op(final_op).inputs[0].def
+        if result == NIL || f.op(result).parent != f.block(f.op(phi).parent).pred[slot] { return NIL }
+    }
+    if !f.op(result).out.explicit() || f.op(result).hidden() { return NIL }
+    let last = f.terminal(f.op(final_op).parent)
+    if !f.move_respecting_cover(final_op, last) { return NIL }
+    result
+}
+
+fn PrintInput.test_iterate_form(f: PrintInput, phi: u32, it: u32) -> bool {
+    let high = f.op(phi).out.high
+    let pending: Vec<u32> = [it]
+    let visited: Map<u32, bool> = Map.new()
+    while !pending.is_empty() {
+        let id = pending.pop() ?? NIL
+        if visited.contains(id) { continue }
+        visited.insert(id, true)
+        for v in f.op(id).inputs {
+            if v.annotation() { continue }
+            if v.high == high { return true }
+            if !v.explicit() && v.def != NIL { pending.push(v.def) }
+        }
+    }
+    false
+}
+
+/// Called after merging. Only successful terminal statements become nonprinting.
+pub fn PrintInput.finalize_printing(mut f: PrintInput, id: u32) {
+    let idx = id.to_u64()
+    let phi = f.block(id).loop_def
+    let candidate = f.block(id).iterate
+    if candidate == NIL || phi == NIL { return }
+    let slot = f.back_slot(f.op(phi).parent, f.op(candidate).parent)
+    let it = f.test_terminal(phi, slot)
+    f.blocks[idx].iterate = NIL
+    if it == NIL || !f.test_iterate_form(phi, it) { return }
+    let init = NIL
+    if f.block(id).initialize != NIL || f.initializer(phi, slot) != NIL {
+        init = f.test_terminal(phi, 1 - slot)
+    }
+    f.blocks[idx].iterate = it
+    f.blocks[idx].initialize = init
+    f.ops[it.to_u64()].flags = f.op(it).flags | 1
+    if init != NIL { f.ops[init.to_u64()].flags = f.op(init).flags | 1 }
+}

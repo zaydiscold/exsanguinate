@@ -5,6 +5,7 @@ Package {
     deps: [
         Dep { name: "demit", caps: [.Env, .Stdio] },
         Dep { name: "dtypes", caps: [] },
+        Dep { name: "dblocks", caps: [.Stdio] },
         Dep { name: "dcore", caps: [.Fs, .Env, .Stdio] },
     ]
     caps: [.Fs, .Env, .Stdio]

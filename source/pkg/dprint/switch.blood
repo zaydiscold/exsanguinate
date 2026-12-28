@@ -1,0 +1,37 @@
+/// Ghidra block.cc. Use the structurer's fallthrough chains and original dispatch slots.
+namespace dprint
+
+/// Run once on an unsorted switch, before scope_break, using labels in dispatch slot order.
+pub fn order_cases(mut tree: dblocks.BlockGraph, id: u32, labels: Vec<Vec<u64>>) fails { PrintError } {
+    if id.to_u64() >= tree.blocks.len() || tree.blocks[id.to_u64()].kind != .Switch {
+        fail PrintError.UnknownBlock
+    }
+    let first: Map<u32, u64> = Map.new()
+    for entry in tree.blocks[id.to_u64()].cases {
+        if entry.slot >= labels.len() || entry.basic.to_u64() >= tree.blocks.len() { fail PrintError.InvalidInput }
+        if !labels[entry.slot].is_empty() {
+            first.insert(tree.blocks[entry.basic.to_u64()].original, labels[entry.slot][0])
+        }
+    }
+    tree.order_cases(id, first)
+}
+
+/// Import cases after scope_break has classified unstructured exits.
+pub fn Block.switch_cases(mut b: Block, tree: dblocks.BlockGraph, id: u32, block_ids: Vec<u32>,
+    labels: Vec<Vec<u64>>, type_id: u32) fails { PrintError } {
+    if id.to_u64() >= tree.blocks.len() || tree.blocks[id.to_u64()].kind != .Switch {
+        fail PrintError.UnknownBlock
+    }
+    let cases: Vec<Case> = []
+    for entry in tree.blocks[id.to_u64()].cases {
+        if entry.slot >= labels.len() || entry.block.to_u64() >= block_ids.len() { fail PrintError.InvalidInput }
+        let values = labels[entry.slot]
+        cases.push(Case {
+            block: block_ids[entry.block.to_u64()], is_default: entry.is_default, exits: entry.is_exit,
+            goto_type: entry.goto_type, labels: values.slice(0, values.len()),
+        })
+    }
+    b.kind = 11
+    b.switch_type = type_id
+    b.cases = move cases
+}

@@ -30,7 +30,12 @@ fn subpiece_cast(output: Type, input: Type, offset: u64) -> bool {
     integer(output) || output.meta == .Unknown || output.meta == .Ptr || output.meta == .Float
 }
 
-fn Printer.string_value(mut p: Printer, f: PrintInput, id: u32, wide: bool, pool: bool) -> bool {
+@derive(Copy, Eq)
+enum StringKind { Regular, Wide, Pool }
+
+fn Printer.string_value(mut p: Printer, f: PrintInput, id: u32, kind: StringKind) -> bool {
+    let pool = kind == .Pool
+    let wide = kind == .Wide
     if id == NIL { return false }
     let item = f.strings[id.to_u64()]
     if item.utf8.is_empty() && !pool { return false }
@@ -48,7 +53,7 @@ fn Printer.string_value(mut p: Printer, f: PrintInput, id: u32, wide: bool, pool
 @overflow(wrap)
 fn Printer.equate(mut p: Printer, v: Value, base: u64, size: u32) -> bool {
     let mask = if size >= 8 { std.u64.MAX } else { (1u64 << (size.to_u64() * 8)) - 1 }
-    if base > mask && (base | mask) != std.u64.MAX { return false }
+    if base > mask && ((base | mask) != std.u64.MAX || base & ((mask >> 1) + 1) == 0) { return false }
     let value = v.offset
     let tail = false
     if value == (base & mask) { p.symbol(v); return true }
@@ -78,21 +83,18 @@ fn Printer.constant(mut p: Printer, f: PrintInput, v: Value) fails { PrintError 
         .Bool => { p.atom(if v.offset == 0 { "false" } else { "true" }); return },
         .Float => { p.atom(demit.push_float(v.offset, size, false)); return },
         .Ptr | .PtrRel => {
+            if v.offset == 0 && !f.null_token.is_empty() { p.atom(f.null_token); return }
             let base = f.ty(t.component)
-            if p.string_value(f, v.string_id, base.size > 1 && base.flags & 4 == 0, false) { return }
+            if p.string_value(f, v.string_id, if base.size > 1 && base.flags & 4 == 0 { .Wide } else { .Regular }) { return }
             if !v.function_name.is_empty() { p.atom(v.function_name); return }
         },
         .Int | .Uint | .Unknown => {
             if v.equate is .Some(base) {
                 if p.equate(v, base, t.size) { p.hits[94] = true; return }
             }
-            if !v.matches.is_empty() {
-                p.hits[95] = true
-                if v.shift != 0 { p.operator(.ShiftRight) }
-                if v.complement { p.operator(.BitwiseNot) }
-                for i in 1..v.matches.len() { p.operator(.EnumCat) }
-                for name in v.matches { p.atom(name) }
-                if v.shift != 0 { p.atom(demit.push_integer(v.shift.to_u64(), 4, false, options)) }
+            if t.flags & 8 != 0 || !t.enumerators.is_empty() {
+                if p.enum_value(t, v.offset, options) { p.hits[95] = true }
+                else { p.atom(demit.push_integer(v.offset, size, false, options)) }
                 return
             }
             if t.flags & 1 != 0 && (v.format == 5 || (v.format == 0 && (size != 1 || v.offset < 128))) {
@@ -105,8 +107,7 @@ fn Printer.constant(mut p: Printer, f: PrintInput, v: Value) fails { PrintError 
         },
         _ => (),
     }
-    p.operator(.Typecast)
-    p.push_type(f, v.type_id, Symbol {})?
+    if !f.omit_casts { p.operator(.Typecast); p.push_type(f, v.type_id, Symbol {})? }
     options.force_hex = !f.decimal
     p.atom(demit.push_integer(v.offset, size, false, options))
 }
@@ -161,8 +162,7 @@ fn Printer.partial(mut p: Printer, f: PrintInput, v: Value, start: u32, size: u3
         } else if cast != NIL {
             let low = if f.big_endian && off < t.size { t.size - 1 - off } else { off }
             if subpiece_cast(f.ty(cast), t, low.to_u64()) {
-                p.operator(.Typecast)
-                p.push_type(f, cast, Symbol {})?
+                if !f.omit_casts { p.operator(.Typecast); p.push_type(f, cast, Symbol {})? }
                 break
             }
         }
@@ -199,4 +199,47 @@ fn Printer.detail(mut p: Printer, f: PrintInput, v: Value, read: bool) fails { P
         return
     }
     p.partial(f, v, off, v.size, if read && !v.annotation() { v.high_type } else { NIL }, v.field)?
+}
+
+/// TypeEnum::getMatches from type.cc. Consume the highest matching run first.
+fn Printer.enum_value(mut p: Printer, t: Type, value: u64, options: demit.IntegerFormat) -> bool {
+    if t.enum_shift >= 64 { return false }
+    let size = if t.enum_size == 0 { t.size } else { t.enum_size }
+    let mask = if size >= 8 { std.u64.MAX } else { (1u64 << (size.to_u64() * 8)) - 1 }
+    let left = value << t.enum_shift.to_u64()
+    for attempt in 0..2 {
+        let names: Vec<u64> = []
+        let remaining = left
+        let target = left
+        if target == 0 && !t.enumerators.is_empty() && t.enumerators[0].value == 0 { names.push(0) }
+        while target != 0 {
+            let low = 0u64
+            let high = t.enumerators.len()
+            while low < high {
+                let mid = low + (high - low) / 2
+                if t.enumerators[mid].value <= target { low = mid + 1 } else { high = mid }
+            }
+            if low == 0 { break }
+            let candidate = t.enumerators[low - 1].value
+            let diff = remaining ^ candidate
+            let shift = 1u64
+            while shift < 64 { diff = diff | (diff >> shift); shift *= 2 }
+            if diff >= remaining { break }
+            if candidate & diff == 0 {
+                names.push(low - 1)
+                remaining = remaining ^ candidate
+                target = remaining
+            } else { target = candidate & ~diff }
+        }
+        if remaining == 0 && !names.is_empty() {
+            if t.enum_shift != 0 { p.operator(.ShiftRight) }
+            if attempt == 1 { p.operator(.BitwiseNot) }
+            for i in 1..names.len() { p.operator(.EnumCat) }
+            for i in names { p.atom(t.enumerators[i].name) }
+            if t.enum_shift != 0 { p.atom(demit.push_integer(t.enum_shift.to_u64(), 4, false, options)) }
+            return true
+        }
+        left = left ^ mask
+    }
+    false
 }

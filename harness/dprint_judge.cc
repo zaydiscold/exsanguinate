@@ -71,8 +71,15 @@ struct Dump : Buffer {
   }
   void type(const Datatype *t) {
     n(t->getMetatype()); n(t->getSize()); n(t->getAlignSize()); str(t->getDisplayName());
-    n(t->isCharPrint() | (t->needsResolution()<<1) | (t->isOpaqueString()<<2));
+    n(t->isCharPrint() | (t->needsResolution()<<1) | (t->isOpaqueString()<<2) | (t->isEnumType()<<3));
     n(types.id(t->getTypedef()));
+    if(t->isEnumType()) {
+      auto part=dynamic_cast<const TypePartialEnum*>(t);
+      auto e=static_cast<const TypeEnum*>(part?part->getParent():t);
+      n(part?8*part->getOffset():0); n(e->getSize());
+      n(distance(e->beginEnum(),e->endEnum()));
+      for(auto it=e->beginEnum();it!=e->endEnum();++it) { n(it->first); str(it->second); }
+    }
     switch(t->getMetatype()) {
     case TYPE_PTR: {
       auto p=static_cast<const TypePointer*>(t);
@@ -143,19 +150,13 @@ struct Dump : Buffer {
     n(eq && eq->isNameLocked()); if(eq && eq->isNameLocked()) n(eq->getValue());
     auto resolution=ht && ht->needsResolution()?fd.getUnionField(ht,op,slot):nullptr;
     n(resolution?resolution->getFieldNum()+1:0);
-    if(!sym && !v->isConstant() && !v->isImplied() && !ann) {
-      auto a=h->getNameRepresentative()->getAddr();
+    if(!ann && !v->isConstant() && !v->isImplied() && (!sym || off>0)) {
+      auto a=sym?v->getAddr():h->getNameRepresentative()->getAddr();
       str(a.getSpace()->getName()); addr(a);
     } else if(ann) {
       str(reg); str(v->getSpace()->getName()); n(v->getSpace()->getAddrSize());
       n(AddrSpace::byteToAddress(v->getOffset(),v->getSpace()->getWordSize()));
     }
-    if(!ann && v->isConstant() && t && t->isEnumType()) {
-      TypeEnum::Representation r;
-      static_cast<TypeEnum*>(t)->getMatches(v->getOffset(),r);
-      n(r.matchname.size()); for(auto &x:r.matchname) str(x);
-      n(r.complement); n(r.shiftAmount);
-    } else { n(0); n(0); n(0); }
     if(!ann && v->isConstant() && t && t->getMetatype()==TYPE_PTR) {
       auto base=static_cast<TypePointer*>(t)->getPtrTo();
       auto g=arch->symboltab->getGlobalScope();
@@ -174,8 +175,7 @@ struct Dump : Buffer {
   void operation(const PcodeOp *p) {
     n(p->code()); n(blocks.id(p->getParent()));
     n(p->notPrinted() | (p->isBooleanFlip()<<1) | (p->doesSpecialPrinting()<<2) |
-      ((p->getEvalType()==PcodeOp::special)<<3) | (p->isCall()<<4) | (p->isMarker()<<5));
-    str(p->getOpcode()->getName());
+      ((p->getEvalType()==PcodeOp::special)<<3) | (p->isCall()<<4) | (p->isMarker()<<5) | (p->isFallthruTrue()<<6));
     n(p->getOut()!=nullptr); if(p->getOut()) value(p->getOut(),p,-1);
     n(p->numInput()); for(int i=0;i<p->numInput();++i) value(p->getIn(i),p,i);
     switch(p->code()) {
@@ -254,6 +254,7 @@ struct Dump : Buffer {
     n(b->getType()); n(b->isLabelBumpUp()); n(b->isUnstructuredTarget());
     n(blocks.id(b->getFrontLeaf())); n(ops.id(b->lastOp()));
     if(auto bb=dynamic_cast<const BlockBasic*>(b)) {
+      n(bb->isJumpTarget());
       auto a=bb->getEntryAddr(); auto sym=bb->hasSpecialLabel()?nullptr:fd.getScopeLocal()->queryCodeLabel(a);
       str(sym?sym->getDisplayName():""); str(string(1,a.getShortcut())); addr(a);
       n(bb->isJoined()?1:bb->isDuplicated()?2:0);
@@ -285,7 +286,8 @@ struct Dump : Buffer {
       }
     }
   }
-  string run() {
+  string run(bool flat) {
+    n(flat);
     auto &p=fd.getFuncProto();
     n(arch->types->getSizeOfInt()); n(arch->types->getSizeOfLong()); n(arch->translate->isBigEndian());
     n(arch->analyze_for_loops);
@@ -298,7 +300,7 @@ struct Dump : Buffer {
     comments.setupFunctionList(Comment::header|Comment::warningheader|Comment::user2|Comment::warning,
                                &fd,*arch->commentdb,false);
     comments.setupHeader(CommentSorter::header_basic); commentList(Comment::header|Comment::warningheader);
-    blocks.id(&fd.getStructure());
+    blocks.id(flat?&fd.getBasicBlocks():&fd.getStructure());
     for(size_t i=0;i<blocks.a.size();++i) { n(1); block(blocks.a[i]); }
     n(0);
     for(size_t i=0;i<ops.a.size();++i) { n(1); operation(ops.a[i]); }
@@ -307,11 +309,104 @@ struct Dump : Buffer {
     n(0); return s.str();
   }
 };
+// Capture the two action boundaries separately. Operation sequence times survive
+// insertions between the early motion pass and post-merge terminal checks.
+struct LoopState : Buffer {
+  Arena<FlowBlock> blocks;
+  Arena<PcodeOp> ops;
+  Arena<HighVariable> highs;
+  vector<const BlockWhileDo*> loops;
+  bool merged;
+  void visit(const FlowBlock *b) {
+    auto g=dynamic_cast<const BlockGraph*>(b);
+    if (!g) return;
+    for(auto c:g->getList()) visit(c);
+    if(auto w=dynamic_cast<const BlockWhileDo*>(b)) loops.push_back(w);
+  }
+  void value(const Varnode *v) {
+    n(v->getCreateIndex()); n(ops.id(v->getDef()));
+    n(merged && !v->isAnnotation()?highs.id(v->getHigh()):0);
+    n(v->getSize()); n(v->getSpace()->getIndex()); n(v->isAnnotation()?0:v->getOffset());
+    n((v->isExplicit()<<2) | (v->isAnnotation()<<3) | (v->isAddrTied()<<7) | (v->isPersist()<<8));
+  }
+  void run(Funcdata &f, int stage) {
+    visit(&f.getStructure());
+    n(loops.size());
+    if(loops.empty()) return;
+    merged=stage!=0;
+    if(stage==2) {
+      for(auto w:loops) {
+        auto i=w->getIterateOp();
+        auto init=w->getInitializeOp();
+        auto branch=w->getBlock(0)->lastOp();
+        n(branch?branch->getTime()+1:0);
+        n(i?i->getTime()+1:0);
+        n(i && init?init->getTime()+1:0);
+      }
+      return;
+    }
+    n(f.getArch()->analyze_for_loops);
+    for(auto b:f.getBasicBlocks().getList()) blocks.id(b);
+    n(blocks.a.size());
+    for(auto b:blocks.a) {
+      auto bb=static_cast<const BlockBasic*>(b);
+      n(bb->sizeIn()); for(int i=0;i<bb->sizeIn();++i) n(blocks.id(bb->getIn(i)));
+      n(bb->sizeOut()); for(int i=0;i<bb->sizeOut();++i) n(blocks.id(bb->getOut(i)));
+      n(distance(bb->beginOp(),bb->endOp()));
+      for(auto i=bb->beginOp();i!=bb->endOp();++i) n(ops.id(*i));
+    }
+    for(auto w:loops) {
+      n(w->hasOverflowSyntax());
+      auto leaf=w->getFrontLeaf();
+      n(leaf?blocks.id(leaf->subBlock(0)):0);
+      n(ops.id(w->getBlock(0)->lastOp())); n(ops.id(w->getBlock(1)->lastOp()));
+    }
+    for(size_t i=0;i<ops.a.size();++i) {
+      auto p=ops.a[i];
+      n(1); n(p->getTime()); n(p->code()); n(blocks.id(p->getParent()));
+      n(p->notPrinted() | ((p->getEvalType()==PcodeOp::special)<<3) |
+        (p->isCall()<<4) | (p->isMarker()<<5));
+      n(p->getOut()!=nullptr); if(p->getOut()) value(p->getOut());
+      n(p->numInput()); for(int j=0;j<p->numInput();++j) value(p->getIn(j));
+    }
+    n(0);
+  }
+};
+
+class LoopSnapshot : public IfaceDecompCommand {
+public:
+  void execute(istream &) override {
+    auto fd=dcp->fd;
+    if(!fd) throw IfaceExecutionError("missing function");
+    auto action=dcp->conf->allacts.getCurrent();
+    if(fd->isProcStarted()) dcp->conf->clearAnalysis(fd);
+    action->reset(*fd);
+    string pre,merged;
+    while(action->perform(*fd)<0) {
+      ostringstream label;
+      action->printState(label);
+      bool first=label.str().find("structuretransform start")!=string::npos;
+      if(!first && label.str().find("finalstructure start")==string::npos)
+        throw IfaceExecutionError("unexpected action stop");
+      LoopState data;
+      data.run(*fd,first?0:1);
+      if(first) { pre=data.s.str(); merged.clear(); }
+      else merged=data.s.str();
+    }
+    if(pre.empty() || merged.empty()) throw IfaceExecutionError("missed loop action");
+    LoopState result;
+    result.run(*fd,2);
+    *status->optr << "LOOP " << pre << endl << "LOOP " << merged << endl
+                  << "LOOP " << result.s.str() << endl;
+  }
+};
+
 class Snapshot : public IfaceDecompCommand {
 public:
   void execute(istream &in) override {
     if(!dcp->fd || dcp->fd->hasNoStructBlocks()) throw IfaceExecutionError("no structured function");
-    auto data=Dump(*dcp->fd).run();
+    string mode; in >> mode;
+    auto data=Dump(*dcp->fd).run(mode=="flat");
     *status->optr << "DPRINT " << data << endl;
   }
 };
@@ -321,6 +416,7 @@ int main() {
   {
     IfaceTerm status("[decomp]> ",cin,cout);
     IfaceCapability::registerAllCommands(&status);
+    status.registerCom(new LoopSnapshot(),"zloopstate");
     status.registerCom(new Snapshot(),"snapshot");
     mainloop(&status);
   }

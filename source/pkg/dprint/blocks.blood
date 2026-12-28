@@ -1,6 +1,8 @@
 /// Ghidra printc.cc (Apache-2.0). Structured C block emission.
 namespace dprint
 
+const PENDING_BRACE: u32 = 32
+
 fn Printer.line(mut p: Printer) { p.resolve_brace(); p.emit.line() }
 
 fn Printer.comment_group(mut p: Printer, b: Block, id: u32, end: u64) {
@@ -20,6 +22,7 @@ fn Printer.comment_tree(mut p: Printer, f: PrintInput, id: u32) {
 fn Printer.label(mut p: Printer, f: PrintInput, id: u32) fails { PrintError } {
     let leaf = f.block(id).front
     if leaf == NIL { return }
+    if f.block(leaf).children.is_empty() { fail PrintError.UnknownBlock }
     let b = f.block(f.block(leaf).children[0])
     if !b.label.is_empty() { p.emit.text(b.label); return }
     let prefix = match b.special_label { 1 => "joined_", 2 => "dup_", _ => "code_" }
@@ -60,6 +63,11 @@ fn Printer.basic(mut p: Printer, f: PrintInput, id: u32, mods: u32) fails { Prin
         if b.last != NIL && f.op(b.last).branch() { p.expression(f, b.last, mods)? }
         return
     }
+    if f.flat && b.jump_target {
+        p.emit.line_at(0)
+        p.label(f, id)?
+        p.emit.text(":")
+    }
     let separator = false
     for i in 0..b.ops.len() {
         let op = f.op(b.ops[i])
@@ -97,13 +105,12 @@ fn Printer.condition(mut p: Printer, f: PrintInput, b: Block, mods: u32) fails {
     p.emit.close_paren(")")
 }
 
-fn Printer.if_block(mut p: Printer, f: PrintInput, b: Block) fails { PrintError } {
-    let pending = p.pending
+fn Printer.if_block(mut p: Printer, f: PrintInput, b: Block, pending: bool) fails { PrintError } {
     let cond = b.children[0]
     p.emit_block(f, cond, NO_BRANCH)?
     p.comment_tree(f, cond)
     let opened = pending && !p.pending
-    if p.pending { p.hits[116] = true; p.pending = false; p.space() }
+    if pending && p.pending { p.hits[116] = true; p.pending = false; p.space() }
     else { p.line() }
     p.emit.text("if")
     p.space()
@@ -121,7 +128,7 @@ fn Printer.if_block(mut p: Printer, f: PrintInput, b: Block) fails { PrintError 
             let other = b.children[2]
             if f.block(other).kind == 8 {
                 p.pending = true
-                p.child(f, other, NO_BRANCH)?
+                p.child(f, other, NO_BRANCH | PENDING_BRACE)?
             } else {
                 p.open_brace()
                 p.child(f, other, NO_BRANCH)?
@@ -242,12 +249,12 @@ fn Printer.emit_block(mut p: Printer, f: PrintInput, id: u32, mods: u32) fails {
                 p.emit_block(f, b.children[b.children.len() - 1], mods)?
             } else {
                 for i in 0..b.children.len() {
-                    p.child(f, b.children[i], if i + 1 == b.children.len() { mods } else { mods | NO_BRANCH })?
+                    p.child(f, b.children[i], if f.flat || i + 1 == b.children.len() { mods } else { mods | NO_BRANCH })?
                 }
             }
         },
         7 => p.condition(f, b, mods)?,
-        8 => p.if_block(f, b)?,
+        8 => p.if_block(f, b, mods & PENDING_BRACE != 0)?,
         9 => p.while_do(f, b)?,
         10 | 12 => {
             p.any_label(f, b, 0)?

@@ -8,6 +8,7 @@ struct Printer {
     hits: Vec<bool> = Vec.filled(128, false)
     depth: u32 = 0
     pending: bool = false
+    cpp: bool = false
 }
 
 fn Printer.operator(mut p: Printer, op: demit.COperator) { p.stack.push_op(mut p.emit, op) }
@@ -117,9 +118,7 @@ fn Printer.local_declarations(mut p: Printer, f: PrintInput) fails { PrintError 
     let any = false
     for sym in f.locals {
         if sym.exclusions != 0 || sym.name.is_empty() { continue }
-        p.emit.line()
-        p.declare(f, sym)?
-        p.emit.text(";")
+        p.variable(f, sym)?
         any = true
     }
     if any { p.emit.line() }
@@ -130,7 +129,7 @@ fn Printer.comment(mut p: Printer, text: str, indent: i64) {
     p.resolve_brace()
     p.emit.line_at(indent)
     p.emit.start_comment()
-    p.emit.text("/* ")
+    p.emit.text(if p.cpp { "// " } else { "/* " })
     let i = 0u64
     while i < text.len() {
         let start = i
@@ -150,7 +149,7 @@ fn Printer.comment(mut p: Printer, text: str, indent: i64) {
             p.emit.text(text[start..i])
         }
     }
-    p.emit.text(" */")
+    if !p.cpp { p.emit.text(" */") }
     p.emit.stop_comment()
 }
 
@@ -172,15 +171,21 @@ fn Printer.close_brace(mut p: Printer) {
 
 fn render(f: PrintInput, mut hits: Vec<bool>) -> str fails { PrintError } {
     if f.blocks.is_empty() { fail PrintError.InvalidInput }
-    let emit = match demit.EmitPrettyPrint.new(f.width) {
-        .Ok(x) => x,
-        .Err(_) => fail PrintError.InvalidLayout,
-    }
-    emit.comment_fill = "   "
-    let p = Printer { emit: move emit, comment_pos: Vec.filled(f.blocks.len(), 0u64) }
-    p.emit.open_group()
+    let p = document(f.width)?
+    p.cpp = f.cpp_comments
+    p.emit.comment_fill = if p.cpp { "// " } else { "   " }
+    p.comment_pos = Vec.filled(f.blocks.len(), 0u64)
     for header in f.headers { p.comment(header, 0) }
     if !f.headers.is_empty() { p.emit.line() }
+    if !f.unplaced.is_empty() {
+        p.comment("Comments that could not be placed in the function body:", 0)
+        for text in f.unplaced { p.comment(text, 1) }
+        p.emit.line()
+    }
+    if f.omit_casts {
+        p.comment("DISPLAY WARNING: Type casts are NOT being printed", 0)
+        p.emit.line()
+    }
     p.emit.line()
     p.function_declaration(f)?
     p.emit.line()
@@ -191,13 +196,8 @@ fn render(f: PrintInput, mut hits: Vec<bool>) -> str fails { PrintError } {
     p.emit_block(f, 0, 0)?
     p.close_brace()
     p.emit.line()
-    p.emit.close_group()
-    if !p.stack.is_empty() { fail PrintError.InvalidExpression }
     for i in 0..p.hits.len() { if p.hits[i] { hits[i] = true } }
-    match p.emit.flush() {
-        .Ok(text) => text,
-        .Err(_) => fail PrintError.InvalidLayout,
-    }
+    p.finish()?
 }
 
 pub fn doc_function(f: PrintInput) -> str fails { PrintError } {

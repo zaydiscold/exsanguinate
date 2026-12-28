@@ -1,0 +1,85 @@
+/// Ghidra printc.cc, global variable and data-type documents (Apache-2.0).
+namespace dprint
+
+fn document(width: i64) -> Printer fails { PrintError } {
+    let emit = match demit.EmitPrettyPrint.new(width) {
+        .Ok(x) => x,
+        .Err(_) => fail PrintError.InvalidLayout,
+    }
+    emit.open_group()
+    Printer { emit: move emit }
+}
+
+fn Printer.finish(mut p: Printer) -> str fails { PrintError } {
+    p.emit.close_group()
+    if !p.stack.is_empty() { fail PrintError.InvalidExpression }
+    match p.emit.flush() {
+        .Ok(text) => text,
+        .Err(_) => fail PrintError.InvalidLayout,
+    }
+}
+
+fn Printer.variable(mut p: Printer, f: PrintInput, sym: Symbol) fails { PrintError } {
+    p.emit.line()
+    p.declare(f, sym)?
+    p.emit.text(";")
+}
+
+pub fn doc_single_global(f: PrintInput, sym: Symbol) -> str fails { PrintError } {
+    let p = document(f.width)?
+    p.variable(f, sym)?
+    p.emit.line()
+    p.finish()?
+}
+
+/// Entries are in depth-first order across global scopes only.
+pub fn doc_all_globals(f: PrintInput, symbols: Vec<Symbol>) -> str fails { PrintError } {
+    let p = document(f.width)?
+    for sym in symbols {
+        if sym.exclusions == 0 && !sym.name.is_empty() { p.variable(f, sym)? }
+    }
+    p.emit.line()
+    p.finish()?
+}
+
+/// Supply non-core type indices in dependency order.
+pub fn doc_type_definitions(f: PrintInput, order: Vec<u32>) -> str fails { PrintError } {
+    let p = document(f.width)?
+    for id in order {
+        if id.to_u64() >= f.types.len() { fail PrintError.InvalidType }
+        let t = f.ty(id)
+        if t.name.is_empty() { fail PrintError.InvalidType }
+        p.emit.line()
+        if t.meta == .Struct {
+            p.emit.text("typedef struct")
+            p.open_brace()
+            p.emit.line()
+            for i in 0..t.fields.len() {
+                let field = t.fields[i]
+                p.push_type(f, field.type_id, Symbol { name: field.name.clone() })?
+                if i + 1 < t.fields.len() { p.emit.text(","); p.emit.line() }
+            }
+        } else if !t.enumerators.is_empty() || t.flags & 8 != 0 {
+            p.emit.text("typedef enum")
+            p.open_brace()
+            p.emit.line()
+            let options = demit.IntegerFormat.new()
+            options.force_decimal = f.decimal
+            for i in 0..t.enumerators.len() {
+                let entry = t.enumerators[i]
+                if i > 0 { p.emit.line() }
+                p.emit.text(entry.name)
+                p.space()
+                p.emit.text("=")
+                p.space()
+                p.atom(demit.push_integer(entry.value, t.size.to_i64(), t.meta == .Int, options))
+                p.emit.text(";")
+            }
+        } else { fail PrintError.InvalidType }
+        p.close_brace()
+        p.space()
+        p.emit.text(t.name)
+        p.emit.text(";")
+    }
+    p.finish()?
+}

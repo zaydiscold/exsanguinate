@@ -2,6 +2,7 @@
 namespace dprint
 
 fn run_line(line: str, mut hits: Vec<bool>) -> str fails { PrintError } {
+    if line.byte(0) == 76 { return loop_check(line)? }
     let f = decode(line)?
     render(f, mut hits)?
 }

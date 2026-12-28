@@ -105,13 +105,10 @@ fn Reader.value(mut r: Reader, mut f: PrintInput) -> Value fails { PrintError } 
         v.space = r.text()?
         v.addr_size = r.n()?
         v.offset = r.number()?
-    } else if v.symbol.type_id == NIL && !v.constant() && !v.implied() {
+    } else if !v.constant() && !v.implied() && (v.symbol.type_id == NIL || (v.symbol_offset != NIL && v.symbol_offset > 0)) {
         v.space = r.text()?
         v.location = r.text()?
     }
-    v.matches = r.names()?
-    v.complement = r.n()? != 0
-    v.shift = r.n()?
     match r.n()? {
         0 => (),
         1 => { v.string_id = r.string_data(mut f, false)? },
@@ -126,7 +123,6 @@ fn Reader.operation(mut r: Reader, mut f: PrintInput) -> Operation fails { Print
     op.code = r.n()?.to_u8()
     op.parent = r.id()?
     op.flags = r.n()?
-    op.name = r.text()?
     if r.n()? != 0 { op.out = r.value(mut f)? }
     let count = r.number()?
     for i in 0..count { op.inputs.push(r.value(mut f)?) }
@@ -177,6 +173,15 @@ fn Reader.datatype(mut r: Reader) -> Type fails { PrintError } {
     t.name = r.text()?
     t.flags = r.n()?
     t.typedef = r.id()?
+    if t.flags & 8 != 0 {
+        t.enum_shift = r.n()?
+        t.enum_size = r.n()?
+        let count = r.number()?
+        for i in 0..count {
+            let value = r.number()?
+            t.enumerators.push(dtypes.Enumerator { value, name: r.text()? })
+        }
+    }
     match t.meta {
         .Ptr => { t.component = r.id()?; t.word_size = r.n()? },
         .Array => { t.component = r.id()?; t.count = r.n()? },
@@ -206,6 +211,7 @@ fn Reader.block(mut r: Reader) -> Block fails { PrintError } {
     b.front = r.id()?
     b.last = r.id()?
     if b.kind == 1 {
+        b.jump_target = r.n()? != 0
         b.label = r.text()?
         b.shortcut = r.text()?
         b.address = r.text()?
@@ -255,6 +261,7 @@ pub fn decode(line: str) -> PrintInput fails { PrintError } {
     let r = Reader { line: line.clone() }
     let f = PrintInput {}
     f.decimal = r.n()? != 0
+    f.flat = r.n()? != 0
     f.int_size = r.n()?
     f.long_size = r.n()?
     f.big_endian = r.n()? != 0

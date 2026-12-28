@@ -15,6 +15,13 @@ pub struct PrintInput {
     pub big_endian: bool = false
     pub analyze_for_loops: bool = true
     pub decimal: bool = false
+    pub flat: bool = false
+    pub inplace: bool = false
+    pub hide_extensions: bool = true
+    pub null_token: str = ""
+    pub cpp_comments: bool = false
+    pub omit_casts: bool = false
+    pub unplaced: Vec<str> = []
     pub width: i64 = 100
     pub name: str = ""
     pub scope: Vec<str> = []
@@ -53,6 +60,9 @@ pub struct Type {
     pub word_size: u32 = 1
     pub count: u32 = 0
     pub fields: Vec<dtypes.TypeField> = []
+    pub enum_shift: u32 = 0
+    pub enum_size: u32 = 0
+    pub enumerators: Vec<dtypes.Enumerator> = []
     pub variadic: bool = false
     pub params: Vec<u32> = []
 }
@@ -64,6 +74,7 @@ pub struct Value {
     pub type_id: u32 = NIL
     pub high_type: u32 = NIL
     pub size: u32 = 0
+    pub storage: u32 = NIL
     pub offset: u64 = 0
     pub flags: u32 = 0
     pub symbol_offset: u32 = NIL
@@ -76,9 +87,6 @@ pub struct Value {
     pub location: str = ""
     pub space: str = ""
     pub addr_size: u32 = 0
-    pub matches: Vec<str> = []
-    pub complement: bool = false
-    pub shift: u32 = 0
     pub string_id: u32 = NIL
     pub function_name: str = ""
 }
@@ -90,10 +98,10 @@ pub fn Value.annotation(v: Value) -> bool { v.flags & 8 != 0 }
 pub fn Value.tied(v: Value) -> bool { v.flags & 128 != 0 }
 
 pub struct Operation {
+    pub time: u64 = std.u64.MAX
     pub code: u8 = 0
     pub parent: u32 = NIL
     pub flags: u32 = 0
-    pub name: str = ""
     pub out: Value = Value {}
     pub inputs: Vec<Value> = []
     pub target: str = ""
@@ -120,6 +128,7 @@ pub struct Case {
 
 pub struct Block {
     pub kind: u32 = 0
+    pub jump_target: bool = false
     pub bumped: bool = false
     pub unstructured: bool = false
     pub front: u32 = NIL

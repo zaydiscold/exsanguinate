@@ -70,7 +70,12 @@ fn Printer.arguments(mut p: Printer, f: PrintInput, id: u32, start: u64, mods: u
 
 fn Printer.functional(mut p: Printer, f: PrintInput, id: u32, mods: u32) fails { PrintError } {
     let op = f.op(id)
-    let name = op.name.clone()
+    let name = match op.code {
+        17 => "ZEXT", 18 => "SEXT", 21 => "CARRY", 22 => "SCARRY", 23 => "SBORROW",
+        46 => "NAN", 52 => "ABS", 53 => "SQRT", 57 => "CEIL", 58 => "FLOOR", 59 => "ROUND",
+        62 => "CONCAT", 63 => "SUB", 70 => "INSERT", 71 => "EXTRACT", 72 => "POPCOUNT",
+        73 => "LZCOUNT", _ => fail PrintError.UnknownOpcode,
+    }
     match op.code {
         17 | 18 | 63 => name.push("${op.inputs[0].size}${op.out.size}"),
         21 | 22 | 23 => name.push("${op.inputs[0].size}"),
@@ -139,7 +144,7 @@ fn address_of_cast(f: PrintInput, op: Operation) -> bool {
 fn Printer.cast(mut p: Printer, f: PrintInput, id: u32, mods: u32) fails { PrintError } {
     let op = f.op(id)
     if address_of_cast(f, op) { p.hits[99] = true; p.operator(.Addressof) }
-    else { p.operator(.Typecast); p.push_type(f, op.out.type_id, Symbol {})? }
+    else if !f.omit_casts { p.operator(.Typecast); p.push_type(f, op.out.type_id, Symbol {})? }
     if op.code == 54 && implied_code(f, op.inputs[0]) == 17 {
         p.vn(f, op.inputs[0].def, 0, mods)?
     } else { p.vn(f, id, 0, mods)? }
@@ -237,7 +242,7 @@ fn Printer.pool(mut p: Printer, f: PrintInput, id: u32, mods: u32) fails { Print
     let op = f.op(id)
     match op.display {
         0 => p.atom("UNKNOWNREF"),
-        2 => { if !p.string_value(f, op.string_id, false, true) { fail PrintError.InvalidInput } },
+        2 => { if !p.string_value(f, op.string_id, .Pool) { fail PrintError.InvalidInput } },
         3 => p.atom(op.target),
         7 => {
             let t = op.parent_type
@@ -282,11 +287,26 @@ fn Printer.operation(mut p: Printer, f: PrintInput, id: u32, read: u32, mods: u3
             }
             if op.code == 3 { p.vn(f, id, 2, mods)? }
         },
-        4 | 60 | 61 => (),
+        4 => {
+            if f.flat { p.emit.text("goto"); p.space(); p.vn(f, id, 0, mods)? }
+        },
+        60 | 61 => (),
         5 => {
+            let flip = op.flags & 2 != 0
+            if f.flat {
+                p.emit.text("if")
+                p.space()
+                if op.flags & 64 != 0 { flip = !flip }
+            }
             if mods & COMMA == 0 { p.emit.open_paren("(") } else { p.emit.open_group() }
-            if op.flags & 2 != 0 { p.negated(f, id, 1, mods)? } else { p.vn(f, id, 1, mods)? }
+            if flip { p.negated(f, id, 1, mods)? } else { p.vn(f, id, 1, mods)? }
             if mods & COMMA == 0 { p.emit.close_paren(")") } else { p.emit.close_group() }
+            if f.flat {
+                p.space()
+                p.emit.text("goto")
+                p.space()
+                p.vn(f, id, 0, mods)?
+            }
         },
         6 => {
             p.emit.text("switch")
@@ -309,7 +329,7 @@ fn Printer.operation(mut p: Printer, f: PrintInput, id: u32, read: u32, mods: u3
                 4 => {
                     let t = f.ty(op.out.type_id)
                     let wide = t.meta == .Ptr && f.ty(t.component).size > 1 && f.ty(t.component).flags & 4 == 0
-                    if !p.string_value(f, op.string_id, wide, false) { p.atom("\"badstring\"") }
+                    if !p.string_value(f, op.string_id, if wide { .Wide } else { .Regular }) { p.atom("\"badstring\"") }
                 },
                 _ => fail PrintError.InvalidInput,
             }
@@ -332,7 +352,7 @@ fn Printer.operation(mut p: Printer, f: PrintInput, id: u32, read: u32, mods: u3
             if !integer(f.ty(op.out.type_id)) || (src != expected && src != .Bool) {
                 p.hits[110] = true
                 p.functional(f, id, mods)?
-            } else if extension_implied(f, op, read) {
+            } else if f.hide_extensions && extension_implied(f, op, read) {
                 p.hits[111] = true
                 p.operator(.Hidden)
                 p.vn(f, id, 0, mods)?
@@ -372,9 +392,26 @@ fn Printer.operation(mut p: Printer, f: PrintInput, id: u32, read: u32, mods: u3
     }
 }
 
+fn inplace_token(code: u8) -> Option<demit.COperator> {
+    match code {
+        32 => .Some(.Multequal), 33 | 34 => .Some(.Divequal), 35 | 36 => .Some(.Remequal),
+        19 => .Some(.Plusequal), 20 => .Some(.Minusequal), 29 => .Some(.Leftequal),
+        30 | 31 => .Some(.Rightequal), 27 => .Some(.Andequal), 28 => .Some(.Orequal),
+        26 => .Some(.Xorequal), _ => .None,
+    }
+}
+
 fn Printer.expression(mut p: Printer, f: PrintInput, id: u32, mods: u32) fails { PrintError } {
     let op = f.op(id)
     if op.out.id != NIL {
+        if f.inplace && op.out.high != NIL && op.inputs.len() == 2 && op.inputs[0].high == op.out.high {
+            if inplace_token(op.code) is .Some(token) {
+                p.operator(token)
+                p.detail(f, op.inputs[0], true)?
+                p.vn(f, id, 1, mods)?
+                return
+            }
+        }
         p.operator(.Assignment)
         p.detail(f, op.out, false)?
     } else if op.special() {

@@ -1,0 +1,93 @@
+/// Ghidra blockaction.cc. Reconcile the two loop passes by operation time.
+namespace dprint
+
+fn Reader.loop_value(mut r: Reader) -> Value fails { PrintError } {
+    let v = Value {}
+    v.id = r.n()?
+    v.def = r.id()?
+    v.high = r.id()?
+    v.size = r.n()?
+    v.storage = r.n()?
+    v.offset = r.number()?
+    v.flags = r.n()?
+    v
+}
+
+fn Reader.loop_state(mut r: Reader) -> PrintInput fails { PrintError } {
+    let f = PrintInput {}
+    let count = r.number()?
+    if count == 0 { return f }
+    f.analyze_for_loops = r.n()? != 0
+    let n = r.number()?
+    for i in 0..n {
+        let b = Block { kind: 1 }
+        b.pred = r.ids()?
+        b.succ = r.ids()?
+        b.ops = r.ids()?
+        if !b.ops.is_empty() { b.last = b.ops[b.ops.len() - 1] }
+        f.blocks.push(move b)
+    }
+    for i in 0..count {
+        let overflow = r.n()? != 0
+        let head = r.id()?
+        let cond = r.id()?
+        let tail = r.id()?
+        let leaf = f.blocks.len().to_u32()
+        f.blocks.push(Block { kind: 3, children: [head], last: cond })
+        f.blocks.push(Block { kind: 6, last: tail })
+        f.blocks.push(Block { kind: 9, front: leaf, children: [leaf, leaf + 1], overflow })
+    }
+    while r.n()? != 0 {
+        let op = Operation {}
+        op.time = r.number()?
+        op.code = r.n()?.to_u8()
+        op.parent = r.id()?
+        op.flags = r.n()?
+        if r.n()? != 0 { op.out = r.loop_value()? }
+        let size = r.number()?
+        for i in 0..size { op.inputs.push(r.loop_value()?) }
+        f.ops.push(move op)
+    }
+    f
+}
+
+fn PrintInput.stamp(f: PrintInput, id: u32) -> u64 {
+    if id == NIL { 0 } else { f.op(id).time + 1 }
+}
+
+fn transfer(before: PrintInput, times: Map<u64, u32>, id: u32) -> u32 {
+    if id == NIL { return NIL }
+    times.lookup(before.op(id).time) ?? NIL
+}
+
+fn loop_check(line: str) -> str fails { PrintError } {
+    let r = Reader { line: line.clone(), at: 1 }
+    let before = r.loop_state()?
+    let after = r.loop_state()?
+    if r.at != line.len() { fail PrintError.InvalidInput }
+    let times: Map<u64, u32> = Map.new()
+    for i in 0..after.ops.len() { times.insert(after.ops[i].time, i.to_u32()) }
+    let loops: Map<u64, u32> = Map.new()
+    for i in 0..before.blocks.len() {
+        if before.blocks[i].kind != 9 { continue }
+        before.final_transform(i.to_u32())
+        let branch = before.block(before.blocks[i].children[0]).last
+        loops.insert(before.stamp(branch), i.to_u32())
+    }
+    let output = ""
+    for i in 0..after.blocks.len() {
+        if after.blocks[i].kind != 9 { continue }
+        let branch = after.block(after.blocks[i].children[0]).last
+        let key = after.stamp(branch)
+        let .Some(index) = loops.lookup(key) else { fail PrintError.MissingDefinition }
+        let b = before.block(index)
+        after.blocks[i].loop_def = transfer(before, times, b.loop_def)
+        after.blocks[i].iterate = transfer(before, times, b.iterate)
+        after.blocks[i].initialize = transfer(before, times, b.initialize)
+        after.finalize_printing(i.to_u32())
+        let it = after.stamp(after.blocks[i].iterate)
+        let init = if it == 0 { 0u64 } else { after.stamp(after.blocks[i].initialize) }
+        output.push("$key $it $init ")
+    }
+    output
+}
