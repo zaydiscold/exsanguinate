@@ -1,38 +1,55 @@
 # Exsanguinate
 
-**A Ghidra rewrite in [Blood](https://github.com/anomalyco/blood).** Inspect a program, follow its control flow and carry your annotations across builds. The native command writes an offline workbench that opens in your browser.
+<div align="center">
 
-[![Exsanguinate. A bat spreads its wings over a city of spires beneath a blood moon.](docs/assets/hero.svg)](docs/design.md)
+[![Exsanguinate, a Ghidra rewrite in Blood. The name is filled with red up to 140 of 158, the functions whose C matches Ghidra byte for byte.](docs/assets/hero.svg)](docs/decompiler-port.md)
 
-[Build](#build) · [Try the demo](#try-it) · [Progress](docs/progress.md) · [Benchmarks](docs/compatibility.md) · [Roadmap](PLAN.md) · [Blood issues](FINDINGS.md) · [Contribute](CONTRIBUTING.md)
+**Ghidra's decompiler, rewritten in [Blood](https://github.com/anomalyco/blood) 🩸**
 
-## Where the port stands
+[Progress](#progress) · [Speed](#speed) · [Build](#build) · [Try it](#try-it) · [Roadmap](PLAN.md) · [Blood bugs found](FINDINGS.md) · [Contribute](CONTRIBUTING.md)
 
-Exsanguinate is a partial port. Its command line and analysis engine are written in Blood. The self-contained HTML workbench embeds JavaScript and CSS. Processor definitions and type archives come from Ghidra.
+</div>
 
-| What we checked | Observed result |
+Give it a compiled program and it gives you back readable C. The engine is a port of Ghidra's own decompiler, checked against Ghidra one step at a time. The command also writes an offline workbench that opens in your browser.
+
+## Progress
+
+[![Share of the port that gives the same answer as Ghidra. Four stages are complete. Passes 140 of 144, types 150 of 158, final C 140 of 158.](docs/assets/port.svg)](docs/decompiler-port.md)
+
+**The decompiler engine is at 140 of 158 (89%).** That is the number of Ghidra's own test functions where raw bytes go in and exactly the same C comes out, down to the last byte. The other 18 differ somewhere in their text.
+
+**All of Ghidra is much bigger.** The decompiler is about 6% of its source code. Most of the rest is the desktop app, the debugger, scripting and shared projects, and most of that has not been started. Our checks so far touch 24 of 98 modules. The [progress page](docs/progress.md) lists each one.
+
+The `decomp` command still uses an older, smaller decompiler. It switches to the new engine when the last functions match.
+
+## Speed
+
+Same Mac, same input, same output. Lower is better.
+
+| Work | Exsanguinate | Ghidra | Result |
+|---|---:|---:|---|
+| Read 16,806 types from an archive | 126 ms | 533 ms | **4.2x as fast** |
+| Report on 32 databases | 242 ms | 498 ms | **2.1x as fast** |
+| Decode x86-64 | 29.3 ms | 47.5 ms | **1.6x as fast** |
+| Decode ARM64 | 39.3 ms | 52.5 ms | **1.3x as fast** |
+| Decompile one function, start to finish (140 functions, total cycles) | 11.4 billion | 19.9 billion | **42% fewer cycles** |
+| Memory for that, median peak | 23 MB | 31 MB | **24% less** |
+
+**Where it is slower:** the decompile rows include start-up, and Exsanguinate wins there because it loads less. Once both are running, the new engine does roughly four times the work Ghidra does per function. It was written to be exact first, and speed comes next.
+
+The first four rows were timed on an [earlier build](docs/compatibility.md). The last two count processor cycles and memory on [every matching function](docs/run/engine-speed.json) with [this script](harness/engine_speed.py), against Ghidra 12.0.3 built with normal optimization.
+
+## More checks
+
+| What we checked | Result |
 |---|---|
-| [Assembly and raw p-code](docs/run/listings-core.json) | **12 / 12 targets** produced byte-identical listings on three repeated C kernels. |
-| [Stripped C programs](docs/compatibility.md#core-comparison) | Both tools recovered **68 / 72** known function starts. Neither added a false start. |
-| [Recompiled C](docs/run/roundtrip-core.json) | **1,072 / 1,072** function configurations agreed on 321,062 comparable calls. Another 538 calls were skipped. |
-| [Decompiler output](docs/progress.md#decompiler) | **57 / 62** eligible programs emitted C. **373 / 530** text expectations matched, up from 169. |
-| [Build checks](docs/progress.md#build) | **351** Blood tests and **89** integration checks passed. The executable is **4.89 MiB** on Apple silicon. |
-| [Ghidra 12.2](docs/lanes/current-ghidra.md) | All **16** type archives matched. The test program retained **1,711** references. |
-| [Saved traces](docs/lanes/trace.md) | **4,107** snapshots and **517** thread entries matched across four synthetic traces. |
+| [Disassembly on 12 processor targets](docs/run/listings-core.json) | **12 / 12** listings identical |
+| [Function starts in unseen libraries](docs/lanes/discover.md) | Found **11,813** of 12,133, with 255 false ones. Ghidra found 10,636, with 92. |
+| [Recompiled C behaves like the original](docs/run/roundtrip-core.json) | **1,072 / 1,072** function builds agreed |
+| [C from unseen libraries, older decompiler](docs/heldout.md) | Correct in **827** of 1,496 ordinary cases, Ghidra in 646. It refused 1,118 of 3,432 vector cases, Ghidra none. |
+| [Type archives from Ghidra 12.2](docs/lanes/current-ghidra.md) | **16 / 16** matched |
 
-[![C text matches on 530 expectations. Earlier build 169, Exsanguinate 373 and Ghidra 528.](docs/assets/native-c.svg)](docs/run/native-changes.json)
-
-The [module map](docs/progress.md#module-map) links 48 measurements to 24 of 98 installed modules. A link marks a tested behavior. Entire modules can have substantial gaps. Text similarity and execution agreement use different inputs and answer different questions.
-
-The C text score has a limit worth knowing. That printer reshapes the output of a small decompiler written for x86-64 and ARM64, and its rules were developed against the same 530 expectations. It says little about other programs. The [test on unseen C libraries](docs/heldout.md) does: Exsanguinate's C compiled and behaved exactly like the original in 827 of 1,496 ordinary cases and Ghidra's in 646, but Exsanguinate refused 1,118 of 3,432 vector cases where Ghidra refused none, and it still guesses more false starts in a file stripped of its hints. On [libraries neither had been tuned on](docs/lanes/discover.md), Exsanguinate finds 11,813 of 12,133 function starts with 255 false ones and Ghidra finds 10,636 with 92. The [engine port](docs/decompiler-port.md) replaces it with Ghidra’s own pipeline. So far its function state matches Ghidra exactly through SSA construction and dead code removal on 158 of 158 test functions. Starting from the raw bytes, with no state taken from Ghidra, its main loop and the full loop around it end with the same program structure on all 158. Tested one at a time, 140 of the 144 passes that fire match, and they cover 99.9% of the traced steps. The whole pipeline is now joined: from raw bytes to printed C, the text is the same as Ghidra's, byte for byte, on 140 of 158, and [each finished package](docs/decompiler-port.md#where-it-stands) has its own count. The target is [every pass](docs/run/passes.json) of a 29,839 step trace.
-
-## Performance
-
-The chart shows the **previous measured build**. The new executable reproduced every listing on all twelve targets. Its speed has yet to be measured under comparable load.
-
-[![Median times in milliseconds. Exsanguinate and Ghidra on two archive tasks and two processor loops.](docs/assets/performance.svg)](docs/progress.md#time-on-matched-inputs)
-
-Each pair has its own scale. The archive tasks include process startup and file I/O. The decode loops exclude loading and decompilation. [See the samples, repeated passes and memory measurements](docs/compatibility.md).
+Processor definitions and type archives come from Ghidra. The workbench page uses JavaScript and CSS.
 
 ## Build
 

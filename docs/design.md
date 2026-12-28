@@ -1,63 +1,32 @@
 # Exsanguinate artwork
 
-[![Exsanguinate under a bat and blood moon. A Ghidra rewrite in Blood.](assets/social.png)](assets/social.png)
+[![Exsanguinate in rough red ink on black, filled up to the last two letters.](assets/social.png)](assets/social.png)
 
-<img src="assets/emblem.svg" align="right" width="76" height="76" alt="Bat emblem with ivory fangs and a red drop">
+The name is a progress bar. It fills with blood as far as the port has got: 140 of 158 test functions print the same C as Ghidra, so the red stops partway through the T. The drop fills to the same level.
 
-The outer E’s flare like the tips of the wings. At smaller sizes, the wings fold in. The timing chart keeps just the fangs and the drop.
+- [README banner](assets/hero.svg), 1280 × 400
+- [Progress by stage](assets/port.svg)
+- [Drop](assets/emblem.svg), 512 × 512
+- [Social card](assets/social.png), 1280 × 640
 
-- [README banner](assets/hero.svg) · 1440 × 518
-- [Square emblem](assets/emblem.svg) · 512 × 512
-- [Social card](assets/social.png) · 1280 × 640
-
-## Color and lettering
+## Colors
 
 | Color | Hex | Use |
 |---|---|---|
-| Ink | `#0C0811` | Background and silhouette |
-| Bone | `#FFF3E3` | Light text and fangs |
-| Arterial red | `#F51230` | Moon, drop and bar fills |
-| Coral | `#FF7067` | Blood labels on ink |
-| Rose ash | `#D6B9BB` | Supporting text on ink |
+| Ink | `#090909` | Background |
+| Blood | `#dc1f3a` | Everything that is done |
+| Dry | `#3a1118` | Everything that is not |
+| Bone | `#f2ece6` | Text |
+| Ash | `#8d8583` | Quiet text, and Ghidra's bars |
 
-The wordmark and caption are drawn as paths. Edit the `wordmark` and `social-caption` groups in the banner to change their outlines. The [C output comparison](assets/native-c.svg) and the [timing chart](assets/performance.svg) use plain SVG text so each measurement has a readable label. Keep both the numbers and the implementation names visible when the colors change.
+Letters are [Anton](https://fonts.google.com/specimen/Anton) and [IBM Plex Mono](https://fonts.google.com/specimen/IBM+Plex+Mono), both under the SIL Open Font License. They are drawn as outlines, so the images need no fonts.
 
-## Reproduce the images
+## Redraw them
 
-The banner and social card share a single SVG. The taller crop shows more sky and reveals the caption “A GHIDRA REWRITE IN BLOOD.”
-
-<details>
-<summary>Export the social card as a PNG</summary>
-
-Run this from the repository root in a POSIX shell with Python 3. If needed, install Playwright in a virtual environment with `python3 -m pip install playwright`. The script replaces only `docs/assets/social.png`.
-
-The script uses Playwright’s Chromium or an installed Google Chrome. If neither is available, run `python3 -m playwright install chromium`. Use `CHROMIUM` to specify a browser executable. Use the same browser build for byte-for-byte comparisons, since edge smoothing varies across builds.
+Update the counts in [port-stages.json](run/port-stages.json), then run this from the repository root. It needs `fonttools`.
 
 ```sh
-python3 - <<'PY'
-import os
-from pathlib import Path
-from xml.etree import ElementTree
-from playwright.sync_api import sync_playwright
-
-assets = Path("docs/assets")
-ElementTree.register_namespace("", "http://www.w3.org/2000/svg")
-drawing = ElementTree.parse(assets / "hero.svg").getroot()
-drawing.attrib.update(width="1280", height="640", viewBox="0 -81 1440 720")
-with sync_playwright() as playwright:
-    chromium = playwright.chromium
-    executable = os.environ.get("CHROMIUM")
-    bundled = Path(chromium.executable_path).is_file()
-    channel = None if executable or bundled else "chrome"
-    browser = chromium.launch(channel=channel, executable_path=executable)
-    page = browser.new_page(offline=True, viewport={"width": 1280, "height": 640})
-    page.set_content('<style>body{margin:0}svg{display:block}</style>' +
-                     ElementTree.tostring(drawing, encoding="unicode"))
-    page.screenshot(path=assets / "social.png")
-    browser.close()
-PY
+python3 harness/art.py Anton-Regular.ttf IBMPlexMono-Medium.ttf
 ```
 
-</details>
-
-Run `python3 -I harness/progress.py` to regenerate the chart and its [data table](progress.md#time-on-matched-inputs). Run `python3 -I harness/progress.py --check` to check that both still match the recorded results.
+It also writes `docs/assets/social.svg`. Open that in a browser at 1280 × 640 and save a screenshot as `social.png`.

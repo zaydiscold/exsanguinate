@@ -1,0 +1,9 @@
+{"date": "2026-12-28", "reference": "Ghidra 12.0.3", "stages": [
+ {"stage": "Decode the processors", "done": 148, "total": 148, "check": "4,096 seeded bytes for each processor and context pair"},
+ {"stage": "Follow the code", "done": 158, "total": 158, "check": "harness/dcore_check.py --stage all"},
+ {"stage": "Trace every value (SSA)", "done": 158, "total": 158, "check": "harness/dcore_check.py --stage all"},
+ {"stage": "Run the full rule loop", "done": 158, "total": 158, "check": "harness/rule_check.py --raw --through fullloop, structure"},
+ {"stage": "Passes matched one by one", "done": 140, "total": 144, "check": "docs/run/passes.json"},
+ {"stage": "Recover the types", "done": 150, "total": 158, "check": "harness/rule_check.py --raw --through fullloop, types"},
+ {"stage": "Bytes in, same C out", "done": 140, "total": 158, "banner": true, "check": "harness/engine_check.py"}
+]}

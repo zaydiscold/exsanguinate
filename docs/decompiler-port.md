@@ -52,6 +52,8 @@ The 12,504 differences are one bug in Ghidra 12.0.3. Its `udiv128` writes one di
 
 The 6 to 8 `dproto` rows list the same entries in another order. Ghidra sorts them by memory address, so its own order changes from run to run.
 
+Cost of the whole engine, on the 140 functions whose C is identical: a full run takes 11.4 billion cycles and Ghidra's console 19.9 billion, both built with normal optimization. Nearly all of Ghidra's share is start-up: opening the program and its processor alone takes 19.2 billion. The new engine starts lighter but works harder. On the 109 x86-64 functions, everything beyond its cheapest run adds up to 5.2 billion instructions, and Ghidra's decompiling takes 1.2 billion, so the engine does about four times the work once running. Seven functions cost more than Ghidra in total, `remtest` the most. Measured with `harness/engine_speed.py`, [all figures](run/engine-speed.json).
+
 Cost, on six graphs of 1,024 and 2,048 blocks: `dblocks` runs 964 million instructions and the C++ 1,509 million, 36% fewer, at the same peak memory (7.4 MB). The first version of the port needed 2.4 times as many as the C++, because it compared every open path with every other one.
 
 The C printer is exact when it is given Ghidra's final state. Given the state `dfinal` computes, it is exact on 151 of 158. `exsanguinate decomp` still uses the older small decompiler, and switches over when the whole pipeline matches.

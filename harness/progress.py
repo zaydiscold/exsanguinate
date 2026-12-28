@@ -24,16 +24,12 @@ def paired_chart(data, version):
         '<title id="title">Median time on matched workloads, in milliseconds</title>',
         '<desc id="desc">Each pair has its own scale. Shorter bars mean less time. '
         'The progress report lists all measurements.</desc>',
-        '<defs><linearGradient id="blood"><stop stop-color="#f51230"/>'
-        '<stop offset="1" stop-color="#ff7067"/></linearGradient></defs>',
-        f'<rect width="800" height="{height}" fill="#0c0811"/>',
-        '<g font-family="sans-serif" fill="#fff3e3" font-size="26">',
-        '<path fill="#fff3e3" d="M24 21l11 7-5 20zM56 21l-11 7 5 20z"/>',
-        '<path fill="#ff494e" d="M40 28C39 36 34 44 34 48a6 6 0 0 0 12 0C46 44 41 36 40 28Z"/>',
-        f'<text x="74" y="49" font-size="32" font-weight="bold">{title}</text>',
-        f'<text x="774" y="47" text-anchor="end" fill="#d6b9bb">Apple silicon · Ghidra {escape(version)}</text>',
-        '<path d="M0 77H800" stroke="#a12a3c" stroke-width="2"/>',
-        f'<path d="M400 78V{height}" stroke="#482535"/>',
+        f'<rect width="800" height="{height}" fill="#090909"/>',
+        '<g font-family="sans-serif" fill="#f2ece6" font-size="26">',
+        f'<text x="26" y="49" font-size="32" font-weight="bold">{title}</text>',
+        f'<text x="774" y="47" text-anchor="end" fill="#b3aaa7">Apple silicon · Ghidra {escape(version)}</text>',
+        '<path d="M0 77H800" stroke="#dc1f3a" stroke-width="2"/>',
+        f'<path d="M400 78V{height}" stroke="#3a1118"/>',
     ]
     for i, (label, impl, blood, ref) in enumerate(rows):
         x = 26 + 400 * (i % 2)
@@ -44,19 +40,19 @@ def paired_chart(data, version):
         if abs(delta) < 0.05:
             change = 'Same time to 0.1%'
         if i and i % 2 == 0:
-            svg.append(f'<path d="M0 {y}H800" stroke="#482535"/>')
+            svg.append(f'<path d="M0 {y}H800" stroke="#3a1118"/>')
         svg.append(f'<g transform="translate({x} {y})">')
         svg.append(f'<text y="40" font-weight="bold" font-size="28">{escape(label)}</text>')
         for name, ms, color, fill, baseline in [
-                ('Blood', blood, '#ff7067', 'url(#blood)', 84),
-                ('Ghidra · ' + impl, ref, '#eee0d6', '#c7a6ab', 139)]:
+                ('Blood', blood, '#ff4d64', '#dc1f3a', 84),
+                ('Ghidra · ' + impl, ref, '#d9d1cc', '#8d8583', 139)]:
             svg.extend([
                 f'<g transform="translate(0 {baseline})" fill="{color}">',
                 f'<text>{name}</text>',
                 f'<text x="348" text-anchor="end" font-weight="bold">{ms:.2f} ms</text>',
                 f'<rect y="10" width="{ms * scale:.2f}" height="9" fill="{fill}"/></g>',
             ])
-        svg.append(f'<text y="192" fill="#d6b9bb" font-size="24">{change}</text></g>')
+        svg.append(f'<text y="192" fill="#b3aaa7" font-size="24">{change}</text></g>')
     return '\n'.join(svg + ['</g>', '</svg>', ''])
 
 
@@ -69,20 +65,18 @@ def native_chart(delta, reference):
         raise ValueError("incompatible native C comparisons")
     rows = [('Earlier build', before), ('Exsanguinate', after),
             ('Ghidra C++', dict(passed=reference, mismatched=total-reference, skipped_checks=0))]
-    colors = ('#ff565f', '#b38b9a', '#674454')
+    colors = ('#dc1f3a', '#8d8583', '#3a1118')
     svg = [
         '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="489" viewBox="0 0 800 326" '
         'role="img" aria-labelledby="title desc">',
         f'<title id="title">Native C output on {total} text checks</title>',
         f'<desc id="desc">Earlier build {before["passed"]} matches. Exsanguinate {after["passed"]} matches, '
         f'{after["mismatched"]} differences, {after["skipped_checks"]} skipped. Ghidra {reference} matches.</desc>',
-        '<rect width="800" height="326" fill="#0c0811"/>',
-        '<g fill="#fff3e3" font-family="sans-serif" font-size="23">',
-        '<path fill="#fff3e3" d="M28 21l11 7-5 20zM56 21l-11 7 5 20z"/>',
-        '<path fill="#ff494e" d="M40 28C39 36 34 44 34 48a6 6 0 0 0 12 0C46 44 41 36 40 28Z"/>',
-        '<text x="74" y="49" font-size="30" font-weight="bold">Native C text</text>',
-        f'<text x="774" y="48" text-anchor="end" fill="#ff8b80">+{delta["gained"]} matches · {delta["lost"]} lost</text>',
-        '<path d="M0 75H800" stroke="#482535" stroke-width="2"/>',
+        '<rect width="800" height="326" fill="#090909"/>',
+        '<g fill="#f2ece6" font-family="sans-serif" font-size="23">',
+        '<text x="26" y="49" font-size="30" font-weight="bold">Native C text</text>',
+        f'<text x="774" y="48" text-anchor="end" fill="#ff4d64">+{delta["gained"]} matches · {delta["lost"]} lost</text>',
+        '<path d="M0 75H800" stroke="#3a1118" stroke-width="2"/>',
     ]
     for i, (label, row) in enumerate(rows):
         y = 96 + i*59
@@ -96,7 +90,7 @@ def native_chart(delta, reference):
         svg.append(f'<text x="774" y="{y+21}" text-anchor="end">{row["passed"]} / {total}</text>')
     for x, color, label in zip((26, 251, 555), colors, ('Matched', 'Mismatched', 'Skipped')):
         svg.extend([f'<rect x="{x}" y="283" width="19" height="19" rx="3" fill="{color}"/>',
-                    f'<text x="{x+30}" y="301" fill="#d6b9bb">{label}</text>'])
+                    f'<text x="{x+30}" y="301" fill="#b3aaa7">{label}</text>'])
     return '\n'.join(svg + ['</g>', '</svg>', ''])
 
 
