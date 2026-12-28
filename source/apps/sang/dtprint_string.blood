@@ -1,0 +1,211 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0. See LICENSE-GHIDRA.txt.
+// ArraySequence::formByteArray and selectStringCopyFunction from constseq.cc.
+// The native SSA emitter has already checked contiguous stores for aliasing.
+namespace sang
+
+struct DtCopyPart {
+    text: str
+    count: u64
+}
+
+struct DtCopy {
+    dest: str
+    unit: u64
+    parts: Vec<DtCopyPart>
+    size: u64
+}
+
+fn dt_char_width(ty: str) -> u64 {
+    match ty { "char" => 1, "wchar2" => 2, "wchar4" => 4, _ => 0 }
+}
+
+fn dt_copy_arg(line: str) -> Option<str> {
+    let left = line.find("(") ?? return .None
+    let right = line.find(")") ?? return .None
+    if right <= left || line[right+1..line.len].clone().trim() != ";" { return .None }
+    let args = std.text.split_whitespace(std.text.replace(line[left+1..right].clone(), "*", " * "))
+    if args.len() < 2 || args.len() > 3 || args[1] != "*" || args.len() == 3 && !dt_parameter_name(args[2]) { return .None }
+    .Some(args[0].clone())
+}
+
+/// A completed declaration for a single wide-string pointer needs one
+/// integer register. Never infer a declaration from the string's contents.
+fn dt_character_transport(mut calls: Vec<DtCallProto>, script: DtScript, index: u64) {
+    for k in 0u64..calls.len() {
+        if calls[k].complete || calls[k].proto.ret != 0 { continue }
+        let decl = dtproto_declaration(script, index, calls[k].proto.name) ?? continue
+        let ty = dt_copy_arg(decl) ?? continue
+        if ty != "wchar4" && ty != "wchar2" { continue }
+        calls[k].proto.widths = [8]
+        calls[k].proto.names = [""]
+        calls[k].complete = true
+    }
+}
+
+/// Decode the exact escape vocabulary emitted by bw.character_sequence.
+/// Embedded terminators split copies, never pad the rest of the array.
+fn dt_string_copy(line: str) -> Option<DtCopy> {
+    let prefix = "__builtin_memcpy((void *)("
+    if !line.starts_with(prefix) || !line.ends_with(");") { return .None }
+    let sep = line.find("), ") ?? return .None
+    if sep <= prefix.len { return .None }
+    let dest = line[prefix.len..sep].clone()
+    let pos = sep+3
+    if pos >= line.len { return .None }
+    let unit = match line.byte(pos) {
+        117 => { pos += 1; 2u64 }, 85 => { pos += 1; 4u64 }, 34 => 1u64, _ => return .None,
+    }
+    if pos >= line.len || line.byte(pos) != 34 { return .None }
+    pos += 1
+    let start = pos
+    let written: u64 = 0
+    let count: u64 = 0
+    let parts: Vec<DtCopyPart> = []
+    while pos < line.len && line.byte(pos) != 34 {
+        let c = line.byte(pos)
+        if c < 32 || c > 126 { return .None }
+        if c == 92 {
+            if line[pos..line.len].starts_with("\\000") {
+                if count < 3 { return .None }
+                parts.push(DtCopyPart { text: line[start..pos].clone(), count: count+1 })
+                written += count+1
+                pos += 4
+                start = pos
+                count = 0
+                continue
+            }
+            pos += 1
+            if pos >= line.len { return .None }
+            match line.byte(pos) { 34 | 63 | 92 | 110 | 116 | 114 => {}, _ => return .None }
+        }
+        pos += 1
+        count += 1
+    }
+    if pos + 5 >= line.len || !line[pos..line.len].starts_with("\", ") { return .None }
+    let size = dt_call_literal(line[pos+3..line.len-2])?
+    if size == 0 || size > 512 || size % unit != 0 || written >= size/unit { return .None }
+    let last = size/unit - written
+    if last < 4 || last != count && last != count+1 { return .None }
+    parts.push(DtCopyPart { text: line[start..pos].clone(), count: last })
+    .Some(DtCopy { dest: move dest, unit, parts: move parts, size })
+}
+
+fn dt_copy_render(copy: DtCopy, dest: str, offset: u64, pad: str, mode: str) -> Option<str> {
+    if copy.unit == 0 || offset % copy.unit != 0 { return .None }
+    let out: str = ""
+    let at = offset/copy.unit
+    for part in copy.parts {
+        let count = if copy.unit == 2 { part.count * copy.unit } else { part.count }
+        let length = dtprint_literals("$count", mode)
+        let add = dtprint_literals("$at", mode)
+        let extra = if at == 0 { "" } else { " + $add" }
+        let func = match copy.unit {
+            1 => "builtin_strncpy", 4 => "builtin_wcsncpy", 2 => "builtin_memcpy", _ => return .None,
+        }
+        // On these targets L"" uses four bytes. The portable UTF-16
+        // literal must keep its C11 u prefix for the two-byte fallback.
+        let wide = if copy.unit == 4 { "L" } else if copy.unit == 2 { "u" } else { "" }
+        out.push("$pad$func($dest$extra,$wide\"${part.text}\",$length);\n")
+        at += part.count
+    }
+    .Some(move out)
+}
+
+fn dt_typed_records(script: DtScript, index: u64) -> Option<CpParser> {
+    let p = CpParser {}
+    for ty in ["int1","uint1","int2","uint2","int4","uint4","int8","uint8","wchar2","wchar4","char","byte"] {
+        let size = if dt_char_width(ty) > 0 { dt_char_width(ty) } else { dt_proto_integer_width(ty) }
+        p.names.insert(ty.clone(),p.items.len())
+        p.items.push(CpType { kind: "builtin", name: ty.clone(), size, alignment: size })
+    }
+    let seen: u64 = 0
+    for line in script.commands {
+        let w = std.text.split_whitespace(line)
+        if w.len() == 0 { continue }
+        if w[0] == "quit" || line.contains("volatile") || line.contains("#pragma") { return .None }
+        if w.len() == 2 && w[0] == "print" && w[1] == "C" {
+            if seen == index { return .Some(move p) }
+            seen += 1
+        }
+        if w.len() < 3 || w[0] != "parse" || w[1] != "line" || w[2] == "extern" { continue }
+        if w[2] != "struct" || line.contains(":") { return .None }
+        let pos = line.find("struct") ?? return .None
+        p.at = 0; p.tokens = []
+        cp_lex(mut p, line[pos..line.len]) ?? return .None
+        for token in p.tokens {
+            if token.text == "const" || token.text == "restrict" { return .None }
+        }
+        let id = cp_spec(mut p, true, false) ?? return .None
+        if !cp_take(mut p,";") || p.at != p.tokens.len() || p.items[id].size == 0 { return .None }
+        let name = p.items[id].name.clone()
+        if !dt_parameter_name(name) { return .None }
+        for field in p.items[id].fields {
+            if !dt_parameter_name(field.name) || p.items[field.ty].name.contains("][") { return .None }
+        }
+        p.names.insert(move name, id)
+    }
+    .None
+}
+
+test "typed copies preserve embedded zeroes, escapes and width" {
+    let line = "__builtin_memcpy((void *)(v7), \"some\\000other\\n\", 11);"
+    let .Some(seq) = dt_string_copy(line) else { assert false; return }
+    assert seq.parts.len() == 2 && seq.size == 11
+    assert dt_copy_render(seq, "dst", 0, "", "best") == .Some("builtin_strncpy(dst,\"some\",5);\nbuiltin_strncpy(dst + 5,\"other\\n\",6);\n")
+    assert dt_string_copy(std.text.replace(line, "11);", "10);")) is .None
+    assert dt_string_copy(std.text.replace(line, "\\000", "\\x00")) is .None
+    let .Some(wide) = dt_string_copy("__builtin_memcpy((void *)(v1), U\"ab\\\"d\", 20);") else { assert false; return }
+    assert dt_copy_render(wide, "dst", 4, "", "best") == .Some("builtin_wcsncpy(dst + 1,L\"ab\\\"d\",5);\n")
+}
+
+fn dt_simple_store(line: str) -> Option<(u64,str,str)> {
+    if !line.starts_with("*(uint") || !line.ends_with(";") { return .None }
+    let end = line.find(" *)") ?? return .None
+    if end <= 2 { return .None }
+    let width = dt_proto_integer_width(line[2..end])
+    let sep = line.find(" = ") ?? return .None
+    if width == 0 || sep <= end+3 || sep+4 >= line.len { return .None }
+    .Some((width, line[end+3..sep].clone(), line[sep+3..line.len-1].clone()))
+}
+
+fn dt_string_c(p: bw.Program, bytes: [u8], i: u64, script: DtScript, index: u64, calls: Vec<DtCallProto>, text: str) -> Option<str> {
+    if text.len > 65536 || !text.contains("__builtin_memcpy(") && !text.contains("*(uint") { return .None }
+    let types = dt_typed_records(script,index)?
+    if text.contains("frame_end") && text.contains("((void (*)(uint64_t))") {
+        let work = bw.analyse(p,bytes,p.funcs[i])
+        return dt_local_strings(types,work.ssa,script,index,calls,text)
+    }
+    if text.contains("data_") { return dt_global_strings(p,script,index,calls,text) }
+    let addr = p.funcs[i].addr
+    let name = p.name_of(addr)
+    for call in calls {
+        if call.complete && call.addr == addr && call.proto.name == name && call.proto.ret == 0 {
+            return dt_heap_strings(types,name,script,index,text)
+        }
+    }
+    .None
+}
+
+/// Use the project's C declaration parser for the active prototype.
+fn dt_typed_function(mut types: CpParser, script: DtScript, index: u64, name: str) -> Option<u64> {
+    let line = dtproto_declaration(script,index,name)?
+    let start = line.find("extern") ?? return .None
+    types.at = 0
+    types.tokens = []
+    cp_lex(mut types, line[start..line.len]) ?? return .None
+    for token in types.tokens {
+        if token.text == "const" || token.text == "volatile" || token.text == "restrict" { return .None }
+    }
+    if !cp_take(mut types, "extern") { return .None }
+    let base = cp_spec(mut types,false,false) ?? return .None
+    cp_function(mut types,base,1) ?? return .None
+    if !cp_take(mut types,";") || types.at != types.tokens.len() { return .None }
+    let id = types.items.len()-1
+    let proc = types.items[id]
+    if proc.name != name || !dt_parameter_name(name) || name.starts_with("builtin_") || proc.kind != "function" || proc.variadic { return .None }
+    for arg in proc.params {
+        if !dt_parameter_name(arg.name) || arg.name == name || types.names.contains(arg.name) || arg.name.starts_with("builtin_") { return .None }
+    }
+    .Some(id)
+}

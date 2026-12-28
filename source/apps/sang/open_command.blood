@@ -85,6 +85,9 @@ priv fn open_project(im: bw.Image, bytes: [u8], id: str, dir: str) -> std.bytes.
 }
 
 fn open_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args[0] == "open" && (args.len() == 2 || args.len() == 4) {
+        return open_saved(args)?
+    }
     if args.len() != 3 { return usage() }
     let input = std.sys.Fs.read_regular_bounded(args[1], 2097152)?
     let bytes = input.view_of()

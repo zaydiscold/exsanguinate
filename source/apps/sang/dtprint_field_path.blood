@@ -1,0 +1,294 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0. See LICENSE-GHIDRA.txt.
+// Adapted from Ghidra 12.0.3 type.cc, unionresolve.cc and printc.cc.
+// Keep the alternatives through a pointer load until the next access
+// supplies both an offset and a leaf type. Equal scores remain unresolved.
+namespace sang
+
+priv struct FieldPlace {
+    text: str
+    ty: u64
+    arrow: bool = false
+    offset: u64 = 0
+    index: str = ""
+    stride: u64 = 0
+    score: i64 = 0
+}
+
+priv struct FieldNeed {
+    width: u64
+    real: bool = false
+    sign: str = ""
+    pointer: bool = false
+    narrow: bool = false
+    exact: u64 = 0
+}
+
+priv fn field_number(s: str) -> Option<u64> {
+    let end = s.len
+    while end > 0 && (s.byte(end-1) == 'u' || s.byte(end-1) == 'l' || s.byte(end-1) == 'L' || s.byte(end-1) == 'U') { end -= 1 }
+    let hex = s.starts_with("0x")
+    let at = if hex { 2u64 } else { 0u64 }
+    if end <= at { return .None }
+    for k in at..end {
+        if !std.text.is_ascii_hexdigit(s.byte(k)) { return .None }
+    }
+    .Some(std.num.parse_u64_radix(s[at..end], if hex { 16 } else { 10 }) ?? return .None)
+}
+
+priv fn field_close(s: str) -> Option<u64> {
+    if !s.starts_with("(") { return .None }
+    let depth = 0u64
+    for j in 0u64..s.len {
+        if s.byte(j) == '(' { depth += 1 }
+        if s.byte(j) == ')' {
+            depth -= 1
+            if depth == 0 { return .Some(j) }
+        }
+    }
+    .None
+}
+
+priv fn field_strip(s: str) -> str {
+    let text = s.clone()
+    for _ in 0u64..32 {
+        let end = field_close(text) ?? break
+        if end+1 != text.len { break }
+        text = text[1..end].clone()
+    }
+    move text
+}
+
+// The C emitter puts spaces around binary operators. Split only outside
+// casts, grouped operands and subscripts, at the weakest rightmost operator.
+priv fn field_binary(s: str) -> Option<(str,str,str)> {
+    let depth = 0u64
+    let cut = 0u64
+    let priority = 99u64
+    let len = 0u64
+    for j in 0u64..s.len {
+        let ch = s.byte(j)
+        if ch == '(' || ch == '[' { depth += 1; continue }
+        if ch == ')' || ch == ']' { if depth == 0 { return .None }; depth -= 1; continue }
+        if depth != 0 || ch != ' ' || j+3 >= s.len { continue }
+        let rest = s[j+1..s.len]
+        let n = if rest.byte(1) == ' ' { 1u64 } else if rest.byte(2) == ' ' { 2u64 } else { continue }
+        let rank = match rest[0..n] {
+            "||" => 1u64, "&&" => 2, "|" => 3, "^" => 4, "&" => 5, "==" | "!=" => 6,
+            "<" | ">" | "<=" | ">=" => 7, "<<" | ">>" => 8, "+" | "-" => 9, "*" | "/" | "%" => 10,
+            _ => continue,
+        }
+        if rank <= priority { priority = rank; cut = j; len = n }
+    }
+    if cut == 0 || depth != 0 { return .None }
+    .Some((s[0..cut].clone(), s[cut+1..cut+1+len].clone(), s[cut+len+2..s.len].clone()))
+}
+
+priv fn field_index(name: str, at: u64, index: str) -> str {
+    let offset = dtprint_literals("$at", "best")
+    if index == "" { return "${name}[$offset]" }
+    if at == 0 { return "${name}[$index]" }
+    "${name}[$index + $offset]"
+}
+
+priv fn field_members(p: CpParser, path: FieldPlace, want: FieldNeed, mut out: Vec<FieldPlace>, depth: u64, mut budget: u64) {
+    if depth > 24 || budget == 0 { budget = 0; return }
+    budget -= 1
+    let t = p.items[path.ty]
+    if path.offset >= t.size { return }
+    if want.exact != 0 && path.ty == want.exact && path.offset == 0 && path.index == "" {
+        out.push(path.clone())
+        return
+    }
+    if t.kind == "struct" || t.kind == "union" {
+        for member in t.fields {
+            if budget == 0 { return }
+            if member.name == "" || member.offset > path.offset { continue }
+            let child = path.clone()
+            child.offset -= member.offset
+            child.ty = member.ty
+            child.arrow = false
+            child.text = if path.arrow { "${path.text}->${member.name}" }
+                else if path.text.contains("->") && !path.text.ends_with("]") { "(${path.text}).${member.name}" }
+                else { "${path.text}.${member.name}" }
+            field_members(p, child, want, mut out, depth+1, mut budget)
+        }
+        return
+    }
+    if t.kind == "array" {
+        let child = path.clone()
+        let stride = t.size
+        let dims = std.text.split(t.name, "[")
+        for j in 1u64..dims.len() {
+            let dim = dims[j]
+            let n = std.num.parse_u64(dim[0..dim.len-1]) ?? return
+            if n == 0 || stride % n != 0 { return }
+            stride /= n
+            let dynamic = if child.stride == stride { child.index.clone() } else { "" }
+            child.text = field_index(child.text, child.offset / stride, dynamic)
+            child.offset %= stride
+            if dynamic != "" { child.stride = 0; child.index = "" }
+            else { child.score -= 1 }
+        }
+        child.ty = t.base
+        child.arrow = false
+        field_members(p, child, want, mut out, depth+1, mut budget)
+        return
+    }
+    if want.exact != 0 || path.offset != 0 || path.index != "" || want.pointer != (t.kind == "pointer") { return }
+    if !want.pointer && want.real != field_float(t.name) { return }
+    let done = path.clone()
+    if done.arrow { done.text = "*${path.text}" }
+    if t.size == want.width { done.score += 10 }
+    else if want.narrow && !want.real && !want.pointer && t.size > want.width { done.score -= 5 }
+    else { return }
+    if want.sign != "" && !want.real && !want.pointer && (want.sign == "u") == field_unsigned(t.name) { done.score += 3 }
+    out.push(move done)
+}
+
+priv fn field_paths(p: CpParser, roots: Vec<FieldPlace>, want: FieldNeed) -> Vec<FieldPlace> {
+    let out: Vec<FieldPlace> = []
+    let budget = 2048u64
+    for root in roots {
+        let path = root.clone()
+        let width = p.items[path.ty].size
+        if width == 0 { return [] }
+        if path.arrow && (path.offset >= width || path.stride == width) {
+            let term = if path.stride == width { path.index.clone() } else { "" }
+            path.arrow = false
+            path.text = field_index(path.text, path.offset / width, term)
+            path.offset %= width
+            if term != "" { path.index = ""; path.stride = 0 }
+        }
+        field_members(p, path, want, mut out, 0, mut budget)
+        if budget == 0 { return [] }
+    }
+    move out
+}
+
+priv fn field_best(p: CpParser, roots: Vec<FieldPlace>, want: FieldNeed) -> Option<FieldPlace> {
+    let paths = field_paths(p, roots, want)
+    let best = 0u64
+    let tied = false
+    for j in 1u64..paths.len() {
+        if paths[j].score > paths[best].score { best = j; tied = false }
+        else if paths[j].score == paths[best].score { tied = true }
+    }
+    if paths.len() == 0 || tied { return .None }
+    .Some(paths[best].clone())
+}
+
+priv fn field_location(f: FieldScope, addr: u64, stack: bool) -> Vec<FieldPlace> {
+    for obj in f.objects {
+        if obj.stack == stack && addr >= obj.addr && addr - obj.addr < f.types.items[obj.ty].size {
+            let name = if stack && f.overlay != "" { "local_frame.${obj.name}" } else { obj.name.clone() }
+            return [FieldPlace { text: move name, ty: obj.ty, offset: addr - obj.addr }]
+        }
+    }
+    []
+}
+
+priv fn field_roots(f: FieldScope, raw: str, depth: u64) -> Vec<FieldPlace> {
+    if depth > 20 { return [] }
+    let s = field_strip(raw)
+    if f.aliases.get_cloned(s) is .Some(alias) && alias.arrow { return [move alias] }
+    if f.relative.len() != 0 {
+        if field_relative(f,s) is .Some(rel) { return [move rel] }
+        if field_binary(s) is .Some((base,_,_)) && f.locals.get_cloned(base) is .Some(id) && f.relative.contains(id) { return [] }
+    }
+    if field_frame(f,s) is .Some(frame) { return [move frame] }
+    if s.starts_with("data_") {
+        let addr = std.num.parse_u64_radix(s[5..s.len], 16) ?? return []
+        return field_location(f, addr, false)
+    }
+    if f.locals.get_cloned(s) is .Some(ty) {
+        let t = f.types.items[ty]
+        if t.kind == "pointer" { return [FieldPlace { text: s.clone(), ty: t.base, arrow: true }] }
+    }
+    if field_binary(s) is .Some((base, op, rhs)) {
+        if op == "-" && base == "frame_end" {
+            let n = field_number(rhs) ?? return []
+            return field_location(f, 0u64.wrapping_sub(n), true)
+        }
+        if op != "+" { return [] }
+        if field_index_term(f,rhs) is .Some((term,unit)) {
+            let indexed = field_roots(f,base,depth+1)
+            for j in 0u64..indexed.len() {
+                if indexed[j].index != "" { return [] }
+                indexed[j].index = term.clone()
+                indexed[j].stride = unit
+            }
+            return move indexed
+        }
+        let offset = field_number(rhs) ?? return []
+        let roots = field_roots(f, base, depth+1)
+        for j in 0u64..roots.len() {
+            if offset > 0x7fff_ffff { return [] }
+            roots[j].offset += offset
+        }
+        return move roots
+    }
+    if s.starts_with("(uint64_t)") { return field_roots(f, s[10..s.len].clone(), depth+1) }
+    let parents: Vec<FieldPlace> = []
+    let prefix = "*(uint64_t *)"
+    if s.starts_with(prefix) { parents = field_roots(f, s[prefix.len..s.len].clone(), depth+1) }
+    else if f.locals.get_cloned(s) is .Some(ty) {
+        parents.push(FieldPlace { text: s.clone(), ty })
+    }
+    let hits = field_paths(f.types, parents, FieldNeed { width: 8, pointer: true })
+    let out: Vec<FieldPlace> = []
+    for item in hits {
+        out.push(FieldPlace { text: item.text.clone(), ty: f.types.items[item.ty].base, arrow: true })
+    }
+    move out
+}
+
+priv fn field_access(f: FieldScope, s: str, sign: str) -> Option<FieldPlace> {
+    let indexed = s.starts_with("((")
+    if !indexed && !s.starts_with("*(") { return .None }
+    let split = s.find(" *)") ?? return .None
+    if split <= 2 { return .None }
+    let ty = s[2..split]
+    let width = if ty == "float" { 4u64 } else if ty == "double" { 8u64 } else { dt_proto_integer_width(ty) }
+    if width == 0 || split+3 >= s.len { return .None }
+    let end = if indexed { field_close(s)? } else { s.len }
+    if end <= split+3 { return .None }
+    let roots = field_roots(f, s[split+3..end].clone(), 0)
+    if indexed {
+        if end+3 >= s.len || s.byte(end+1) != '[' || !s.ends_with("]") { return .None }
+        let index = s[end+2..s.len-1].clone()
+        if !field_raw(f,index) { return .None }
+        let extra = 0u64
+        if field_binary(index) is .Some((term,op,k)) && op == "+" && field_number(k) is .Some(n) && n <= 0x7fff_ffff {
+            extra = n*width
+            index = move term
+        }
+        for j in 0u64..roots.len() {
+            if roots[j].index != "" { return .None }
+            roots[j].offset += extra
+            roots[j].index = index.clone()
+            roots[j].stride = width
+        }
+    }
+    if !indexed && width == 8 && !field_float(ty) && roots.len() == 1 {
+        let root = roots[0]
+        if root.offset == 0 && !root.arrow && f.types.items[root.ty].kind == "pointer" { return .Some(root.clone()) }
+    }
+    field_best(f.types, roots, FieldNeed { width, real: field_float(ty), sign: sign.clone() })
+}
+
+test "nested member access uses downstream width and rejects ambiguous aliases" {
+    let script = DtScript { commands: [
+        "parse line struct pixel { float4 x; int4 y; };",
+        "parse line struct point { int4 u; int4 v; };",
+        "parse line union ref { pixel *a; point *b; };",
+        "parse line extern void use(ref *ptr);", "lo fu use", "print C"], checks: [] }
+    let .Some(f) = field_scope(script, 0, "use", 0x100, []) else { assert false; return }
+    let id = f.functions.get("use")?
+    let ty = f.types.items[id].params[0].ty
+    f.locals.insert("ptr", ty)
+    let .Some(hit) = field_access(f,"*(float *)*(uint64_t *)ptr","") else { assert false; return }
+    assert hit.text == "ptr->a->x"
+    assert field_access(f,"*(uint32_t *)(*(uint64_t *)ptr + 4)","") is .None
+    assert field_access(f,"*(uint32_t *)(*(uint64_t *)ptr + 1)","") is .None
+}

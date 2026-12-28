@@ -1,0 +1,200 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0. See LICENSE-GHIDRA.txt.
+// Print-time type records for native C. Reuse CParser's layout, including
+// padding, tail alignment and array extents, with the native command names.
+namespace sang
+
+priv struct FieldObject {
+    addr: u64
+    stack: bool
+    name: str
+    ty: u64
+}
+
+priv struct FieldScope {
+    types: CpParser = CpParser {}
+    objects: Vec<FieldObject> = []
+    functions: Map<str, u64> = Map.new()
+    relative: Map<u64,FieldRelative> = Map.new()
+    targets: Map<u64, u64> = Map.new()
+    locals: Map<str, u64> = Map.new()
+    rename: Map<str, str> = Map.new()
+    offsets: Map<str, i64> = Map.new()
+    aliases: Map<str,FieldPlace> = Map.new()
+    inputs: Map<str,(u64,u64)> = Map.new()
+    narrow: Map<str,bool> = Map.new()
+    signed_words: Map<str,bool> = Map.new()
+    reserved: Map<str,bool> = Map.new()
+    result: u64 = 0
+    overlay: str = ""
+    mapped: bool = false
+    owner: str
+}
+
+priv fn field_builtins(mut p: CpParser) {
+    for name in ["void","char","byte","int1","uint1","int2","uint2","int4","uint4","int8","uint8","float4","float8"] {
+        let size = if name == "float4" { 4u64 } else if name == "float8" { 8u64 } else { dt_proto_integer_width(name) }
+        p.names.insert(name.clone(), p.items.len())
+        p.items.push(CpType { name: name.clone(), kind: "builtin", size, alignment: if size == 0 { 1 } else { size } })
+    }
+}
+
+priv fn field_float(name: str) -> bool {
+    name == "float4" || name == "float8" || name == "float" || name == "double"
+}
+
+priv fn field_unsigned(name: str) -> bool {
+    name.starts_with("u") || name == "byte"
+}
+
+priv fn field_declaration(p: CpParser, ty: u64, name: str) -> str {
+    let t = p.items[ty]
+    if t.kind == "pointer" {
+        if !t.name.ends_with("*") { return "${t.name} $name" }
+        let base = p.items[t.base]
+        if base.kind == "array" {
+            let at = base.name.find("[") ?? return ""
+            return "${base.name[0..at]} (*$name)${base.name[at..base.name.len]}"
+        }
+        return "${base.name} *$name"
+    }
+    if t.kind == "array" {
+        let at = t.name.find("[") ?? return ""
+        return "${t.name[0..at]} $name${t.name[at..t.name.len]}"
+    }
+    "${t.name} $name"
+}
+
+// The command grammar admits T (*slot)[N]. Parse the array with the
+// standard declarator reader, then apply the pointer to the whole array.
+priv fn field_slot(mut p: CpParser) -> CpParameter fails { CParseError } {
+    let base = cp_spec(mut p, false, false)?
+    let indirect = cp_take(mut p, "(")
+    if indirect {
+        cp_expect(mut p, "*")?
+        if p.at + 1 >= p.tokens.len() || p.tokens[p.at + 1].text != ")" { fail CParseError.Syntax }
+        let pos = p.at
+        let _ = p.tokens.remove(pos + 1) ?? fail CParseError.Syntax
+    }
+    let (name, ty) = cp_declarator(mut p, base)?
+    if indirect {
+        if p.items[ty].kind != "array" { fail CParseError.Syntax }
+        ty = cp_pointer(mut p, ty)?
+    }
+    if p.items[ty].size == 0 || !dt_parameter_name(name) || p.names.contains(name) { fail CParseError.Syntax }
+    CpParameter { name: move name, ty }
+}
+
+priv fn field_proto(mut f: FieldScope) fails { CParseError } {
+    let p = f.types.clone()
+    let base = cp_spec(mut p, false, false)?
+    if f.relative.len() != 0 { base = cp_stars(mut p,base)? }
+    let name = cp_name(mut p)?
+    if !dt_parameter_name(name) || f.functions.contains(name) || p.names.contains(name) { fail CParseError.DuplicateName }
+    cp_expect(mut p, "(")?
+    let args: Vec<CpParameter> = []
+    if !cp_take(mut p, "void") {
+        loop {
+            let arg = field_slot(mut p)?
+            if args.len() >= 16 || p.items[arg.ty].kind == "array" { fail CParseError.UnsupportedDeclaration }
+            for prior in args { if arg.name == prior.name { fail CParseError.DuplicateName } }
+            args.push(move arg)
+            if !cp_take(mut p, ",") { break }
+        }
+    }
+    cp_expect(mut p, ")")?
+    cp_expect(mut p, ";")?
+    if p.at != p.tokens.len() { fail CParseError.Syntax }
+    f.functions.insert(name.clone(), p.items.len())
+    p.items.push(CpType { kind: "function", name: move name, base, params: move args })
+    f.types = move p
+}
+
+priv fn field_map(mut f: FieldScope, line: str, place: str, stack: bool) fails { CParseError } {
+    let addr = dt_native_address(if stack { place[1..place.len] } else { place }) ?? fail CParseError.Syntax
+    f.types.tokens = []
+    f.types.at = 0
+    cp_lex(mut f.types, line)?
+    let slot = field_slot(mut f.types)?
+    if f.types.at != f.types.tokens.len() { fail CParseError.Syntax }
+    let width = f.types.items[slot.ty].size
+    if width > std.u64.MAX - addr || addr % f.types.items[slot.ty].alignment != 0 { fail CParseError.InvalidNumber }
+    if stack && (addr.to_i64() >= 0 || addr.to_i64() < -2147483647) { fail CParseError.InvalidNumber }
+    for obj in f.objects {
+        if obj.name == slot.name || (stack == obj.stack && addr < obj.addr + f.types.items[obj.ty].size && obj.addr < addr + width) {
+            fail CParseError.DuplicateName
+        }
+    }
+    f.objects.push(FieldObject { addr, stack, name: slot.name.clone(), ty: slot.ty })
+}
+
+priv fn field_scope(script: DtScript, index: u64, name: str, addr: u64, calls: Vec<DtCallProto>) -> Option<FieldScope> {
+    let f = FieldScope { owner: name.clone() }
+    field_builtins(mut f.types)
+    let selected = false
+    let seen = 0u64
+    for line in script.commands {
+        let words = std.text.split_whitespace(line)
+        if words.len() == 0 { continue }
+        if words[0] == "quit" { return .None }
+        if words.len() == 2 && words[0] == "print" && words[1] == "C" {
+            if seen == index { break }
+            seen += 1
+        }
+        if words.len() < 3 { continue }
+        if words[0] == "lo" || words[0] == "load" {
+            selected = words[2] == name || (try dt_native_address(words[2])) == .Ok(addr)
+        }
+        if words[0] == "map" && (words[1] == "fun" || words[1] == "function") {
+            selected = words.len() == 4 && words[3] == name
+        }
+        if line.contains("volatile") || line.contains("/*") || line.contains("//") || line.contains("#") { return .None }
+        if words[0] == "pointer" && words[1] == "setting" {
+            if !field_setting(mut f,words) { return .None }
+            continue
+        }
+        if words[0] == "map" && words[1] == "addr" {
+            let stack = words[2].starts_with("s0x")
+            if stack && !selected { continue }
+            let at = line.find(words[2]) ?? return .None
+            field_map(mut f, line[at+words[2].len..line.len], words[2], stack) ?? return .None
+        }
+        if words[0] != "parse" || words[1] != "line" { continue }
+        if line.contains(":") { return .None }
+        let start = line.find(words[2]) ?? return .None
+        f.types.tokens = []
+        f.types.at = 0
+        cp_lex(mut f.types, line[start..line.len]) ?? return .None
+        if cp_take(mut f.types, "extern") {
+            field_proto(mut f) ?? return .None
+            continue
+        }
+        if words[2] != "struct" && words[2] != "union" { return .None }
+        let ty = cp_spec(mut f.types, true, false) ?? return .None
+        if !cp_take(mut f.types, ";") || f.types.at != f.types.tokens.len() || f.types.items[ty].size == 0 { return .None }
+        let tag = f.types.items[ty].name.clone()
+        if !dt_parameter_name(tag) { return .None }
+        f.types.names.insert(move tag, ty)
+    }
+    if f.types.tags.len() == 0 && f.types.arrays.len() == 0 { return .None }
+    for call in calls {
+        if !call.complete { continue }
+        let id = f.functions.get(call.proto.name) ?? continue
+        if f.types.items[id].params.len() == call.proto.widths.len() { f.targets.insert(call.addr, id) }
+    }
+    .Some(move f)
+}
+
+test "native script layout follows natural alignment and print scope" {
+    let script = DtScript { commands: [
+        "parse line union storage { int4 *p; char code; };",
+        "parse line struct tagged { int2 kind; storage payload; };",
+        "parse line extern void visit(tagged *arg);",
+        "map addr r0x4000 tagged table[3]", "lo fu visit", "print C",
+        "map addr r0x4008 int4 overlap", "print C"], checks: [] }
+    let .Some(f) = field_scope(script, 0, "visit", 0x2000, []) else { assert false; return }
+    let ty = f.types.names.get("tagged")?
+    assert f.types.items[ty].size == 16 && f.types.items[ty].fields[1].offset == 8
+    assert f.types.items[f.objects[0].ty].size == 48
+    assert field_scope(script, 1, "visit", 0x2000, []) is .None
+}

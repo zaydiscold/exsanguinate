@@ -43,3 +43,9 @@ That comparison is source evidence.
   [Packages guide](https://github.com/anomalyco/blood/blob/2be9cb629007127ce459b0fe6cb4359863f5cc9d/docs/guide/packages.md#L26),
   [issue 1180](https://github.com/anomalyco/blood/issues/1180),
   [issue 8059](https://github.com/anomalyco/blood/issues/8059).
+
+## Follow-up on the development compiler
+
+The local `blood-dev-head` command moved to [the next development snapshot](https://github.com/anomalyco/blood/commit/2b99255f1be4559374d97afedc34193628bab921). The compiler identified itself as Blood 0.0.25, build `#a8bfe560`. The stable seed stayed at 0.0.24. A clean, isolated Exsanguinate build passed all 351 tests and targeted lint using the development compiler with its own standard library. The [three original cases](dev-release.txt) still showed the wildcard diagnostic discrepancy.
+
+The [release](../progress.md#build-identity) uses a separate, pinned compiler with its matching standard library. The local candidate patch was tested in a private copy and is absent from both installations.

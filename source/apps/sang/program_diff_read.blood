@@ -26,6 +26,7 @@ struct ProgramDiffSpan {
 struct ProgramDiffRecord {
     kind: u64
     at: u64
+    end: u64
     identity: str
     value: str
 }
@@ -297,7 +298,7 @@ priv fn pd_memory(root: std.json.DocNode, mut input: ProgramDiffInput, side: [u8
     }
 }
 
-priv fn pd_read(src: [u8], side: [u8], explicit: bool) -> ProgramDiffInput fails { ProgramDiffError } {
+priv fn pd_read(src: [u8], side: [u8], explicit: bool, sets: bool) -> ProgramDiffInput fails { ProgramDiffError } {
     let doc = std.json.Doc.parse_bytes_with(src, std.json.ParseOptions { surrogates: .Reject }) ??
         fail ProgramDiffError.InvalidProject
     let root = doc.root()
@@ -307,5 +308,7 @@ priv fn pd_read(src: [u8], side: [u8], explicit: bool) -> ProgramDiffInput fails
     let input = pd_language(root)?
     pd_memory(root, mut input, side, explicit)?
     pd_records(root, mut input)?
+    if sets { pd_saved_sets(root, mut input)? }
+    pd_sort_records(mut input.records)?
     move input
 }

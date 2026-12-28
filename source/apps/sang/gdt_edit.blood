@@ -1,0 +1,141 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0. See LICENSE-GHIDRA.txt.
+// Non-indexed StringField positions follow Ghidra 12.0.3 CompositeDBAdapterV5V6
+// and ComponentDBAdapterV0. Keep keys and all fixed-width columns intact.
+namespace sang
+
+priv struct GdtRequest {
+    path: str
+    action: str
+    ordinal: i32
+    text: str
+}
+
+priv struct GdtTarget {
+    row: DbRow
+    pos: u64
+    value: str
+}
+
+priv fn gdt_request(args: Vec<str>) -> Option<GdtRequest> {
+    if args.len() != 6 && args.len() != 7 { return .None }
+    if !args[3].starts_with("/") || args[3].len < 2 { return .None }
+    let ordinal = 0u32
+    if args[4] == "--description" {
+        if args.len() != 6 { return .None }
+    } else {
+        if args.len() != 7 || (args[4] != "--field-name" && args[4] != "--field-comment") { return .None }
+        for b in std.bytes.of_str(args[5]) { if b < '0' || b > '9' { return .None } }
+        ordinal = std.num.parse_u32(args[5]) ?? return .None
+        if ordinal > 0x7fffffff { return .None }
+    }
+    let text = args[args.len() - 1]
+    if text.contains("\0") { return .None }
+    if args[4] == "--field-name" {
+        if text == "" { return .None }
+        let i = 0u64
+        while i < text.len {
+            let ch = std.text.decode_char(text, i)
+            if ch.c < 33 || ch.c == 127 || std.text.is_whitespace(ch.c) { return .None }
+            i += ch.len
+        }
+    }
+    .Some(GdtRequest { path: args[3].clone(), action: args[4].clone(), ordinal: ordinal.to_i32(), text: text.clone() })
+}
+
+priv fn gdt_composite(src: [u8], h: DbHeader, tables: Vec<DbTable>, path: str)
+    -> GdtTarget fails { DocError } {
+    let paths = dtm_categories(src, h, tables)?
+    let target: Option<GdtTarget> = .None
+    for t in tables {
+        if t.name != "Composite Data Types" { continue }
+        if t.version < 5 { fail DocError.InvalidSpec }
+        let fixed = db_composite_schema(t)?
+        let rows = db_rows(src, h, t.root)?
+        if rows.len() != t.count.to_u64() { fail DocError.InvalidRecord }
+        for row in rows {
+            let record = db_record(src, h, row)?
+            let e = dtm_entry(record.view_of(), row.key, fixed, paths)?
+            if e.path != path { continue }
+            if target is .Some(_) { fail DocError.AmbiguousEdit }
+            target = .Some(GdtTarget { row, pos: 4 + e.name.len, value: move e.comment })
+        }
+    }
+    target ?? fail DocError.MissingEdit
+}
+
+// A structure may have undefined gaps. A union's stored component count can
+// be zero. Only a defined component's persisted ordinal selects its record.
+priv fn gdt_target(src: [u8], h: DbHeader, request: GdtRequest)
+    -> GdtTarget fails { DocError, GzfWriteLimit } {
+    let tables = db_tables(src, h)?
+    let composite = gdt_composite(src, h, tables, request.path)?
+    if request.action == "--description" { return move composite }
+    let rename = request.action == "--field-name"
+    let wanted: Map<u64, bool> = Map.new()
+    wanted.insert(composite.row.key, true)
+    let target: Option<GdtTarget> = .None
+    for t in tables {
+        if t.name != "Component Data Types" { continue }
+        dtm_ref_schema(t, 0, [3u8,2,3,4,4,2,2])?
+        let rows = db_rows(src, h, t.root)?
+        if rows.len() != t.count.to_u64() { fail DocError.InvalidRecord }
+        let members: Vec<DtmMember> = []
+        for row in rows {
+            if row.indirect {
+                let bytes = db_record(src, h, row)?
+                dtm_member_read(mut members, wanted, bytes.view_of())?
+            } else {
+                dtm_member_read(mut members, wanted, src[row.start..row.end])?
+            }
+            let field = members.pop() ?? continue
+            if field.ordinal != request.ordinal {
+                if rename && field.name == request.text {
+                    fail GzfWriteLimit { reason: "another field already has that name" }
+                }
+                continue
+            }
+            if target is .Some(_) { fail DocError.AmbiguousEdit }
+            if rename && field.type_id >> 56 == 9 && (field.type_id & 255) == 0 {
+                fail GzfWriteLimit { reason: "a zero-width bit field cannot have a name" }
+            }
+            let pos = if rename { 20u64 } else { 24 + field.name.len }
+            let value = if rename { move field.name } else { move field.comment }
+            target = .Some(GdtTarget { row, pos, value: move value })
+        }
+    }
+    target ?? fail DocError.MissingEdit
+}
+
+priv fn gdt_edit(src: [u8], request: GdtRequest) -> std.bytes.Bytes fails { DocError, GzfWriteLimit } {
+    let header = packed_header(src)?
+    if header.content_type != "Archive" || header.file_type != 0 { fail DocError.InvalidSpec }
+    let data = packed_payload(src, header)?
+    let h = db_header(data.view_of())?
+    let target = gdt_target(data.view_of(), h, request)?
+    if target.value == request.text { fail GzfWriteLimit { reason: "value is unchanged" } }
+    if target.row.indirect { fail GzfWriteLimit { reason: "cannot edit an indirect record" } }
+    let start = target.row.start + target.pos
+    let edits: Vec<GzfEdit> = [GzfEdit { start, end: start + 4 + target.value.len, text: request.text.clone() }]
+    gzf_repack_leaves(mut data, h, edits)?
+    let packed = packed_encode(header, data.view_of())?
+    let reopened = packed_payload(packed.view_of(), packed_header(packed.view_of())?)?
+    let check = gdt_target(reopened.view_of(), db_header(reopened.view_of())?, request)?
+    if check.row.key != target.row.key || check.value != request.text { fail DocError.InvalidRecord }
+    move packed
+}
+
+fn gdt_edit_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let request = gdt_request(args) ?? {
+        std.sys.Stdio.eprintln("usage: exsanguinate edit-gdt ORIGINAL.gdt NEW.gdt /CATEGORY/NAME (--description TEXT | --field-name ORDINAL NAME | --field-comment ORDINAL TEXT)")
+        return 2
+    }
+    let src = std.sys.Fs.read_regular_bounded(args[1], 134217728)?
+    let packed = try { gdt_edit(src.view_of(), request)? } catch {
+        GzfWriteLimit { reason } => { std.sys.Stdio.eprintln("exsanguinate edit-gdt: $reason"); return 1 },
+        DocError.MissingEdit => { std.sys.Stdio.eprintln("exsanguinate edit-gdt: no matching composite or defined field"); return 1 },
+        err => { std.sys.Stdio.eprintln("exsanguinate edit-gdt: invalid or unsupported archive (${err})"); return 1 },
+    }
+    save_new(args[2], packed.view_of())?
+    0
+}

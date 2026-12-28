@@ -1,0 +1,95 @@
+// Adapted from Ghidra printc.cc PrintC::emitBlockIf. IP: GHIDRA. Apache-2.0.
+// Keep the braces when a label, comment or second operation precedes a branch.
+namespace bw
+
+priv fn nested_if(h: Shape, ids: Vec<u32>) -> bool {
+    if ids.len() != 1 { return false }
+    let t = h.st[ids[0].to_u64()]
+    t.k == .If && !t.marked
+}
+
+/// Comparisons against constants use the operand's own signed type.
+/// Keep the nesting of Boolean trees when applying De Morgan's law.
+priv fn branch_test(p: Program, s: Ssa, mut cx: Cx, id0: u32, invert: bool) -> Ex {
+    let id = s.real(id0)
+    if cx.named[id.to_u64()] { return truth(p, s, mut cx, id, invert) }
+    let n = s.nodes[id.to_u64()]
+    if n.tag == .Op && (n.k == .Eq || n.k == .Ne) && s.value(n.b) is .Some(_)
+        && cx.ty[s.real(n.a).to_u64()] == sint(n.w) && n.w >= 4 {
+        let symbol = if (n.k == .Eq) != invert { "==" } else { "!=" }
+        return compare(p, s, mut cx, n, symbol, sint(n.w), 9)
+    }
+    if n.tag == .Op && invert && n.k == .LtS && n.w >= 4 && s.value(n.a) is .Some(bound) {
+        let v = sext_to64(bound, n.w)
+        if v >= 0 && v < 0x7fff_ffff {
+            let high = v + 1
+            let operand = arg_as(p, s, mut cx, n.b, sint(n.w), false, 10)
+            return ex("$operand < $high", uint(4), 10)
+        }
+    }
+    if n.tag == .Op && (n.k == .Or || n.k == .And) && s.is_flag(s.real(n.a)) && s.is_flag(s.real(n.b)) {
+        let a = wrap(branch_test(p, s, mut cx, n.a, invert), 6)
+        let b = wrap(branch_test(p, s, mut cx, n.b, invert), 6)
+        if (n.k == .And) != invert { return ex("$a && $b", uint(4), 5) }
+        return ex("$a || $b", uint(4), 4)
+    }
+    truth(p, s, mut cx, id, invert)
+}
+
+priv fn orient_if(mut h: Shape, i: u64) {
+    if h.st[i].b.len() == 0 && nested_if(h, h.st[i].a) {
+        let child = h.st[i].a[0].to_u64()
+        if h.st[child].b.len() == 0 {
+            h.st[i].t = "(${h.st[i].t}) && (${h.st[child].t})"
+            h.st[i].not = "(${h.st[i].not}) || (${h.st[child].not})"
+            h.st[i].a = h.st[child].a.clone()
+        }
+    }
+    if h.st[i].b.len() == 0 || nested_if(h, h.st[i].b) { return }
+    let simple = !h.st[i].t.contains(" || ") && !h.st[i].t.contains(" && ")
+    if !nested_if(h, h.st[i].a) && !(simple && h.st[i].t.contains(" != ")) { return }
+    let temp = h.st[i].a.clone()
+    h.st[i].a = h.st[i].b.clone()
+    h.st[i].b = move temp
+    let text = h.st[i].t.clone()
+    h.st[i].t = h.st[i].not.clone()
+    h.st[i].not = move text
+}
+
+priv fn simple_result(s: Ssa, h: Shape, arm: Vec<u32>) -> bool {
+    let line = NIL
+    for id in arm {
+        let st = h.st[id.to_u64()]
+        if st.k == .Label { continue }
+        if st.k != .Line || line != NIL { return false }
+        line = id
+    }
+    if line == NIL { return false }
+    let t = h.st[line.to_u64()]
+    if t.phi != NIL { return s.value(t.source) is .Some(_) }
+    if !t.t.starts_with("return ") || !t.t.ends_with(";") { return false }
+    let _ = std.num.parse_u64(t.t[7..t.t.len - 1]) ?? return false
+    true
+}
+
+priv fn write_if(h: Shape, id: u64, depth: u64, mut o: std.bytes.Bytes) {
+    let at = id
+    loop {
+        let item = h.st[at]
+        o.push_str("if ("); o.push_str(item.t); o.push_str(") {\n")
+        write_list(h, item.a, depth + 1, mut o)
+        for i in 0u64..depth { o.push_str("    ") }
+        if nested_if(h, item.b) {
+            o.push_str("} else ")
+            at = item.b[0].to_u64()
+            continue
+        }
+        if item.b.len() > 0 {
+            o.push_str("} else {\n")
+            write_list(h, item.b, depth + 1, mut o)
+            for i in 0u64..depth { o.push_str("    ") }
+        }
+        o.push_str("}\n")
+        break
+    }
+}

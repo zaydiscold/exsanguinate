@@ -1,0 +1,81 @@
+// If a mapped address escapes to an opaque call, preserve its physical
+// relationship with the rest of the frame. The byte and record views share
+// one C union. Explicit byte padding reproduces the script's offsets.
+namespace sang
+
+priv fn field_overlay(mut f: FieldScope, lines: Vec<str>) -> bool {
+    let objects: Vec<FieldObject> = []
+    for obj in f.objects { if obj.stack { objects.push(obj.clone()) } }
+    if objects.len() == 0 { return true }
+    let opaque = false
+    let extent = 0u64
+    let symbol = "local_frame"
+    for line in lines {
+        let s = line.trim()
+        if s.contains("(*)(") && s.contains("(frame_end - ") && s.ends_with(";") && field_call(f,s[0..s.len-1].clone()) is .None {
+            opaque = true
+        }
+        if s.starts_with("_Alignas(") && s.ends_with("];") {
+            let start = s.find("uint8_t frame[") ?? continue
+            extent = field_number(s[start+14..s.len-2]) ?? return false
+        }
+    }
+    if !opaque { return true }
+    if extent == 0 || extent > 0x7fff_ffff || extent%16 != 0 || !field_free(f,symbol) { return false }
+    objects.sort_by(|a: FieldObject,b: FieldObject| -> std.Ordering { a.addr.cmp(b.addr) })
+    let out = std.bytes.Bytes.new()
+    out.push_str("_Alignas(16) union {\n    uint8_t raw[$extent];\n    struct {\n")
+    let cursor = 0u64
+    for obj in objects {
+        let size = f.types.items[obj.ty].size
+        let offset = (-obj.addr.to_i64()).to_u64()
+        if offset > extent || size > offset || extent-offset < cursor || obj.name == "raw" || obj.name.starts_with("padding_") { return false }
+        let start = extent - offset
+        if start > cursor { out.push_str("        uint8_t padding_${cursor}[${start-cursor}];\n") }
+        let decl = field_declaration(f.types,obj.ty,obj.name)
+        out.push_str("        $decl;\n")
+        cursor = start + size
+    }
+    out.push_str("    };\n} $symbol;")
+    f.overlay = out.to_str() ?? return false
+    true
+}
+
+// The lifter may preserve extra live input registers passed through an
+// unknown call. Retain every slot in that case. Only declared pointer
+// arguments can replace an equal-width integer in the prefix.
+priv fn field_live_header(mut f: FieldScope, head: Vec<str>, slots: Vec<str>, args: Vec<CpParameter>, words: Map<str,bool>) -> Option<str> {
+    if f.overlay == "" || slots.len() <= args.len() || slots.len() > 8 { return .None }
+    let text = std.bytes.Bytes.new()
+    text.push_str("${head[0]} ${head[1]}(")
+    for j in 0u64..slots.len() {
+        if j > 0 { text.push_str(", ") }
+        let key = "a${j+1}"
+        if slots[j] != "uint64_t $key" { return .None }
+        if j >= args.len() { text.push_str(slots[j]); continue }
+        let arg = args[j]
+        if f.types.items[arg.ty].kind != "pointer" || !field_bind(mut f,words,key,arg.name,arg.ty) { return .None }
+        text.push_str(field_declaration(f.types,arg.ty,arg.name))
+    }
+    text.push_str(") {")
+    f.result = 0
+    .Some(text.to_str() ?? return .None)
+}
+
+priv fn field_separate(f: FieldScope, a: FieldPlace, b: FieldPlace) -> bool {
+    if f.overlay == "" { return false }
+    let first = a.text.starts_with("local_frame.")
+    let second = b.text.starts_with("local_frame.")
+    if first && second { return a.text != b.text }
+    if first && b.arrow { return f.inputs.contains(b.text) || field_pointer_parameter(f,b.text) }
+    if second && a.arrow { return f.inputs.contains(a.text) || field_pointer_parameter(f,a.text) }
+    false
+}
+
+priv fn field_pointer_parameter(f: FieldScope, name: str) -> bool {
+    let id = f.functions.get(f.owner) ?? return false
+    for param in f.types.items[id].params {
+        if param.name == name && f.types.items[param.ty].kind == "pointer" { return true }
+    }
+    false
+}

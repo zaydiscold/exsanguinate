@@ -9,7 +9,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //
-// Edit only existing non-indexed text fields in Ghidra 12.0.3 annotation leaves.
+// Write Ghidra 12.0.3 annotations. Structural comment changes require explicit opt-in.
 namespace sang
 
 struct GzfWriteLimit { reason: str }
@@ -116,16 +116,29 @@ priv fn gzf_plan_bookmarks(data: [u8], h: DbHeader, tables: Vec<DbTable>, reques
     if cursor.next(marks) is .Some(_) { fail DocError.InvalidRecord }
 }
 
-priv fn gzf_write_result(src: [u8], requested: std.json.DocNode) -> std.bytes.Bytes fails { DocError, GzfWriteLimit } {
+priv fn gzf_write_result(src: [u8], requested: std.json.DocNode, structural: bool) -> std.bytes.Bytes fails { DocError, GzfWriteLimit } {
     let header = packed_header(src)?
     if header.content_type != "Program" || header.file_type != 0 { fail DocError.InvalidSpec }
     let data = packed_payload(src, header)?
     let h = db_header(data.view_of())?
     let tables = db_tables(data.view_of(), h)?
     let edits: Vec<GzfEdit> = []
-    gzf_plan_comments(data.view_of(), h, tables, requested, mut edits)?
+    let rebuilt = false
+    if structural {
+        let original = gzf_program(src, true)?
+        let doc = std.json.Doc.parse_bytes(original.view_of()) ?? fail DocError.InvalidRecord
+        let before = doc.root().get("comments") ?? fail DocError.InvalidRecord
+        let after = requested.get("comments") ?? fail DocError.InvalidRecord
+        if !gzf_write_equal(before, after, 0) {
+            gzf_rebuild_comments(mut data, h, tables, doc.root(), after)?
+            header.length = data.len()
+            rebuilt = true
+        }
+    } else {
+        gzf_plan_comments(data.view_of(), h, tables, requested, mut edits)?
+    }
     gzf_plan_bookmarks(data.view_of(), h, tables, requested, mut edits)?
-    if edits.len() == 0 { fail DocError.MissingEdit }
+    if !rebuilt && edits.len() == 0 { fail DocError.MissingEdit }
     edits.sort_by(|a: GzfEdit, b: GzfEdit| -> Ordering { a.start.cmp(b.start) })
     gzf_repack_leaves(mut data, h, edits)?
     let packed = packed_encode(header, data.view_of())?
@@ -136,19 +149,23 @@ priv fn gzf_write_result(src: [u8], requested: std.json.DocNode) -> std.bytes.By
 }
 
 fn gzf_write_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
-    if args.len() != 4 { return usage() }
+    let structural = args.len() == 5 && args[4] == "--edit-comments"
+    if args.len() != 4 && !structural {
+        std.sys.Stdio.eprintln("usage: exsanguinate export-gzf ORIGINAL.gzf EDITED.json NEW.gzf [--edit-comments]")
+        return 2
+    }
     let src = std.sys.Fs.read_regular_bounded(args[1], 134217728)?
     let json = std.sys.Fs.read_regular_bounded(args[2], 16777216)?
     let packed = try {
         let project = std.json.Doc.parse_bytes(json.view_of()) ?? fail DocError.InvalidRecord
-        gzf_write_result(src.view_of(), project.root())?
+        gzf_write_result(src.view_of(), project.root(), structural)?
     } catch {
         GzfWriteLimit { reason } => {
             std.sys.Stdio.eprintln("exsanguinate export-gzf: $reason")
             return 1
         },
         err => {
-            std.sys.Stdio.eprintln("exsanguinate export-gzf: expected the original project with only inline comment or bookmark description edits (${err})")
+            std.sys.Stdio.eprintln("exsanguinate export-gzf: expected the original project with supported annotation edits (use --edit-comments for additions or deletions) (${err})")
             return 1
         },
     }

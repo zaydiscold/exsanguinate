@@ -1,0 +1,96 @@
+namespace sang
+
+@derive(Show, Copy)
+enum PrototypeEditError {
+    InvalidProject,
+    InvalidAddress,
+    FunctionNotFound,
+    AmbiguousFunction,
+    ExternalFunction,
+    StaleInspection,
+    NameMismatch,
+    UnsupportedSignature,
+    InvalidDeclaration { reason: CParseError },
+    AmbiguousDatatype,
+    InvalidStackFrame,
+    TooLarge,
+}
+
+priv fn prototype_address(value: str) -> u64 fails { PrototypeEditError } {
+    if !value.starts_with("0x") && !value.starts_with("0X") { fail PrototypeEditError.InvalidAddress }
+    if value.len < 3 || value.len > 18 { fail PrototypeEditError.InvalidAddress }
+    for i in 2u64..value.len {
+        if !std.text.is_ascii_hexdigit(value.byte(i)) { fail PrototypeEditError.InvalidAddress }
+    }
+    std.num.parse_u64_radix(value[2..value.len], 16) ?? fail PrototypeEditError.InvalidAddress
+}
+
+priv fn prototype_target(root: std.json.DocNode, address: u64) -> u64 fails { PrototypeEditError } {
+    if export_xml_text(root, "source") != "ghidra_xml" { fail PrototypeEditError.InvalidProject }
+    let rows = root.get("functions") ?? fail PrototypeEditError.InvalidProject
+    if !rows.is_array() { fail PrototypeEditError.InvalidProject }
+    try { graphio_unique(root)? } catch { _ => fail PrototypeEditError.InvalidProject }
+    let selected = rows.len()
+    let it = rows.elems()
+    let index = 0u64
+    while it.next(rows) is .Some(row) {
+        try { graphio_unique(row)? } catch { _ => fail PrototypeEditError.InvalidProject }
+        let at = try { prototype_address(export_xml_text(row, "address"))? } catch {
+            _ => fail PrototypeEditError.InvalidProject,
+        }
+        if at == address {
+            if selected != rows.len() { fail PrototypeEditError.AmbiguousFunction }
+            selected = index
+        }
+        index += 1
+    }
+    if selected == rows.len() { fail PrototypeEditError.FunctionNotFound }
+    try { desk_validate_root(root)? } catch {
+        GraphError.AmbiguousFunction => fail PrototypeEditError.AmbiguousFunction,
+        _ => fail PrototypeEditError.InvalidProject,
+    }
+    selected
+}
+
+priv fn prototype_inspection(row: std.json.DocNode, address: str, token: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"address\":")
+    bw.push_json(mut out, address)
+    ix_field(mut out, "expect", token)
+    out.push_str(",\"function\":")
+    out.push_bytes(row.raw_bytes())
+    out.push_str("}\n")
+    move out
+}
+
+priv fn prototype_run(src: [u8], args: Vec<str>) -> std.bytes.Bytes fails { PrototypeEditError } {
+    let address = prototype_address(args[3])?
+    let doc = std.json.Doc.parse_bytes(src) ?? fail PrototypeEditError.InvalidProject
+    let root = doc.root()
+    let index = prototype_target(root, address)?
+    let rows = root.get("functions") ?? fail PrototypeEditError.InvalidProject
+    let row = rows.at(index) ?? fail PrototypeEditError.InvalidProject
+    let external = row.get("import") ?? fail PrototypeEditError.InvalidProject
+    if external.as_bool() ?? fail PrototypeEditError.InvalidProject { fail PrototypeEditError.ExternalFunction }
+    let canonical = ix_hex(address)
+    let token = "$canonical.${ix_digest(src)}"
+    if args[1] == "inspect" { return prototype_inspection(row, canonical, token) }
+    if args[5] != token { fail PrototypeEditError.StaleInspection }
+    prototype_apply(root, rows, row, index, args[7])?
+}
+
+fn prototype_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let inspect = args.len() == 4 && args[1] == "inspect"
+    let apply = args.len() == 8 && args[1] == "apply" && args[4] == "--expect" && args[6] == "--signature"
+    if !inspect && !apply {
+        std.sys.Stdio.eprintln("usage: exsanguinate prototype inspect PROJECT.json ADDRESS")
+        std.sys.Stdio.eprintln("       exsanguinate prototype apply PROJECT.json ADDRESS --expect TOKEN --signature 'int name(int arg)'")
+        return 2
+    }
+    let src = std.sys.Fs.read_regular_bounded(args[2], 16777216)?
+    let result = try { prototype_run(src.view_of(), args)? } catch {
+        err => { std.sys.Stdio.eprintln("exsanguinate prototype: ${err}"); return 1 },
+    }
+    std.sys.Stdio.write_out(result)?
+    0
+}

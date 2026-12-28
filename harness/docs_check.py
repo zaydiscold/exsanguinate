@@ -266,6 +266,7 @@ def cli_commands(binary, root):
     process = subprocess.run([str(binary), "--help"], cwd=root, capture_output=True,
                              text=True, encoding="utf-8", timeout=10, check=True)
     commands = defaultdict(set)
+    direct = set()
     for invocation in USAGE.findall(process.stdout + "\n" + process.stderr):
         words = re.sub(r"^(?:\[[^\]]+\]\s+)+", "", invocation).split()
         if not words or not re.fullmatch(rf"{WORD}(?:\|{WORD})*", words[0]):
@@ -274,6 +275,12 @@ def cli_commands(binary, root):
             commands[command]
             if len(words) > 1 and re.fullmatch(rf"{WORD}(?:\|{WORD})*", words[1]):
                 commands[command].update(words[1].split("|"))
+            elif len(words) == 2 and words[1][0].isupper():
+                direct.add(command)
+    # A command may accept either a single input path or a named subcommand.
+    for command in direct:
+        if commands[command]:
+            commands[command].add("<path>")
     if not commands:
         raise ValueError("no Exsanguinate usage lines found in --help")
     return commands
@@ -289,6 +296,8 @@ def check_command(arguments, commands, *, group_allowed=False):
     if command not in commands:
         return f"command absent from --help: {command!r}"
     if group_allowed and len(words) == 1:
+        return None
+    if "<path>" in commands[command] and len(words) == 2:
         return None
     if commands[command] and (len(words) < 2 or words[1] not in commands[command]):
         detail = " ".join(words[:2])

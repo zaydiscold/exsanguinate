@@ -1,0 +1,147 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0. See LICENSE-GHIDRA.txt.
+// A print-position view over the existing native C. Keep the original
+// control flow and instruction order. Unsupported typed uses cancel the view.
+namespace sang
+
+priv fn field_statement(f: FieldScope, s: str, mut hits: u64) -> Option<str> {
+    if f.overlay != "" {
+        if s.starts_with("_Alignas(") && s.contains("uint8_t frame[") { return .Some(f.overlay.clone()) }
+        if s == "uint8_t *frame_end = frame + sizeof frame;" {
+            return .Some("uint8_t *frame_end = local_frame.raw + sizeof local_frame.raw;")
+        }
+    }
+    if s.starts_with("if (") || s.starts_with("} else if (") || s.starts_with("while (") {
+        if !s.ends_with(") {") { return .None }
+        let start = s.find("(") ?? return .None
+        let value = field_expr(f,s[start+1..s.len-3].clone(),FieldNeed { width:0 },0,mut hits)?
+        return .Some("${s[0..start]}($value) {")
+    }
+    if !s.ends_with(";") { return if field_raw(f,s) { .Some(s.clone()) } else { .None } }
+    let stmt = s[0..s.len-1].clone()
+    if stmt.starts_with("return ") {
+        if f.types.items[f.result].kind == "struct" {
+            let value = field_construct(f,f.result,stmt[7..stmt.len].clone(),"")?
+            hits += 1
+            return .Some(move value)
+        }
+        let value = if f.types.items[f.result].kind == "pointer" { field_pointer(f,stmt[7..stmt.len].clone(),f.result,mut hits)? }
+            else { field_expr(f,stmt[7..stmt.len].clone(),field_need(f,f.result),0,mut hits)? }
+        return .Some("return $value;")
+    }
+    if field_call(f,stmt) is .Some((id,args)) {
+        if field_aggregate_arg(f,id,args) is .Some(value) { hits += 1; return .Some(move value) }
+        let expr = field_call_text(f,id,args,mut hits)?
+        return .Some("$expr;")
+    }
+    let parts = std.text.split(stmt," = ")
+    if parts.len() == 2 {
+        if field_store(f,parts[0],parts[1]) is .Some(value) { hits += 1; return .Some(move value) }
+        if f.relative.len() != 0 && field_float_store(f,parts[0],parts[1]) is .Some(value) { hits += 1; return .Some(move value) }
+        let dest = parts[0].clone()
+        let ty = f.locals.get(dest) ?? 0
+        if ty != 0 && f.types.items[ty].kind == "struct" {
+            let (id,args) = field_call(f,parts[1])?
+            if f.types.items[id].base != ty { return .None }
+            let value = field_call_text(f,id,args,mut hits)?
+            hits += 1
+            return .Some("$dest = $value;")
+        }
+        let sign = if parts[1].contains(" >> ") && !parts[1].starts_with("(int") { "u" } else { "" }
+        if field_access(f,dest,sign) is .Some(place) {
+            dest = place.text.clone()
+            ty = place.ty
+            hits += 1
+        } else if ty == 0 && !field_raw(f,dest) { return .None }
+        let want = field_need(f,ty)
+        let value = if want.pointer { field_pointer(f,parts[1],ty,mut hits)? }
+            else { field_expr(f,parts[1],want,0,mut hits)? }
+        return .Some("$dest = $value;")
+    }
+    if !field_raw(f,s) { return .None }
+    .Some(s.clone())
+}
+
+priv fn field_body(f: FieldScope, header: str, lines: Vec<str>) -> Option<str> {
+    let hits = 0u64
+    let out = std.bytes.Bytes.new()
+    for j in 1u64..lines.len() {
+        let line = lines[j]
+        if line.len > 8192 { return .None }
+        let body = line.trim()
+        if f.aliases.len() != 0 {
+            if field_temporary(body) is .Some((_,key,_)) && f.aliases.contains(key) { continue }
+            let parts = std.text.split(body," = ")
+            if parts.len() == 2 && f.aliases.contains(parts[0]) { continue }
+        }
+        out.push_str(line[0..line.len-body.len])
+        if field_temporary(body) is .Some((_,key,_)) && f.rename.get_view(key) is .Some(name) {
+            let ty = f.locals.get(name) ?? return .None
+            out.push_str(field_declaration(f.types,ty,name))
+            out.push_str(";\n")
+            continue
+        }
+        let s = field_names(f,body)
+        let rendered = field_statement(f,s,mut hits)?
+        if !field_disjoint(f,rendered) { return .None }
+        let indent = line[0..line.len-body.len]
+        out.push_str(std.text.replace(rendered,"\n","\n$indent")); out.push_byte(10)
+    }
+    if hits == 0 && !f.mapped { return .None }
+    let text = out.to_str() ?? return .None
+    let used = field_words(text)
+    let result = std.bytes.Bytes.new()
+    result.push_str(header); result.push_byte(10)
+    for obj in f.objects {
+        if f.overlay == "" && obj.stack && !f.locals.contains(obj.name) && used.contains(obj.name) {
+            let decl = field_declaration(f.types,obj.ty,obj.name)
+            result.push_str("    $decl;\n")
+        }
+    }
+    result.push_str(text)
+    .Some(result.to_str() ?? return .None)
+}
+
+fn dt_composite_c(p: bw.Program, bytes: [u8], sigs: Vec<bw.Sig>, i: u64, script: DtScript, index: u64, calls: Vec<DtCallProto>, rendered: str) -> Option<str> {
+    if rendered.len > 65536 || rendered.contains("/*") || rendered.contains("//") || rendered.contains("\"") || rendered.contains("#") { return .None }
+    let addr = p.funcs[i].addr
+    let name = p.name_of(addr)
+    let f = field_scope(script, index, name, addr, calls)?
+    if f.functions.contains(name) && dtproto_declaration(script,index,name) is .None { return .None }
+    let words = field_words(rendered)
+    if f.relative.len() != 0 && (words.contains("ADJ") || f.functions.contains("ADJ") || f.types.names.contains("ADJ")) { return .None }
+    let mapped = false
+    let ranges = dt_address_ranges(script,index,p.im.syms,calls)
+    for obj in f.objects {
+        if f.functions.contains(obj.name) { return .None }
+        if words.contains(obj.name) {
+            let known = for r in ranges {
+                if !obj.stack && obj.addr == r.addr && obj.name == r.name && f.types.items[obj.ty].size == r.extent { break true }
+            } else { false }
+            if !known { return .None }
+            mapped = true
+        }
+        for sym in p.im.syms {
+            if obj.name == sym.name || (!obj.stack && sym.addr >= obj.addr && sym.addr - obj.addr < f.types.items[obj.ty].size) { return .None }
+        }
+    }
+    let lines = std.text.split(rendered.trim(),"\n")
+    if lines.len() < 2 { return .None }
+    field_lanes(f,mut lines)
+    f.reserved = words.clone()
+    if !field_overlay(mut f,lines) { return .None }
+    let header = field_header(mut f,lines[0],words,p.im.arch)?
+    let work = bw.analyse(p,bytes,p.funcs[i])
+    if dt_readonly_enabled(script,index) { work.fill_readonly(p.im,bytes) }
+    let graph = bw.promoted(p,bytes,work.flow,sigs)
+    if f.relative.len() != 0 && !field_stack_names(mut f,graph,script,index,lines,addr) { return .None }
+    if mapped {
+        if !field_mapped_loads(mut f,graph,mut lines,words) { return .None }
+        f.mapped = true
+    }
+    if !field_merges(mut f,graph,lines,words) { return .None }
+    if !f.functions.contains(name) { header = field_rows(mut f,lines,words,header)? }
+    if !field_stack_records(mut f,lines) { return .None }
+    field_aliases(mut f,lines)
+    field_body(f,header,lines)
+}

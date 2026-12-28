@@ -21,14 +21,16 @@ priv fn pd_record_fields(row: std.json.DocNode, keys: Vec<str>) -> str fails { P
     out.to_str() ?? fail ProgramDiffError.InvalidProject
 }
 
-priv fn pd_record(mut input: ProgramDiffInput, kind: u64, at: u64, identity: str, value: str)
-    fails { ProgramDiffError } {
+priv fn pd_address_limit(model: str) -> u64 {
+    match model { "16" => 0x10000, "32" => 0x100000000, _ => std.u64.MAX }
+}
+
+priv fn pd_record(mut input: ProgramDiffInput, kind: u64, at: u64, identity: str, value: str,
+    size: u64 = 1) fails { ProgramDiffError } {
     if input.records.len() >= PROGRAM_DIFF_MAX_ROWS { fail ProgramDiffError.LimitExceeded }
-    if at == std.u64.MAX || (input.model == "32" && at > 0xffffffff) ||
-        (input.model == "16" && at > 0xffff) {
-        fail ProgramDiffError.IncompatibleAddressSpace
-    }
-    input.records.push(ProgramDiffRecord { kind, at, identity: identity.clone(), value: value.clone() })
+    let limit = pd_address_limit(input.model)
+    if at >= limit || size > limit - at { fail ProgramDiffError.IncompatibleAddressSpace }
+    input.records.push(ProgramDiffRecord { kind, at, end: at + size, identity: identity.clone(), value: value.clone() })
 }
 
 priv fn pd_named_records(root: std.json.DocNode, group: str, mut input: ProgramDiffInput) fails { ProgramDiffError } {
@@ -104,8 +106,11 @@ priv fn pd_records(root: std.json.DocNode, mut input: ProgramDiffInput) fails { 
             }
         }
     }
-    input.records.sort_by(|a: ProgramDiffRecord, b: ProgramDiffRecord| -> Ordering { pd_record_sort(a, b) })
-    for i in 1u64..input.records.len() {
-        if pd_record_sort(input.records[i - 1], input.records[i]) == .Equal { fail ProgramDiffError.AmbiguousRecord }
+}
+
+priv fn pd_sort_records(mut records: Vec<ProgramDiffRecord>) fails { ProgramDiffError } {
+    records.sort_by(|a: ProgramDiffRecord, b: ProgramDiffRecord| -> Ordering { pd_record_sort(a, b) })
+    for i in 1u64..records.len() {
+        if pd_record_sort(records[i - 1], records[i]) == .Equal { fail ProgramDiffError.AmbiguousRecord }
     }
 }

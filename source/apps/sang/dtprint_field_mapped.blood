@@ -1,0 +1,103 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0. See LICENSE-GHIDRA.txt.
+// Recover element types after the native address rules establish all
+// subscripts. An incoming edge can identify the stack slot of a saved load.
+namespace sang
+
+priv fn field_stack_label(off: i64) -> Option<str> {
+    if off >= 0 || off < -2147483647 { return .None }
+    let hex = std.bytes.Bytes.new()
+    bw.push_hex_min(mut hex,(-off).to_u64())
+    let suffix = hex.to_str() ?? return .None
+    .Some("iStack_$suffix")
+}
+
+priv fn field_load_name(graph: bw.Ssa, id: u32, ordinal: u64) -> Option<str> {
+    if id.to_u64() >= graph.nodes.len() { return .None }
+    let name = "iVar$ordinal"
+    let found = false
+    for block in graph.blocks {
+        for phi in block.phis {
+            let .Some((off,size)) = graph.stack_slot(phi) else { continue }
+            if size != 4 { continue }
+            for src in graph.nodes[phi.to_u64()].args {
+                if graph.real(src) != id { continue }
+                let label = field_stack_label(off)?
+                if found && label != name { return .None }
+                found = true
+                name = move label
+            }
+        }
+    }
+    .Some(move name)
+}
+
+priv fn field_element(f: FieldScope, expr: str, ty: u64) -> bool {
+    if !expr.ends_with("]") { return false }
+    let parts = std.text.split(expr,"[")
+    if parts.len() < 2 { return false }
+    for obj in f.objects {
+        if obj.name != parts[0] || obj.stack { continue }
+        let t = f.types.items[obj.ty]
+        if t.kind != "array" || t.base != ty || std.text.split(t.name,"[").len() != parts.len() { return false }
+        for j in 1u64..parts.len() {
+            let key = parts[j]
+            if key.len < 2 || !key.ends_with("]") || !dt_parameter_name(key[0..key.len-1]) { return false }
+        }
+        return true
+    }
+    false
+}
+
+priv fn field_mapped_loads(mut f: FieldScope, graph: bw.Ssa, mut lines: Vec<str>, words: Map<str,bool>) -> bool {
+    let ty = f.types.names.get("int4") ?? return false
+    if f.result != ty || lines.len() > 256 { return false }
+    let ordinal = 0u64
+    for line in lines.clone() {
+        let .Some((ctype,key,id)) = field_temporary(line.trim()) else { continue }
+        if id.to_u64() >= graph.nodes.len() { return false }
+        if ctype == "int32_t" && graph.stack_slot(id) is .Some((off,size)) && size == 4 {
+            let name = field_stack_label(off) ?? return false
+            if !field_bind(mut f,words,key,name,ty) { return false }
+            continue
+        }
+        if ctype != "uint32_t" { continue }
+        let node = graph.nodes[id.to_u64()]
+        if node.tag != .Op || node.k != .Load || node.w != 4 { continue }
+        let prefix = "$key = (uint32_t)"
+        let load = 0u64
+        let safe = true
+        let source = ""
+        for j in 1u64..lines.len() {
+            let s = lines[j].trim()
+            if !field_words(s).contains(key) || s == line.trim() { continue }
+            if s.starts_with(prefix) && s.ends_with(";") && s.len > prefix.len+1 {
+                if load != 0 { return false }
+                source = s[prefix.len..s.len-1].clone()
+                load = j
+                continue
+            }
+            if s == "return (uint64_t)$key;" { continue }
+            let parts = std.text.split(s," = ")
+            if parts.len() == 2 && parts[1] == "$key;" && !field_words(parts[0]).contains(key) {
+                if field_element(f,parts[0],ty) { continue }
+                let same_width = for decl in lines {
+                    if decl.trim() == "uint32_t ${parts[0]};" { break true }
+                } else { false }
+                if same_width { continue }
+            }
+            if parts.len() == 2 && !field_words(parts[0]).contains(key) && field_element(f,parts[0],ty) && parts[1].starts_with("$key + ") {
+                let expression = parts[1]
+                if expression.len > key.len+4 && expression.ends_with(";") && field_number(expression[key.len+3..expression.len-1]) is .Some(_) { continue }
+            }
+            safe = false
+        }
+        if load == 0 || !safe || !field_element(f,source,ty) { continue }
+        ordinal += 1
+        let name = field_load_name(graph,id,ordinal) ?? return false
+        if !field_bind(mut f,words,key,name,ty) { return false }
+        let indent = lines[load].len - lines[load].trim().len
+        lines[load] = "${lines[load][0..indent]}$key = $source;"
+    }
+    ordinal != 0
+}

@@ -1,0 +1,179 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0. See LICENSE-GHIDRA.txt.
+// PrintC::opPtradd / opPtrsub. Recover row counts from confirmed
+// pointer-to-array call slots and addresses with exact row displacements.
+namespace sang
+
+priv fn field_row(f: FieldScope, ty: u64) -> Option<u64> {
+    let t = f.types.items[ty]
+    if t.kind != "pointer" || f.types.items[t.base].kind != "array" { return .None }
+    .Some(t.base)
+}
+
+priv fn field_row_terms(s: str) -> Option<(str,u64)> {
+    if dt_parameter_name(s) { return .Some((s.clone(),0)) }
+    let (base,op,num) = field_binary(s)?
+    if op != "+" || !dt_parameter_name(base) { return .None }
+    .Some((base.clone(),field_number(num)?))
+}
+
+priv fn field_rows(mut f: FieldScope, lines: Vec<str>, words: Map<str,bool>, old: str) -> Option<str> {
+    let known: Map<str,u64> = Map.new()
+    for line in lines {
+        let s = line.trim()
+        if !s.ends_with(";") { continue }
+        let .Some((id,arg)) = field_call(f,s[0..s.len-1].clone()) else { continue }
+        let callee = f.types.items[id]
+        if callee.params.len() != 1 { continue }
+        let ty = callee.params[0].ty
+        let row = field_row(f,ty) ?? continue
+        let .Some((slot,bytes)) = field_row_terms(arg) else { continue }
+        if !slot.starts_with("a") && !slot.starts_with("v") { continue }
+        let _ = std.num.parse_u64(slot[1..slot.len]) ?? continue
+        if bytes % f.types.items[row].size != 0 { return .None }
+        if known.get_cloned(slot) is .Some(other) && ty != other { return .None }
+        known.insert(slot.clone(),ty)
+    }
+    if known.len() == 0 { return .Some(old.clone()) }
+    let left = old.find("(") ?? return .None
+    if !old.ends_with(") {") || left+1 >= old.len-3 { return .None }
+    let slots = std.text.split(old[left+1..old.len-3].clone(),", ")
+    let params = std.bytes.Bytes.new()
+    let result = 0u64
+    for j in 0u64..slots.len() {
+        if j > 0 { params.push_str(", ") }
+        let slot = "a${j+1}"
+        let ty = known.get(slot) ?? 0
+        if ty == 0 { params.push_str(slots[j]); continue }
+        if slots[j] != "uint64_t $slot" { return .None }
+        let name = "param_${j+1}"
+        if !field_bind(mut f,words,slot,name,ty) { return .None }
+        params.push_str(field_declaration(f.types,ty,name))
+    }
+    for (slot,ty) in known.entries() {
+        if f.rename.contains(slot) { continue }
+        let off = f.offsets.get(slot) ?? return .None
+        if off >= 0 || off < -2147483647 { return .None }
+        let row = field_row(f,ty)?
+        let element = f.types.items[f.types.items[row].base]
+        let tag = element.name[0..1].clone()
+        let offset = std.bytes.Bytes.new()
+        bw.push_hex_min(mut offset,(-off).to_u64())
+        let place = offset.to_str() ?? return .None
+        let name = "pa${tag}Stack_$place"
+        if !field_bind(mut f,words,slot,name,ty) { return .None }
+        for line in lines {
+            if line.trim() == "return $slot;" {
+                if result != 0 || !old.starts_with("uint64_t ") { return .None }
+                result = ty
+            }
+        }
+    }
+    let text = params.to_str() ?? return .None
+    if result == 0 { return .Some("${old[0..left]}($text) {") }
+    f.result = result
+    let decl = field_declaration(f.types,result,"${f.owner}($text)")
+    .Some("$decl {")
+}
+
+priv fn field_row_expr(f: FieldScope, s: str, to: u64) -> Option<str> {
+    let (name,bytes) = field_row_terms(s)?
+    let ty = f.locals.get(name) ?? return .None
+    let row = field_row(f,ty)?
+    let array = f.types.items[row]
+    if bytes % array.size != 0 { return .None }
+    let units = bytes / array.size
+    if to == ty {
+        if units == 0 { return .Some(name.clone()) }
+        return .Some("$name + $units")
+    }
+    if array.name.contains("][") || f.types.items[to].base != array.base { return .None }
+    if units == 0 { return .Some("*$name") }
+    .Some("${name}[$units]")
+}
+
+// Resolve the frame displacement before looking up its mapped object.
+// The high-lane casts are removable only for a known signed index.
+priv fn field_index_term(f: FieldScope, s: str) -> Option<(str,u64)> {
+    let (value,op,count) = field_binary(field_strip(s))?
+    let k = field_number(count)?
+    if op != "<<" || k > 30 { return .None }
+    if !value.starts_with("(uint64_t)") { return .None }
+    let inner = field_strip(value[10..value.len].clone())
+    let scale = 1u64 << k
+    if field_binary(inner) is .Some((atom,mul,n)) {
+        let factor = field_number(n)?
+        if mul != "*" || factor == 0 || factor > 0x7fff_ffff / scale { return .None }
+        inner = move atom
+        scale *= factor
+    }
+    if !inner.starts_with("(int64_t)") { return .None }
+    let index = inner[9..inner.len]
+    let ty = f.locals.get(index) ?? return .None
+    let t = f.types.items[ty]
+    if t.kind != "builtin" || field_float(t.name) || field_unsigned(t.name) { return .None }
+    .Some((index.clone(),scale))
+}
+
+priv fn field_frame(f: FieldScope, s: str) -> Option<FieldPlace> {
+    let (left,op,n) = field_binary(s)?
+    if op != "-" { return .None }
+    let displacement = field_number(n)?
+    let (addr,add,term) = field_binary(left)?
+    if add != "+" || !addr.starts_with("(uint64_t)") { return .None }
+    let (frame,minus,off) = field_binary(field_strip(addr[10..addr.len].clone()))?
+    if frame != "frame_end" || minus != "-" { return .None }
+    let initial = field_number(off)?
+    if initial > 0x7fff_ffff || displacement > 0x7fff_ffff { return .None }
+    let (index,stride) = field_index_term(f,term)?
+    let roots = field_location(f,0u64.wrapping_sub(initial+displacement),true)
+    if roots.len() != 1 { return .None }
+    let root = roots[0].clone()
+    root.index = move index
+    root.stride = stride
+    .Some(move root)
+}
+
+// A named address can feed more than one array access. Restrict inlining
+// to pure offsets from declared pointer arguments and immutable indices.
+// Any unsupported use of the temporary cancels the whole view.
+priv fn field_aliases(mut f: FieldScope, lines: Vec<str>) {
+    if lines.len() > 512 { return }
+    let declared: Map<str,bool> = Map.new()
+    let writes: Map<str,u64> = Map.new()
+    for line in lines {
+        let stmt = line.trim()
+        if field_temporary(stmt) is .Some((ty,key,_)) && (ty == "uint64_t" || ty == "int64_t") && !f.rename.contains(key) {
+            declared.insert(key.clone(),ty == "int64_t")
+        }
+        let parts = std.text.split(stmt," = ")
+        if parts.len() != 2 || !dt_parameter_name(parts[0]) { continue }
+        let name = field_names(f,parts[0])
+        let n = writes.get(name) ?? 0
+        writes.insert(move name,n+1)
+    }
+    for line in lines {
+        let stmt = line.trim()
+        if !stmt.ends_with(";") { continue }
+        let parts = std.text.split(stmt[0..stmt.len-1].clone()," = ")
+        if parts.len() != 2 || !declared.contains(parts[0]) || (writes.get(parts[0]) ?? 0) != 1 { continue }
+        let rhs = field_names(f,parts[1])
+        if field_call(f,rhs) is .Some((id,_)) {
+            let signed = declared.get(parts[0]) ?? false
+            let _ = field_result_slot(mut f,parts[0],id,signed)
+            continue
+        }
+        if field_extract(f,rhs) is .Some((root,_,_)) && !writes.contains(root.text) {
+            f.aliases.insert(parts[0].clone(),root.clone())
+            continue
+        }
+        if rhs.contains("*)") { continue }
+        let roots = field_roots(f,rhs,0)
+        if roots.len() != 1 { continue }
+        let root = roots[0]
+        if !root.arrow || !f.locals.contains(root.text) || writes.contains(root.text) { continue }
+        if root.index != "" && (!f.locals.contains(root.index) || writes.contains(root.index)) { continue }
+        let kind = f.types.items[root.ty].kind
+        if kind == "struct" || kind == "union" { f.aliases.insert(parts[0].clone(),root.clone()) }
+    }
+}

@@ -1,0 +1,121 @@
+// Adapted from Ghidra's jumptable.cc (GuardRecord::valueMatch, JumpBasic::foldInOneGuard)
+// and block.cc (BlockBasic::noInterveningStatement). IP: GHIDRA. Apache-2.0.
+// Restrict repeated loads to an unchanged local stack location.
+namespace bw
+
+/// The table address must depend on this guard. A comparison of the low
+/// register cannot prove anything about an unmasked full-width address.
+fn selector_used(s: Ssa, root: u32, index: u32, width: u8) -> bool {
+    let work: Vec<u32> = [s.real(root)]
+    let visited: Map<u32, bool> = Map.new()
+    let seen = false
+    while work.len() != 0 {
+        let id = work.pop() ?? return false
+        if id == NIL || visited.contains(id) { continue }
+        if visited.len() >= 128 { return false }
+        visited.insert(id, true)
+        let n = s.nodes[id.to_u64()]
+        if n.tag != .Op { continue }
+        for operand in [n.a, n.b, n.c] {
+            let v = s.real(operand)
+            if v != index { work.push(v); continue }
+            if s.width(index) > width && (n.k == .Load || n.w > width) { return false }
+            seen = true
+        }
+    }
+    seen
+}
+
+/// A compare through memory followed by a load in the dispatch block.
+/// Stack locations only. A store or call in between can invalidate the guard.
+fn guarded_reload(s: Ssa, b: u64, checked: u32) -> Option<u32> {
+    if !s.is_op(checked, .Load) || s.blocks[b].preds.len() != 1 { return .None }
+    let pred = s.blocks[b].preds[0]
+    let load = s.nodes[checked.to_u64()]
+    if load.block.to_u64() != pred { return .None }
+    let offset = s.stack_offset(load.a) ?? return .None
+    let seen = false
+    for id in s.blocks[pred].body {
+        if id == checked { seen = true }
+        if seen && !s.is_op(id, .Load) { return .None }
+    }
+    if !seen { return .None }
+    for id in s.blocks[b].body {
+        if !s.is_op(id, .Load) { return .None }
+        let other = s.nodes[id.to_u64()]
+        if other.w == load.w && s.stack_offset(other.a) == .Some(offset) { return .Some(id) }
+    }
+    .None
+}
+
+/// A constant initial index can hide both the loop and its guard. Follow
+/// just the first read-only relative entry in a temporary graph. Commit
+/// nothing unless the new back edge exposes a bounded table at this jump.
+fn loop_table(p: Program, bytes: [u8], f: Func, tables: Vec<Table>, s: Ssa, b: u64) -> Vec<u64> {
+    let jump = s.nodes[s.blocks[b].last.to_u64()]
+    let sum = s.real(jump.a)
+    if !s.is_op(sum, .Add) { return [] }
+    let op = s.nodes[sum.to_u64()]
+    let base = s.value(op.b) ?? return []
+    let signed = s.real(op.a)
+    if !s.is_op(signed, .Sext) { return [] }
+    let entry = s.real(s.nodes[signed.to_u64()].a)
+    if !s.is_op(entry, .Load) { return [] }
+    let load = s.nodes[entry.to_u64()]
+    if load.w != 4 || s.value(load.a) != .Some(base) { return [] }
+    let readonly = for r in p.im.regions {
+        if base >= r.addr && base - r.addr < r.len { break !r.write }
+    } else { false }
+    if !readonly { return [] }
+    let target = value_when(s, p.im, bytes, sum, NIL, 0, 8) ?? return []
+    if target < f.addr || target >= f.end || p.im.arch == .A64 && (target & 3) != 0 { return [] }
+    let probe = tables.clone()
+    probe.push(Table { at: jump.at, targets: [target] })
+    let graph = promoted(p, bytes, build_flow(p, bytes, f, probe), [])
+    for i in 0u64..graph.blocks.len() {
+        let last = graph.blocks[i].last
+        if !graph.is_op(last, .Jump) || graph.nodes[last.to_u64()].at != jump.at { continue }
+        let (index, targets) = table_targets(graph, p.im, bytes, dominators(graph), i, f)
+        if index == NIL || targets.len() < 2 || targets[0] != target { return [] }
+        return move targets
+    }
+    []
+}
+
+/// Only an exact unsigned upper bound can replace a whole guard with a default.
+fn switch_guard(s: Ssa, b: u64, index: u32) -> Option<(u64, u8)> {
+    if index == NIL || s.blocks[b].preds.len() != 1 { return .None }
+    let from = s.blocks[b].preds[0]
+    let last = s.blocks[from].last
+    if !s.is_op(last, .CJump) || s.blocks[from].next.len() != 2 { return .None }
+    let yes = s.blocks[from].next[0] == b
+    let fallback = s.blocks[from].next[if yes { 1 } else { 0 }]
+    if fallback == b { return .None }
+    let cond = s.real(s.nodes[last.to_u64()].b)
+    if !s.is_op(cond, .LtU) && !s.is_op(cond, .LeU) { return .None }
+    let bounds: Vec<(u32, u64, u8)> = []
+    limits(s, cond, yes, mut bounds)
+    if bounds.len() != 1 || bounds[0].0 != index || bounds[0].1 != s.blocks[b].next.len() - 1 { return .None }
+    .Some((fallback, s.nodes[cond.to_u64()].w))
+}
+
+/// Fold only a statement-free dispatch with no distinct edge assignments.
+/// Keep shared default inputs separate if either incoming path contributes
+/// a live phi. Preserve all preceding tests and any fall-through joins.
+priv fn fold_switch(s: Ssa, cx: Cx, mut h: Shape, guard: u64, follow: u64) -> Option<u64> {
+    for b in s.blocks[guard].next {
+        let last = s.blocks[b].last
+        if !s.is_op(last, .Jump) || s.blocks[b].next.len() < 2 || b == follow ||
+            h.done[b] || h.head[b] || h.placed[b] || h.merge[b] || h.list[b].len() != 0 { continue }
+        let .Some((fallback, _)) = switch_guard(s, b, s.nodes[last.to_u64()].b) else { continue }
+        for phi in s.blocks[b].phis { if cx.live[phi.to_u64()] { return .None } }
+        for target in s.blocks[b].next {
+            if target != fallback { continue }
+            for phi in s.blocks[target].phis { if cx.live[phi.to_u64()] { return .None } }
+            break
+        }
+        h.defaults[b] = fallback
+        return .Some(b)
+    }
+    .None
+}

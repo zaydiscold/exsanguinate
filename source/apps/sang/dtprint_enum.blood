@@ -1,0 +1,164 @@
+// Based on Ghidra's type.cc, address.cc and printc.cc (IP: GHIDRA).
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// Adapted for Blood vectors and expressions in native datatest output.
+namespace sang
+
+struct DtEnumMember {
+    value: u64
+    name: str
+}
+
+struct DtEnum {
+    width: u64
+    members: Vec<DtEnumMember>
+}
+
+priv fn dt_enum_value(token: str) -> Option<u64> {
+    let digits = token.trim()
+    let negative = digits.starts_with("-")
+    if negative { digits = digits[1..digits.len].clone().trim() }
+    let radix: u8 = 10
+    if digits.starts_with("0x") || digits.starts_with("0X") {
+        radix = 16
+        digits = digits[2..digits.len].clone()
+    } else if digits.starts_with("0") { radix = 8 }
+    if digits.len == 0 || digits.starts_with("+") { return .None }
+    let n = std.num.parse_u64_radix(digits, radix) ?? return .None
+    .Some(if negative { 0u64.wrapping_sub(n) } else { n })
+}
+
+/// TypeEnum::assignValues allocates omitted values *after* all explicit
+/// assignments. This differs from source C's sequential enumeration.
+fn dt_enum_members(body: str, width: u64) -> Option<DtEnum> {
+    if width != 1 && width != 2 && width != 4 && width != 8 { return .None }
+    let mask = bw.mask_of(width.to_u8())
+    let names: Map<str, bool> = Map.new()
+    let used: Map<u64, bool> = Map.new()
+    let implicit: Vec<str> = []
+    let members: Vec<DtEnumMember> = []
+    let maximum: u64 = 0
+    let fields = std.text.split(body, ",")
+    for i in 0u64..fields.len() {
+        let field = fields[i].trim()
+        if i > 0 && i+1 == fields.len() && field.len == 0 { break }
+        let parts = std.text.split(field, "=")
+        if parts.len() == 0 || parts.len() > 2 { return .None }
+        let name = parts[0].trim()
+        if !dt_parameter_name(name) || names.contains(name) { return .None }
+        names.insert(name.clone(), true)
+        if parts.len() == 1 { implicit.push(move name); continue }
+        let raw = dt_enum_value(parts[1])?
+        if raw > maximum { maximum = raw }
+        let value = raw & mask
+        if used.contains(value) { return .None }
+        used.insert(value, true)
+        members.push(DtEnumMember { value, name: move name })
+    }
+    if names.len() == 0 || names.len()-1 > mask { return .None }
+    for name in implicit {
+        maximum = maximum.wrapping_add(1)
+        while used.contains(maximum & mask) { maximum = maximum.wrapping_add(1) }
+        let value = maximum & mask
+        used.insert(value, true)
+        members.push(DtEnumMember { value, name: name.clone() })
+    }
+    members.sort_by(|a: DtEnumMember, b: DtEnumMember| -> std.Ordering { a.value.cmp(b.value) })
+    .Some(DtEnum { width, members: move members })
+}
+
+/// address.cc coveringmask. Return all ones up to and including the top bit.
+priv fn dt_enum_cover(value: u64) -> u64 {
+    let result = value
+    let shift: u64 = 1
+    while shift < 64 { result = result | (result >> shift); shift <<= 1 }
+    result
+}
+
+priv fn DtEnum.floor(t: DtEnum, target: u64) -> Option<u64> {
+    let lo: u64 = 0
+    let hi = t.members.len()
+    while lo < hi {
+        let mid = lo + (hi-lo)/2
+        if t.members[mid].value <= target { lo = mid+1 } else { hi = mid }
+    }
+    if lo == 0 { return .None }
+    .Some(lo-1)
+}
+
+/// TypeEnum::getMatches chooses the longest high-bit prefix. If an
+/// intervening named value has stray low bits, retry below that prefix.
+priv fn DtEnum.expression(t: DtEnum, value: u64) -> Option<str> {
+    if value == 0 {
+        let i = t.floor(0)?
+        return .Some(t.members[i].name.clone())
+    }
+    let left = value
+    let target = value
+    let parts: str = ""
+    while target != 0 {
+        let i = t.floor(target)?
+        let candidate = t.members[i].value
+        let diff = dt_enum_cover(left ^ candidate)
+        if diff >= left { return .None }
+        if (candidate & diff) != 0 {
+            target = candidate & ~diff
+            continue
+        }
+        if parts.len != 0 { parts.push("|") }
+        parts.push(t.members[i].name)
+        left ^= candidate
+        target = left
+    }
+    if left != 0 || parts.len == 0 { return .None }
+    if parts.contains("|") { return .Some("($parts)") }
+    .Some(move parts)
+}
+
+/// TypePartialEnum::getMatches and PrintC::pushEnumConstant. A partial
+/// little-endian value is matched in its parent's bit positions first.
+fn DtEnum.literal(t: DtEnum, bits: u64, offset: u64, width: u64, mode: str) -> Option<str> {
+    if width == 0 || width > t.width || offset > t.width-width || bits > bw.mask_of(width.to_u8()) { return .None }
+    let shift = offset * 8
+    let value = bits << shift
+    let expr = t.expression(value)
+    if expr is .None {
+        let inverse = t.expression(value ^ bw.mask_of(t.width.to_u8()))?
+        expr = .Some("~$inverse")
+    }
+    let name = expr?
+    if shift == 0 { return .Some(move name) }
+    let amount = dtprint_literals("$shift", mode)
+    .Some("$name >> $amount")
+}
+
+test "enum high prefixes, named zero, complements and little-endian slices" {
+    let .Some(t) = dt_enum_members("Off=0, A=1, B=2, C=4, Both=6, Hi=0x100, Mid=0x200", 2) else { assert false; return }
+    assert t.literal(7, 0, 2, "best") == .Some("(Both|A)")
+    assert t.literal(5, 0, 1, "best") == .Some("(C|A)")
+    assert t.literal(0, 0, 2, "best") == .Some("Off")
+    assert t.literal(3, 1, 1, "best") == .Some("(Mid|Hi) >> 8")
+    assert t.literal(0xfffa, 0, 2, "best") == .Some("~(C|A)")
+    assert t.literal(0x80, 0, 1, "best") is .None
+    assert t.literal(0x100, 0, 1, "best") is .None
+    assert t.literal(1, 1, 2, "best") is .None
+}
+
+test "enum automatic values are assigned after the largest explicit one" {
+    let .Some(t) = dt_enum_members("Red, Green=010, Blue", 8) else { assert false; return }
+    assert t.literal(9, 0, 8, "best") == .Some("Red")
+    assert t.literal(10, 0, 8, "best") == .Some("Blue")
+    for bad in ["A=0x1, B=1", "A=-1, B=255", "Foo, Foo", "for=1", "Foo=1+2", "A=,B", "Bad=0x"] {
+        assert dt_enum_members(bad, 1) is .None
+    }
+}

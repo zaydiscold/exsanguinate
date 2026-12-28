@@ -1,0 +1,91 @@
+// Adapted from Ghidra block.cc BlockWhileDo::findLoopVariable,
+// findInitializer and finalTransform. IP: GHIDRA. Apache-2.0.
+// Use existing SSA edge copies without mutating the graph.
+namespace bw
+
+/// Search only consecutive edge copies. Moving an assignment over another
+/// is safe if neither observes the other's destination.
+priv fn movable_copy(s: Ssa, cx: Cx, h: Shape, ids: Vec<u32>, phi: u32) -> Option<u64> {
+    let index = ids.len()
+    while index > 0 {
+        index -= 1
+        let current = h.st[ids[index].to_u64()]
+        if current.phi == NIL { return .None }
+        if current.phi != phi { continue }
+        for j in index + 1..ids.len() {
+            let other = h.st[ids[j].to_u64()]
+            if mentions(s, cx, other.source, phi) || mentions(s, cx, current.source, other.phi) { return .None }
+        }
+        return .Some(index)
+    }
+    .None
+}
+
+priv fn without_copy(ids: Vec<u32>, skip: u64) -> Vec<u32> {
+    let result: Vec<u32> = []
+    for i in 0u64..ids.len() { if i != skip { result.push(ids[i]) } }
+    move result
+}
+
+priv fn form_for(s: Ssa, cx: Cx, mut h: Shape, mut before: Vec<u32>, i: u64) {
+    let head = h.st[i].header
+    if head == NO_BLOCK || s.blocks[head].preds.len() != 2 || has_continue(h, h.st[i].a) { return }
+    let last = s.blocks[head].last
+    if !s.is_op(last, .CJump) { return }
+    let branch = s.nodes[last.to_u64()]
+    for phi in s.blocks[head].phis {
+        if !cx.live[phi.to_u64()] || cx.ty[phi.to_u64()].real || !mentions(s, cx, branch.b, phi) { continue }
+        let pos = movable_copy(s, cx, h, before, phi) ?? continue
+        let step = movable_copy(s, cx, h, h.st[i].a, phi) ?? continue
+        let init = h.st[before[pos].to_u64()]
+        let update = h.st[h.st[i].a[step].to_u64()]
+        let value = s.nodes[init.source.to_u64()]
+        if value.tag != .Const && value.tag != .Param { continue }
+        let change = s.nodes[update.source.to_u64()]
+        if change.tag != .Op || change.k != .Add && change.k != .Sub ||
+            s.real(change.a) != phi || s.value(change.b) is .None { continue }
+        let tail = change.block.to_u64()
+        if s.blocks[tail].next.len() != 1 || s.blocks[tail].next[0] != head { continue }
+        let name = var_name(s, phi)
+        let ordinal = h.induction.len() + 1
+        let prefix = if cx.ty[phi.to_u64()].signed { "i" } else { "u" }
+        // Promoted stack slots can carry a script-provided local name.
+        // Keep their SSA identity until the local binding pass.
+        if s.stack_slot(phi) is .None { h.induction.insert(name, "${prefix}Var$ordinal") }
+        if cx.named[update.source.to_u64()] { return }
+        let iterate = update.t[0..update.t.len - 1].clone()
+        let header = "${init.t} ${h.st[i].t}; $iterate"
+        let body = without_copy(h.st[i].a, step)
+        before = without_copy(before, pos)
+        h.st[i].a = move body
+        h.st[i].k = .For
+        h.st[i].t = move header
+        return
+    }
+}
+
+/// Rename whole generated variable tokens together, preserving strings and
+/// user-specified names. A collision leaves the original spelling intact.
+priv fn name_induction(h: Shape, text: str) -> str {
+    let rename = h.induction.len() != 0 && !text.contains("\"") && !text.contains("'") && !text.contains("/*")
+    for target in h.induction.values_view() { if text.contains(target) { rename = false } }
+    if !rename && h.parameters.len() == 0 { return text.clone() }
+    let out = std.bytes.Bytes.with_capacity(text.len)
+    let at: u64 = 0
+    while at < text.len {
+        if at + 1 < text.len && text.byte(at) == '/' && text.byte(at + 1) == '*' {
+            let stop = text[at..text.len].find("*/") ?? return text.clone()
+            out.push_str(text[at..at + stop + 2])
+            at += stop + 2
+            continue
+        }
+        let start = at
+        while at < text.len && (std.text.is_ascii_alnum(text.byte(at)) || text.byte(at) == '_') { at += 1 }
+        if at == start { out.push_byte(text.byte(at)); at += 1; continue }
+        let token = text[start..at]
+        if token.starts_with("v") && h.parameters.get_view(token) is .Some(name) { out.push_str(name) }
+        else if rename && token.starts_with("v") && h.induction.get_view(token) is .Some(name) { out.push_str(name) }
+        else { out.push_str(token) }
+    }
+    out.to_str() ?? text.clone()
+}

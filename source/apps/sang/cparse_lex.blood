@@ -2,7 +2,7 @@ namespace sang
 
 @derive(Show, Copy, Eq)
 enum CParseError { UnsupportedToken, UnclosedComment, Syntax, UnknownType, DuplicateName,
-    UnsupportedDeclaration, IncompleteType, InvalidNumber, TooLarge, EmptyHeader, InvalidProject, IncompatibleAbi, InvalidPack }
+    UnsupportedDeclaration, IncompleteType, InvalidNumber, InvalidBitField, TooLarge, EmptyHeader, InvalidProject, IncompatibleAbi, InvalidPack }
 
 struct CpToken {
     text: str
@@ -12,7 +12,10 @@ struct CpToken {
 struct CpField {
     name: str
     ty: u64
-    offset: u64
+    offset: u64 = 0
+    size: u64 = 0
+    bit_offset: u64 = 0
+    bit_size: i64 = -1
 }
 
 struct CpValue {
@@ -57,6 +60,7 @@ struct CpParser {
     enums: Map<str, i64> = Map.new()
     functions: Map<str, bool> = Map.new()
     has_variadic: bool = false
+    has_bitfields: bool = false
 }
 
 priv fn cp_lex(mut p: CpParser, src: [u8]) fails { CParseError } {
@@ -104,7 +108,7 @@ priv fn cp_lex(mut p: CpParser, src: [u8]) fails { CParseError } {
         } else if std.text.is_ascii_alnum(ch) || ch == '_' {
             while i < src.len && (std.text.is_ascii_alnum(src[i]) || src[i] == '_') { i += 1 }
         } else if ch != '#' && ch != ';' && ch != ',' && ch != '{' && ch != '}' && ch != '[' && ch != ']' &&
-            ch != '*' && ch != '=' && ch != '-' && ch != '+' && ch != '(' && ch != ')' { fail CParseError.UnsupportedToken }
+            ch != ':' && ch != '*' && ch != '=' && ch != '-' && ch != '+' && ch != '(' && ch != ')' { fail CParseError.UnsupportedToken }
         if i - start > 255 || p.tokens.len() >= 131072 { fail CParseError.TooLarge }
         let word = std.bytes.to_str(src[start..i]) ?? fail CParseError.UnsupportedToken
         p.tokens.push(CpToken { text: word.clone(), line: p.line })

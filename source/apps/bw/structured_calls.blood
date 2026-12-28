@@ -1,0 +1,91 @@
+/// Calls with an explicit declaration and a constant read-only format.
+namespace bw
+
+pub struct PrintCall {
+    pub target: u64
+    pub address: u64
+    pub name: str
+    pub argument: str
+    pub literal: str
+    types: Vec<Ct>
+}
+
+/// Keep arity and rendering coupled. Unsupported flags, length modifiers,
+/// non-integer conversions, writable bytes or missing terminators veto both.
+priv fn literal_call(p: Program, bytes: [u8], name: str, target: u64, address: u64) -> Option<PrintCall> {
+    let out = std.bytes.Bytes.new()
+    let types: Vec<Ct> = []
+    let percent = false
+    let section = for i in 0u64..p.im.regions.len() {
+        let r = p.im.regions[i]
+        if address >= r.addr && address - r.addr < r.len && !r.write && !r.exec { break i }
+    } else { return .None }
+    let data = p.im.code(bytes, section)
+    let start = address - p.im.regions[section].addr
+    if start >= data.len { return .None }
+    out.push_byte('"')
+    for offset in 0u64..1024 {
+        if offset >= data.len - start { return .None }
+        let c = data[start + offset]
+        if percent {
+            match c {
+                100 | 105 | 99 => types.push(sint(4)),
+                117 | 120 | 88 | 111 => types.push(uint(4)),
+                37 => {},
+                _ => return .None,
+            }
+            if types.len() >= arg_count(p.im.arch) { return .None }
+            percent = false
+        } else if name == "printf" && c == 37 { percent = true }
+        if c == 0 {
+            out.push_byte('"')
+            let a = std.bytes.Bytes.new()
+            a.push_str("(const char *)data_")
+            push_hex_min(mut a, address)
+            return .Some(PrintCall { target, address, name: name.clone(), argument: a.to_str() ?? return .None,
+                literal: out.to_str() ?? return .None, types: move types })
+        }
+        if c == 10 { out.push_str("\\n") }
+        else if c == 9 { out.push_str("\\t") }
+        else if c == 13 { out.push_str("\\r") }
+        else if c < 32 || c >= 127 { return .None }
+        else {
+            if c == 92 || c == 34 || c == 63 { out.push_byte(92) }
+            out.push_byte(c)
+        }
+    }
+    .None
+}
+
+/// A signature is shared by all calls to one target. Check every call
+/// before installing it and never replace a definition in the image.
+pub fn Program.literal_calls(mut p: Program, bytes: [u8], i: u64, target: u64, name: str, ret: Ret) {
+    if p.function_at(target) is .Some(_) { return }
+    let work = analyse(p, bytes, p.funcs[i])
+    let s = work.ssa
+    let forms: Vec<(u64, PrintCall)> = []
+    for op in s.nodes {
+        if op.tag != .Call && !(op.tag == .Op && op.k == .Jump) || s.value(op.a) != .Some(target) { continue }
+        if op.tag != .Call || op.args.len() == 0 { return }
+        let addr = s.value(op.args[0]) ?? return
+        let shape = literal_call(p, bytes, name, target, addr) ?? return
+        forms.push((op.at, move shape))
+    }
+    if forms.len() == 0 { return }
+    for (addr, shape) in forms { p.print_calls.insert(addr, shape.clone()) }
+    p.external.insert(target, sig(1, ret, if name == "printf" { 2 } else { 0 }))
+}
+
+priv fn print_call(p: Program, s: Ssa, mut cx: Cx, op: Node) -> Option<str> {
+    let form = p.print_calls.get_cloned(op.at) ?? return .None
+    if op.tag != .Call || s.value(op.a) != .Some(form.target) || op.args.len() != form.types.len() + 1
+        || s.value(op.args[0]) != .Some(form.address) { return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str(form.name); out.push_byte('('); out.push_str(form.argument)
+    for j in 0u64..form.types.len() {
+        let e = expr(p, s, mut cx, op.args[j + 1])
+        out.push_str(", "); out.push_str(cast(e, form.types[j], false).t)
+    }
+    out.push_byte(')')
+    .Some(out.to_str() ?? return .None)
+}

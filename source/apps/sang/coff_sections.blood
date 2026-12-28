@@ -1,0 +1,107 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0 (the "License").
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+// http://www.apache.org/licenses/LICENSE-2.0
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// See CoffSectionHeader and CoffRelocation in Ghidra 12.0.3.
+namespace sang
+
+priv fn coff_section_name_offset(raw: [u8]) -> u64 fails { CoffError } {
+    let offset: u64 = 0
+    if raw[1] == '/' {
+        let alphabet: [u8] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        for c in raw[2..8] {
+            let digit: u64 = 0
+            while digit < 64 && alphabet[digit] != c { digit += 1 }
+            if digit == 64 { fail CoffError.InvalidName }
+            offset = offset * 64 + digit
+        }
+        return offset
+    }
+    let at: u64 = 1
+    while at < 8 && raw[at] != 0 {
+        let c = raw[at]
+        if c < '0' || c > '9' { fail CoffError.InvalidName }
+        offset = offset * 10 + (c - '0').to_u64()
+        at += 1
+    }
+    offset
+}
+
+/// The bounded input lets a single sortable word hold both range endpoints.
+fn coff_span(mut spans: Vec<u64>, at: u64, size: u64) {
+    if size != 0 { spans.push((at << 32) | (at + size)) }
+}
+
+priv fn coff_relocations(src: [u8], h: CoffHeader, at: u64, count: u64, va: u64, size: u64,
+    symbols: Vec<bool>, mut out: std.bytes.Bytes) fails { CoffError } {
+    for i in 0u64..count {
+        let pos = at + i * COFF_RELOC_SIZE
+        let address = coff_u32(src, pos)
+        let target = coff_u32(src, pos + 4)
+        let kind = coff_u16(src, pos + 8)
+        if h.machine == 0x8664 && kind == 0x000f { fail CoffError.UnsupportedRelocation }
+        if kind != 0 && (address < va || address - va >= size || target >= h.symbol_count ||
+            !symbols[target]) { fail CoffError.InvalidRelocation }
+        if i != 0 { out.push_byte(',') }
+        out.push_str("{\"virtual_address\":$address,\"symbol_index\":$target,\"type\":$kind}")
+        coff_output_limit(out)?
+    }
+}
+
+fn coff_section(src: [u8], h: CoffHeader, index: u64, symbols: Vec<bool>,
+    mut spans: Vec<u64>, mut out: std.bytes.Bytes) fails { CoffError } {
+    let at = COFF_HEADER_SIZE + index * COFF_SECTION_SIZE
+    let raw = src[at..at + 8]
+    let name = if raw[0] == '/' { coff_long_name(src, h, coff_section_name_offset(raw)?)? } else { coff_inline_name(raw)? }
+    if name.len == 0 { fail CoffError.InvalidName }
+    let virtual_size = coff_u32(src, at + 8)
+    let virtual_address = coff_u32(src, at + 12)
+    let raw_size = coff_u32(src, at + 16)
+    let raw_offset = coff_u32(src, at + 20)
+    let reloc_offset = coff_u32(src, at + 24)
+    let line_offset = coff_u32(src, at + 28)
+    let reloc_count = coff_u16(src, at + 32)
+    let line_count = coff_u16(src, at + 34)
+    let characteristics = coff_u32(src, at + 36)
+    if line_count != 0 || line_offset != 0 { fail CoffError.UnsupportedLines }
+    let uninitialized = characteristics & 0x80 != 0
+    if raw_offset == 0 {
+        if raw_size != 0 && !uninitialized { fail CoffError.InvalidRange }
+    } else {
+        if uninitialized && raw_size != 0 { fail CoffError.InvalidRange }
+        coff_range(src, raw_offset, raw_size, h.data_start)?
+        coff_span(mut spans, raw_offset, raw_size)
+    }
+    let reloc_first = reloc_offset
+    let actual_count = reloc_count
+    if characteristics & 0x01000000 != 0 {
+        if reloc_count != 0xffff { fail CoffError.InvalidRelocation }
+        coff_range(src, reloc_offset, COFF_RELOC_SIZE, h.data_start)?
+        let stored_count = coff_u32(src, reloc_offset)
+        if stored_count < 65536 || coff_u32(src, reloc_offset + 4) != 0 ||
+            coff_u16(src, reloc_offset + 8) != 0 { fail CoffError.InvalidRelocation }
+        actual_count = stored_count - 1
+        reloc_first += COFF_RELOC_SIZE
+    }
+    if actual_count != 0 || reloc_offset != 0 {
+        let reloc_bytes = (actual_count + (reloc_first - reloc_offset) / COFF_RELOC_SIZE) * COFF_RELOC_SIZE
+        coff_range(src, reloc_offset, reloc_bytes, h.data_start)?
+        coff_span(mut spans, reloc_offset, reloc_bytes)
+    }
+    let number = index + 1
+    out.push_str("{\"number\":$number,\"name\":")
+    bw.push_json(mut out, name)
+    out.push_str(",\"virtual_size\":$virtual_size,\"virtual_address\":$virtual_address,\"raw_size\":$raw_size,\"raw_offset\":$raw_offset")
+    out.push_str(",\"relocation_offset\":$reloc_offset,\"relocation_count_field\":$reloc_count,\"relocation_count\":$actual_count")
+    out.push_str(",\"line_number_offset\":$line_offset,\"line_number_count\":$line_count,\"characteristics\":$characteristics,\"relocations\":[")
+    coff_relocations(src, h, reloc_first, actual_count, virtual_address, raw_size, symbols, mut out)?
+    out.push_str("]}")
+    coff_output_limit(out)?
+}

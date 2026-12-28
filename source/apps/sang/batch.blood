@@ -11,12 +11,17 @@ priv fn batch_input(path: str, limit: u64) -> str needs { std.sys.Fs } {
     ""
 }
 
-priv fn batch_item(path: str, processors: str, script: [u8], limit: u64, snapshot: str, page: str, mut info: std.bytes.Bytes) -> str
+priv fn batch_item(path: str, load: bool, processors: str, script: [u8], limit: u64, snapshot: str, page: str, mut info: std.bytes.Bytes) -> str
     needs { std.sys.Fs, std.sys.Stdio } {
     let input = try { std.sys.Fs.read_regular_bounded_nofollow(path, limit)? } catch {
         e => return "read: ${e.kind.message()}",
     }
-    let json = if script.len != 0 {
+    let json = if load {
+        try { saved_project(path, move input, "")? } catch {
+            std.sys.IoError { kind, .. } => return "read: ${kind.message()}",
+            err => return "load: ${err}",
+        }
+    } else if script.len != 0 {
         let operation = 0u64
         try { script_project_apply(input.view_of(), script, mut operation)? } catch {
             std.json.Bad { at, .. } => return "script: invalid JSON at byte $at",
@@ -56,7 +61,10 @@ priv fn batch_run(args: Vec<str>, first: u64, processors: str, script: [u8]) -> 
     let dir = args[2]
     let limit: u64 = if processors == "" { OPEN_MAX_JSON } else { 2 << 20 }
     let checks: Vec<str> = []
-    for i in first..args.len() { checks.push(batch_input(args[i], limit)) }
+    let load = args[1] == "load"
+    for i in first..args.len() {
+        checks.push(batch_input(args[i], if load { saved_limit(args[i]) } else { limit }))
+    }
 
     // Reserve a private directory exclusively. Output names depend only on
     // argument position, never on user-controlled paths or project contents.
@@ -75,7 +83,8 @@ priv fn batch_run(args: Vec<str>, first: u64, processors: str, script: [u8]) -> 
         bw.push_json(mut index, args[i])
         let info = std.bytes.Bytes.new()
         let error = if checks[i - first] == "" {
-            batch_item(args[i], processors, script, limit, "$dir/$n.json", "$dir/$n.html", mut info)
+            let bound = if load { saved_limit(args[i]) } else { limit }
+            batch_item(args[i], load, processors, script, bound, "$dir/$n.json", "$dir/$n.html", mut info)
         } else { checks[i - first].clone() }
         if error == "" {
             succeeded += 1
@@ -105,11 +114,11 @@ priv fn batch_run(args: Vec<str>, first: u64, processors: str, script: [u8]) -> 
 }
 
 fn batch_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
-    let process = args.len() >= 4 && args[1] == "process"
+    let process = args.len() >= 4 && (args[1] == "process" || args[1] == "load")
     let ingest = args.len() >= 5 && args[1] == "import" && args[3] != ""
     let scripted = args.len() >= 5 && args[1] == "script" && args[3] != ""
     if (!process && !ingest && !scripted) || args[2] == "" {
-        std.sys.Stdio.eprintln("usage: exsanguinate batch process NEW_DIR PROJECT.json [PROJECT.json ...]\n       exsanguinate batch script NEW_DIR SCRIPT.json PROJECT.json [PROJECT.json ...]\n       exsanguinate batch import NEW_DIR PROCESSORS_DIR PROGRAM [PROGRAM ...]")
+        std.sys.Stdio.eprintln("usage: exsanguinate batch load NEW_DIR PROJECT [PROJECT ...]\n       exsanguinate batch process NEW_DIR PROJECT.json [PROJECT.json ...]\n       exsanguinate batch script NEW_DIR SCRIPT.json PROJECT.json [PROJECT.json ...]\n       exsanguinate batch import NEW_DIR PROCESSORS_DIR PROGRAM [PROGRAM ...]")
         return 2
     }
     if scripted {

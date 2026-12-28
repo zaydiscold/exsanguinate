@@ -20,7 +20,7 @@ The outer E’s flare like the tips of the wings. At smaller sizes, the wings fo
 | Coral | `#FF7067` | Blood labels on ink |
 | Rose ash | `#D6B9BB` | Supporting text on ink |
 
-The wordmark and caption are drawn as paths. Edit the `wordmark` and `social-caption` groups in the banner to change their outlines. The [timing chart](assets/performance.svg) uses plain SVG text so each measurement has a readable label. Keep both the numbers and the implementation names visible when the colors change.
+The wordmark and caption are drawn as paths. Edit the `wordmark` and `social-caption` groups in the banner to change their outlines. The [C output comparison](assets/native-c.svg) and the [timing chart](assets/performance.svg) use plain SVG text so each measurement has a readable label. Keep both the numbers and the implementation names visible when the colors change.
 
 ## Reproduce the images
 

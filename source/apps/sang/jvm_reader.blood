@@ -1,0 +1,159 @@
+// Reference: Ghidra 12.0.3 ClassFileJava and ConstantPoolFactory.
+// The class file supplies absolute offsets; each attribute bounds its own reads.
+namespace sang
+
+@derive(Copy, std.Show)
+enum JvmError {
+    BadMagic, Truncated, TrailingData, UnsupportedVersion, UnsupportedConstant,
+    BadConstantIndex, BadText, UnsupportedText, UnsupportedModule, BadDescriptor,
+    BadAttribute, BadCode, BadLineNumber, SizeLimit,
+}
+
+@derive(Copy)
+struct JvmCursor {
+    at: u64
+    end: u64
+}
+
+fn JvmCursor.take(mut c: JvmCursor, size: u64) -> u64 fails { JvmError } {
+    let start = c.at
+    if size > c.end - start { fail JvmError.Truncated }
+    c.at += size
+    start
+}
+
+fn JvmCursor.word(mut c: JvmCursor, src: [u8]) -> u64 fails { JvmError } {
+    let at = c.take(2)?
+    std.bytes.load_u16_be(src, at).to_u64()
+}
+
+fn JvmCursor.dword(mut c: JvmCursor, src: [u8]) -> u64 fails { JvmError } {
+    let at = c.take(4)?
+    std.bytes.load_u32_be(src, at).to_u64()
+}
+
+@derive(Copy)
+struct JvmConstant {
+    tag: u8 = 0
+    at: u64 = 0
+    value: u64 = 0
+}
+
+struct JvmPool {
+    entries: Vec<JvmConstant>
+    text_bytes: u64 = 0
+}
+
+fn jvm_pool(mut c: JvmCursor, src: [u8]) -> JvmPool fails { JvmError } {
+    let count = c.word(src)?
+    if count == 0 { fail JvmError.BadConstantIndex }
+    let entries: Vec<JvmConstant> = []
+    entries.push(JvmConstant {})
+    while entries.len() < count {
+        let at = c.take(1)?
+        let tag = src[at]
+        match tag {
+            1 => {
+                let size = c.word(src)?
+                let offset = c.take(size)?
+                entries.push(JvmConstant { tag, at: offset, value: size })
+            },
+            7 => {
+                let index = c.word(src)?
+                entries.push(JvmConstant { tag, value: index })
+            },
+            5 | 6 => {
+                if entries.len() + 1 >= count { fail JvmError.BadConstantIndex }
+                let _ = c.take(8)?
+                entries.push(JvmConstant { tag })
+                entries.push(JvmConstant {})
+            },
+            3 | 4 | 9 | 10 | 11 | 12 | 17 | 18 => {
+                let _ = c.take(4)?
+                entries.push(JvmConstant { tag })
+            },
+            8 | 16 | 19 | 20 => {
+                let _ = c.take(2)?
+                entries.push(JvmConstant { tag })
+            },
+            15 => {
+                let _ = c.take(3)?
+                entries.push(JvmConstant { tag })
+            },
+            _ => fail JvmError.UnsupportedConstant,
+        }
+    }
+    JvmPool { entries: move entries }
+}
+
+priv fn JvmPool.constant(p: JvmPool, index: u64, tag: u8) -> JvmConstant fails { JvmError } {
+    if index == 0 || index >= p.entries.len() || p.entries[index].tag != tag {
+        fail JvmError.BadConstantIndex
+    }
+    p.entries[index]
+}
+
+// Modified UTF-8 encodes UTF-16 units. Decode only text exposed by the model.
+// Opaque constants, including Java strings with lone surrogate units, stay opaque.
+priv fn jvm_text(src: [u8]) -> str fails { JvmError } {
+    let out = std.bytes.Bytes.with_capacity(src.len)
+    let high: u32 = 0
+    let c = JvmCursor { at: 0, end: src.len }
+    while c.at < c.end {
+        let at = c.take(1)?
+        let byte = src[at]
+        let unit = byte.to_u32()
+        if byte == 0 || byte >= 0xf0 || (byte >= 0x80 && byte < 0xc0) { fail JvmError.BadText }
+        if byte >= 0xc0 {
+            let extra = if byte >= 0xe0 { 2u64 } else { 1u64 }
+            let bits = if extra == 2 { 15u32 } else { 31u32 }
+            unit = unit & bits
+            for _ in 0u64..extra {
+                let next = c.take(1)?
+                if (src[next] & 0xc0) != 0x80 { fail JvmError.BadText }
+                unit = (unit << 6) | (src[next] & 63).to_u32()
+            }
+            if (extra == 2 && unit < 0x800) || (extra == 1 && unit != 0 && unit < 0x80) {
+                fail JvmError.BadText
+            }
+        }
+        if high != 0 {
+            if unit < 0xdc00 || unit > 0xdfff { fail JvmError.UnsupportedText }
+            unit = 0x10000 + ((high - 0xd800) << 10) + unit - 0xdc00
+            high = 0
+        } else if unit >= 0xd800 && unit <= 0xdfff {
+            if unit >= 0xdc00 { fail JvmError.UnsupportedText }
+            high = unit
+            continue
+        }
+        let _ = out.push_scalar(unit)
+    }
+    if high != 0 { fail JvmError.UnsupportedText }
+    out.to_str() ?? fail JvmError.BadText
+}
+
+fn JvmPool.text(mut p: JvmPool, src: [u8], index: u64) -> str fails { JvmError } {
+    let entry = p.constant(index, 1)?
+    p.text_bytes += entry.value
+    if p.text_bytes > 16777216 { fail JvmError.SizeLimit }
+    jvm_text(src[entry.at..entry.at + entry.value])?
+}
+
+fn JvmPool.class_name(mut p: JvmPool, src: [u8], index: u64) -> str fails { JvmError } {
+    let entry = p.constant(index, 7)?
+    let name = p.text(src, entry.value)?
+    if name == "" || name.starts_with("[") { fail JvmError.BadText }
+    name
+}
+
+struct JvmAttribute {
+    name: str
+    body: JvmCursor
+}
+
+fn jvm_attribute(mut c: JvmCursor, mut p: JvmPool, src: [u8]) -> JvmAttribute fails { JvmError } {
+    let name = p.text(src, c.word(src)?)?
+    let size = c.dword(src)?
+    let at = c.take(size)?
+    JvmAttribute { name: move name, body: JvmCursor { at, end: at + size } }
+}

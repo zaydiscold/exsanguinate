@@ -15,6 +15,7 @@ def paired_chart(data, version):
             for x in data['archive_benchmarks'] if x['passes'] == 1]
     rows += [(x['arch'] + ' decode', 'C++', x['blood_ms'], x['cpp_ms'])
              for x in data['benchmarks'] if x['arch'] in ('x86-64', 'ARM64')]
+    title = 'Earlier medians' if data.get('timing_sha256') else 'Median time'
     row_height = 210
     height = 78 + row_height * ((len(rows) + 1) // 2)
     svg = [
@@ -29,7 +30,7 @@ def paired_chart(data, version):
         '<g font-family="sans-serif" fill="#fff3e3" font-size="26">',
         '<path fill="#fff3e3" d="M24 21l11 7-5 20zM56 21l-11 7 5 20z"/>',
         '<path fill="#ff494e" d="M40 28C39 36 34 44 34 48a6 6 0 0 0 12 0C46 44 41 36 40 28Z"/>',
-        '<text x="74" y="49" font-size="32" font-weight="bold">Median time</text>',
+        f'<text x="74" y="49" font-size="32" font-weight="bold">{title}</text>',
         f'<text x="774" y="47" text-anchor="end" fill="#d6b9bb">Apple silicon · Ghidra {escape(version)}</text>',
         '<path d="M0 77H800" stroke="#a12a3c" stroke-width="2"/>',
         f'<path d="M400 78V{height}" stroke="#482535"/>',
@@ -59,6 +60,46 @@ def paired_chart(data, version):
     return '\n'.join(svg + ['</g>', '</svg>', ''])
 
 
+def native_chart(delta, reference):
+    """Display mutually exclusive outcomes on a common scale."""
+    before, after = delta['before'], delta['after']
+    keys = ('passed', 'mismatched', 'skipped_checks')
+    total = sum(after[k] for k in keys)
+    if total <= 0 or total != sum(before[k] for k in keys) or not 0 <= reference <= total:
+        raise ValueError("incompatible native C comparisons")
+    rows = [('Earlier build', before), ('Exsanguinate', after),
+            ('Ghidra C++', dict(passed=reference, mismatched=total-reference, skipped_checks=0))]
+    colors = ('#ff565f', '#b38b9a', '#674454')
+    svg = [
+        '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="489" viewBox="0 0 800 326" '
+        'role="img" aria-labelledby="title desc">',
+        f'<title id="title">Native C output on {total} text checks</title>',
+        f'<desc id="desc">Earlier build {before["passed"]} matches. Exsanguinate {after["passed"]} matches, '
+        f'{after["mismatched"]} differences, {after["skipped_checks"]} skipped. Ghidra {reference} matches.</desc>',
+        '<rect width="800" height="326" fill="#0c0811"/>',
+        '<g fill="#fff3e3" font-family="sans-serif" font-size="23">',
+        '<path fill="#fff3e3" d="M28 21l11 7-5 20zM56 21l-11 7 5 20z"/>',
+        '<path fill="#ff494e" d="M40 28C39 36 34 44 34 48a6 6 0 0 0 12 0C46 44 41 36 40 28Z"/>',
+        '<text x="74" y="49" font-size="30" font-weight="bold">Native C text</text>',
+        f'<text x="774" y="48" text-anchor="end" fill="#ff8b80">+{delta["gained"]} matches · {delta["lost"]} lost</text>',
+        '<path d="M0 75H800" stroke="#482535" stroke-width="2"/>',
+    ]
+    for i, (label, row) in enumerate(rows):
+        y = 96 + i*59
+        svg.append(f'<text x="26" y="{y+21}" font-weight="bold">{escape(label)}</text>')
+        x = 208
+        for color, key in zip(colors, keys):
+            width = row[key] / total * 393
+            if width:
+                svg.append(f'<rect x="{x:.3f}" y="{y}" width="{width:.3f}" height="26" fill="{color}"/>')
+                x += width
+        svg.append(f'<text x="774" y="{y+21}" text-anchor="end">{row["passed"]} / {total}</text>')
+    for x, color, label in zip((26, 251, 555), colors, ('Matched', 'Mismatched', 'Skipped')):
+        svg.extend([f'<rect x="{x}" y="283" width="19" height="19" rx="3" fill="{color}"/>',
+                    f'<text x="{x+30}" y="301" fill="#d6b9bb">{label}</text>'])
+    return '\n'.join(svg + ['</g>', '</svg>', ''])
+
+
 def report(data, inventory):
     modules = {x['path'].removeprefix('Ghidra/'): [] for x in inventory['modules']}
     groups = defaultdict(list)
@@ -67,12 +108,16 @@ def report(data, inventory):
         for key in gate.get('modules', []):
             modules[key].append(gate['label'])
     measured = sum(bool(rows) for rows in modules.values())
+    timing_note = ('These are preserved measurements from the previous build. The new executable passed the same listing comparison on all twelve targets. '
+                   if data.get('timing_sha256') else '')
     lines = ['# Port progress', '',
              f"**{data['date']}** · Ghidra {inventory['version']} reference · {data['binary_bytes']:,} byte executable",
              '', '[Build and try it](../README.md#build) · [Measurement notes](compatibility.md) · [Roadmap](../PLAN.md) · [Source data](results.json)', '',
              f"The {len(data['gates'])} checks below touch **{measured} of {len(modules)}** module directories in the [reference inventory](ghidra-inventory.json). A single check may touch multiple modules. Passing a sample tells us which behavior matched. It cannot measure the share of the whole application ported.", '',
+             '[![Native C text comparison](assets/native-c.svg)](run/native-changes.json)', '',
+             'See the [individual changes](run/native-changes.json), [same-input executions](run/roundtrip-core.json) and [full test log](run/verification-core.txt).', '',
              '## Time on matched inputs', '', '![Four paired timing comparisons](assets/performance.svg)', '',
-             'Each pair has its own scale. Archive times include startup and file I/O for a pass through all 16 archives. Decode loops exclude loading. [Samples, peak memory and timing boundaries](compatibility.md#database-reports-and-type-extraction).', '',
+             timing_note + 'Each pair has its own scale. Archive times include startup and file I/O for a pass through all 16 archives. Decode loops exclude loading. [Samples, peak memory and timing boundaries](compatibility.md#database-reports-and-type-extraction).', '',
              '| Workload | Blood | Ghidra | Time saved |', '|---|---:|---:|---:|']
     for row in data['archive_benchmarks'] + data['benchmarks']:
         if 'arch' in row:
@@ -108,7 +153,9 @@ def main():
     args = parser.parse_args()
     data = json.loads((DOCS / 'results.json').read_text(encoding='utf8'))
     inventory = json.loads((DOCS / 'ghidra-inventory.json').read_text(encoding='utf8'))
-    pages = {'progress.md': report(data, inventory),
+    delta = json.loads((DOCS / 'run/native-changes.json').read_text(encoding='utf8'))
+    pages = {'assets/native-c.svg': native_chart(delta, data['native_reference']),
+             'progress.md': report(data, inventory),
              'assets/performance.svg': paired_chart(data, inventory['version'])}
     for name, content in pages.items():
         path = DOCS / name

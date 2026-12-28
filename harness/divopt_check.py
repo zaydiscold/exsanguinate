@@ -50,7 +50,11 @@ def check(sang, folder):
             '\nint main(void){uint64_t a; while(fread(&a,8,1,stdin)){uint64_t v[]={'+
             ','.join(name+'(a)' for name,_,_ in names)+'}; fwrite(v,sizeof(v),1,stdout);} return 0;}')
         run(['clang','-I',HERE,'-O2',test,'-o',folder/'test'])
-        data=run([folder/'test'],input=stream)
+        # A blocked stdin write can starve the much larger stream of results.
+        with tempfile.TemporaryFile(dir=folder) as inputs:
+            inputs.write(stream)
+            inputs.seek(0)
+            data = run([folder/'test'], stdin=inputs)
         if len(data)!=8*len(values)*len(names):
             raise ValueError('truncated results')
         for x,row in zip(values,struct.iter_unpack('<'+'Q'*len(names),data)):

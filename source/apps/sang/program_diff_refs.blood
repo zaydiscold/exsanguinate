@@ -1,0 +1,82 @@
+namespace sang
+
+priv fn pd_reference_kind(row: std.json.DocNode) -> str fails { ProgramDiffError } {
+    let kind = std.text.lower(pd_text(row, "kind")?)
+    if kind == "" { fail ProgramDiffError.InvalidProject }
+    let n = row.get("type_id") ?? return move kind
+    let id = pd_bits(n)?.to_i64()
+    if id < -128 || id > 127 { fail ProgramDiffError.InvalidProject }
+    let known = gzf_ref_kind(id.to_u8())
+    if known != "memory" { return known.clone() }
+    "memory:$id"
+}
+
+priv fn pd_reference_adjustment(row: std.json.DocNode, to: u64, limit: u64) -> str fails { ProgramDiffError } {
+    let offset: Option<u64> = if row.get("offset") is .Some(field) { .Some(pd_bits(field)?) } else { .None }
+    let base: Option<u64> = if row.get("base_address").is_some() {
+        let address = pd_address(row, "base_address")?
+        if limit != std.u64.MAX && address >= limit { fail ProgramDiffError.IncompatibleAddressSpace }
+        .Some(to.wrapping_sub(address))
+    } else { .None }
+    if offset.is_some() && base.is_some() && offset != base { fail ProgramDiffError.AmbiguousRecord }
+    if row.get("shift") is .Some(field) {
+        if offset.is_some() || base.is_some() { fail ProgramDiffError.AmbiguousRecord }
+        return "shift:${pd_bits(field)?}"
+    }
+    if offset.is_some() || base.is_some() { return "offset:${offset ?? (base ?? 0)}" }
+    ""
+}
+
+priv fn pd_primary(row: std.json.DocNode) -> bool fails { ProgramDiffError } {
+    let field = row.get("primary") ?? return false
+    if field.as_bool() is .Some(value) { return value }
+    let text = field.as_str() ?? fail ProgramDiffError.InvalidProject
+    match std.text.lower(text) {
+        "y" | "true" => true,
+        "n" | "false" => false,
+        _ => fail ProgramDiffError.InvalidProject,
+    }
+}
+
+priv fn pd_references(root: std.json.DocNode, mut input: ProgramDiffInput, mut seen: Map<str, bool>)
+    fails { ProgramDiffError } {
+    let rows = pd_array(root, "references")? ?? return
+    let it = rows.elems()
+    while it.next(rows) is .Some(row) {
+        pd_object(row)?
+        let kind = pd_reference_kind(row)?
+        if kind == "fallthrough" { continue }
+        let at = pd_address(row, "at")?
+        let to = pd_address(row, "to")?
+        let limit = pd_address_limit(input.model)
+        if limit != std.u64.MAX && to >= limit { fail ProgramDiffError.IncompatibleAddressSpace }
+        let operand = pd_operand(row)?
+        let primary = pd_primary(row)?
+        let adjustment = pd_reference_adjustment(row, to, limit)?
+        let key = std.bytes.Bytes.new()
+        key.push_str("$to,$operand,$primary,")
+        bw.push_json(mut key, kind)
+        bw.push_json(mut key, adjustment)
+        let key = key.to_str() ?? fail ProgramDiffError.InvalidProject
+        let unique = "$at:$key"
+        if seen.contains(unique) { continue }
+        seen.insert(move unique, true)
+        pd_record(mut input, PD_REFERENCE, at, key, "")?
+    }
+}
+
+priv fn pd_span_overlap(spans: Vec<ProgramDiffSpan>, start: u64, end: u64) -> bool {
+    let lo = 0u64
+    let hi = spans.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if spans[mid].end <= start { lo = mid + 1 } else { hi = mid }
+    }
+    lo < spans.len() && spans[lo].start < end
+}
+
+priv fn pd_reference_memory_changed(a: ProgramDiffInput, b: ProgramDiffInput, at: u64) -> bool {
+    let end = at + 1
+    (pd_span_overlap(a.initialized, at, end) && pd_span_overlap(b.uninitialized, at, end)) ||
+        (pd_span_overlap(b.initialized, at, end) && pd_span_overlap(a.uninitialized, at, end))
+}

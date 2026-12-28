@@ -16,7 +16,7 @@ priv fn export_xml_fields(mut out: std.bytes.Bytes, row: std.json.DocNode, tag: 
             continue
         }
         let value = field.as_str() ?? fail DocError.InvalidRecord
-        if value == "" && (!rule.ends_with("?") || key == "SIZE") { fail DocError.InvalidRecord }
+        if value == "" && ix_value_required(rule, tag, key) { fail DocError.InvalidRecord }
         if ix_offset_field(key) {
             export_xml_addr_attr(mut out, key, ix_hex(ix_address(value)?))
         } else { export_xml_attr(mut out, key, value) }
@@ -26,6 +26,9 @@ priv fn export_xml_fields(mut out: std.bytes.Bytes, row: std.json.DocNode, tag: 
         ix_check_range(export_xml_text(row, "start"), export_xml_text(row, "end"))?
     } else if tag == "REGISTER_VALUE_RANGE" {
         ix_check_size(export_xml_text(row, "start_address"), export_xml_text(row, "length"))?
+    } else if tag == "STACK_VAR" {
+        ix_check_stack_offset(export_xml_text(row, "stack_ptr_offset"), export_xml_text(row, "offset"),
+            export_xml_text(row, "size"))?
     } else if tag == "DEFINED_DATA" {
         ix_check_size(export_xml_text(row, "address"), export_xml_text(row, "size"))?
     }

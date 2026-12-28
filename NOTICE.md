@@ -4,7 +4,7 @@ Exsanguinate is licensed under the [Apache License, Version 2.0](LICENSE).
 
 ## Blood source attribution
 
-`source/pkg/binfmt` is adapted from `pkg/binfmt` in [Blood](https://github.com/anomalyco/blood), Copyright (c) 2026 Anomaly, licensed under the [MIT License](LICENSE-BLOOD.txt). The proposed [compiler patch](docs/blood-split/fix.patch) contains context from the same project and is provided under that license.
+`source/pkg/binfmt` is adapted from `pkg/binfmt` in [Blood](https://github.com/anomalyco/blood), Copyright (c) 2026 Anomaly, licensed under the [MIT License](LICENSE-BLOOD.txt). The [clone diagnostic patch](docs/blood-split/fix.patch) and [wildcard catch patch](docs/blood-regressions/fix.patch) include source from Blood and use the same license.
 
 # Ghidra source attribution
 
@@ -73,3 +73,21 @@ The following files use Ghidra's Apache-2.0 sources as references or adapt their
 - `program_diff*.blood` follows ProgramDiff and ProgramMemoryComparator for address sets and comparison categories.
 - The project script operations follow selected GhidraScript, FlatProgramAPI and Function behaviors. The JSON script language is specific to Exsanguinate.
 - The local timeline follows DebuggerTimeProvider, DebuggerSnapshotTablePanel and DebuggerThreadsPanel for snapshot and thread selection. It uses its own event schema.
+
+## Additional Ghidra source references
+
+The following Blood implementations use Ghidra 12.0.3 under the license above, with the additional [Ghidra 12.2](https://github.com/NationalSecurityAgency/ghidra/tree/Ghidra_12.2_build) symbol reader noted below.
+
+- The packed symbol reader adapts SymbolDatabaseAdapterV4 and 12.2's SymbolDatabaseAdapterV5. The comment writer follows the Comments table, leaf and overflow buffer formats in Framework/DB.
+- PROGRAM XML stack storage follows FunctionsXmlMgr. The type editor follows StructureDataType, CreateDataBackgroundCmd, DataTypesXmlMgr and DefinedDataXmlMgr.
+- Bitfield layout uses CParser.StructDeclarator, CompositeHandler, BitFieldDataType and AlignedComponentPacker as references. Clang supplies the target C layout for the x86 profiles.
+- The C++ name reader adapts GnuDemangler and GnuDemanglerParser. The JVM reader follows the Java class format model in Processors/JVM.
+- The review merger uses the association and markup model of Version Tracking. The typed difference sets use ProgramDiff and ProgramMemoryComparator.
+- Structured loops, conditions and switches adapt GuardRecord, JumpBasic, BlockBasic, BlockWhileDo and PrintC in jumptable.cc, block.cc and printc.cc. Composite and union rendering uses type.cc, unionresolve.cc, printc.cc, RulePieceStructure in ruleaction.cc and RuleSplitStore in subflow.cc. Enum and floating-point formatting use the C printer and typed expression rules.
+- Split-code handling and direct inlining use the flow and target checks in Ghidra’s flow.cc, including FlowInfo::newAddress, target, inlineClone, inlineEZClone, inlineSubFunction and testHardInlineRestrictions.
+- Constant string copies use ArraySequence::formByteArray and selectStringCopyFunction from constseq.cc.
+- The trace reader follows DBTraceSnapshot, DBTraceThreadManager, DBTraceObjectManager, DBTraceObjectValueData, SuccessorsRelativeVisitor and XmlSchemaContext in Framework-TraceModeling. The data type archive writer follows the composite and component database adapters in SoftwareModeling.
+- Relative pointers and member selection adapt IfcPointerSetting in ifacedecomp.cc, TypePointerRel::evaluateThruParent in type.cc and PrintC::opPtrsub in printc.cc.
+- Switch arm merging uses Merge::mergeOp and Merge::mergeTestRequired in merge.cc and RulePiece2Sext, RuleSubCommute and RulePropagateCopy in ruleaction.cc.
+- The language catalog follows SleighLanguageProvider and the language description records in Framework/SoftwareModeling.
+- The Windows object reader follows CoffFileHeader, CoffSectionHeader, CoffSymbol and CoffRelocation in Features/Base. The library reader uses CoffArchiveFileSystem and CoffArchiveHeader in Features/FileFormats as references. The PDB reader follows the MSF 7 stream readers, Pdb700, NameTable and PdbNewDebugInfo in Features/PDB.

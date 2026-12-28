@@ -1,8 +1,47 @@
 # Exsanguinate measurements
 
+## Core comparison
+
+On 2026-12-27, the [optimized build](run/native-core.txt) passed 351 native tests, targeted lint and [89 integrated suites](run/verification-core.txt). The Apple silicon executable grew from 4,315,513 bytes to 5,128,009 bytes, an increase of 18.8%. Both sizes exclude processor definitions and type archives. The compiler reported zero stale profiles and 2,196 unprofiled functions. Training exercises a subset of the application.
+
+[![Native C text matches before and after the changes, alongside Ghidra](assets/native-c.svg)](run/native-changes.json)
+
+| What was compared | Result | Boundary |
+|---|---|---|
+| [C text on Ghidra’s XML programs](run/native-changes.json) | 373 matches, 114 mismatches, 43 skipped | The same matcher evaluated both sets of C output. All 169 old matches survived. The 204 gains include 30 union, 14 stack string and 14 floating-point expectations. |
+| Native C coverage | 57 of 62 eligible programs emitted C | Five were refused. Another 17 of the 79 fixtures fall outside the selected language pairs. |
+| [Recompiled output](run/roundtrip-core.json) | 1,072 configurations agreed on 321,062 calls | Four local sources, two architectures and four optimization settings. The original program signaled or timed out on 538 other attempts. Those attempts contribute no agreement. |
+| Stripped C programs | Each tool found 68 of 72 known function starts and zero extras | Both missed the same four disconnected starts. The six builds come from a single source. |
+| [Twelve compiled targets](run/listings-core.json) | 3,489,224 identical lines of assembly and raw p-code | Each comparison uses a repeated sample. The input and output digests match the [earlier run](run/listings-12.json). |
+| [Processor and context pairs](run/sleigh-core.txt) | 148 of 148 matched across 1,734,473 lines | Includes matching error records and undecodable positions. |
+| [Ghidra 12.2 interchange](run/current-core.txt) | 16 type archives, 277 tables and 1,009,338 records counted | Java also reopened the edited program. The comparison checked 1,711 memory references, comments, bookmarks and 64 initialized bytes. |
+
+The full [module map](progress.md#module-map) uses Ghidra 12.0.3. The [12.2 checks](lanes/current-ghidra.md) are separate interoperability tests. An equal C spelling does not prove execution agreement, and compiled examples do not establish general decompiler parity. For example, one wide string uses a different literal prefix to preserve the original two-byte elements on a system with four-byte `wchar_t`. The [typed C checks](lanes/native-enums.md) record that mismatch.
+
+### Repeat the comparison
+
+Use the prerequisites and reference engine below. `PREVIOUS` points to a preserved build of the previous reviewed snapshot. The [per-expectation report](run/native-changes.json) records both executable digests. The comparison exits unsuccessfully if any earlier match disappears.
+
+```sh
+python3 -I harness/build.py --test --lint --pgo
+S=build/exsanguinate
+python3 -I harness/decompiler_native_check.py "$S" --fixtures "$W/gd2/datatests" \
+  --baseline "$PREVIOUS" --changes build/native-changes.json
+python3 -B harness/verify.py "$S" --gd "$W/gd2" --jobs 3 --headless --extra-gzf "$EXTRA_GZF"
+python3 -I harness/roundtrip_matrix.py "$S" --json build/roundtrip-core.json
+python3 -B harness/sleigh_bench.py "$S" "$W/gd2/stock-pgo" "$G/Processors" \
+  --extended --compare-only --json build/listings-core.json
+```
+
+Set `EXTRA_GZF` to an additional packed program for the database and mixed collection comparisons. Without a local sample, omit that option. To repeat the current-version checks, see [the installation-specific commands](lanes/current-ghidra.md) and [processor catalog commands](lanes/languages.md).
+
+### Timing provenance
+
+The shared host was busy during the core comparison. The following timing samples belong to the previous executable, identified by its [recorded digest](run/release-decode.json). The new build reproduced the listings. Its speed under comparable conditions remains unmeasured. Whole-process numbers printed incidentally by integration tests include different startup and output work and are excluded from the chart.
+
 ## Reviewed transfers and project scripting on 2026-12-27
 
-Tested on Apple silicon with [Blood dev 0.0.25](https://github.com/anomalyco/blood/commit/2be9cb629007127ce459b0fe6cb4359863f5cc9d) and Ghidra 12.0.3. The executable is 4,315,513 bytes, up 5.7% from 4,083,177 bytes at the project checkpoint. Processor definitions and type archives are separate. The executable hash in the [build results](results.json) ties these measurements to one build.
+Tested on Apple silicon with [Blood dev 0.0.25](https://github.com/anomalyco/blood/commit/2be9cb629007127ce459b0fe6cb4359863f5cc9d) and Ghidra 12.0.3. The executable is 4,315,513 bytes, up 5.7% from 4,083,177 bytes at the project checkpoint. Processor definitions and type archives are separate. The [recorded executable identity](run/release-decode.json) ties these measurements to that build.
 
 ### Database reports and type extraction
 

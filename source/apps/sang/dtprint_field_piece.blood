@@ -1,0 +1,190 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0. See LICENSE-GHIDRA.txt.
+// Whole-byte splitting for little-endian native records. Do not erase
+// padding, synthesize stores to an adjacent field or reread a modified input.
+namespace sang
+
+priv fn field_region(f: FieldScope, expr: str) -> Option<(FieldPlace,u64)> {
+    if !expr.starts_with("*(") || field_binary(expr) is .Some(_) { return .None }
+    let split = expr.find(" *)") ?? return .None
+    if split <= 2 || split+3 >= expr.len { return .None }
+    let width = dt_proto_integer_width(expr[2..split])
+    if width == 0 { return .None }
+    let roots = field_roots(f,expr[split+3..expr.len].clone(),0)
+    if roots.len() != 1 || roots[0].index != "" { return .None }
+    let root = roots[0]
+    let t = f.types.items[root.ty]
+    if root.offset + width > t.size || t.kind != "struct" && t.kind != "array" { return .None }
+    .Some((root.clone(),width))
+}
+
+priv fn field_flat(p: CpParser, ty: u64, depth: u64, mut budget: u64) -> bool {
+    if depth > 20 || budget == 0 { return false }
+    budget -= 1
+    let t = p.items[ty]
+    if t.kind == "array" { return field_flat(p,t.base,depth+1,mut budget) }
+    if t.kind == "builtin" { return !field_float(t.name) }
+    if t.kind != "struct" { return false }
+    for member in t.fields { if !field_flat(p,member.ty,depth+1,mut budget) { return false } }
+    true
+}
+
+priv fn field_span(p: CpParser, base: FieldPlace, width: u64) -> Option<Vec<FieldPlace>> {
+    let limit = 512u64
+    if width == 0 || width > 8 || !field_flat(p,base.ty,0,mut limit) { return .None }
+    if base.offset+width > p.items[base.ty].size { return .None }
+    let pieces: Vec<FieldPlace> = []
+    let at = 0u64
+    while at < width {
+        let root = base.clone()
+        root.offset += at
+        let leaf = for n in [8u64,4u64,2u64,1u64] {
+            if n > width - at { continue }
+            let .Some(item) = field_best(p,[root.clone()],FieldNeed { width:n }) else { continue }
+            break item.clone()
+        } else { return .None }
+        at += p.items[leaf.ty].size
+        pieces.push(move leaf)
+    }
+    .Some(move pieces)
+}
+
+priv fn field_free(f: FieldScope, name: str) -> bool {
+    if f.reserved.contains(name) || f.locals.contains(name) || f.functions.contains(name) || f.types.names.contains(name) { return false }
+    for obj in f.objects { if name == obj.name { return false } }
+    true
+}
+
+priv fn field_var(f: FieldScope, ty: u64) -> Option<str> {
+    let label = f.types.items[ty].name
+    if label == "" { return .None }
+    let name = "${label[0..1]}Var1"
+    if !field_free(f,name) { return .None }
+    .Some(move name)
+}
+
+priv fn field_fill(f: FieldScope, dst: Vec<FieldPlace>, value: FieldBits) -> Option<str> {
+    let out = std.bytes.Bytes.new()
+    let at = 0u64
+    for j in 0u64..dst.len() {
+        let piece = dst[j]
+        let text = field_piece_value(f,value,at,piece.ty)?
+        if j != 0 { out.push_byte(10) }
+        out.push_str("${piece.text} = $text;")
+        at += f.types.items[piece.ty].size * 8
+    }
+    .Some(out.to_str() ?? return .None)
+}
+
+priv fn field_copy(f: FieldScope, dst: Vec<FieldPlace>, src: Vec<FieldPlace>, disjoint: bool) -> Option<str> {
+    if src.len() != dst.len() || src.len() < 2 { return .None }
+    let out = std.bytes.Bytes.new()
+    if disjoint {
+        for j in 0u64..src.len() {
+            if f.types.items[dst[j].ty].size != f.types.items[src[j].ty].size { return .None }
+            if j != 0 { out.push_byte(10) }
+            out.push_str("${dst[j].text} = ${src[j].text};")
+        }
+        return .Some(out.to_str() ?? return .None)
+    }
+    out.push_str("{\n")
+    let held: Vec<str> = [src[0].text.clone()]
+    // Delay only the first source read until the first assignment.
+    for j in 1u64..src.len() {
+        let t = f.types.items[src[j].ty]
+        let label = if field_unsigned(t.name) { "u" } else { "i" }
+        let name = "${label}Var$j"
+        if !field_free(f,name) { return .None }
+        out.push_str("    ${t.name} $name = ${src[j].text};\n")
+        held.push(move name)
+    }
+    for j in 0u64..src.len() {
+        if f.types.items[dst[j].ty].size != f.types.items[src[j].ty].size { return .None }
+        out.push_str("    ${dst[j].text} = ${held[j]};\n")
+    }
+    out.push_byte('}')
+    .Some(out.to_str() ?? return .None)
+}
+
+priv fn field_store(f: FieldScope, dest: str, value: str) -> Option<str> {
+    let (place,width) = field_region(f,dest)?
+    let dst = field_span(f.types,place,width)?
+    if dst.len() < 2 { return .None }
+    if field_region(f,value) is .Some((source,n)) {
+        if n != width { return .None }
+        let src = field_span(f.types,source,width)?
+        return field_copy(f,dst,src,field_separate(f,place,source))
+    }
+    let bits = field_bits(f,value,0)?
+    field_fill(f,dst,bits)
+}
+
+priv fn field_construct(f: FieldScope, ty: u64, expr: str, callee: str) -> Option<str> {
+    let t = f.types.items[ty]
+    let name = field_var(f,ty)?
+    let base = FieldPlace { text: name.clone(), ty }
+    let dst = field_span(f.types,base,t.size)?
+    let bits = field_bits(f,expr,0)?
+    let fill = field_fill(f,dst,bits)?
+    if callee == "" { return .Some("${t.name} $name;\n$fill\nreturn $name;") }
+    let assignments = std.text.replace(fill,"\n","\n    ")
+    .Some("{\n    ${t.name} $name;\n    $assignments\n    $callee($name);\n}")
+}
+
+priv fn field_aggregate_arg(f: FieldScope, id: u64, expr: str) -> Option<str> {
+    let fn_type = f.types.items[id]
+    if fn_type.params.len() != 1 || f.types.items[fn_type.base].size != 0 { return .None }
+    let ty = fn_type.params[0].ty
+    let t = f.types.items[ty]
+    if t.kind != "struct" { return .None }
+    if field_region(f,expr) is .Some((place,width)) {
+        if width != t.size || place.ty != ty || place.offset != 0 || place.arrow { return .None }
+        return .Some("${fn_type.name}(${place.text});")
+    }
+    field_construct(f,ty,expr,fn_type.name)
+}
+
+// An address passed to a declared pointer-to-record slot is evidence for
+// one complete stack record, limited by the actual generated frame size.
+priv fn field_stack_records(mut f: FieldScope, lines: Vec<str>) -> bool {
+    let extent = 0u64
+    for line in lines {
+        let start = line.find("uint8_t frame[") ?? continue
+        let elem = line[start+14..line.len]
+        let end = elem.find("]") ?? return false
+        extent = field_number(elem[0..end]) ?? return false
+    }
+    if extent == 0 || extent > 0x7fff_ffff { return true }
+    let prefix = "(uint64_t)(frame_end - "
+    for line in lines {
+        let s = line.trim()
+        if !s.ends_with(";") { continue }
+        let .Some((id,arg)) = field_call(f,s[0..s.len-1].clone()) else { continue }
+        if f.types.items[id].params.len() != 1 || !arg.starts_with(prefix) || !arg.ends_with(")") { continue }
+        let ty = f.types.items[id].params[0].ty
+        if f.types.items[ty].kind != "pointer" { continue }
+        let base = f.types.items[ty].base
+        let t = f.types.items[base]
+        if t.kind != "struct" { continue }
+        let n = field_number(arg[prefix.len..arg.len-1]) ?? continue
+        if n > extent || n < t.size || n % t.alignment != 0 { return false }
+        let addr = 0u64.wrapping_sub(n)
+        let exists = false
+        for obj in f.objects {
+            if !obj.stack { continue }
+            if obj.addr == addr && obj.ty == base { exists = true; continue }
+            if obj.addr.to_i64() < addr.to_i64()+t.size.to_i64()
+                && addr.to_i64() < obj.addr.to_i64()+f.types.items[obj.ty].size.to_i64() { return false }
+        }
+        if exists { continue }
+        // The frame union already declares its complete set of members.
+        if f.overlay != "" { return false }
+        let off = std.bytes.Bytes.new()
+        bw.push_hex_min(mut off,n)
+        let hex = off.to_str() ?? return false
+        let name = "${t.name[0..1]}Stack_$hex"
+        if !field_free(f,name) { return false }
+        f.objects.push(FieldObject { addr, stack:true, name:move name, ty:base })
+    }
+    true
+}

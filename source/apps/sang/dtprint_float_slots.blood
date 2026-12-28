@@ -1,0 +1,159 @@
+/// Resolve scalar floating-point arguments in the two supported register
+/// ABIs. Integer slots and SIMD slots are numbered independently.
+namespace sang
+
+priv struct DtScalarSlot {
+    ty: str
+    param: str
+    source: str
+    low: bool
+}
+
+priv fn dt_float_source(slot: str, ty: str, name: str) -> Option<DtScalarSlot> {
+    let w = std.text.split_whitespace(slot)
+    if w.len() != 2 || !dt_parameter_name(name) { return .None }
+    let low = w[0] == "double" && ty == "float4"
+    let match_type = match ty {
+        "float4" => w[0] == "float" || low,
+        "float8" => w[0] == "double",
+        "int4" | "uint4" | "int8" | "uint8" => dt_proto_integer_width(ty) == dt_proto_integer_width(w[0]),
+        _ => false,
+    }
+    if !match_type { return .None }
+    // Keep the integer expression's actual signedness. A parameter name
+    // alone cannot change a shift, comparison or overflowing subtraction.
+    let declared = if ty.starts_with("float") { ty.clone() } else { w[0].clone() }
+    .Some(DtScalarSlot { ty: move declared, param: name.clone(), source: w[1].clone(), low })
+}
+
+/// Map a single explicit register parameter to its existing integer slot.
+/// x86 ia.sinc places the first eight GPRs at 0 and the next eight at 0x80.
+priv fn dt_float_register(script: DtScript, index: u64, arch: bw.Arch, slots: Vec<str>) -> Option<DtScalarSlot> {
+    if arch != .X64 { return .None }
+    let found: Option<DtScalarSlot> = .None
+    let seen: u64 = 0
+    for command in script.commands {
+        let w = std.text.split_whitespace(command)
+        if w.len() == 0 { continue }
+        if w[0] == "quit" { break }
+        if w.len() == 2 && w[0] == "print" && w[1] == "C" {
+            if seen == index { return move found }
+            seen += 1
+        }
+        if w.len() >= 2 && (w[0] == "load" || w[0] == "lo") && (w[1] == "fu" || w[1] == "function") {
+            found = .None
+        }
+        if w.len() < 2 || w[0] != "map" || w[1] != "param" { continue }
+        if w.len() != 6 || w[2] != "0" || found is .Some(_) || !w[3].ends_with("]") { return .None }
+        let fields = std.text.split(w[3][0..w[3].len-1].clone(), ",")
+        if fields.len() != 3 || fields[0] != "[register" { return .None }
+        let addr = dt_native_address(fields[1]) ?? return .None
+        let width = dt_proto_integer_width(w[4])
+        if width != 8 || fields[2] != "8" { return .None }
+        for j in 0u64..bw.arg_count(arch) {
+            let reg = bw.arg_slot(arch, j).to_u64()
+            let offset = if reg < 8 { reg*8 } else { 0x80 + (reg-8)*8 }
+            if offset != addr || j >= slots.len() { continue }
+            let current = dt_float_source(slots[j], w[4], w[5])?
+            if current.source != "a${j+1}" { return .None }
+            found = .Some(move current)
+        }
+    }
+    .None
+}
+
+priv fn dt_scalar_plan(decl: str, slots: Vec<str>, head: str) -> Option<Vec<DtScalarSlot>> {
+    let open = decl.find("(") ?? return .None
+    let end = decl.find(")") ?? return .None
+    if end <= open || decl[end+1..decl.len].clone().trim() != ";" { return .None }
+    let ret = std.text.split_whitespace(decl[0..open].clone())
+    if ret.len() != 5 || !dt_parameter_name(ret[4]) { return .None }
+    let agrees = match ret[3] {
+        "float4" => head == "float",
+        "float8" => head == "double",
+        "int4" | "uint4" | "int8" | "uint8" => dt_proto_integer_width(head) >= dt_proto_integer_width(ret[3]),
+        _ => false,
+    }
+    if !agrees { return .None }
+    let params = std.text.split(decl[open+1..end].clone(), ",")
+    if params.len() != slots.len() { return .None }
+    let plan: Vec<DtScalarSlot> = []
+    let ints: u64 = 0
+    let floats: u64 = 0
+    for param in params {
+        let words = std.text.split_whitespace(param)
+        if words.len() != 2 { return .None }
+        let float_arg = words[0] == "float4" || words[0] == "float8"
+        if float_arg { floats += 1 } else { ints += 1 }
+        let source = if float_arg { "d$floats" } else { "a$ints" }
+        let slot = for item in slots { if item.ends_with(" $source") { break item.clone() } } else { return .None }
+        let entry = dt_float_source(slot, words[0], words[1])?
+        for other in plan { if entry.param == other.param { return .None } }
+        plan.push(move entry)
+    }
+    .Some(move plan)
+}
+
+/// Replace complete generated identifiers only, including when one
+/// temporary number is a prefix of another.
+fn dt_float_subst(text: str, key: str, value: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < text.len {
+        let c = text.byte(at)
+        if c != '_' && !std.text.is_ascii_alnum(c) { out.push_byte(c); at += 1; continue }
+        let first = at
+        while at < text.len && (text.byte(at) == '_' || std.text.is_ascii_alnum(text.byte(at))) { at += 1 }
+        let token = text[first..at]
+        if token == key { out.push_str(value) } else { out.push_str(token) }
+    }
+    out.to_str() ?? text.clone()
+}
+
+fn dt_float_slots(text: str, script: DtScript, index: u64, name: str, arch: bw.Arch) -> Option<str> {
+    if text.len > 65536 || !text.contains("bits_f") || text.contains("/*") || text.contains("//") ||
+        text.contains("\"") || text.contains("'") || text.contains("#") || text.contains("*)") { return .None }
+    let start = text.find("(") ?? return .None
+    let right = text.find(") {\n") ?? return .None
+    if right <= start { return .None }
+    let head = std.text.split_whitespace(text[0..start].clone())
+    if head.len() != 2 || head[1] != name { return .None }
+    let slots = std.text.split(text[start+1..right].clone(), ", ")
+    let body = text[right+4..text.len].clone()
+    let params: str = ""
+    let plan: Vec<DtScalarSlot> = []
+    if dtproto_declaration(script, index, name) is .Some(decl) {
+        plan = dt_scalar_plan(decl, slots, head[0])?
+        for entry in plan {
+            if params.len > 0 { params.push(", ") }
+            params.push("${entry.ty} ${entry.param}")
+        }
+    } else {
+        if head[0] != "double" && head[0] != "float" { return .None }
+        let entry = dt_float_register(script, index, arch, slots)?
+        params = dt_float_subst(text[start+1..right].clone(), entry.source, entry.param)
+        plan.push(move entry)
+    }
+    for slot in plan {
+        if dt_enum_has_word(text, slot.param) || slot.param.starts_with("fVar") ||
+            slot.param == "float4" || slot.param == "float8" || slot.param == "ABS" { return .None }
+        if slot.low {
+            let extract = "bits_f32((uint32_t)f64_bits(${slot.source}))"
+            if !body.contains(extract) || dt_enum_has_word(std.text.replace(body, extract, ""), slot.source) { return .None }
+            body = std.text.replace(body, extract, slot.param)
+        } else {
+            body = dt_float_subst(body, slot.source, slot.param)
+        }
+    }
+    let ret = match head[0] { "float" => "float4", "double" => "float8", _ => head[0].clone() }
+    .Some("$ret $name($params) {\n$body")
+}
+
+test "a declared float occupies only the low 32 bits and never renames overlapping slots" {
+    let script = DtScript { commands: ["parse line extern float8 calc(float4 x, uint4 y);", "print C"], checks: [] }
+    let raw = "double calc(uint32_t a1, double d1) {\n    return (double)bits_f32((uint32_t)f64_bits(d1)) * a1;\n}\n"
+    assert dt_float_slots(raw, script, 0, "calc", .X64) == .Some("float8 calc(float4 x, uint32_t y) {\n    return (double)x * y;\n}\n")
+    let mixed = std.text.replace(raw, " * a1;", " * a1 + d1;")
+    assert dt_float_slots(mixed, script, 0, "calc", .X64) is .None
+    assert dt_float_subst("v12 - v1 + v1_x", "v1", "gain") == "v12 - gain + v1_x"
+}

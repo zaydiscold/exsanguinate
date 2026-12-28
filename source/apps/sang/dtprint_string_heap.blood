@@ -1,0 +1,196 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0. See LICENSE-GHIDRA.txt.
+// HeapSequence::buildStringCopy, constseq.cc. Reconstruct the base pointer,
+// signed byte displacement and optional index of an observed character copy.
+namespace sang
+
+priv struct DtHeap {
+    header: str
+    names: Vec<str>
+    widths: Vec<u64>
+    source: str
+    target: str
+    unit: u64
+}
+
+priv fn dt_heap_args(types: CpParser, id: u64, row: str, mode: str) -> Option<DtHeap> {
+    let proc = types.items[id]
+    let prefix = "void ${proc.name}("
+    if !row.starts_with(prefix) || !row.ends_with(") {") || row.len <= prefix.len+3 || proc.params.len() == 0
+        || types.items[proc.base].name != "void" { return .None }
+    let args = std.text.split(row[prefix.len..row.len-3].clone(), ", ")
+    if args.len() != proc.params.len() { return .None }
+    let names: Vec<str> = []
+    let widths: Vec<u64> = []
+    let header = prefix.clone()
+    let source = ""
+    let target = ""
+    let unit: u64 = 0
+    for i in 0u64..args.len() {
+        let words = std.text.split_whitespace(args[i])
+        let param = proc.params[i]
+        let ty = types.items[param.ty]
+        if words.len() != 2 || dt_proto_integer_width(words[0]) != ty.size || words[1] != "a${i+1}" && words[1] != param.name {
+            return .None
+        }
+        names.push(words[1].clone())
+        widths.push(ty.size)
+        if i == 0 {
+            if ty.kind != "pointer" || ty.size != 8 { return .None }
+            let base = types.items[ty.base]
+            header.push("${base.name} *${param.name}")
+            if base.kind == "struct" {
+                let slot = base.fields.len()
+                for j in 0u64..base.fields.len() {
+                    let field = types.items[base.fields[j].ty]
+                    if field.kind != "pointer" || field.size != 8 { continue }
+                    let width = dt_char_width(types.items[field.base].name)
+                    if width == 0 { continue }
+                    if unit != 0 { return .None }
+                    unit = width
+                    slot = j
+                }
+                if slot == base.fields.len() { return .None }
+                let f = base.fields[slot]
+                let add = dtprint_literals("${f.offset}",mode)
+                let addr = if f.offset == 0 { words[1].clone() } else { "(${words[1]} + $add)" }
+                source = "*(uint64_t *)$addr"
+                target = "${param.name}->${f.name}"
+            } else {
+                unit = dt_char_width(base.name)
+                source = words[1].clone()
+                target = param.name.clone()
+            }
+            if unit == 0 { return .None }
+        } else {
+            if ty.kind != "builtin" || dt_proto_integer_width(ty.name) == 0 { return .None }
+            header.push(", ${ty.name} ${param.name}")
+        }
+    }
+    header.push(") {")
+    .Some(DtHeap { header: move header,names: move names,widths: move widths,source: move source,target: move target,unit })
+}
+
+priv fn dt_heap_base(heap: DtHeap, proc: CpType, expr: str, mode: str) -> Option<str> {
+    let base = expr.clone()
+    if base.starts_with("(") && base.ends_with(")") && base.len > 2 { base = base[1..base.len-1].clone() }
+    if !base.starts_with(heap.source) { return .None }
+    let target = heap.target.clone()
+    let rest = base[heap.source.len..base.len]
+    if rest.len == 0 { return .Some(move target) }
+    if rest.len <= 3 || !rest.starts_with(" + ") && !rest.starts_with(" - ") { return .None }
+    let neg = rest.starts_with(" - ")
+    let fields = std.text.split(rest[3..rest.len].clone()," + ")
+    if fields.len() == 0 || fields.len() > 2 || neg && fields.len() != 1 { return .None }
+    for j in 0u64..fields.len() {
+        if dt_call_literal(fields[j]) is .Some(offset) {
+            if j+1 != fields.len() || offset > 0x7fffffff || offset % heap.unit != 0 { return .None }
+            let displacement = dtprint_literals("${offset/heap.unit}",mode)
+            let sign = if neg { "-" } else { "" }
+            target.push(" + $sign$displacement")
+        } else {
+            if j != 0 || neg || heap.unit != 1 { return .None }
+            let slot = for k in 1u64..heap.names.len() {
+                if fields[j] == heap.names[k] && heap.widths[k] == 8 { break k }
+            } else { return .None }
+            target.push(" + ${proc.params[slot].name}")
+        }
+    }
+    .Some(move target)
+}
+
+/// A temporary can be consumed at the next statement only. No stores,
+/// branches, calls or other reads may intervene between the two.
+priv fn dt_heap_temp(rows: Vec<str>, at: u64, temp: str) -> bool {
+    if at+2 >= rows.len() { return false }
+    let decl = false
+    for k in 0u64..rows.len() {
+        if k == at || k == at+1 || !dt_enum_has_word(rows[k],temp) { continue }
+        if k >= at || decl || rows[k].trim() != "uint64_t $temp;" { return false }
+        decl = true
+    }
+    decl
+}
+
+priv fn dt_heap_cond(heap: DtHeap, proc: CpType, row: str) -> Option<str> {
+    if !row.starts_with("if (") || !row.ends_with(") {") || row.len <= 7 { return .None }
+    let w = std.text.split_whitespace(row[4..row.len-3].clone())
+    if w.len() != 3 || w[1] != "==" && w[1] != "!=" { return .None }
+    let value = dt_call_literal(w[2])?
+    for j in 1u64..heap.names.len() {
+        if w[0] == heap.names[j] && value < (1u64 << (8*heap.widths[j]-1)) {
+            return .Some("if (${proc.params[j].name} ${w[1]} ${w[2]}) {")
+        }
+    }
+    .None
+}
+
+/// Splitting a copy must not reload a pointer field that the first
+/// write may have overwritten. A direct argument remains stable.
+priv fn dt_heap_copy(heap: DtHeap, copy: DtCopy, dest: str, offset: u64, pad: str, mode: str) -> Option<str> {
+    if heap.unit != copy.unit || copy.parts.len() != 1 && heap.source.starts_with("*") { return .None }
+    dt_copy_render(copy,dest,offset,pad,mode)
+}
+
+fn dt_heap_strings(types: CpParser, name: str, script: DtScript, index: u64, text: str) -> Option<str> {
+    let scope = types.clone()
+    let id = dt_typed_function(mut scope,script,index,name)?
+    let proc = scope.items[id]
+    let rows = std.text.split(text.trim(),"\n")
+    if rows.len() < 3 || rows.len() > 512 { return .None }
+    let mode = dtprint_format(script,index)
+    let heap = dt_heap_args(scope,id,rows[0],mode)?
+    let out = "${heap.header}\n"
+    let hit = false
+    let k: u64 = 1
+    while k < rows.len() {
+        let row = rows[k].trim()
+        let pos = rows[k].find(row) ?? return .None
+        let pad = rows[k][0..pos].clone()
+        k += 1
+        if row == "return;" || row == "}" || row == "} else {" { out.push("$pad$row\n"); continue }
+        if dt_heap_cond(heap,proc,row) is .Some(cond) { out.push("$pad$cond\n"); continue }
+        if dt_float_local(row) is .Some((ty,key)) && ty == "uint64_t" && key.starts_with("v") { continue }
+        if dt_simple_store(row) is .Some((width,addr,value)) {
+            let copy = dt_constant_copy(width,dt_call_literal(value)?,heap.unit)?
+            let dest = dt_heap_base(heap,proc,addr,mode)?
+            out.push(dt_heap_copy(heap,copy,dest,0,pad,mode)?)
+        } else if dt_string_copy(row) is .Some(copy) {
+            let dest = dt_heap_base(heap,proc,copy.dest,mode)?
+            out.push(dt_heap_copy(heap,copy,dest,0,pad,mode)?)
+        } else {
+            let sep = row.find(" = ") ?? return .None
+            if !row.ends_with(";") || row.len <= sep+4 || k >= rows.len() { return .None }
+            let key = row[0..sep]
+            if !dt_heap_temp(rows,k-1,key) { return .None }
+            let dest = dt_heap_base(heap,proc,row[sep+3..row.len-1],mode)?
+            let copy = dt_string_copy(rows[k].trim())?
+            let offset = if copy.dest == key { 0u64 } else {
+                let prefix = "$key + "
+                if !copy.dest.starts_with(prefix) { return .None }
+                dt_call_literal(copy.dest[prefix.len..copy.dest.len])?
+            }
+            if offset > 0x7fffffff { return .None }
+            out.push(dt_heap_copy(heap,copy,dest,offset,pad,mode)?)
+            k += 1
+        }
+        hit = true
+    }
+    if !hit { return .None }
+    .Some(move out)
+}
+
+test "heap stores require the actual pointer field displacement and a stable base" {
+    let script = DtScript { commands: ["parse line struct owner { int4 size; char *text; };",
+        "parse line extern void emit(owner *record);", "print C"], checks: [] }
+    let .Some(types) = dt_typed_records(script,0) else { assert false; return }
+    let first = "void emit(uint64_t a1) {\n    uint64_t v3;\n    v3 = *(uint64_t *)(a1 + 8);\n"
+    let last = "    __builtin_memcpy((void *)(v3 + 3), \"ABCD\", 4);\n    return;\n}\n"
+    let body = "$first$last"
+    let expected = "void emit(owner *record) {\n    builtin_strncpy(record->text + 3,\"ABCD\",4);\n    return;\n}\n"
+    assert dt_heap_strings(types,"emit",script,0,body) == .Some(expected)
+    assert dt_heap_strings(types,"emit",script,0,std.text.replace(body,"a1 + 8","a1 + 4")) is .None
+    assert dt_heap_strings(types,"emit",script,0,"${first}    other();\n$last") is .None
+    let split = std.text.replace(body,"ABCD\", 4","ABC\\000DEFG\", 8")
+    assert dt_heap_strings(types,"emit",script,0,split) is .None
+}

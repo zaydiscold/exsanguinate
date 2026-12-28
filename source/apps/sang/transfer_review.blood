@@ -38,8 +38,8 @@ priv fn transfer_review_index(row: std.json.DocNode, key: str, project: VersionP
     project.addresses.get_cloned(address) ?? fail TransferReviewError.UnmatchedPair
 }
 
-priv fn transfer_review(raw: [u8], before: [u8], after: [u8], a: VersionProject, b: VersionProject,
-    mut matches: VersionMatches) -> bool fails { TransferReviewError } {
+priv fn transfer_read_review(raw: [u8], base_digest: str, target_digest: str, a: VersionProject,
+    b: VersionProject, matches: VersionMatches) -> Map<u64, bool> fails { TransferReviewError } {
     let options = std.json.ParseOptions { max_depth: 3, surrogates: .Reject }
     let doc = std.json.Doc.parse_bytes_with(raw, options) ?? fail TransferReviewError.InvalidReview
     let root = doc.root()
@@ -49,14 +49,13 @@ priv fn transfer_review(raw: [u8], before: [u8], after: [u8], a: VersionProject,
     if version.raw_bytes().len != 1 || version.as_u64() != .Some(1) { fail TransferReviewError.InvalidReview }
     let base = root.get("base_sha256") ?? fail TransferReviewError.InvalidReview
     let target = root.get("target_sha256") ?? fail TransferReviewError.InvalidReview
-    if base.as_str() != .Some(ix_digest(before)) { fail TransferReviewError.StaleBase }
-    if target.as_str() != .Some(ix_digest(after)) { fail TransferReviewError.StaleTarget }
+    if (base.as_str() ?? fail TransferReviewError.StaleBase) != base_digest { fail TransferReviewError.StaleBase }
+    if (target.as_str() ?? fail TransferReviewError.StaleTarget) != target_digest { fail TransferReviewError.StaleTarget }
     let list = root.get("decisions") ?? fail TransferReviewError.InvalidReview
     if !list.is_array() { fail TransferReviewError.InvalidReview }
 
     let choices: Map<u64, bool> = Map.new()
     let targets: Map<u64, bool> = Map.new()
-    let approved = false
     let rows = list.elems()
     while rows.next(list) is .Some(row) {
         if !row.is_object() || row.len() != 3 { fail TransferReviewError.InvalidDecision }
@@ -70,13 +69,19 @@ priv fn transfer_review(raw: [u8], before: [u8], after: [u8], a: VersionProject,
         if choice != "accept" && choice != "reject" { fail TransferReviewError.InvalidDecision }
         choices.insert(i, choice == "accept")
         targets.insert(j, true)
-        if choice == "accept" { approved = true }
     }
+    move choices
+}
+
+priv fn transfer_review(raw: [u8], before: [u8], after: [u8], a: VersionProject, b: VersionProject,
+    mut matches: VersionMatches) -> bool fails { TransferReviewError } {
+    let choices = transfer_read_review(raw, ix_digest(before), ix_digest(after), a, b, matches)?
+    let approved = false
 
     // Check the entire review against the original evidence before narrowing
     // both directions. Name collisions and range ownership still see all rows.
     for i in 0u64..matches.before.len() {
-        if choices.get_cloned(i) == .Some(true) { continue }
+        if choices.get_cloned(i) == .Some(true) { approved = true; continue }
         let j = version_peer(matches, i) ?? continue
         matches.before[i].other = .None
         matches.after[j].other = .None

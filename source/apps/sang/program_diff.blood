@@ -19,6 +19,7 @@ struct ProgramDiffChanges {
 
 struct ProgramDiffReport {
     changes: Vec<ProgramDiffChanges>
+    common: Vec<ProgramDiffSpan> = []
     compared: u64 = 0
 }
 
@@ -35,7 +36,7 @@ priv fn pd_change(mut row: ProgramDiffChanges, start: u64, end: u64) {
     row.last = end
 }
 
-priv fn pd_layout(a: Vec<ProgramDiffRegion>, b: Vec<ProgramDiffRegion>, mut report: ProgramDiffReport) {
+priv fn pd_layout(a: Vec<ProgramDiffRegion>, b: Vec<ProgramDiffRegion>, sets: bool, mut report: ProgramDiffReport) {
     let i = 0u64
     let j = 0u64
     let previous = 0u64
@@ -53,6 +54,7 @@ priv fn pd_layout(a: Vec<ProgramDiffRegion>, b: Vec<ProgramDiffRegion>, mut repo
             end
         } else {
             let end = std.num.min(a[i].end, b[j].end)
+            if sets { report.common.push(ProgramDiffSpan { start, end }) }
             if a[i].attributes != b[j].attributes { pd_change(mut report.changes[PD_ATTRIBUTES], start, end) }
             end
         }
@@ -93,16 +95,25 @@ priv fn pd_overlaps(a: Vec<ProgramDiffSpan>, b: Vec<ProgramDiffSpan>, kind: u64,
     }
 }
 
-priv fn pd_record_changes(a: Vec<ProgramDiffRecord>, b: Vec<ProgramDiffRecord>, mut report: ProgramDiffReport) {
+priv fn pd_changed_record(row: ProgramDiffRecord, a: ProgramDiffInput, b: ProgramDiffInput,
+    mut report: ProgramDiffReport) {
+    if (row.kind == PD_REFERENCE || row.kind == PD_DEFINED_DATA) &&
+        !pd_span_overlap(report.common, row.at, row.end) { return }
+    if row.kind == PD_REFERENCE && pd_reference_memory_changed(a, b, row.at) { return }
+    pd_change(mut report.changes[row.kind], row.at, row.end)
+}
+
+priv fn pd_record_changes(a: ProgramDiffInput, b: ProgramDiffInput, mut report: ProgramDiffReport) {
     let i = 0u64
     let j = 0u64
-    while i < a.len() || j < b.len() {
-        let order = if i == a.len() { Ordering.Greater } else if j == b.len() { Ordering.Less }
-            else { pd_record_sort(a[i], b[j]) }
-        if order == .Less || (order == .Equal && a[i].value != b[j].value) {
-            pd_change(mut report.changes[a[i].kind], a[i].at, a[i].at + 1)
-        } else if order == .Greater {
-            pd_change(mut report.changes[b[j].kind], b[j].at, b[j].at + 1)
+    while i < a.records.len() || j < b.records.len() {
+        let order = if i == a.records.len() { Ordering.Greater } else if j == b.records.len() { Ordering.Less }
+            else { pd_record_sort(a.records[i], b.records[j]) }
+        if order == .Less { pd_changed_record(a.records[i], a, b, mut report) }
+        else if order == .Greater { pd_changed_record(b.records[j], a, b, mut report) }
+        else if a.records[i].value != b.records[j].value || a.records[i].end != b.records[j].end {
+            pd_changed_record(a.records[i], a, b, mut report)
+            pd_changed_record(b.records[j], a, b, mut report)
         }
         if order != .Greater { i += 1 }
         if order != .Less { j += 1 }
@@ -111,7 +122,8 @@ priv fn pd_record_changes(a: Vec<ProgramDiffRecord>, b: Vec<ProgramDiffRecord>, 
 
 priv fn pd_emit(report: ProgramDiffReport, processor: str, explicit: bool) -> std.bytes.Bytes {
     let kinds: Vec<str> = ["memory_added", "memory_removed", "memory_attributes", "bytes",
-        "initialized", "uninitialized", "comments", "symbols", "bookmarks", "annotations"]
+        "initialized", "uninitialized", "comments", "symbols", "bookmarks", "annotations",
+        "references", "equates", "defined_data", "functions"]
     let out = std.bytes.Bytes.new()
     out.push_str("{\"bloodwork_program_diff\":1,\"processor\":")
     bw.push_json(mut out, processor)
@@ -140,39 +152,41 @@ priv fn pd_emit(report: ProgramDiffReport, processor: str, explicit: bool) -> st
     move out
 }
 
-priv fn pd_compare(a: ProgramDiffInput, b: ProgramDiffInput, left: [u8], right: [u8], explicit: bool)
+priv fn pd_compare(a: ProgramDiffInput, b: ProgramDiffInput, left: [u8], right: [u8], explicit: bool, sets: bool)
     -> std.bytes.Bytes fails { ProgramDiffError } {
     if a.processor != b.processor || (a.model != "" && b.model != "" && a.model != b.model) ||
         (a.endian != "" && b.endian != "" && a.endian != b.endian) {
         fail ProgramDiffError.IncompatibleAddressSpace
     }
     let changes: Vec<ProgramDiffChanges> = []
-    for _ in 0u64..10 { changes.push(ProgramDiffChanges {}) }
+    for _ in 0u64..(PD_FUNCTION + 1) { changes.push(ProgramDiffChanges {}) }
     let report = ProgramDiffReport { changes: move changes }
-    pd_layout(a.regions, b.regions, mut report)
+    pd_layout(a.regions, b.regions, sets, mut report)
     pd_overlaps(a.initialized, b.uninitialized, PD_UNINITIALIZED, left, right, mut report)
     pd_overlaps(a.uninitialized, b.initialized, PD_INITIALIZED, left, right, mut report)
     if explicit { pd_overlaps(a.mapped, b.mapped, PD_BYTES, left, right, mut report) }
-    pd_record_changes(a.records, b.records, mut report)
+    pd_record_changes(a, b, mut report)
     pd_emit(report, a.processor, explicit)
 }
 
 fn program_diff_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
-    if args.len() != 3 && args.len() != 5 {
-        std.sys.Stdio.eprintln("usage: exsanguinate diff BASE.json TARGET.json [BASE.bytes TARGET.bytes]")
+    let sets = args.len() > 1 && args[1] == "--sets"
+    let first = if sets { 2u64 } else { 1u64 }
+    if args.len() != first + 2 && args.len() != first + 4 {
+        std.sys.Stdio.eprintln("usage: exsanguinate diff [--sets] BASE.json TARGET.json [BASE.bytes TARGET.bytes]")
         return 2
     }
-    let base = std.sys.Fs.read_regular_bounded(args[1], PROGRAM_DIFF_MAX_JSON)?
-    let target = std.sys.Fs.read_regular_bounded(args[2], PROGRAM_DIFF_MAX_JSON)?
-    let explicit_sidecars = args.len() == 5
-    let left = if explicit_sidecars { std.sys.Fs.read_regular_bounded(args[3], PROGRAM_DIFF_MAX_BYTES)? }
+    let base = std.sys.Fs.read_regular_bounded(args[first], PROGRAM_DIFF_MAX_JSON)?
+    let target = std.sys.Fs.read_regular_bounded(args[first + 1], PROGRAM_DIFF_MAX_JSON)?
+    let explicit_sidecars = args.len() == first + 4
+    let left = if explicit_sidecars { std.sys.Fs.read_regular_bounded(args[first + 2], PROGRAM_DIFF_MAX_BYTES)? }
         else { std.bytes.Bytes.new() }
-    let right = if explicit_sidecars { std.sys.Fs.read_regular_bounded(args[4], PROGRAM_DIFF_MAX_BYTES)? }
+    let right = if explicit_sidecars { std.sys.Fs.read_regular_bounded(args[first + 3], PROGRAM_DIFF_MAX_BYTES)? }
         else { std.bytes.Bytes.new() }
     let report = try {
-        let a = pd_read(base.view_of(), left.view_of(), explicit_sidecars)?
-        let b = pd_read(target.view_of(), right.view_of(), explicit_sidecars)?
-        pd_compare(a, b, left.view_of(), right.view_of(), explicit_sidecars)?
+        let a = pd_read(base.view_of(), left.view_of(), explicit_sidecars, sets)?
+        let b = pd_read(target.view_of(), right.view_of(), explicit_sidecars, sets)?
+        pd_compare(a, b, left.view_of(), right.view_of(), explicit_sidecars, sets)?
     } catch {
         err => { std.sys.Stdio.eprintln("exsanguinate diff: $err"); return 1 },
     }

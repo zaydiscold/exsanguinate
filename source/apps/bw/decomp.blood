@@ -2,10 +2,16 @@
 namespace bw
 
 @derive(Eq, Copy)
-pub enum Sk { Line, If, Loop, While, DoWhile, Switch, Case, Goto, Label, Break, Continue }
+pub enum Sk { Line, If, Loop, While, DoWhile, For, Switch, Case, Goto, Label, Break, Continue }
 
 /// A statement. `a` and `b` are indexes of the statements inside it.
-pub struct St { pub k: Sk, pub t: str, pub not: str, pub a: Vec<u32>, pub b: Vec<u32>, pub to: u64, pub ends: bool }
+pub struct St {
+    pub k: Sk, pub t: str, pub not: str, pub a: Vec<u32>, pub b: Vec<u32>, pub to: u64, pub ends: bool
+    marked: bool = false
+    header: u64 = NO_BLOCK
+    phi: u32 = NIL
+    source: u32 = NIL
+}
 
 priv struct Shape {
     dom: Vec<u64>
@@ -17,6 +23,11 @@ priv struct Shape {
     kids: Vec<Vec<u64>>
     list: Vec<Vec<u32>>
     done: Vec<bool>
+    defaults: Vec<u64>
+    induction: Map<str, str> = Map.new()
+    notes: Vec<(u64, str)> = []
+    parameters: Map<str, str> = Map.new()
+    prior: Map<u32, u32> = Map.new()
     st: Vec<St>
     /// Innermost last: a loop's header and what follows it, or a switch (`NO_BLOCK`, what follows it).
     ctx: Vec<(u64, u64)>
@@ -65,7 +76,7 @@ priv fn shape(s: Ssa) -> Shape {
             if best != h { after[h].truncate(after[h].len() - 1); after[best].push(b) }
         }
     }
-    Shape { dom: move dom, after: move after, placed: move placed, head: move head, merge: move merge, kids: move kids, list: move list, done: std.Vec.filled(n, false), st: [], ctx: [] }
+    Shape { dom: move dom, after: move after, placed: move placed, head: move head, merge: move merge, kids: move kids, list: move list, done: std.Vec.filled(n, false), defaults: std.Vec.filled(n, NO_BLOCK), st: [], ctx: [] }
 }
 
 priv fn count_use(s: Ssa, mut cx: Cx, id0: u32, by: u32) {
@@ -86,7 +97,8 @@ priv fn operand_need(s: Ssa, n: Node, which: u8) -> (u8, bool) {
         Il.FRound | Il.FToS | Il.FToU | Il.FToX => if which == 0 { (n.w, true) } else { (1, false) },
         Il.FFromF => if which == 0 { ((s.value(n.b) ?? 8).to_u8(), true) } else { (1, false) },
         Il.FFromS | Il.FFromU => if which == 0 { ((s.value(n.b) ?? 8).to_u8(), false) } else { (1, false) },
-        Il.Jump | Il.Call | Il.Return => (8, false),
+        Il.Jump => (if which == 1 { n.w } else { 8 }, false),
+        Il.Call | Il.Return => (8, false),
         _ => (n.w, false),
     }
 }
@@ -196,6 +208,7 @@ priv fn carries_float(n: Node, w: u8) -> bool { n.tag == Tag.Phi || n.tag == Tag
 
 priv fn call_text(p: Program, s: Ssa, mut cx: Cx, id: u32) -> str {
     let n = s.nodes[id.to_u64()].clone()
+    if print_call(p, s, mut cx, n) is .Some(text) { return move text }
     let known: Option<u64> = if s.value(n.a) is .Some(a) { p.function_at(a) } else { .None }
     let how = s.passes.get(id) ?? []
     let args = std.bytes.Bytes.with_capacity(64); let types = std.bytes.Bytes.with_capacity(64)
@@ -311,6 +324,7 @@ priv fn edge(p: Program, s: Ssa, mut cx: Cx, mut h: Shape, from: u64, to: u64, m
     let todo: Vec<(u32, u32)> = []
     for phi in s.blocks[to].phis {
         if s.nodes[phi.to_u64()].to != NIL || !cx.live[phi.to_u64()] { continue }
+        if h.parameters.len() != 0 && h.parameters.contains(var_name(s, phi)) && !h.prior.contains(phi) { continue }
         let v = s.real(s.nodes[phi.to_u64()].args[which])
         if v != phi && s.nodes[v.to_u64()].tag != Tag.Undef { todo.push((phi, v)) }
     }
@@ -318,7 +332,8 @@ priv fn edge(p: Program, s: Ssa, mut cx: Cx, mut h: Shape, from: u64, to: u64, m
         let pick = NO_BLOCK
         for i in 0u64..todo.len() {
             let free = true
-            for j in 0u64..todo.len() { if i != j && mentions(s, cx, todo[j].1, todo[i].0) { free = false } }
+            let old = if h.prior.len() == 0 { todo[i].0 } else { h.prior.get(todo[i].0) ?? todo[i].0 }
+            for j in 0u64..todo.len() { if i != j && mentions(s, cx, todo[j].1, old) { free = false } }
             if free { pick = i; break }
         }
         if pick == NO_BLOCK {
@@ -332,7 +347,11 @@ priv fn edge(p: Program, s: Ssa, mut cx: Cx, mut h: Shape, from: u64, to: u64, m
         let (phi, v) = todo[pick]
         let e = cast(expr(p, s, mut cx, v), cx.ty[phi.to_u64()], true)
         let n = var_name(s, phi)
-        out.push(h.add(Sk.Line, "$n = ${e.t};"))
+        let result = case_assignment(s, cx, h, phi, v) ?? e.t.clone()
+        let assign = h.add(Sk.Line, "$n = $result;")
+        h.st[assign.to_u64()].phi = phi
+        h.st[assign.to_u64()].source = v
+        out.push(assign)
         let rest: Vec<(u32, u32)> = []
         for i in 0u64..todo.len() { if i != pick { rest.push(todo[i]) } }
         todo = move rest
@@ -370,6 +389,12 @@ priv fn print_from(p: Program, s: Ssa, mut cx: Cx, mut h: Shape, x: u64, follow:
     h.done[x] = true
     if depth > 400 { cx.bad = "is nested too deeply"; return out }
     let l = h.add(Sk.Label, ""); h.st[l.to_u64()].to = x; out.push(l)
+    for i in 0u64..h.notes.len() {
+        if h.notes[i].0 == x {
+            let text = h.notes[i].1.clone()
+            out.push(h.add(Sk.Line, "/* $text */"))
+        }
+    }
     if !h.head[x] { for i in inner(p, s, mut cx, mut h, x, follow, depth) { out.push(i) }; return out }
     let seq: Vec<u64> = h.after[x].clone()
     let leave = if seq.len() > 0 { seq[0] } else { follow }
@@ -377,6 +402,7 @@ priv fn print_from(p: Program, s: Ssa, mut cx: Cx, mut h: Shape, x: u64, follow:
     let body = inner(p, s, mut cx, mut h, x, x, depth)
     h.ctx.truncate(h.ctx.len() - 1)
     let loops = h.add(Sk.Loop, ""); h.st[loops.to_u64()].a = move body; h.st[loops.to_u64()].to = leave; out.push(loops)
+    h.st[loops.to_u64()].header = x
     if leave == NO_BLOCK { h.st[loops.to_u64()].ends = true }
     for i in 0u64..seq.len() { for y in print_from(p, s, mut cx, mut h, seq[i], if i + 1 < seq.len() { seq[i + 1] } else { follow }, depth + 1) { out.push(y) } }
     out
@@ -395,14 +421,27 @@ priv fn inner(p: Program, s: Ssa, mut cx: Cx, mut h: Shape, x: u64, follow: u64,
         else { let u = h.add(Sk.Line, "__builtin_unreachable();"); h.st[u.to_u64()].ends = true; out.push(u) }
     } else {
         let n = s.nodes[last.to_u64()].clone()
-        if n.k == Il.CJump && to.len() == 2 {
+        if n.k == Il.CJump && to.len() == 2 && fold_switch(s, cx, mut h, x, next) is .Some(dispatch) {
+            for i in branch(p, s, mut cx, mut h, x, dispatch, next, depth) { out.push(i) }
+        } else if n.k == Il.CJump && to.len() == 2 {
             let yes = branch(p, s, mut cx, mut h, x, to[0], next, depth)
             let no = branch(p, s, mut cx, mut h, x, to[1], next, depth)
-            let t = truth(p, s, mut cx, n.b, false); let f = truth(p, s, mut cx, n.b, true)
+            let t = branch_test(p, s, mut cx, n.b, false); let f = branch_test(p, s, mut cx, n.b, true)
+            if (t.prec == 4 || t.prec == 5) && yes.len() > 0 && no.len() > 0 &&
+                ends(h, yes) == ends(h, no) && simple_result(s, h, yes) && !simple_result(s, h, no) {
+                let paths = move yes; yes = move no; no = move paths
+                let old = move t; t = move f; f = move old
+            }
+            let pos = out.len()
             if yes.len() == 0 && no.len() == 0 {}
             else if ends(h, yes) && !(ends(h, no) && no.len() < yes.len()) || no.len() == 0 { let i = h.add(Sk.If, t.t); h.st[i.to_u64()].not = f.t.clone(); h.st[i.to_u64()].a = move yes; out.push(i); for y in no { out.push(y) } }
             else if ends(h, no) || yes.len() == 0 { let i = h.add(Sk.If, f.t); h.st[i.to_u64()].not = t.t.clone(); h.st[i.to_u64()].a = move no; out.push(i); for y in yes { out.push(y) } }
             else { let i = h.add(Sk.If, t.t); h.st[i.to_u64()].not = f.t.clone(); h.st[i.to_u64()].a = move yes; h.st[i.to_u64()].b = move no; out.push(i) }
+            if out.len() > pos {
+                for addr in p.flow_marks {
+                    if addr >= s.blocks[x].start && addr <= n.at { h.st[out[pos].to_u64()].marked = true }
+                }
+            }
         } else if n.k == Il.Jump && to.len() > 1 { out.push(switches(p, s, mut cx, mut h, x, n, next, depth)) }
         else if to.len() == 1 && (n.k == Il.Jump || n.k == Il.CJump) { for i in branch(p, s, mut cx, mut h, x, to[0], next, depth) { out.push(i) } }
         else {
@@ -428,29 +467,35 @@ pub fn ret_type(r: Ret) -> Ct { match r { Ret.F32 => real(4), Ret.F64 => real(8)
 priv fn switches(p: Program, s: Ssa, mut cx: Cx, mut h: Shape, x: u64, n: Node, next: u64, depth: u64) -> u32 {
     let to: Vec<u64> = s.blocks[x].next.clone()
     let v = n.b
+    let fallback = h.defaults[x]
     h.ctx.push((NO_BLOCK, next))
     let cases: Vec<u32> = []
     let seen: Vec<u64> = []
     for i in 0u64..to.len() {
         let had = false
         for y in seen { if y == to[i] { had = true } }
-        if had { continue }
+        if had || to[i] == fallback { continue }
         seen.push(to[i])
-        let labels = std.bytes.Bytes.with_capacity(64)
-        for j in i..to.len() { if to[j] == to[i] { if labels.len() > 0 { labels.push_byte(' ') }; labels.push_str("case "); labels.push_u64(j); labels.push_byte(':') } }
+        for j in i..to.len() {
+            if to[j] == to[i] { cases.push(h.add(Sk.Case, "case $j:")) }
+        }
         // Inside a switch nothing falls through: every way out is written down.
         let body = branch(p, s, mut cx, mut h, x, to[i], NO_BLOCK, depth)
-        let c = h.add(Sk.Case, labels.to_str() ?? "case 0:"); h.st[c.to_u64()].a = move body
+        h.st[cases[cases.len() - 1].to_u64()].a = move body
+    }
+    if fallback != NO_BLOCK {
+        let body = branch(p, s, mut cx, mut h, s.blocks[x].preds[0], fallback, NO_BLOCK, depth)
+        let c = h.add(Sk.Case, "default:"); h.st[c.to_u64()].a = move body
         cases.push(c)
     }
     h.ctx.truncate(h.ctx.len() - 1)
     let e = expr(p, s, mut cx, v)
-    let k = h.add(Sk.Switch, cast(e, uint(8), true).t); h.st[k.to_u64()].a = move cases
+    let k = h.add(Sk.Switch, cast(e, uint(n.w), true).t); h.st[k.to_u64()].a = move cases
     k
 }
 
 /// Turns `for (;;) { if (c) break; .. }` into a while, and drops what says nothing.
-priv fn tidy(mut h: Shape, list: Vec<u32>) -> Vec<u32> {
+priv fn tidy(s: Ssa, cx: Cx, mut h: Shape, list: Vec<u32>) -> Vec<u32> {
     let out: Vec<u32> = []
     for id in list {
         let i = id.to_u64()
@@ -458,13 +503,14 @@ priv fn tidy(mut h: Shape, list: Vec<u32>) -> Vec<u32> {
         let a: Vec<u32> = h.st[i].a.clone(); let b: Vec<u32> = h.st[i].b.clone()
         // Nothing runs after a statement that leaves, up to the next label.
         if out.len() > 0 && h.st[id.to_u64()].k != Sk.Label && ends(h, out) { continue }
-        h.st[i].a = tidy(mut h, a); h.st[i].b = tidy(mut h, b)
+        h.st[i].a = tidy(s, cx, mut h, a); h.st[i].b = tidy(s, cx, mut h, b)
         if h.st[i].k == Sk.If && h.st[i].a.len() == 0 {
             if h.st[i].b.len() == 0 { continue }
             let t = h.st[i].t.clone()
             h.st[i].t = h.st[i].not.clone(); h.st[i].not = move t
             h.st[i].a = h.st[i].b.clone(); h.st[i].b = []
         }
+        if h.st[i].k == Sk.If { orient_if(mut h, i) }
         if h.st[i].k == Sk.Loop && h.st[i].a.len() > 0 {
             let first = h.st[i].a[0].to_u64(); let end = h.st[i].a[h.st[i].a.len() - 1].to_u64()
             if h.st[end].k == Sk.Continue && h.st[i].a.len() > 1 { let n = h.st[i].a.len(); h.st[i].a.truncate(n - 1); end = h.st[i].a[n - 2].to_u64() }
@@ -475,13 +521,15 @@ priv fn tidy(mut h: Shape, list: Vec<u32>) -> Vec<u32> {
                 if h.st[before].k == Sk.If && h.st[before].b.len() == 0 && h.st[before].a.len() == 1 && h.st[h.st[before].a[0].to_u64()].k == Sk.Continue { h.st[before].a = []; if !has_continue(h, h.st[i].a) { h.st[i].k = Sk.DoWhile; h.st[i].t = h.st[before].t.clone(); let n = h.st[i].a.len(); h.st[i].a.truncate(n - 2) } else { let c = h.add(Sk.Continue, ""); h.st[before].a = [c] } }
             }
         }
+        if h.st[i].k == Sk.While { form_for(s, cx, mut h, mut out, i) }
+        if return_constant(s, cx, mut h, out, i) { out.truncate(out.len() - 1) }
         out.push(id)
     }
     out
 }
 
 priv fn has_continue(h: Shape, list: Vec<u32>) -> bool {
-    for id in list { let t = h.st[id.to_u64()]; if t.k == Sk.Continue { return true }; if t.k == Sk.Loop || t.k == Sk.While || t.k == Sk.DoWhile { continue }; if has_continue(h, t.a) || has_continue(h, t.b) { return true } }
+    for id in list { let t = h.st[id.to_u64()]; if t.k == Sk.Continue { return true }; if t.k == Sk.Loop || t.k == Sk.While || t.k == Sk.DoWhile || t.k == Sk.For { continue }; if has_continue(h, t.a) || has_continue(h, t.b) { return true } }
     false
 }
 
@@ -494,14 +542,10 @@ priv fn write_list(h: Shape, list: Vec<u32>, depth: u64, mut o: std.bytes.Bytes)
             Sk.Line => { o.push_str(t.t); o.push_byte('\n') },
             Sk.Goto => { o.push_str("goto L"); o.push_u64(t.to); o.push_str(";\n") },
             Sk.Break => o.push_str("break;\n"), Sk.Continue => o.push_str("continue;\n"),
-            Sk.If => {
-                o.push_str("if ("); o.push_str(t.t); o.push_str(") {\n"); write_list(h, t.a, depth + 1, mut o)
-                if t.b.len() > 0 { for i in 0u64..depth { o.push_str("    ") }; o.push_str("} else {\n"); write_list(h, t.b, depth + 1, mut o) }
-                for i in 0u64..depth { o.push_str("    ") }
-                o.push_str("}\n")
-            },
-            Sk.Loop | Sk.While | Sk.DoWhile | Sk.Switch => {
-                if t.k == Sk.Loop { o.push_str("for (;;) {\n") } else if t.k == Sk.While { o.push_str("while ("); o.push_str(t.t); o.push_str(") {\n") } else if t.k == Sk.DoWhile { o.push_str("do {\n") } else { o.push_str("switch ("); o.push_str(t.t); o.push_str(") {\n") }
+            Sk.If => write_if(h, id.to_u64(), depth, mut o),
+            Sk.Loop | Sk.While | Sk.DoWhile | Sk.Switch | Sk.For => {
+                if t.k == Sk.For { o.push_str("for ("); o.push_str(t.t); o.push_str(") {\n") }
+                else if t.k == Sk.Loop { o.push_str("for (;;) {\n") } else if t.k == Sk.While { o.push_str("while ("); o.push_str(t.t); o.push_str(") {\n") } else if t.k == Sk.DoWhile { o.push_str("do {\n") } else { o.push_str("switch ("); o.push_str(t.t); o.push_str(") {\n") }
                 write_list(h, t.a, if t.k == Sk.Switch { depth } else { depth + 1 }, mut o)
                 for i in 0u64..depth { o.push_str("    ") }
                 if t.k == Sk.DoWhile { o.push_str("} while ("); o.push_str(t.t); o.push_str(");\n") } else { o.push_str("}\n") }
@@ -542,10 +586,16 @@ pub fn decompile_from(p: Program, bytes: [u8], sigs: Vec<Sig>, i: u64, work: Wor
         let last = s.blocks[b].last
         if last != NIL && s.nodes[last.to_u64()].k == Il.Jump && s.blocks[b].next.len() > 1 {
             // Only the index matters now, not how the address was made.
-            let (v, _) = table_targets(s, p.im, bytes, dom, b, p.funcs[i])
+            let (v, targets) = table_targets(s, p.im, bytes, dom, b, p.funcs[i])
+            if v == NIL || targets.len() != s.blocks[b].next.len() { return ("", "has an unstable jump table") }
+            for j in 0u64..targets.len() {
+                if s.blocks[s.blocks[b].next[j]].start != targets[j] { return ("", "has an unstable jump table") }
+            }
+            if switch_guard(s, b, v) is .Some((_, w)) { s.nodes[last.to_u64()].w = w }
             s.nodes[last.to_u64()].a = NIL; s.nodes[last.to_u64()].b = v
         }
     }
+    normalize_join_values(mut s)
     let live = live_nodes(s)
     let n = s.nodes.len()
     // Only these: a copy of every signature for every function would cost the square of the program's size.
@@ -554,6 +604,8 @@ pub fn decompile_from(p: Program, bytes: [u8], sigs: Vec<Sig>, i: u64, work: Wor
     let cx = Cx { callees: move callees, own: move own, live: move live, uses: std.Vec.filled(n, 0u32), user: std.Vec.filled(n, NIL), named: std.Vec.filled(n, false), ty: std.Vec.filled(n, uint(8)), need: std.Vec.filled(n, 0u8), real: std.Vec.filled(n, 0u8), frame: 0, frame_used: false, pairs: false, bad: "" }
     plan(p, s, mut cx)
     let h = shape(s)
+    plan_switch_merges(p, s, mut cx, mut h)
+    if p.flow_comments.len() != 0 { bind_flow_comments(p, work.flow, mut h) }
     for k in 0u64..n {
         let x = s.nodes[k]
         if x.to == NIL && cx.live[k] {
@@ -579,9 +631,10 @@ pub fn decompile_from(p: Program, bytes: [u8], sigs: Vec<Sig>, i: u64, work: Wor
     if work.flow.missed > 0 { cx.bad = "has an instruction with no translation" }
     let list = print_from(p, s, mut cx, mut h, 0, NO_BLOCK, 0)
     for b in 0u64..s.blocks.len() { if !h.done[b] && cx.bad.len == 0 { cx.bad = "has code that was not printed" } }
-    let neat = tidy(mut h, list)
+    let neat = tidy(s, cx, mut h, list)
     let o = std.bytes.Bytes.with_capacity(4096)
     o.push_str(header(p, s, cx, i)); o.push_str(" {\n")
+    for text in work.flow.inline_notes { o.push_str("    /* WARNING: $text */\n") }
     if cx.own.preserved_destination && cx.own.ret == Ret.Int {
         o.push_str("    /* x0 retains the destination. The original return type is unknown. */\n")
     }
@@ -599,12 +652,13 @@ pub fn decompile_from(p: Program, bytes: [u8], sigs: Vec<Sig>, i: u64, work: Wor
     for k in 0u64..n {
         if !cx.live[k] || !cx.named[k] || s.nodes[k].tag == Tag.Param || s.nodes[k].to != NIL { continue }
         if s.nodes[k].tag == Tag.Result && cx.uses[k] == 0 { continue }
+        if h.parameters.len() != 0 && h.parameters.contains(var_name(s, k.to_u32())) { continue }
         o.push_str("    "); o.push_str(type_name(cx.ty[k])); o.push_byte(' '); o.push_str(var_name(s, k.to_u32())); o.push_str(";\n")
     }
     if cx.frame_used { for k in 0u64..words { o.push_str("    *(uint64_t *)(frame_end + "); o.push_u64(first + k * 8); o.push_str(") = s"); o.push_u64(k + 1); o.push_str(";\n") } }
     write_list(h, neat, 1, mut o)
     o.push_str("}\n")
-    (o.to_str() ?? "", cx.bad.clone())
+    (name_induction(h, o.to_str() ?? ""), cx.bad.clone())
 }
 
 /// The first line of a function, without the brace.

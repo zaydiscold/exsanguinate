@@ -246,7 +246,7 @@ def check_rejections(binary, directory):
         ("struct { int x; } named,;", b"Syntax"),
         ("struct Named { int x; };", b"UnsupportedDeclaration"),
         ("int;", b"Syntax"),
-        ("unsigned x:2;", b"UnsupportedToken"),
+        ("unsigned x:0;", b"InvalidBitField"),
         ("struct { " * 33 + "int x;" + " };" * 33, b"TooLarge"),
     ]:
         path.write_text(f"typedef int Good; struct Invalid {{ {text} }};\n")

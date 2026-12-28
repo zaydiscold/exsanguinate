@@ -24,6 +24,9 @@ pub struct Flow {
     /// Instructions with no translation.
     pub missed: u64
     pub count: u64
+    pub inline_notes: Vec<str> = []
+    /// Annotated instructions such as a NOP may emit no operations.
+    pub empty_sites: Vec<u64> = []
 }
 
 /// Targets of one indirect jump: the instruction's address, then the blocks it can reach in table order.
@@ -36,6 +39,11 @@ pub struct Program {
     /// Addresses of functions that never return, sorted.
     pub quiet: Vec<u64>
     pub external: Map<u64, Sig> = Map.new()
+    pub print_calls: Map<u64, PrintCall> = Map.new()
+    pub flow_marks: Vec<u64> = []
+    pub flow_comments: Vec<(u64, str)> = []
+    pub inline_options: Map<u64, bool> = Map.new()
+    pub inline_entry: Option<u64> = .None
 }
 
 pub fn Program.new(im: Image, bytes: [u8]) -> Program {
@@ -121,8 +129,16 @@ pub fn can_return(p: Program, bytes: [u8], f: Func, mut t: Lifter, mut calls: Ve
 
 /// Builds the blocks of `f`. Jumps that leave the function stay as `Jump` operations without a following block.
 pub fn build_flow(p: Program, bytes: [u8], f: Func, tables: Vec<Table>) -> Flow {
+    let flow = region_flow(p, bytes, f, tables, p.im.exec_region(f.addr))
+    if p.im.kind == "datatest" {
+        follow_fragments(p, bytes, f, tables, mut flow)
+    }
+    move flow
+}
+
+priv fn region_flow(p: Program, bytes: [u8], f: Func, tables: Vec<Table>, home: Option<u64>) -> Flow {
     let flow = Flow { entry: f.addr, ops: [], temps: SLOT_TEMP, blocks: [], at: [], missed: 0, count: 0 }
-    let .Some(g) = p.im.exec_region(f.addr) else { return flow }
+    let .Some(g) = home else { return flow }
     let base = p.im.regions[g].addr
     let code = p.im.code(bytes, g)
     let lo = f.addr - base
@@ -169,6 +185,7 @@ pub fn build_flow(p: Program, bytes: [u8], f: Func, tables: Vec<Table>) -> Flow 
             let (n, ok) = t.step(p.im.arch, code, at, base + at, mut out)
             flow.count += 1
             if !ok { flow.missed += 1 }
+            if ok && out.ops.len() == first && p.flow_comments.len() > 0 { flow.empty_sites.push(base + at) }
             while flow.at.len() < out.ops.len() { flow.at.push(base + at) }
             l.ops.clear()
             for i in first..out.ops.len() { l.ops.push(out.ops[i]) }

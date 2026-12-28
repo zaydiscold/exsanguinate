@@ -1,5 +1,6 @@
 """Exercise datatest trial with tiny synthetic functions and check its C as text."""
 import argparse
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
@@ -186,7 +187,8 @@ def test(binary, directory):
     print(f"3 synthetic trials, 2 C text checks and {len(invalid)} refusals passed")
 
 
-def installed(binary, directory, folder):
+def installed(binary, directory, folder, *, matcher=None):
+    outcomes = {}
     totals = dict(eligible=0, emitted=0, refused=0, passed=0, mismatched=0, unsupported=0,
                   skipped_checks=0)
     listing = directory / "installed.c"
@@ -200,6 +202,7 @@ def installed(binary, directory, folder):
         if trial.returncode == 2 and not trial.stdout and b"InvalidSpec" in trial.stderr:
             totals["refused"] += 1
             totals["skipped_checks"] += n
+            outcomes[path.name] = ["skipped"] * n
             reason = trial.stderr.decode().splitlines()[0] if b"function at " in trial.stderr else "unsupported fixture"
             print(f"{path.name}: refused ({n} checks skipped) {reason}")
             continue
@@ -207,7 +210,7 @@ def installed(binary, directory, folder):
             raise AssertionError(f"{path.name}: trial failed {trial.returncode} {trial.stderr!r}")
         totals["emitted"] += 1
         listing.write_bytes(trial.stdout)
-        match = subprocess.run([binary, "datatest", "check", path, listing],
+        match = subprocess.run([matcher or binary, "datatest", "check", path, listing],
                                capture_output=True, timeout=30)
         if match.returncode not in (0, 1, 2) or not match.stdout:
             raise AssertionError(f"{path.name}: matcher failed {match.returncode} {match.stderr!r}")
@@ -216,22 +219,58 @@ def installed(binary, directory, folder):
         keys = ("passed", "mismatched", "unsupported")
         if match.returncode != expected or len(report["checks"]) != n or sum(report[k] for k in keys) != n:
             raise AssertionError(f"{path.name}: inconsistent matcher report {report}")
+        outcomes[path.name] = [r["status"] for r in report["checks"]]
         for key in keys:
             totals[key] += report[key]
         print(f"{path.name}: " + ", ".join(f"{report[k]} {k}" for k in keys))
     if not totals["emitted"]:
         raise AssertionError(f"No usable native trial output in {folder}")
     print("Native C text with parameter names and explicit void returns:", json.dumps(totals))
+    return totals, outcomes
+
+
+def compare(previous, current, folder, directory, output):
+    # The candidate matcher evaluates both C listings against the same XML.
+    before, older = installed(previous, directory, folder, matcher=current)
+    after, newer = installed(current, directory, folder, matcher=current)
+    if older.keys() != newer.keys():
+        raise ValueError("different sets of eligible programs")
+    changes = []
+    retained = gained = lost = 0
+    for filename in older:
+        for index, (a, b) in enumerate(zip(older[filename], newer[filename], strict=True), 1):
+            if a == b:
+                retained += a == "pass"
+                continue
+            gained += b == "pass"
+            lost += a == "pass"
+            changes.append(dict(file=filename, check=index, before=a, after=b))
+    if before["passed"] != retained + lost or after["passed"] != retained + gained:
+        raise ValueError("inconsistent per-check verdicts")
+    verdict = dict(baseline_sha256=sha256(previous.read_bytes()).hexdigest(),
+                   candidate_sha256=sha256(current.read_bytes()).hexdigest(),
+                   matcher="candidate", before=before, after=after, retained=retained,
+                   gained=gained, lost=lost, changes=changes)
+    output.write_text(json.dumps(verdict, indent=2) + "\n", encoding="utf8")
+    print(f"Same matcher, same XML. Retained {retained}, gained {gained}, lost {lost}.")
+    if lost:
+        raise SystemExit("Previously matching C checks were lost. Inspect the comparison JSON.")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sang", type=Path)
     parser.add_argument("--fixtures", type=Path, help="also report text matches on installed datatests")
+    parser.add_argument("--baseline", type=Path, help="also emit C with this earlier binary")
+    parser.add_argument("--changes", type=Path, help="save per-expectation differences as JSON")
     args = parser.parse_args()
+    if (args.baseline or args.changes) and not (args.baseline and args.changes and args.fixtures):
+        parser.error("comparison requires --baseline, --changes and --fixtures")
     with tempfile.TemporaryDirectory(prefix="sang-native-") as tmp:
         test(args.sang.resolve(), Path(tmp))
         prototypes(args.sang.resolve(), Path(tmp))
         call_prototypes(args.sang.resolve(), Path(tmp))
-        if args.fixtures:
+        if args.baseline:
+            compare(args.baseline.resolve(), args.sang.resolve(), args.fixtures, Path(tmp), args.changes)
+        elif args.fixtures:
             installed(args.sang.resolve(), Path(tmp), args.fixtures)

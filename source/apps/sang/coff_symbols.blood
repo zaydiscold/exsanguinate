@@ -1,0 +1,87 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0 (the "License").
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+// http://www.apache.org/licenses/LICENSE-2.0
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// See CoffSymbol and CoffSymbolAuxFactory in Ghidra 12.0.3.
+namespace sang
+
+fn coff_primary_symbols(src: [u8], h: CoffHeader) -> Vec<bool> fails { CoffError } {
+    let primary: Vec<bool> = Vec.filled(h.symbol_count, false)
+    let index: u64 = 0
+    while index < h.symbol_count {
+        let at = h.symbol_offset + index * COFF_SYMBOL_SIZE
+        let aux_count = src[at + 17].to_u64()
+        if aux_count >= h.symbol_count - index { fail CoffError.InvalidSymbol }
+        primary[index] = true
+        index += 1 + aux_count
+    }
+    move primary
+}
+
+priv fn coff_aux_records(src: [u8], at: u64, count: u64, mut out: std.bytes.Bytes) {
+    for i in 0u64..count {
+        if i != 0 { out.push_byte(',') }
+        let start = at + i * COFF_SYMBOL_SIZE
+        out.push_byte('"')
+        for b in src[start..start + COFF_SYMBOL_SIZE] { out.push_hex(b.to_u64(), 2, std.enc.Case.Lower) }
+        out.push_byte('"')
+    }
+}
+
+priv fn coff_aux_info(src: [u8], h: CoffHeader, at: u64, count: u64, storage: u64,
+    section: i64, kind: u64, value: u64, primary: Vec<bool>, mut out: std.bytes.Bytes) fails { CoffError } {
+    if storage == 103 {
+        let name = coff_inline_name(src[at..at + count * COFF_SYMBOL_SIZE])?
+        out.push_str(",\"file_name\":")
+        bw.push_json(mut out, name)
+    } else if storage == 105 && count == 1 {
+        let fallback = coff_u32(src, at)
+        let characteristics = coff_u32(src, at + 4)
+        if fallback >= h.symbol_count || !primary[fallback] { fail CoffError.InvalidSymbol }
+        out.push_str(",\"weak_external\":{\"fallback_symbol_index\":$fallback,\"characteristics\":$characteristics}")
+    } else if storage == 3 && section > 0 && kind == 0 && value == 0 && count == 1 {
+        let length = coff_u32(src, at)
+        let relocations = coff_u16(src, at + 4)
+        let lines = coff_u16(src, at + 6)
+        let checksum = coff_u32(src, at + 8)
+        let number = coff_u16(src, at + 12) | (coff_u16(src, at + 16) << 16)
+        let selection = src[at + 14].to_u64()
+        out.push_str(",\"section_definition\":{\"length\":$length,\"relocation_count\":$relocations,\"line_number_count\":$lines")
+        out.push_str(",\"checksum\":$checksum,\"section_number\":$number,\"selection\":$selection}")
+    }
+}
+
+fn coff_symbols(src: [u8], h: CoffHeader, primary: Vec<bool>, mut out: std.bytes.Bytes) fails { CoffError } {
+    let index: u64 = 0
+    while index < h.symbol_count {
+        let at = h.symbol_offset + index * COFF_SYMBOL_SIZE
+        let name = if coff_u32(src, at) == 0 { coff_long_name(src, h, coff_u32(src, at + 4))? } else { coff_inline_name(src[at..at + 8])? }
+        if name.len == 0 { fail CoffError.InvalidName }
+        let value = coff_u32(src, at + 8)
+        let raw_section = coff_u16(src, at + 12)
+        let section = if raw_section >= 0xff00 { raw_section.to_i64() - 65536 } else { raw_section.to_i64() }
+        if section < -2 || section > h.section_count.to_i64() { fail CoffError.InvalidSymbol }
+        let kind = coff_u16(src, at + 14)
+        let storage = src[at + 16].to_u64()
+        let aux_count = src[at + 17].to_u64()
+        if index != 0 { out.push_byte(',') }
+        out.push_str("{\"index\":$index,\"name\":")
+        bw.push_json(mut out, name)
+        out.push_str(",\"value\":$value,\"section_number\":$section,\"type\":$kind,\"storage_class\":$storage")
+        out.push_str(",\"aux_count\":$aux_count,\"aux_records\":[")
+        let aux_at = at + COFF_SYMBOL_SIZE
+        coff_aux_records(src, aux_at, aux_count, mut out)
+        out.push_byte(']')
+        if aux_count != 0 { coff_aux_info(src, h, aux_at, aux_count, storage, section, kind, value, primary, mut out)? }
+        out.push_byte('}')
+        coff_output_limit(out)?
+        index += 1 + aux_count
+    }
+}

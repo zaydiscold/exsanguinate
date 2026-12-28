@@ -41,6 +41,12 @@ priv fn cp_xml_order(p: CpParser, slot: u64, mut order: Vec<u64>) {
     order.push(slot)
 }
 
+priv fn cp_bit_fields(mut out: std.bytes.Bytes, f: CpField) {
+    if f.bit_size >= 0 {
+        out.push_str(",\"bit_offset\":${f.bit_offset},\"bit_size\":${f.bit_size}")
+    }
+}
+
 priv fn cp_project(p: CpParser, filename: str, abi: str) -> std.bytes.Bytes fails { CParseError } {
     let out = std.bytes.Bytes.new()
     out.push_str("{\"bloodwork_project\":1,\"source\":\"c_header\"")
@@ -75,11 +81,15 @@ priv fn cp_project(p: CpParser, filename: str, abi: str) -> std.bytes.Bytes fail
         }
         out.push_str(",\"size\":\"${t.size}\",\"children\":[")
         let largest = 0u64
+        let bitfields = false
         for f in t.fields {
             if out.byte(out.len() - 1) != '[' { out.push_byte(',') }
-            let field = p.items[f.ty]
-            if field.size > largest { largest = field.size }
-            out.push_str("{\"kind\":\"member\",\"offset\":\"${f.offset}\",\"size\":\"${field.size}\"")
+            if f.size > largest { largest = f.size }
+            if f.bit_size >= 0 { bitfields = true }
+            // PROGRAM XML has no bitfield member. Its strict writer rejects this kind.
+            let member_kind = if f.bit_size < 0 { "member" } else { "bit_field" }
+            out.push_str("{\"kind\":\"$member_kind\",\"offset\":\"${f.offset}\",\"size\":\"${f.size}\"")
+            cp_bit_fields(mut out, f)
             if f.name != "" { ix_field(mut out, "name", f.name) }
             cp_xml_reference(mut out, p, f.ty)
             out.push_byte('}')
@@ -87,7 +97,7 @@ priv fn cp_project(p: CpParser, filename: str, abi: str) -> std.bytes.Bytes fail
         }
         // XML input reconstructs a union from its largest member, ignoring
         // SIZE. Preserve the ABI-rounded extent without adding a named field.
-        if t.kind == "union" && largest < t.size {
+        if t.kind == "union" && !bitfields && largest < t.size {
             out.push_str(",{\"kind\":\"member\",\"offset\":\"0\",\"size\":\"${t.size}\",")
             out.push_str("\"datatype\":\"uchar[${t.size}]\",\"datatype_namespace\":\"/\",")
             out.push_str("\"children\":[{\"kind\":\"regular_cmt\",\"text\":\"ABI storage including union tail padding\"}]}")
@@ -150,8 +160,12 @@ priv fn cp_catalog(p: CpParser, filename: str, abi: str) -> std.bytes.Bytes fail
             if out.byte(out.len() - 1) != '[' { out.push_byte(',') }
             out.push_str("{\"parent\":")
             typeview_id(mut out, i + 1)
-            let comment = if f.name == "" { "Anonymous C member" } else { "" }
-            out.push_str(",\"field\":{\"ordinal\":$j,\"offset\":${f.offset},\"length\":${field.size},\"comment\":\"$comment\",\"type_id\":")
+            let comment = if f.bit_size == 0 { "Zero-width bitfield" }
+                else if f.bit_size > 0 && f.name == "" { "Unnamed bitfield" }
+                else if f.name == "" { "Anonymous C member" } else { "" }
+            out.push_str(",\"field\":{\"ordinal\":$j,\"offset\":${f.offset},\"length\":${f.size}")
+            cp_bit_fields(mut out, f)
+            out.push_str(",\"comment\":\"$comment\",\"type_id\":")
             typeview_id(mut out, f.ty + 1)
             ix_field(mut out, "name", f.name)
             ix_field(mut out, "type", field.name)
@@ -225,9 +239,12 @@ fn cparse_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fail
     if !html && p.has_variadic {
         std.sys.Stdio.eprintln("exsanguinate parse-c: variadic declarations are preserved in c_prototypes only. Ghidra PROGRAM XML has no variadic flag.")
     }
+    if !html && p.has_bitfields {
+        std.sys.Stdio.eprintln("exsanguinate parse-c: Ghidra PROGRAM XML cannot encode bitfields. Keep this project as JSON.")
+    }
     if project != "" {
         let base = std.sys.Fs.read_regular_bounded(project, 16777216)?
-        let merged = try { cp_merge(base.view_of(), out.view_of(), abi)? } catch {
+        let merged = try { cp_merge(base.view_of(), out.view_of(), abi, p.has_bitfields)? } catch {
             err => { std.sys.Stdio.eprintln("exsanguinate parse-c: $project: ${err}"); return 1 },
         }
         std.sys.Stdio.write_out(merged)?

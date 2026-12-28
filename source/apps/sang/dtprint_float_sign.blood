@@ -1,0 +1,117 @@
+// Based on Ghidra's typeop.cc and ruleaction.cc (IP: GHIDRA).
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// Apply floatSignManipulation only to a temporary reinterpreted as a float.
+namespace sang
+
+priv fn dt_float_sign_expr(rhs: str, width: u64) -> Option<(str, str)> {
+    let args = std.text.split_whitespace(rhs)
+    let read = "f${width*8}_bits("
+    if args.len() != 3 || !args[0].starts_with(read) || !args[0].ends_with(")") || args[0].len <= read.len+1 { return .None }
+    let input = args[0][read.len..args[0].len-1]
+    if !dt_parameter_name(input) { return .None }
+    let value = dt_call_literal(args[2])?
+    let mask = bw.mask_of(width.to_u8())
+    if args[1] == "&" && value == mask >> 1 { return .Some((input.clone(), "ABS($input)")) }
+    if args[1] == "^" && value == (mask ^ (mask >> 1)) { return .Some((input.clone(), "-$input")) }
+    .None
+}
+
+priv fn dt_float_sign_slot(lines: Vec<str>, index: u64) -> Option<(u64,str,str)> {
+    let (ty, key) = dt_float_local(lines[index])?
+    if ty != "uint32_t" && ty != "uint64_t" { return .None }
+    let width = dt_proto_integer_width(ty)
+    let cast = "bits_f${width*8}($key)"
+    let assigned: u64 = 0
+    let input = ""
+    let expression = ""
+    let used = false
+    for i in index+1..lines.len()-1 {
+        let line = lines[i].trim()
+        if assigned != 0 {
+            if line.contains("{") || line.contains("}") || line.ends_with(":") || line.contains("goto ")
+                || line.starts_with("$input = ") { return .None }
+            if dt_enum_has_word(line,key) {
+                if dt_enum_has_word(std.text.replace(line, cast, ""), key) { return .None }
+                used = true
+            }
+            continue
+        }
+        if !dt_enum_has_word(line, key) { continue }
+        let prefix = "$key = "
+        if !line.starts_with(prefix) || !line.ends_with(";") || line.len <= prefix.len+1 { return .None }
+        let (source, replacement) = dt_float_sign_expr(line[prefix.len..line.len-1], width)?
+        let float_type = if width == 4 { "float" } else { "double" }
+        let declared = for j in 1u64..i { if lines[j].trim() == "$float_type $source;" { break true } } else { false }
+        if !declared { return .None }
+        assigned = i
+        input = move source
+        expression = move replacement
+    }
+    if !used { return .None }
+    .Some((assigned, move cast, move expression))
+}
+
+/// For ordered operands, !(x < y) && x != y is y < x. Check the
+/// unordered guard explicitly. Negation changes only the sign bit.
+priv fn dt_float_ordered(mut lines: Vec<str>) {
+    if lines.len() < 5 { return }
+    let last = lines.len()-2
+    while last > 1 && lines[last] == "" { last -= 1 }
+    let ret = lines[last].trim()
+    let prefix = "return (uint64_t)("
+    if !ret.starts_with(prefix) || !ret.ends_with(");") || ret.len <= prefix.len + 2 { return }
+    let terms = std.text.split(ret[prefix.len..ret.len-2].clone(), " && ")
+    if terms.len() != 4 || terms[1] != terms[3] || !terms[1].starts_with("!") { return }
+    let pair = std.text.split(terms[2], " != ")
+    if pair.len() != 2 { return }
+    let x = pair[0]
+    let y = pair[1]
+    if terms[0] != "!($x < $y)" { return }
+    let first = if y.starts_with("-") { y[1..y.len].clone() } else { y.clone() }
+    if !dt_parameter_name(first) || !dt_parameter_name(x) &&
+        (!x.starts_with("ABS(") || !x.ends_with(")") || x.len <= 5 || !dt_parameter_name(x[4..x.len-1])) { return }
+    let guard = terms[1][1..terms[1].len]
+    if !dt_parameter_name(guard) { return }
+    let prior = last-1
+    while prior > 1 && lines[prior] == "" { prior -= 1 }
+    if lines[prior].trim() != "$guard = (uint8_t)__builtin_isunordered($x, $first);" { return }
+    let declaration: u64 = 0
+    for i in 1u64..prior {
+        if lines[i].trim() == "uint8_t $guard;" { declaration = i }
+        else if dt_enum_has_word(lines[i], guard) { return }
+    }
+    if declaration == 0 { return }
+    let indent = lines[last].find("return") ?? return
+    let result = "${lines[last][0..indent]}return (uint64_t)($y < $x);"
+    lines[last] = move result
+    lines[prior] = ""
+    lines[declaration] = ""
+}
+
+fn dt_float_sign(mut lines: Vec<str>) {
+    for i in 1u64..lines.len()-1 {
+        let .Some((position, cast, expression)) = dt_float_sign_slot(lines, i) else { continue }
+        lines[i] = ""
+        lines[position] = ""
+        for j in position+1..lines.len()-1 { lines[j] = std.text.replace(lines[j], cast, expression) }
+    }
+    dt_float_ordered(mut lines)
+}
+
+test "float sign operations require only the sign bit to change" {
+    assert dt_float_sign_expr("f32_bits(x) ^ 0x80000000u", 4) == .Some(("x", "-x"))
+    assert dt_float_sign_expr("f64_bits(x) & 0x7fffffffffffffffull", 8) == .Some(("x", "ABS(x)"))
+    assert dt_float_sign_expr("f32_bits(x) & 0x7ffffffdu", 4) is .None
+    assert dt_float_sign_expr("f64_bits(x) ^ 0x80000000u", 8) is .None
+}

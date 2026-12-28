@@ -12,15 +12,21 @@ Exsanguinate is a partial port. Its command line and analysis engine are written
 
 | What we checked | Observed result |
 |---|---|
-| [Assembly and raw p-code](docs/run/listings-12.json) | **12 / 12 targets** produced byte-identical listings on three repeated C kernels. |
-| [Stripped C programs](docs/compatibility.md#what-passed-and-where-the-port-still-differs) | Both tools recovered **68 / 72** known function starts. Neither added a false start. |
-| [Recompiled C](docs/run/roundtrip-reviewed.json) | **1,072 / 1,072** function configurations agreed on 321,068 comparable calls. Another 532 calls were skipped. |
-| [Decompiler output](docs/progress.md#decompiler) | **55 / 62** eligible programs emitted C. **169 / 530** text expectations matched. |
-| [Build checks](docs/progress.md#build) | **317** Blood tests and **68** integration checks passed. The executable is **4.12 MiB** on Apple silicon. |
+| [Assembly and raw p-code](docs/run/listings-core.json) | **12 / 12 targets** produced byte-identical listings on three repeated C kernels. |
+| [Stripped C programs](docs/compatibility.md#core-comparison) | Both tools recovered **68 / 72** known function starts. Neither added a false start. |
+| [Recompiled C](docs/run/roundtrip-core.json) | **1,072 / 1,072** function configurations agreed on 321,062 comparable calls. Another 538 calls were skipped. |
+| [Decompiler output](docs/progress.md#decompiler) | **57 / 62** eligible programs emitted C. **373 / 530** text expectations matched, up from 169. |
+| [Build checks](docs/progress.md#build) | **351** Blood tests and **89** integration checks passed. The executable is **4.89 MiB** on Apple silicon. |
+| [Ghidra 12.2](docs/lanes/current-ghidra.md) | All **16** type archives matched. The test program retained **1,711** references. |
+| [Saved traces](docs/lanes/trace.md) | **4,107** snapshots and **517** thread entries matched across four synthetic traces. |
 
-See the [full module map](docs/progress.md#module-map) for measured behavior and gaps. Text similarity and execution agreement use different inputs and answer different questions.
+[![C text matches on 530 expectations. Earlier build 169, Exsanguinate 373 and Ghidra 528.](docs/assets/native-c.svg)](docs/run/native-changes.json)
+
+The [module map](docs/progress.md#module-map) links 48 measurements to 24 of 98 installed modules. A link marks a tested behavior. Entire modules can have substantial gaps. Text similarity and execution agreement use different inputs and answer different questions.
 
 ## Performance
+
+The chart shows the **previous measured build**. The new executable reproduced every listing on all twelve targets. Its speed has yet to be measured under comparable load.
 
 [![Median times in milliseconds. Exsanguinate and Ghidra on two archive tasks and two processor loops.](docs/assets/performance.svg)](docs/progress.md#time-on-matched-inputs)
 
@@ -28,7 +34,7 @@ Each pair has its own scale. The archive tasks include process startup and file 
 
 ## Build
 
-The pinned compiler is [Blood dev 0.0.25](https://github.com/anomalyco/blood/commit/2be9cb629007127ce459b0fe6cb4359863f5cc9d). The tested host is an Apple silicon Mac with the Xcode command-line tools, Git, Python 3, LLVM, LLD and a working Blood 0.0.24 seed compiler. The development compiler and its standard library are pinned together in [build.py](harness/build.py). The bootstrap command fetches the pinned Blood source and builds a compiler in the user’s home directory. It leaves the system compiler unchanged. No preloaded project cache is required.
+The pinned compiler is [Blood dev 0.0.25](https://github.com/anomalyco/blood/commit/aeb7ecb59844eafce33d6de8811efe05df57135f). The tested host is an Apple silicon Mac with the Xcode command-line tools, Git, Python 3, LLVM, LLD and a working Blood 0.0.24 seed compiler. The development compiler and its standard library are pinned together in [build.py](harness/build.py). The bootstrap command fetches the pinned Blood source and builds a compiler in the user’s home directory. It leaves the system compiler unchanged. No preloaded project cache is required.
 
 ```sh
 git clone https://github.com/zaydiscold/exsanguinate.git
@@ -73,6 +79,18 @@ Start at `build/scorecard.html`. Open the project manager to browse both program
 
 | Task | Command and scope |
 |---|---|
+| [Open a saved program](docs/lanes/load-projects.md) | `open` reads GZF, PROGRAM XML or JSON directly. `batch load` builds one offline collection from all three. |
+| [Reports](docs/lanes/report.md) | `report` filters ten tables by address, selects columns and exports JSON, CSV or printable HTML. |
+| [Edit structures](docs/lanes/desk-types.md) | Define a structure, apply it to a range and undo changes in the workbench. |
+| [Function signatures](docs/lanes/prototype-edit.md) | Inspect a signature and replace it only when the project still matches the inspected revision. |
+| [Ghidra archives](docs/lanes/gdt-edit.md) | `edit-gdt` updates type and member metadata in a new archive. [Packed comment edits](docs/lanes/gzf-edit.md) can add or remove comments and grow the database. |
+| [Saved Ghidra traces](docs/lanes/trace.md) | `trace` reads stored threads and snapshots. Open a timeline with `--timeline`. |
+| [Windows objects](docs/lanes/coff.md) | `coff` reads sections, symbols and relocations. [PDB](docs/lanes/pdb.md) reads debug metadata and a subset of CodeView types. |
+| [Static libraries](docs/lanes/library.md) | `library` lists embedded members and their symbol index or exports one member by ID. |
+| [Processor catalog](docs/lanes/languages.md) | `languages` lists the installed definitions. Filter by processor or export language and compiler metadata as JSON. |
+| [Java classes](docs/lanes/jvm.md) | `jvm` reads class metadata and method code offsets. |
+| [C++ names](docs/lanes/demangle.md) | `demangle` decodes supported Itanium names and preserves unknown input. |
+| [Review conflicts](docs/lanes/review-merge.md) | `review merge` reconciles independent decisions. [Difference sets](docs/lanes/diff-sets.md) identify affected addresses. |
 | [Project browser](docs/lanes/workbench.md) | `workbench` opens a saved snapshot. Browse memory, types and metadata, follow references, edit and save. |
 | [Local history](docs/lanes/history.md) | `history save`, `history list`, `history browse` and `history export` record revisions, open them offline and recover exact bytes. |
 | [Program trees](docs/lanes/tree-edit.md) | `tree` lists, renames and moves groups and creates folders in a saved program. |
@@ -109,9 +127,13 @@ build/exsanguinate export-xml edited.json program.bytes > edited.xml
 
 Exsanguinate v1 project JSON keeps the `bloodwork_project` version field for compatibility. The exporter checks the digest and byte ranges. Omitting the sidecar produces metadata-only XML. A metadata-only file lacks the initialized memory Ghidra needs to reopen the original program.
 
+## Implementation notes
+
+Follow the native C printer through [control flow](docs/lanes/native-flow.md), [composite fields](docs/lanes/native-fields.md) and [enums, floats and strings](docs/lanes/native-enums.md). Related checks cover [C bitfield layout](docs/lanes/bitfields.md), [XML function records](docs/lanes/xml-records.md) and [Ghidra 12.2 interchange](docs/lanes/current-ghidra.md).
+
 ## What remains
 
-The native program analysis and C renderer focus on x86-64 and AArch64. The raw processor reader covers more architectures. Matching an instruction or a text expectation establishes only that specific behavior. Function starts inferred from frame patterns or callback pointers retain their evidence. The desktop tools, debugger, scripting, database writes and typed decompiler have substantial gaps.
+The native program analysis and C renderer focus on x86-64 and AArch64. The raw processor reader covers more architectures. Matching an instruction or a text expectation establishes only that specific behavior. Function starts inferred from frame patterns or callback pointers retain their evidence. Desktop docking, live debugging, extensions, multi-user projects and the full scripting API remain open. The native C run has 114 mismatches and 43 skipped checks.
 
 The current workbench accepts programs and raw inputs up to 2 MiB and attempts up to 8,192 instructions. Project JSON is limited to 16 MiB. Truncated listings are identified.
 

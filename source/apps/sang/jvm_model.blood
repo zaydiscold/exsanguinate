@@ -1,0 +1,186 @@
+// Reference: Ghidra 12.0.3 ClassFileJava, FieldInfoJava, MethodInfoJava,
+// CodeAttribute, LineNumberTableAttribute and SourceFileAttribute.
+namespace sang
+
+@derive(Copy)
+struct JvmLine {
+    pc: u64
+    line: u64
+}
+
+struct JvmCode {
+    offset: u64
+    length: u64
+    max_stack: u64
+    max_locals: u64
+    lines: Vec<JvmLine>
+}
+
+struct JvmMember {
+    name: str
+    descriptor: str
+    access_flags: u64
+    code: Option<JvmCode>
+}
+
+struct JvmClass {
+    name: str
+    superclass: Option<str>
+    minor: u64
+    major: u64
+    access_flags: u64
+    interfaces: Vec<str>
+    fields: Vec<JvmMember>
+    methods: Vec<JvmMember>
+    source_file: Option<str>
+}
+
+priv fn jvm_field_type(src: [u8], mut at: u64) fails { JvmError } {
+    let begin = at
+    while at < src.len && src[at] == '[' { at += 1 }
+    if at == src.len || at - begin > 255 { fail JvmError.BadDescriptor }
+    let tag = src[at]
+    at += 1
+    match tag {
+        'B' | 'C' | 'D' | 'F' | 'I' | 'J' | 'S' | 'Z' => {},
+        'L' => {
+            let part = at
+            while at < src.len && src[at] != ';' {
+                match src[at] {
+                    '.' | '[' => fail JvmError.BadDescriptor,
+                    '/' => {
+                        if part == at { fail JvmError.BadDescriptor }
+                        part = at + 1
+                    },
+                    _ => {},
+                }
+                at += 1
+            }
+            if at == src.len || part == at { fail JvmError.BadDescriptor }
+            at += 1
+        },
+        _ => fail JvmError.BadDescriptor,
+    }
+}
+
+priv fn jvm_descriptor(text: str, method: bool) fails { JvmError } {
+    let src: [u8] = text
+    let at: u64 = 0
+    if method {
+        if src.len == 0 || src[0] != '(' { fail JvmError.BadDescriptor }
+        at += 1
+        while at < src.len && src[at] != ')' { jvm_field_type(src, mut at)? }
+        if at == src.len { fail JvmError.BadDescriptor }
+        at += 1
+    }
+    if method && at < src.len && src[at] == 'V' { at += 1 }
+    else { jvm_field_type(src, mut at)? }
+    if at != src.len { fail JvmError.BadDescriptor }
+}
+
+priv fn jvm_code(mut c: JvmCursor, mut p: JvmPool, src: [u8]) -> JvmCode fails { JvmError } {
+    let max_stack = c.word(src)?
+    let max_locals = c.word(src)?
+    let length = c.dword(src)?
+    if length == 0 || length > 65535 { fail JvmError.BadCode }
+    let offset = c.take(length)?
+    let handlers = c.word(src)?
+    for _ in 0u64..handlers {
+        let begin = c.word(src)?
+        let end = c.word(src)?
+        let handler = c.word(src)?
+        let catch_type = c.word(src)?
+        if begin >= end || end > length || handler >= length { fail JvmError.BadCode }
+        if catch_type != 0 {
+            let _ = p.class_name(src, catch_type)?
+        }
+    }
+    let lines: Vec<JvmLine> = []
+    let count = c.word(src)?
+    for _ in 0u64..count {
+        let attribute = jvm_attribute(mut c, mut p, src)?
+        if attribute.name == "Code" || attribute.name == "SourceFile" { fail JvmError.BadAttribute }
+        if attribute.name != "LineNumberTable" { continue }
+        let body = attribute.body
+        let entries = body.word(src)?
+        if body.end - body.at != entries * 4 { fail JvmError.BadAttribute }
+        for _ in 0u64..entries {
+            let pc = body.word(src)?
+            let line = body.word(src)?
+            if pc >= length { fail JvmError.BadLineNumber }
+            lines.push(JvmLine { pc, line })
+        }
+    }
+    if c.at != c.end { fail JvmError.BadAttribute }
+    JvmCode { offset, length, max_stack, max_locals, lines: move lines }
+}
+
+priv fn jvm_members(mut c: JvmCursor, mut p: JvmPool, src: [u8], method: bool)
+    -> Vec<JvmMember> fails { JvmError } {
+    let members: Vec<JvmMember> = []
+    let count = c.word(src)?
+    for _ in 0u64..count {
+        let access_flags = c.word(src)?
+        let name = p.text(src, c.word(src)?)?
+        if name == "" { fail JvmError.BadText }
+        let descriptor = p.text(src, c.word(src)?)?
+        jvm_descriptor(descriptor, method)?
+        let attributes = c.word(src)?
+        let code: Option<JvmCode> = .None
+        let no_code = !method || (access_flags & 0x0500) != 0
+        for _ in 0u64..attributes {
+            let attribute = jvm_attribute(mut c, mut p, src)?
+            match attribute.name {
+                "Code" => {
+                    if no_code || code is .Some { fail JvmError.BadAttribute }
+                    let body = attribute.body
+                    code = .Some(jvm_code(mut body, mut p, src)?)
+                },
+                "SourceFile" | "LineNumberTable" => fail JvmError.BadAttribute,
+                _ => {},
+            }
+        }
+        if !no_code && code is .None { fail JvmError.BadCode }
+        members.push(JvmMember { name: move name, descriptor: move descriptor, access_flags, code: move code })
+    }
+    move members
+}
+
+fn jvm_parse(src: [u8]) -> JvmClass fails { JvmError } {
+    let c = JvmCursor { at: 0, end: src.len }
+    if c.dword(src)? != 0xcafebabe { fail JvmError.BadMagic }
+    let minor = c.word(src)?
+    let major = c.word(src)?
+    if major < 45 || major > 67 || (minor != 0 && !(major == 45 && minor <= 3)) {
+        fail JvmError.UnsupportedVersion
+    }
+    let p = jvm_pool(mut c, src)?
+    let access_flags = c.word(src)?
+    if (access_flags & 0x8000) != 0 { fail JvmError.UnsupportedModule }
+    let name = p.class_name(src, c.word(src)?)?
+    let parent = c.word(src)?
+    if (parent == 0) != (name == "java/lang/Object") { fail JvmError.BadConstantIndex }
+    let superclass: Option<str> = if parent == 0 { .None } else { .Some(p.class_name(src, parent)?) }
+    let interfaces: Vec<str> = []
+    let count = c.word(src)?
+    for _ in 0u64..count { interfaces.push(p.class_name(src, c.word(src)?)?) }
+    let fields = jvm_members(mut c, mut p, src, false)?
+    let methods = jvm_members(mut c, mut p, src, true)?
+    let attributes = c.word(src)?
+    let source_file: Option<str> = .None
+    for _ in 0u64..attributes {
+        let attribute = jvm_attribute(mut c, mut p, src)?
+        match attribute.name {
+            "SourceFile" => {
+                let body = attribute.body
+                if source_file is .Some || body.end - body.at != 2 { fail JvmError.BadAttribute }
+                source_file = .Some(p.text(src, body.word(src)?)?)
+            },
+            "Code" | "LineNumberTable" => fail JvmError.BadAttribute,
+            _ => {},
+        }
+    }
+    if c.at != c.end { fail JvmError.TrailingData }
+    JvmClass { name: move name, superclass: move superclass, minor, major, access_flags,
+        interfaces: move interfaces, fields: move fields, methods: move methods, source_file: move source_file }
+}

@@ -1,0 +1,55 @@
+namespace sang
+
+priv fn prototype_stack_offset(text: str) -> i64 fails { PrototypeEditError } {
+    let negative = text.starts_with("-")
+    let digits = text[if negative { 1u64 } else { 0u64 }..text.len]
+    let raw = try { number(digits)? } catch { _ => fail PrototypeEditError.InvalidStackFrame }
+    if negative {
+        if raw > 2147483648 { fail PrototypeEditError.InvalidStackFrame }
+        return -raw.to_i64()
+    }
+    if raw > 4294967295 { fail PrototypeEditError.InvalidStackFrame }
+    if raw > 2147483647 { return raw.to_i64() - 4294967296 }
+    raw.to_i64()
+}
+
+// PROGRAM XML stores stack parameters and locals in the same list. For
+// the supported downward-growing stacks, PARAM_OFFSET separates the two.
+priv fn prototype_stack_frame(mut out: std.bytes.Bytes, frame: std.json.DocNode) fails { PrototypeEditError } {
+    try { graphio_unique(frame)? } catch { _ => fail PrototypeEditError.InvalidStackFrame }
+    out.push_str("\"stack_frame\":{")
+    let first = true
+    let fields = frame.fields()
+    while fields.next(frame) is .Some(field) {
+        let key = field.key_str()
+        if key == "bytes_purged" || key == "children" { continue }
+        if !first { out.push_byte(',') }
+        first = false
+        prototype_field(mut out, field)
+    }
+    if frame.get("children") is .Some(vars) {
+        if !vars.is_array() { fail PrototypeEditError.InvalidStackFrame }
+        if vars.len() != 0 {
+            let boundary = prototype_stack_offset(export_xml_text(frame, "param_offset"))?
+            let it = vars.elems()
+            let children = false
+            while it.next(vars) is .Some(row) {
+                try { graphio_unique(row)? } catch { _ => fail PrototypeEditError.InvalidStackFrame }
+                if export_xml_text(row, "kind") != "stack_var" { fail PrototypeEditError.InvalidStackFrame }
+                let modern = export_xml_text(row, "stack_ptr_offset")
+                let legacy = export_xml_text(row, "offset")
+                if (modern == "") == (legacy == "") { fail PrototypeEditError.InvalidStackFrame }
+                let offset = prototype_stack_offset(if modern != "" { modern } else { legacy })?
+                if offset >= boundary { continue }
+                if !children {
+                    if !first { out.push_byte(',') }
+                    out.push_str("\"children\":[")
+                    children = true
+                } else { out.push_byte(',') }
+                out.push_bytes(row.raw_bytes())
+            }
+            if children { out.push_byte(']') }
+        }
+    }
+    out.push_byte('}')
+}

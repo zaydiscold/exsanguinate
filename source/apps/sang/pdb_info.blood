@@ -1,0 +1,79 @@
+/// Info stream identity and named stream map. Format reference: Ghidra Features/PDB
+/// (Apache-2.0), Pdb700, AbstractPdb and NameTable.
+namespace sang
+
+priv fn pdb_guid(data: [u8], mut out: std.bytes.Bytes) fails { PdbError } {
+    pdb_bound(data, 0, 16)?
+    out.push_hex(pdb_u32(data, 0)?, 8, std.enc.Case.Lower)
+    out.push_byte('-')
+    out.push_hex(pdb_u16(data, 4)?, 4, std.enc.Case.Lower)
+    out.push_byte('-')
+    out.push_hex(pdb_u16(data, 6)?, 4, std.enc.Case.Lower)
+    out.push_byte('-')
+    for i in 8u64..16 {
+        if i == 10 { out.push_byte('-') }
+        out.push_hex(data[i].to_u64(), 2, std.enc.Case.Lower)
+    }
+}
+
+priv fn pdb_named_bitvector(data: [u8], at: u64, capacity: u64) -> (u64, u64) fails { PdbError } {
+    let words = pdb_u32(data, at)?
+    pdb_bound(data, at + 4, words * 4)?
+    let count: u64 = 0
+    for i in 0u64..words {
+        let bits = pdb_u32(data, at + 4 + i * 4)?
+        let start_bit = i * 32
+        if bits != 0 && (start_bit >= capacity || (capacity - start_bit < 32 && bits >> (capacity - start_bit) != 0)) {
+            fail PdbError.Layout
+        }
+        count += bits.popcount()
+    }
+    (at + 4 + words * 4, count)
+}
+
+fn pdb_info(data: [u8], streams: Vec<PdbStream>, mut out: std.bytes.Bytes) fails { PdbError } {
+    pdb_bound(data, 0, 32)?
+    let version = pdb_u32(data, 0)?
+    if version != 20000404 && version != 20030901 && version != 20091201 && version != 20140508 {
+        fail PdbError.Unsupported
+    }
+    let signature = pdb_u32(data, 4)?
+    let age = pdb_u32(data, 8)?
+    out.push_str("{\"version\":${version},\"signature\":${signature},\"age\":${age},\"guid\":\"")
+    pdb_guid(data[12..28], mut out)?
+    out.push_str("\",\"named_streams\":[")
+    let name_bytes = pdb_u32(data, 28)?
+    pdb_bound(data, 32, name_bytes)?
+    let names = data[32..32 + name_bytes]
+    let table = 32 + name_bytes
+    let entries = pdb_u32(data, table)?
+    let capacity = pdb_u32(data, table + 4)?
+    if entries > capacity { fail PdbError.Layout }
+    let (present_end, present_count) = pdb_named_bitvector(data, table + 8, capacity)?
+    if present_count != entries { fail PdbError.Layout }
+    let (pairs, _) = pdb_named_bitvector(data, present_end, capacity)?
+    pdb_bound(data, pairs, entries * 8)?
+    for i in 0u64..entries {
+        let at = pairs + i * 8
+        let offset = pdb_u32(data, at)?
+        let index = pdb_u32(data, at + 4)?
+        if index >= streams.len() || streams[index].size == PDB_ABSENT { fail PdbError.Layout }
+        let (name, _) = pdb_string(names, offset)?
+        if i != 0 { out.push_byte(',') }
+        out.push_str("{\"name\":")
+        bw.push_json(mut out, name)
+        out.push_str(",\"stream\":${index}}")
+    }
+    out.push_str("],\"features\":[")
+    let at = pairs + entries * 8
+    let first = true
+    while at < data.len() {
+        let feature = pdb_u32(data, at)?
+        if feature == 0x494e494d { fail PdbError.Unsupported }
+        if !first { out.push_byte(',') }
+        out.push_u64(feature)
+        first = false
+        at += 4
+    }
+    out.push_str("]}")
+}

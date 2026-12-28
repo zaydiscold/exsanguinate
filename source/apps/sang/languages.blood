@@ -1,0 +1,97 @@
+namespace sang
+
+priv fn lang_field(mut out: std.bytes.Bytes, key: str, value: str) {
+    out.push_str(",\"$key\":")
+    bw.push_json(mut out, value)
+}
+
+priv fn lang_json(mut out: std.bytes.Bytes, row: LanguageDescription) {
+    out.push_str("{\"id\":")
+    bw.push_json(mut out, row.spec.id)
+    lang_field(mut out, "processor", row.processor)
+    lang_field(mut out, "endian", row.endian)
+    lang_field(mut out, "instruction_endian", row.instruction_endian)
+    out.push_str(",\"bits\":${row.bits},\"deprecated\":")
+    out.push_str(if row.spec.old { "true" } else { "false" })
+    lang_field(mut out, "variant", row.variant)
+    lang_field(mut out, "version", row.version)
+    lang_field(mut out, "description", row.description)
+    lang_field(mut out, "sla", row.spec.sla)
+    lang_field(mut out, "pspec", row.spec.processor)
+    lang_field(mut out, "default_compiler", row.compilers[0].id)
+    out.push_str(",\"compilers\":[")
+    for i in 0u64..row.compilers.len() {
+        if i > 0 { out.push_byte(',') }
+        let c = row.compilers[i]
+        out.push_str("{\"id\":")
+        bw.push_json(mut out, c.id)
+        lang_field(mut out, "name", c.name)
+        lang_field(mut out, "spec", c.spec)
+        out.push_byte('}')
+    }
+    out.push_str("],\"aliases\":[")
+    for i in 0u64..row.aliases.len() {
+        if i > 0 { out.push_byte(',') }
+        let a = row.aliases[i]
+        out.push_str("{\"tool\":")
+        bw.push_json(mut out, a.tool)
+        lang_field(mut out, "name", a.name)
+        out.push_byte('}')
+    }
+    out.push_str("],\"truncate_space\":[")
+    for i in 0u64..row.truncations.len() {
+        if i > 0 { out.push_byte(',') }
+        let s = row.truncations[i]
+        out.push_str("{\"space\":")
+        bw.push_json(mut out, s.space)
+        out.push_str(",\"size\":${s.size}}")
+    }
+    out.push_str("]}")
+}
+
+priv fn lang_usage() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage: exsanguinate languages PROCESSORS_DIR [--json] [--processor NAME]")
+    2
+}
+
+fn languages_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() < 2 || args[1] == "" || args[1].starts_with("--") { return lang_usage() }
+    if args.len() == 2 {
+        return try { catalog_command(args)? } catch {
+            std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("exsanguinate languages: ${kind.message()}"); 2 },
+            err => { std.sys.Stdio.eprintln("exsanguinate languages: $err"); 1 },
+        }
+    }
+    let processor = ""
+    let json = false
+    let i = 2u64
+    while i < args.len() {
+        if args[i] == "--json" && !json { json = true }
+        else if args[i] == "--processor" && processor == "" && i + 1 < args.len() {
+            i += 1
+            if args[i].trim() == "" || args[i].starts_with("--") { return lang_usage() }
+            processor = std.text.ascii_lower_str(args[i])
+        } else { return lang_usage() }
+        i += 1
+    }
+    let rows = try { language_descriptions(args[1])? } catch {
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("exsanguinate languages: ${kind.message()}"); return 2 },
+        LanguageInputError { message } => { std.sys.Stdio.eprintln("exsanguinate languages: $message"); return 1 },
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"bloodwork_languages\":1,\"languages\":[")
+    let count = 0u64
+    for row in rows {
+        if processor != "" && std.text.ascii_lower_str(row.processor) != processor { continue }
+        if count != 0 { out.push_byte(',') }
+        lang_json(mut out, row)
+        count += 1
+    }
+    if count == 0 {
+        std.sys.Stdio.eprintln("exsanguinate languages: unknown processor $processor")
+        return 2
+    }
+    out.push_str("]}\n")
+    std.sys.Stdio.write_out(out.view_of())?
+    0
+}

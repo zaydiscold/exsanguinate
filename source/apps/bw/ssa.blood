@@ -733,6 +733,15 @@ fn Ssa.is_spacebase(s: Ssa, id: u32) -> bool {
     s.nodes[x.to_u64()].tag == Tag.Param && s.nodes[x.to_u64()].x == slot
 }
 
+/// Entry-relative byte offset and width of a merged stack value.
+pub fn Ssa.stack_slot(s: Ssa, id: u32) -> Option<(i64, u8)> {
+    let x = s.real(id)
+    if x == NIL { return .None }
+    let n = s.nodes[x.to_u64()]
+    if n.tag != Tag.Phi || n.x < TRACKED || n.x - TRACKED >= s.slots.len() { return .None }
+    .Some(s.slots[n.x - TRACKED])
+}
+
 /// The distance of `id` from the stack pointer at entry, if it is a fixed one.
 pub fn Ssa.stack_offset(s: Ssa, id: u32) -> Option<i64> {
     let x = s.real(id)

@@ -1,0 +1,112 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0 (the "License").
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+// http://www.apache.org/licenses/LICENSE-2.0
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// Schema navigation from XmlSchemaContext, TraceObjectSchema and KeyPath.
+namespace sang
+
+struct TraceSchema {
+    root: str = ""
+    scope: bool = false
+    event: str = "_event_thread"
+    canonical: Map<str, bool> = Map.new()
+    threads: Map<str, bool> = Map.new()
+    display: Map<str, str> = Map.new()
+    links: Map<str, str> = Map.new()
+}
+
+priv fn trace_schema(src: [u8], h: DbHeader, tables: Vec<DbTable>) -> TraceSchema fails { DocError } {
+    let rows = trace_rows(src, h, tables, "ObjectSchema", 0, [4u8,4])?
+    if rows.len() == 0 { return TraceSchema {} }
+    if rows.len() != 1 || rows[0].key != 0 { fail DocError.InvalidSpec }
+    let data = db_record(src, h, rows[0])?
+    let context = gzf_db_string(data.view_of(), 0)?
+    let root = gzf_db_string(data.view_of(), 4 + context.len)?
+    if data.len() != 8 + context.len + root.len || root == "" { fail DocError.InvalidRecord }
+    let schema = TraceSchema { root: root.clone() }
+    let bytes = std.bytes.of_str(context)
+    let d = Document.open(bytes, "context")
+    let owner = ""
+    let seen: Map<str, bool> = Map.new()
+    while d.next(bytes)? is .Some(t) {
+        if t.kind != xml.TokenKind.StartTag && t.kind != xml.TokenKind.EmptyTag { continue }
+        if d.depth == 0 { continue }
+        let name = attr(t, bytes, "name")
+        if d.depth == 1 {
+            if d.tag != "schema" || name == "" || seen.contains(name) { fail DocError.InvalidRecord }
+            seen.insert(name.clone(), true)
+            if attr(t, bytes, "canonical") == "yes" { schema.canonical.insert(name.clone(), true) }
+            owner = move name
+            continue
+        }
+        if d.depth != 2 { fail DocError.InvalidSpec }
+        if d.tag == "interface" {
+            if name == "Thread" { schema.threads.insert(owner.clone(), true) }
+            if name == "EventScope" && owner == root { schema.scope = true }
+        } else if d.tag == "attribute-alias" {
+            let from = attr(t, bytes, "from")
+            let to = attr(t, bytes, "to")
+            if from == "" || to == "" { fail DocError.InvalidRecord }
+            if from == "_display" { schema.display.insert(owner.clone(), to.clone()) }
+            if from == "_event_thread" && owner == root { schema.event = move to }
+        } else if d.tag == "attribute" || d.tag == "element" {
+            let target = attr(t, bytes, "schema")
+            let index = if d.tag == "element" { attr(t, bytes, "index") } else { name.clone() }
+            let key = "${owner.len}:$owner${d.tag}:$index"
+            if target == "" || schema.links.contains(key) { fail DocError.InvalidRecord }
+            schema.links.insert(move key, move target)
+        } else { fail DocError.InvalidSpec }
+    }
+    if !seen.contains(root) { fail DocError.InvalidRecord }
+    if schema.threads.contains(root) { fail DocError.InvalidSpec }
+    move schema
+}
+
+// Resolve exact attributes and bracketed indices before their schema defaults.
+// Punctuation in a parenthesized attribute is part of its name.
+priv fn trace_path_schema(schema: TraceSchema, path: str) -> (str, bool) fails { DocError } {
+    let owner = schema.root.clone()
+    let data = std.bytes.of_str(path)
+    let pos = 0u64
+    let canonical = false
+    while pos < path.len {
+        let kind = "attribute"
+        let part = ""
+        if data[pos] == '[' {
+            kind = "element"
+            pos += 1
+            let start = pos
+            while pos < path.len && data[pos] != ']' { pos += 1 }
+            if pos == path.len { fail DocError.InvalidRecord }
+            part = path[start..pos]
+            pos += 1
+        } else {
+            if pos > 0 {
+                if data[pos] != '.' { fail DocError.InvalidRecord }
+                pos += 1
+            }
+            let start = pos
+            let depth = 0u64
+            while pos < path.len {
+                let byte = data[pos]
+                if depth == 0 && (byte == '.' || byte == '[') { break }
+                if byte == '(' { depth += 1 }
+                if byte == ')' && depth > 0 { depth -= 1 }
+                pos += 1
+            }
+            if pos == start { fail DocError.InvalidRecord }
+            part = path[start..pos]
+        }
+        canonical = schema.canonical.contains(owner)
+        let prefix = "${owner.len}:$owner$kind:"
+        owner = schema.links.get_cloned("$prefix$part") ?? (schema.links.get_cloned(prefix) ?? return ("", false))
+    }
+    (move owner, canonical)
+}

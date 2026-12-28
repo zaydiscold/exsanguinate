@@ -1,0 +1,71 @@
+namespace sang
+
+priv fn jvm_code_json(mut out: std.bytes.Bytes, code: JvmCode) {
+    out.push_str("{\"offset\":${code.offset},\"end\":${code.offset + code.length},\"length\":${code.length}")
+    out.push_str(",\"max_stack\":${code.max_stack},\"max_locals\":${code.max_locals},\"lines\":[")
+    for i in 0u64..code.lines.len() {
+        if i != 0 { out.push_byte(',') }
+        let row = code.lines[i]
+        out.push_str("{\"pc\":${row.pc},\"line\":${row.line}}")
+    }
+    out.push_str("]}")
+}
+
+priv fn jvm_members_json(mut out: std.bytes.Bytes, members: Vec<JvmMember>, methods: bool) {
+    for i in 0u64..members.len() {
+        if i != 0 { out.push_byte(',') }
+        let row = members[i]
+        out.push_str("{\"name\":")
+        bw.push_json(mut out, row.name)
+        out.push_str(",\"descriptor\":")
+        bw.push_json(mut out, row.descriptor)
+        out.push_str(",\"access_flags\":${row.access_flags}")
+        if methods {
+            out.push_str(",\"code\":")
+            if row.code is .Some(code) { jvm_code_json(mut out, code) }
+            else { out.push_str("null") }
+        }
+        out.push_byte('}')
+    }
+}
+
+priv fn jvm_nullable_json(mut out: std.bytes.Bytes, value: Option<str>) {
+    if value is .Some(text) { bw.push_json(mut out, text) }
+    else { out.push_str("null") }
+}
+
+priv fn jvm_json(class: JvmClass) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"bloodwork_jvm_class\":1,\"name\":")
+    bw.push_json(mut out, class.name)
+    out.push_str(",\"superclass\":")
+    jvm_nullable_json(mut out, class.superclass)
+    out.push_str(",\"minor_version\":${class.minor},\"major_version\":${class.major},\"access_flags\":${class.access_flags}")
+    out.push_str(",\"source_file\":")
+    jvm_nullable_json(mut out, class.source_file)
+    out.push_str(",\"interfaces\":[")
+    for i in 0u64..class.interfaces.len() {
+        if i != 0 { out.push_byte(',') }
+        bw.push_json(mut out, class.interfaces[i])
+    }
+    out.push_str("],\"fields\":[")
+    jvm_members_json(mut out, class.fields, false)
+    out.push_str("],\"methods\":[")
+    jvm_members_json(mut out, class.methods, true)
+    out.push_str("]}\n")
+    move out
+}
+
+fn jvm_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() != 2 {
+        std.sys.Stdio.eprintln("usage: exsanguinate jvm FILE")
+        return 2
+    }
+    let src = std.sys.Fs.read_regular_bounded(args[1], 4194304)?
+    let class = try { jvm_parse(src.view_of())? } catch {
+        err => { std.sys.Stdio.eprintln("exsanguinate jvm: $err"); return 1 },
+    }
+    let out = jvm_json(class)
+    std.sys.Stdio.write_out(out.view_of())?
+    0
+}

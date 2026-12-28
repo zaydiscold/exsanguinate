@@ -1,0 +1,182 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0. See LICENSE-GHIDRA.txt.
+// ArraySequence::formByteArray, constseq.cc. Both supported targets are
+// little endian. Only join adjacent statements in one mapped character array.
+namespace sang
+
+fn dt_constant_copy(width: u64, value: u64, unit: u64) -> Option<DtCopy> {
+    if width == 0 || width > 8 { return .None }
+    let raw: Vec<u8> = []
+    for j in 0u64..width { raw.push(((value >> (8*j)) & 255).to_u8()) }
+    dt_char_copy(raw,unit)
+}
+
+/// Preserve UTF-8 in narrow literals. Wide literals are restricted to
+/// ASCII code points with all remaining bytes of each code unit zero.
+priv fn dt_char_copy(raw: Vec<u8>, unit: u64) -> Option<DtCopy> {
+    if unit != 1 && unit != 2 && unit != 4 { return .None }
+    if raw.len() < 4*unit || raw.len() > 512 || raw.len() % unit != 0 { return .None }
+    let parts: Vec<DtCopyPart> = []
+    let out = std.bytes.Bytes.new()
+    let count: u64 = 0
+    for k in 0u64..raw.len()/unit {
+        let c = raw[k*unit]
+        for j in 1u64..unit { if raw[k*unit+j] != 0 { return .None } }
+        if unit != 1 && c > 126 { return .None }
+        count += 1
+        if c == 0 {
+            if count < 4 { return .None }
+            parts.push(DtCopyPart { text: out.to_str() ?? return .None, count })
+            count = 0
+            out = std.bytes.Bytes.new()
+            continue
+        }
+        match c {
+            9 => out.push_str("\\t"), 10 => out.push_str("\\n"), 13 => out.push_str("\\r"),
+            34 | 63 | 92 => { out.push_byte(92); out.push_byte(c) },
+            _ => {
+                if c < 32 || c == 127 { return .None }
+                out.push_byte(c)
+            },
+        }
+    }
+    if count != 0 {
+        if count < 4 { return .None }
+        parts.push(DtCopyPart { text: out.to_str() ?? return .None, count })
+    }
+    .Some(DtCopy { dest: "", unit, parts: move parts, size: raw.len() })
+}
+
+/// The range checker uses unsigned byte strides. Supply those strides
+/// only for this pass, retaining the actual declaration as its type proof.
+priv fn dt_character_ranges(script: DtScript, index: u64, symbols: Vec<bw.Sym>, calls: Vec<DtCallProto>) -> Vec<bw.ObjectRange> {
+    let commands: Vec<str> = []
+    let names: Map<str,u64> = Map.new()
+    let seen: u64 = 0
+    for line in script.commands {
+        let w = std.text.split_whitespace(line)
+        if w.len() == 2 && w[0] == "print" && w[1] == "C" {
+            commands.push(line.clone())
+            if seen == index { break }
+            seen += 1
+            continue
+        }
+        if w.len() == 5 && w[0] == "map" && w[1] == "addr" && !w[2].starts_with("s0x") && dt_char_width(w[3]) != 0 {
+            let unit = dt_char_width(w[3])
+            let element = if unit == 1 { "byte" } else { "uint$unit" }
+            commands.push("map addr ${w[2]} $element ${w[4]}")
+            if (try w[4].find("[")) is .Ok(end) { names.insert(w[4][0..end].clone(),unit) }
+        } else { commands.push(line.clone()) }
+    }
+    let typed = DtScript { commands: move commands, checks: [] }
+    let ranges = dt_address_ranges(typed,index,symbols,calls)
+    let valid: Vec<bw.ObjectRange> = []
+    for range in ranges {
+        let unit = names.get(range.name) ?? continue
+        if range.strides == [unit] { valid.push(range.clone()) }
+    }
+    move valid
+}
+
+priv fn dt_data_store(row: str) -> Option<(u64,u64,u64)> {
+    let (width, dest, expr) = dt_simple_store(row)?
+    if !dest.starts_with("data_") || dest.len <= 5 { return .None }
+    let addr = dt_native_address(dest[5..dest.len]) ?? return .None
+    .Some((addr,width,dt_call_literal(expr)?))
+}
+
+priv fn dt_store_sequence(rows: Vec<str>, first: u64, r: bw.ObjectRange, mode: str) -> Option<(u64,str)> {
+    let begin = r.extent
+    let end: u64 = 0
+    let raw: Map<u64,u8> = Map.new()
+    let k = first
+    while k < rows.len() {
+        let .Some((addr,width,value)) = dt_data_store(rows[k].trim()) else { break }
+        if addr < r.addr || addr-r.addr >= r.extent { break }
+        let offset = addr-r.addr
+        if width > r.extent-offset { return .None }
+        if begin > offset { begin = offset }
+        if end < offset+width { end = offset+width }
+        if end-begin > 512 { return .None }
+        for j in 0u64..width {
+            if (try raw.get(offset+j)) is .Ok(_) { return .None }
+            raw.insert(offset+j, ((value >> (8*j)) & 255).to_u8())
+        }
+        k += 1
+    }
+    if k == first { return .None }
+    let data: Vec<u8> = []
+    for j in begin..end { data.push(raw.get(j) ?? return .None) }
+    if r.strides.len() != 1 { return .None }
+    let copy = dt_char_copy(data,r.strides[0])?
+    let n = rows[first].find("*") ?? return .None
+    let rendered = dt_copy_render(copy,r.name,begin,rows[first][0..n],mode)?
+    .Some((k,move rendered))
+}
+
+fn dt_global_strings(p: bw.Program, script: DtScript, index: u64, calls: Vec<DtCallProto>, text: str) -> Option<str> {
+    let ranges = dt_character_ranges(script,index,p.im.syms,calls)
+    if ranges.len() == 0 { return .None }
+    let rows = std.text.split(text.trim(), "\n")
+    let mode = dtprint_format(script,index)
+    let k: u64 = 0
+    let out = ""
+    let hit = false
+    while k < rows.len() {
+        if dt_data_store(rows[k].trim()) is .Some((addr,_,_)) {
+            let r = for j in 0u64..ranges.len() {
+                if addr >= ranges[j].addr && addr-ranges[j].addr < ranges[j].extent { break j }
+            } else { return .None }
+            if dt_enum_has_word(text,ranges[r].name) { return .None }
+            let (next,rendered) = dt_store_sequence(rows,k,ranges[r],mode)?
+            k = next
+            out.push(rendered)
+            hit = true
+            continue
+        }
+        if rows[k].contains("data_") { return .None }
+        out.push(rows[k]); out.push("\n")
+        k += 1
+    }
+    if !hit { return .None }
+    .Some(move out)
+}
+
+test "mapped character stores must cover each byte exactly once" {
+    let script = DtScript { commands: ["map addr r0x2100 char buffer[12]", "print C"], checks: [] }
+    let ranges = dt_character_ranges(script,0,[],[])
+    assert ranges.len() == 1
+    let rows: Vec<str> = ["*(uint8_t *)data_2104 = 0;", "*(uint32_t *)data_2100 = 0x44434241;"]
+    assert dt_store_sequence(rows,0,ranges[0],"best") == .Some((2,"builtin_strncpy(buffer,\"ABCD\",5);\n"))
+    rows[0] = "*(uint8_t *)data_2105 = 0;"
+    assert dt_store_sequence(rows,0,ranges[0],"best") is .None
+    rows[0] = "*(uint8_t *)data_2103 = 0;"
+    assert dt_store_sequence(rows,0,ranges[0],"best") is .None
+    assert dt_char_copy([65,66,0,67],1) is .None
+    assert dt_char_copy([65,66,67,192],1) is .None
+}
+
+test "wide mapped copies count elements, preserve nulls and reject partial code units" {
+    let script = DtScript { commands: ["map addr r0x2100 wchar2 words[12]", "map addr r0x2200 wchar4 letters[6]", "print C"], checks: [] }
+    let ranges = dt_character_ranges(script,0,[],[])
+    assert ranges.len() == 2
+    let rows: Vec<str> = ["*(uint64_t *)data_2102 = 0x0044004300420041ull;"]
+    assert dt_store_sequence(rows,0,ranges[0],"best") == .Some((1,"builtin_memcpy(words + 1,u\"ABCD\",8);\n"))
+    rows[0] = "*(uint64_t *)data_2101 = 0x0044004300420041ull;"
+    assert dt_store_sequence(rows,0,ranges[0],"best") is .None
+    rows[0] = "*(uint64_t *)data_2204 = 0x0000004200000041ull;"
+    rows.push("*(uint64_t *)data_220c = 0x43;")
+    assert dt_store_sequence(rows,0,ranges[1],"best") == .Some((2,"builtin_wcsncpy(letters + 1,L\"ABC\",4);\n"))
+    assert dt_char_copy([65,1,66,0,67,0,68,0],2) is .None
+    assert dt_char_copy([65,0,66,0,67,0,68,0,69],2) is .None
+    let .Some(pair) = dt_char_copy([65,66,67,0,68,69,70,71],1) else { assert false; return }
+    assert dt_copy_render(pair,"dst",0,"","best") == .Some("builtin_strncpy(dst,\"ABC\",4);\nbuiltin_strncpy(dst + 4,\"DEFG\",4);\n")
+}
+
+test "only visible character arrays authorize global copy syntax" {
+    let script = DtScript { commands: ["map addr r0x2100 byte buffer[12]", "print C", "map addr r0x2200 char buffer[12]", "print C"], checks: [] }
+    assert dt_character_ranges(script,0,[],[]).len() == 0
+    assert dt_character_ranges(script,1,[],[]).len() == 0
+    script.commands[2] = "map addr s0x10 char buffer[12]"
+    assert dt_character_ranges(script,1,[],[]).len() == 0
+}

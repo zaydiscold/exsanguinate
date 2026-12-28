@@ -114,12 +114,124 @@ fn dt_readonly_enabled(script: DtScript, index: u64) -> bool {
             if seen == index { return enabled }
             seen += 1
         }
-        if line.contains("volatile") { return false }
+        if words[0] != "comment" && line.contains("volatile") { return false }
         if words.len() >= 2 && words[0] == "option" && words[1] == "readonly" {
             enabled = words.len() == 3 && words[2] == "on"
         }
     }
     false
+}
+
+fn dt_flow_mappings(mut program: bw.Program, image: DtImage, script: DtScript, index: u64, calls: Vec<DtCallProto>, bytes: [u8], i: u64) {
+    program.print_calls = Map.new()
+    program.flow_marks = []
+    program.flow_comments = []
+    program.inline_options = Map.new()
+    program.inline_entry = .Some(program.funcs[i].addr)
+    let seen: u64 = 0
+    let symbols: Vec<bw.Sym> = []
+    for symbol in image.symbols {
+        if symbol.address.space == "ram" { symbols.push(bw.Sym { addr: symbol.address.offset, name: symbol.name.clone() }) }
+    }
+    for line in script.commands {
+        let words = std.text.split_whitespace(line)
+        if words.len() == 0 { continue }
+        if words[0] == "quit" { return }
+        if words.len() == 2 && words[0] == "print" && words[1] == "C" {
+            if seen == index { break }
+            seen += 1
+        }
+        if words.len() >= 4 && words[0] == "map" && (words[1] == "fun" || words[1] == "function") {
+            let addr = dt_native_address(words[2]) ?? continue
+            symbols.push(bw.Sym { addr, name: words[3].clone() })
+        }
+        if (words.len() == 3 || words.len() == 4) && words[0] == "option" && words[1] == "inline" {
+            let target = dt_call_symbol(symbols, words[2]) ?? continue
+            if !dt_parameter_name(words[2]) || program.function_at(target) is .None { continue }
+            program.inline_options.insert(target, words.len() == 3 || words[3] == "true")
+        }
+        if words.len() >= 4 && words[0] == "comment" && words[1] == "instr" {
+            let addr = dt_native_address(words[2]) ?? continue
+            let offset = line.find(words[2]) ?? continue
+            let text = line[offset + words[2].len..line.len].clone().trim()
+            if text.len == 0 || text.contains("/*") || text.contains("*/") || text.contains("\\") { continue }
+            let safe = for c in std.bytes.of_str(text) {
+                if c < 32 || c == 127 { break false }
+            } else { true }
+            if !safe { continue }
+            program.flow_marks.push(addr)
+            program.flow_comments.push((addr, text.clone()))
+        }
+        if words.len() == 4 && words[0] == "map" && words[1] == "label" {
+            let addr = dt_native_address(words[3]) ?? continue
+            program.flow_marks.push(addr)
+        }
+    }
+    if !dt_readonly_enabled(script, index) { return }
+    for name in ["printf", "puts"] {
+        let target = dt_call_symbol(symbols, name) ?? continue
+        let line = dtproto_declaration(script, index, name) ?? continue
+        let decl = std.text.replace(std.text.replace(line, " ", ""), "\t", "")
+        let params = if name == "printf" { "(char*,...);" } else {
+            let parsed = dt_parse_proto(line, 8) ?? continue
+            if parsed.names.len() != 1 { continue }
+            "(char*${parsed.names[0]});"
+        }
+        let ret = if decl == "parselineexternvoid$name$params" { bw.Ret.Nothing }
+            else if decl == "parselineexternint4$name$params" || decl == "parselineexternint$name$params" { bw.Ret.Int }
+            else { continue }
+        for call in calls {
+            if call.addr == target && call.proto.name != name { return }
+        }
+        program.literal_calls(bytes, i, target, name, ret)
+    }
+}
+
+/// Match the generated call expression only in the original code. An
+/// inserted string can itself contain another expression's exact spelling.
+priv fn dt_flow_strings(p: bw.Program, text: str) -> str {
+    if p.print_calls.len() == 0 { return text.clone() }
+    let out = std.bytes.Bytes.with_capacity(text.len)
+    let at: u64 = 0
+    while at < text.len {
+        let c = text.byte(at)
+        if c == 'p' && (at == 0 || !dt_identifier_byte(text.byte(at - 1))) {
+            let tail = text[at..text.len]
+            let size = for form in p.print_calls.values_view() {
+                let start = "${form.name}(${form.argument}"
+                if !tail.starts_with(start) { continue }
+                let rest = tail[start.len..tail.len]
+                if !rest.starts_with(")") && !rest.starts_with(", ") { continue }
+                out.push_str(form.name); out.push_byte('('); out.push_str(form.literal)
+                break start.len
+            } else { 0u64 }
+            if size != 0 { at += size; continue }
+        }
+        out.push_byte(c)
+        at += 1
+    }
+    out.to_str() ?? text.clone()
+}
+
+/// Keep script comments out of both parameter naming and string binding.
+/// Comments occupy a complete line, including those attached to a loop test.
+priv fn dt_flow_named(p: bw.Program, calls: Vec<DtCallProto>, addr: u64, sig: bw.Sig, text: str) -> str {
+    if !text.contains("/*") { return dt_flow_strings(p, dt_named_trial(calls, p, addr, sig, text)) }
+    let lines = std.text.split(text, "\n")
+    let code = std.bytes.Bytes.new()
+    for line in lines {
+        if !line.trim().starts_with("/*") { code.push_str(line) }
+        code.push_byte(10)
+    }
+    let clean = code.to_str() ?? return text.clone()
+    let named = std.text.split(dt_flow_strings(p, dt_named_trial(calls, p, addr, sig, clean)), "\n")
+    if named.len() < lines.len() { return text.clone() }
+    let out = std.bytes.Bytes.new()
+    for i in 0u64..lines.len() {
+        if i != 0 { out.push_byte(10) }
+        out.push_str(if lines[i].trim().starts_with("/*") { lines[i] } else { named[i] })
+    }
+    out.to_str() ?? text.clone()
 }
 
 fn dt_decompile_div(p: bw.Program, bytes: [u8], sigs: Vec<bw.Sig>, i: u64, script: DtScript, index: u64, calls: Vec<DtCallProto>) -> (str, str) {
@@ -130,6 +242,9 @@ fn dt_decompile_div(p: bw.Program, bytes: [u8], sigs: Vec<bw.Sig>, i: u64, scrip
     dt_argument_ranges(mut work.ssa.globals, p.im.arch, name, addr, sigs[i], calls, script, index)
     if dt_readonly_enabled(script, index) { work.fill_readonly(p.im, bytes) }
     let (text, bad) = bw.decompile_from(p, bytes, sigs, i, work)
+    if bad == "" && (p.print_calls.len() != 0 || p.flow_comments.len() != 0 || work.flow.inline_notes.len() != 0) {
+        text = dt_flow_named(p, calls, addr, sigs[i], text)
+    }
     if bad != "" || sigs[i].ret != .Nothing { return (move text, move bad) }
     let named = dt_named_trial(calls, p, addr, sigs[i], text)
     if dt_pointer_header(named, work.ssa.globals) is .Some(body) { text = move body }

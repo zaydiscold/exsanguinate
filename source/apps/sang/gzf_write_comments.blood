@@ -1,0 +1,88 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0 (the "License").
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+// http://www.apache.org/licenses/LICENSE-2.0
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// Encode the five nullable columns of Ghidra's CommentsDBAdapterV1.
+namespace sang
+
+struct GzfCommentRow {
+    key: u64
+    bytes: Vec<u8>
+}
+
+@derive(Copy)
+struct GzfCommentRange { key: u64, size: u64 }
+
+priv fn gzf_comment_ranges(original: std.json.DocNode) -> Vec<GzfCommentRange> fails { DocError } {
+    let memory = original.get("memory") ?? fail DocError.InvalidRecord
+    let cursor = memory.elems()
+    let ranges: Vec<GzfCommentRange> = []
+    while cursor.next(memory) is .Some(block) {
+        let key = number(gzf_field(block, "start_key")?)?
+        let length = block.get("size") ?? fail DocError.InvalidRecord
+        let size = length.as_u64() ?? fail DocError.InvalidRecord
+        // Only the leading segment is known to be contiguous in key space.
+        if key >> 60 == 2 { ranges.push(GzfCommentRange { key, size }) }
+    }
+    ranges.sort_by(|a: GzfCommentRange, b: GzfCommentRange| -> Ordering { a.key.cmp(b.key) })
+    move ranges
+}
+
+priv fn gzf_comment_column(label: str) -> u64 fails { DocError } {
+    match label {
+        "EOL" => 0,
+        "PRE" => 1,
+        "POST" => 2,
+        "PLATE" => 3,
+        "REPEATABLE" => 4,
+        _ => fail DocError.InvalidSpec,
+    }
+}
+
+priv fn gzf_finish_comment(key: u64, mut record: std.bytes.Bytes, column: u64, mut rows: Vec<GzfCommentRow>) {
+    for _ in column..5u64 { record.push_u32_be(0xffffffff) }
+    rows.push(GzfCommentRow { key, bytes: std.slice.to_vec(record.view_of()) })
+}
+
+fn gzf_comment_rows(original: std.json.DocNode, comments: std.json.DocNode) -> Vec<GzfCommentRow>
+    fails { DocError, GzfWriteLimit } {
+    if !comments.is_array() { fail DocError.InvalidRecord }
+    let ranges = gzf_comment_ranges(original)?
+    let block = 0u64
+    let rows: Vec<GzfCommentRow> = []
+    let cursor = comments.elems()
+    let key = 0u64
+    let column = 0u64
+    let record = std.bytes.Bytes.new()
+    while cursor.next(comments) is .Some(item) {
+        let next = number(gzf_field(item, "address_key")?)?
+        let field = gzf_comment_column(gzf_field(item, "type")?)?
+        if next < key || (next == key && field < column) { fail DocError.AmbiguousEdit }
+        if next != key {
+            if column != 0 { gzf_finish_comment(key, mut record, column, mut rows) }
+            record = std.bytes.Bytes.new()
+            column = 0
+            key = next
+        }
+        while block < ranges.len() && ranges[block].key <= key { block += 1 }
+        if block == 0 || key >> 32 != ranges[block - 1].key >> 32 ||
+            key - ranges[block - 1].key >= ranges[block - 1].size {
+            fail GzfWriteLimit { reason: "comment must be in the starting RAM segment of a mapped block" }
+        }
+        for _ in column..field { record.push_u32_be(0xffffffff) }
+        let text = gzf_field(item, "text")?
+        if text.contains("\0") { fail DocError.InvalidSpec }
+        record.push_u32_be(text.len.to_u32())
+        record.push_str(text)
+        column = field + 1
+    }
+    if column != 0 { gzf_finish_comment(key, mut record, column, mut rows) }
+    move rows
+}

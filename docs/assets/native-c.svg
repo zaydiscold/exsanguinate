@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="489" viewBox="0 0 800 326" role="img" aria-labelledby="title desc">
+<title id="title">Native C output on 530 text checks</title>
+<desc id="desc">Earlier build 169 matches. Exsanguinate 373 matches, 114 differences, 43 skipped. Ghidra 528 matches.</desc>
+<rect width="800" height="326" fill="#0c0811"/>
+<g fill="#fff3e3" font-family="sans-serif" font-size="23">
+<path fill="#fff3e3" d="M28 21l11 7-5 20zM56 21l-11 7 5 20z"/>
+<path fill="#ff494e" d="M40 28C39 36 34 44 34 48a6 6 0 0 0 12 0C46 44 41 36 40 28Z"/>
+<text x="74" y="49" font-size="30" font-weight="bold">Native C text</text>
+<text x="774" y="48" text-anchor="end" fill="#ff8b80">+204 matches · 0 lost</text>
+<path d="M0 75H800" stroke="#482535" stroke-width="2"/>
+<text x="26" y="117" font-weight="bold">Earlier build</text>
+<rect x="208.000" y="96" width="125.315" height="26" fill="#ff565f"/>
+<rect x="333.315" y="96" width="217.262" height="26" fill="#b38b9a"/>
+<rect x="550.577" y="96" width="50.423" height="26" fill="#674454"/>
+<text x="774" y="117" text-anchor="end">169 / 530</text>
+<text x="26" y="176" font-weight="bold">Exsanguinate</text>
+<rect x="208.000" y="155" width="276.583" height="26" fill="#ff565f"/>
+<rect x="484.583" y="155" width="84.532" height="26" fill="#b38b9a"/>
+<rect x="569.115" y="155" width="31.885" height="26" fill="#674454"/>
+<text x="774" y="176" text-anchor="end">373 / 530</text>
+<text x="26" y="235" font-weight="bold">Ghidra C++</text>
+<rect x="208.000" y="214" width="391.517" height="26" fill="#ff565f"/>
+<rect x="599.517" y="214" width="1.483" height="26" fill="#b38b9a"/>
+<text x="774" y="235" text-anchor="end">528 / 530</text>
+<rect x="26" y="283" width="19" height="19" rx="3" fill="#ff565f"/>
+<text x="56" y="301" fill="#d6b9bb">Matched</text>
+<rect x="251" y="283" width="19" height="19" rx="3" fill="#b38b9a"/>
+<text x="281" y="301" fill="#d6b9bb">Mismatched</text>
+<rect x="555" y="283" width="19" height="19" rx="3" fill="#674454"/>
+<text x="585" y="301" fill="#d6b9bb">Skipped</text>
+</g>
+</svg>

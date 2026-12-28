@@ -1,0 +1,113 @@
+namespace sang
+
+priv fn report_html_title(table: str) -> str {
+    match table {
+        "functions" => "Functions",
+        "defined-data" => "Defined data",
+        "references" => "References",
+        "symbols" => "Symbols",
+        "labels" => "Labels",
+        "bookmarks" => "Bookmarks",
+        "comments" => "Comments",
+        "memory" => "Memory regions",
+        "strings" => "Strings",
+        _ => "Project source",
+    }
+}
+
+priv fn report_html_text(mut out: std.bytes.Bytes, value: str) {
+    for byte in std.bytes.of_str(value) {
+        match byte {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            39 => out.push_str("&#39;"),
+            '\r' => out.push_str("&#13;"),
+            '\t' | '\n' => out.push_byte(byte),
+            _ => {
+                if byte < 0x20 {
+                    out.push_str("\\u00")
+                    out.push_hex(byte.to_u64(), 2, std.enc.Case.Lower)
+                } else {
+                    out.push_byte(byte)
+                }
+            },
+        }
+    }
+}
+
+priv fn report_html_heading(mut out: std.bytes.Bytes, title: str, name: str) {
+    out.push_str("$title report")
+    if name.len != 0 {
+        out.push_str(" · ")
+        report_html_text(mut out, name)
+    }
+}
+
+priv fn report_html_open(mut out: std.bytes.Bytes, root: std.json.DocNode, opts: ReportOptions) {
+    let title = report_html_title(opts.table)
+    let name = if root.get("name") is .Some(node) { node.as_str() ?? "" } else { "" }
+    out.push_str("<!doctype html>\n<html lang='en'><head><meta charset='utf-8'>\n")
+    out.push_str("<meta name='viewport' content='width=device-width,initial-scale=1'>\n")
+    out.push_str("<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; style-src 'unsafe-inline'\">\n<title>")
+    report_html_heading(mut out, title, name)
+    out.push_str("</title>\n")
+    report_html_style(mut out)
+    out.push_str("</head><body><main><header><h1>")
+    report_html_heading(mut out, title, name)
+    out.push_str("</h1>")
+    if opts.range is .Some(range) {
+        out.push_str("<p>Address range <code>0x")
+        bw.push_hex_min(mut out, range.start)
+        out.push_str("</code> to <code>0x")
+        bw.push_hex_min(mut out, range.end)
+        out.push_str("</code> (inclusive)</p>")
+    }
+    out.push_str("</header>\n<div class='scroll' role='region' aria-label='Report table' tabindex='0'>\n<table><caption>$title</caption><thead><tr>")
+    for field in opts.fields {
+        out.push_str("<th scope='col'>")
+        report_html_text(mut out, field)
+        out.push_str("</th>")
+    }
+    out.push_str("</tr></thead><tbody>\n")
+}
+
+priv fn report_html_row(mut out: std.bytes.Bytes, row: std.json.DocNode, fields: Vec<str>) fails { ReportError } {
+    out.push_str("<tr>")
+    for field in fields {
+        out.push_str("<td>")
+        if row.get(field) is .Some(node) && !node.is_null() {
+            if node.as_str() is .Some(value) {
+                report_html_text(mut out, value)
+            } else {
+                let raw = std.bytes.to_str(node.raw_bytes()) ?? fail ReportError.InvalidProject
+                report_html_text(mut out, raw)
+            }
+        } else {
+            out.push_str("<i class='null'>null</i>")
+        }
+        out.push_str("</td>")
+        if out.len() > REPORT_MAX_OUTPUT { fail ReportError.TooLarge }
+    }
+    out.push_str("</tr>\n")
+}
+
+priv fn report_html_close(mut out: std.bytes.Bytes, empty: bool) {
+    out.push_str("</tbody></table></div>\n")
+    if empty { out.push_str("<p>No matching records.</p>\n") }
+    out.push_str("</main></body></html>\n")
+}
+
+priv fn report_html_style(mut out: std.bytes.Bytes) {
+    out.push_str("<style>\n")
+    out.push_str("*{box-sizing:border-box}body{margin:0;background:#faf7f6;color:#211721;font:1rem/1.5 system-ui,sans-serif}\n")
+    out.push_str("main{max-width:100rem;margin:auto;padding:clamp(1rem,4vw,3rem)}header{background:#0c0811;color:#fff3e3;border-left:.35rem solid #ff7067;padding:1rem 1.25rem;margin-bottom:1.25rem;overflow-wrap:anywhere}\n")
+    out.push_str("h1{font-size:clamp(1.25rem,3vw,2rem);line-height:1.25;margin:0}header p{margin:.5rem 0 0}\n")
+    out.push_str(".scroll{overflow-x:auto}.scroll:focus-visible{outline:3px solid #c01f4a;outline-offset:3px}\n")
+    out.push_str("table{width:100%;border-collapse:collapse;background:#fff}caption{text-align:left;font-weight:700;padding:0 0 .5rem}\n")
+    out.push_str("th,td{text-align:left;vertical-align:top;padding:.4rem .6rem;border:1px solid #d9cbcf;min-width:5rem;overflow-wrap:anywhere}\n")
+    out.push_str("th{background:#f3eaec}td{white-space:pre-wrap}.null{color:#685361}tbody tr:nth-child(even){background:#f8f4f4}\n")
+    out.push_str("@media print{@page{size:landscape;margin:12mm}body,table,header,th,.null,tbody tr:nth-child(even){background:#fff;color:#000}main{max-width:none;padding:0}header{padding:0 0 .5rem;border:0}table{table-layout:fixed;font-size:8pt}thead{display:table-header-group}th,td{min-width:0;padding:2pt;border-color:#777}.scroll{overflow:visible}}\n")
+    out.push_str("</style>\n")
+}

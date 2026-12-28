@@ -1,0 +1,118 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0. See LICENSE-GHIDRA.txt.
+// RulePieceStructure and RuleSplitStore on rendered packing expressions.
+// Every bit has a source. Codes 0 and 1 are literals. Larger codes identify
+// a parameter and bit position in the original register, including bits
+// outside the declared source type that must never reach a field.
+namespace sang
+
+priv struct FieldBits {
+    bits: Vec<u64> = std.Vec.filled(64,0u64)
+    size: u64
+    signed: bool = false
+}
+
+priv fn field_extend(mut value: FieldBits, size: u64, signed: bool) {
+    let pad = if value.signed { value.bits[value.size-1] } else { 0u64 }
+    for j in value.size..size { value.bits[j] = pad }
+    value.size = size
+    value.signed = signed
+}
+
+priv fn field_bits(f: FieldScope, raw: str, depth: u64) -> Option<FieldBits> {
+    if depth > 24 { return .None }
+    let s = field_strip(raw)
+    if field_number(s) is .Some(n) {
+        let value = FieldBits { size: if n > 0xffff_ffff || s.ends_with("ll") { 64 } else { 32 } }
+        for j in 0u64..value.size { value.bits[j] = (n >> j) & 1 }
+        return .Some(move value)
+    }
+    if f.inputs.get_cloned(s) is .Some((index,width)) {
+        let value = FieldBits { size: width * 8 }
+        for j in 0u64..value.size { value.bits[j] = 2 + index*64 + j }
+        return .Some(move value)
+    }
+    if field_binary(s) is .Some((left,op,right)) {
+        let a = field_bits(f,left,depth+1)?
+        if op == "<<" {
+            let count = field_number(right)?
+            if a.size < 32 { field_extend(mut a,32,true) }
+            if a.signed || count >= a.size { return .None }
+            let value = FieldBits { size: a.size }
+            for j in count..a.size { value.bits[j] = a.bits[j-count] }
+            return .Some(move value)
+        }
+        if op != "|" && op != "&" { return .None }
+        let b = field_bits(f,right,depth+1)?
+        if a.size < 32 { field_extend(mut a,32,true) }
+        if b.size < 32 { field_extend(mut b,32,true) }
+        let size = if a.size > b.size { a.size } else { b.size }
+        let signed = if a.size == b.size { a.signed && b.signed } else if a.size > b.size { a.signed } else { b.signed }
+        field_extend(mut a,size,signed)
+        field_extend(mut b,size,signed)
+        let neutral = if op == "|" { 0u64 } else { 1u64 }
+        for j in 0u64..size {
+            let x = a.bits[j]
+            let y = b.bits[j]
+            if x == y || y == neutral { continue }
+            if x == neutral || y == 1-neutral { a.bits[j] = y }
+            else if x != 1-neutral { return .None }
+        }
+        return .Some(move a)
+    }
+    if field_cast(s) is .Some((cast,inner)) {
+        let size = dt_proto_integer_width(cast)*8
+        if size == 0 { return .None }
+        let value = field_bits(f,inner,depth+1)?
+        field_extend(mut value,size,!field_unsigned(cast))
+        return .Some(move value)
+    }
+    .None
+}
+
+// Emit only whole low-aligned arguments or literal fields. A high bit
+// from an untyped register lane, overlapping terms or a gap cancels it.
+priv fn field_piece_value(f: FieldScope, value: FieldBits, start: u64, ty: u64) -> Option<str> {
+    let t = f.types.items[ty]
+    if t.kind != "builtin" || field_float(t.name) || t.size > 8 || t.size == 0 { return .None }
+    let n = t.size*8
+    if start+n > value.size { return .None }
+    let first = value.bits[start]
+    if first < 2 {
+        let literal = 0u64
+        for j in 0u64..n {
+            let bit = value.bits[start+j]
+            if bit > 1 { return .None }
+            literal |= bit << j
+        }
+        if !field_unsigned(t.name) && (literal >> (n-1)) != 0 {
+            let v = bw.sext_to64(literal,t.size.to_u8())
+            return .Some(dtprint_literals("$v","best"))
+        }
+        return .Some(dtprint_literals("$literal","best"))
+    }
+    if (first-2)%64 != 0 { return .None }
+    for j in 0u64..n { if value.bits[start+j] != first+j { return .None } }
+    let id = f.functions.get(f.owner) ?? return .None
+    let index = (first-2)/64
+    if index >= f.types.items[id].params.len() { return .None }
+    let arg = f.types.items[id].params[index]
+    let src = f.types.items[arg.ty]
+    if src.size != t.size || src.kind != "builtin" || field_float(src.name) { return .None }
+    .Some(arg.name.clone())
+}
+
+test "packed fields require every original low bit and no overlap" {
+    let script = DtScript { commands: ["parse line struct row { int2 x; int2 y; };",
+        "parse line extern void pack(int2 x, int2 y);", "print C"], checks: [] }
+    let .Some(f) = field_scope(script,0,"pack",0,[]) else { assert false; return }
+    let head = "void pack(uint32_t a1, uint32_t a2) {"
+    assert field_header(mut f,head,field_words(head),.X64) is .Some(_)
+    let .Some(bits) = field_bits(f,"(uint32_t)(uint16_t)x | y << 0x10",0) else { assert false; return }
+    let word = f.types.names.get("int2")?
+    assert field_piece_value(f,bits,0,word) == .Some("x")
+    assert field_piece_value(f,bits,16,word) == .Some("y")
+    assert field_bits(f,"x | y << 0x10",0) is .None
+    assert field_bits(f,"y << 32",0) is .None
+    assert field_piece_value(f,bits,8,word) is .None
+}

@@ -1,6 +1,6 @@
 namespace sang
 
-priv fn cp_check_abi(root: std.json.DocNode, abi: str) fails { CParseError } {
+priv fn cp_check_abi(root: std.json.DocNode, abi: str, bitfields: bool) fails { CParseError } {
     let language = export_xml_text(root, "language")
     let processor = export_xml_text(root, "processor")
     let format = export_xml_text(root, "format")
@@ -18,6 +18,7 @@ priv fn cp_check_abi(root: std.json.DocNode, abi: str) fails { CParseError } {
         fail CParseError.IncompatibleAbi
     }
     if abi == "lp64" && (processor == "aarch64" || processor == "AARCH64") {
+        if bitfields { fail CParseError.IncompatibleAbi }
         if format != "Mach-O 64" && !format.starts_with("ELF") { fail CParseError.IncompatibleAbi }
         if language == "" || language == "AARCH64:LE:64:v8A" ||
             language == "AARCH64:LE:64:v8A:default" || language == "AARCH64:LE:64:AppleSilicon" ||
@@ -100,12 +101,12 @@ priv fn cp_join(mut out: std.bytes.Bytes, root: std.json.DocNode, additions: std
     out.push_byte(']')
 }
 
-priv fn cp_merge(src: [u8], types: [u8], abi: str) -> std.bytes.Bytes fails { CParseError } {
+priv fn cp_merge(src: [u8], types: [u8], abi: str, bitfields: bool) -> std.bytes.Bytes fails { CParseError } {
     try { desk_validate(src)? } catch { _ => fail CParseError.InvalidProject }
     let base = std.json.Doc.parse_bytes(src) ?? fail CParseError.InvalidProject
     let additions = std.json.Doc.parse_bytes(types) ?? fail CParseError.InvalidProject
     let root = base.root()
-    cp_check_abi(root, abi)?
+    cp_check_abi(root, abi, bitfields)?
     let out = std.bytes.Bytes.new()
     out.push_byte('{')
     cp_join(mut out, root, additions.root(), "data_types")?

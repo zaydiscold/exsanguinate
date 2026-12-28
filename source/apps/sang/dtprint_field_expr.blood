@@ -1,0 +1,289 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0. See LICENSE-GHIDRA.txt.
+// Only the generated expression grammar is accepted. Resolve a load at
+// its actual width and propagate the consuming type through ABI extensions.
+namespace sang
+
+priv fn field_need(f: FieldScope, ty: u64) -> FieldNeed {
+    if ty == 0 { return FieldNeed { width: 0 } }
+    let t = f.types.items[ty]
+    let sign = if field_unsigned(t.name) { "u" } else { "i" }
+    FieldNeed { width: t.size, real: field_float(t.name), pointer: t.kind == "pointer", sign: move sign }
+}
+
+priv fn field_raw(f: FieldScope, s: str) -> bool {
+    let words = field_words(s)
+    for key in f.narrow.keys_view() { if words.contains(key) { return false } }
+    for key in f.aliases.keys_view() { if words.contains(key) { return false } }
+    for (key,ty) in f.locals.entries() {
+        if f.types.items[ty].kind != "builtin" && words.contains(key) { return false }
+    }
+    true
+}
+
+priv fn field_scalar(f: FieldScope, s: str, want: FieldNeed) -> Option<FieldPlace> {
+    if f.aliases.get_cloned(s) is .Some(root) && !root.arrow {
+        return field_best(f.types,[root.clone()],want)
+    }
+    let ty = f.locals.get(s) ?? return .None
+    let kind = f.types.items[ty].kind
+    if kind != "struct" && kind != "union" { return .None }
+    let roots: Vec<FieldPlace> = [FieldPlace { text: s.clone(), ty }]
+    field_best(f.types,roots,want)
+}
+
+priv fn field_cast_label(need: FieldNeed) -> str {
+    if need.real { return "float${need.width}" }
+    if need.sign == "u" { return "uint${need.width}" }
+    "int${need.width}"
+}
+
+priv fn field_cast(s: str) -> Option<(str,str)> {
+    let close = field_close(s)?
+    if close+1 >= s.len { return .None }
+    let ty = s[1..close]
+    if dt_proto_integer_width(ty) == 0 && !field_float(ty) { return .None }
+    .Some((ty.clone(),s[close+1..s.len].clone()))
+}
+
+priv fn field_bit_literal(s: str, real: u64) -> Option<str> {
+    let bits = field_number(s)?
+    if real == 4 && bits > 0xffff_ffff { return .None }
+    let d = if real == 4 { std.f32.from_bits(bits.to_u32()).to_f64() } else { std.f64.from_bits(bits) }
+    if !(d.abs() < 1000000.0) || d == 0.0 && bits != 0 { return .None }
+    for places in 1u8..10 {
+        let value = ""
+        std.text.push_f64(mut value, d, places)
+        let back = std.num.parse_f64(value) ?? continue
+        if back.to_bits() == d.to_bits() { return .Some(move value) }
+    }
+    .None
+}
+
+priv fn field_expr(f: FieldScope, raw: str, want: FieldNeed, depth: u64, mut hits: u64) -> Option<str> {
+    if depth > 32 || raw.len == 0 { return .None }
+    let s = field_strip(raw)
+    if s == "" { return .None }
+    if field_binary(s) is .Some((a,op,b)) {
+        let left = FieldNeed { width: 0 }
+        if op == ">>" || op == "/" || op == "%" {
+            left.sign = if a.starts_with("(int") { "i" } else { "u" }
+        }
+        if want.real { left.real = true; left.width = want.width }
+        else if op == "+" || op == "-" || op == "*" { left.sign = want.sign.clone() }
+        // The unsuffixed real literal already promotes its other operand.
+        let other_double = b.starts_with("bits_f64(") || (b.contains(".") && !b.ends_with("f") && (try std.num.parse_f64(b)) is .Ok(_))
+        if a.starts_with("(double)") && other_double {
+            a = a[8..a.len].clone()
+        }
+        let x = field_expr(f,a,left,depth+1,mut hits)?
+        let y = field_expr(f,b,left,depth+1,mut hits)?
+        let result = "$x $op $y"
+        if s != raw && depth != 0 { return .Some("($result)") }
+        return .Some(move result)
+    }
+    if field_access(f,s,want.sign) is .Some(place) {
+        hits += 1
+        return .Some(place.text.clone())
+    }
+    if field_cast(s) is .Some((cast,operand)) {
+        let w = dt_proto_integer_width(cast)
+        let sign = if field_unsigned(cast) { "u" } else { "i" }
+        let context = FieldNeed { width: w, sign: sign.clone(), narrow: true }
+        if w != 0 && field_subpiece(f,operand,context,want) is .Some(subpiece) {
+            hits += 1
+            return .Some(move subpiece)
+        }
+        if w != 0 && want.width > 0 && !want.real && !want.pointer && want.width <= w {
+            if w > want.width && f.locals.get_cloned(operand) is .Some(id) {
+                let t = f.types.items[id]
+                if t.kind == "builtin" && !field_float(t.name) && t.size == want.width { return .Some(operand.clone()) }
+            }
+            if field_cast(operand) is .Some(_) {
+                return field_expr(f,operand,want,depth+1,mut hits)
+            }
+            if field_close(operand) == .Some(operand.len-1) {
+                let inner = field_strip(operand)
+                let integer_sum = for _ in 0u64..1 {
+                    let .Some((lhs,_,rhs)) = field_binary(inner) else { continue }
+                    if (lhs.starts_with("(int") || lhs.starts_with("(uint")) && (rhs.starts_with("(int") || rhs.starts_with("(uint")) { break true }
+                } else { false }
+                if integer_sum || !operand.contains("double") && !operand.contains("float") && !operand.contains("bits_f")
+                    || field_binary(inner) is .None && field_cast(inner) is .Some(_) {
+                    return field_expr(f,inner,want,depth+1,mut hits)
+                }
+            }
+        }
+        if w != 0 && field_scalar(f,operand,context) is .Some(place) {
+            hits += 1
+            let size = f.types.items[place.ty].size
+            if size > w {
+                if want.sign != "" && (want.width == w || want.width == 0) { context.sign = want.sign.clone() }
+                let label = field_cast_label(context)
+                return .Some("($label)${place.text}")
+            }
+            return .Some(place.text.clone())
+        }
+        if w != 0 && field_access(f,operand,sign) is .Some(place) {
+            hits += 1
+            let t = f.types.items[place.ty]
+            if w > t.size && t.size == want.width && !want.real && !want.pointer {
+                return .Some(place.text.clone())
+            }
+            if t.size == w && want.width > w && !want.real && !want.pointer && sign == "i" && !field_unsigned(t.name) {
+                let label = field_cast_label(want)
+                return .Some("($label)${place.text}")
+            }
+            if t.size == w && (field_unsigned(t.name) == field_unsigned(cast) || want.width == w) {
+                return .Some(place.text.clone())
+            }
+            if t.size > w && want.width == w { context.sign = want.sign.clone() }
+            let label = field_cast_label(context)
+            return .Some("($label)${place.text}")
+        }
+        if f.locals.get_cloned(operand) is .Some(id) {
+            let t = f.types.items[id]
+            if t.kind == "builtin" && t.size == w && (field_unsigned(t.name) == field_unsigned(cast) || (want.width == w && !want.real)) { return .Some(operand.clone()) }
+        }
+        let inner = field_expr(f,operand,FieldNeed { width: 0 },depth+1,mut hits)?
+        let label = if w == 0 { if cast == "float" { "float4" } else { "float8" } } else { field_cast_label(context) }
+        return .Some("($label)$inner")
+    }
+    for k in [4u64,8u64] {
+        let bits = k*8
+        let prefix = "bits_f$bits("
+        if !s.starts_with(prefix) || !s.ends_with(")") { continue }
+        let inner = s[prefix.len..s.len-1].clone()
+        if field_bit_literal(inner,k) is .Some(num) { return .Some(move num) }
+        let unpack = "f${bits}_bits("
+        if inner.starts_with(unpack) && inner.ends_with(")") {
+            let arg = inner[unpack.len..inner.len-1].clone()
+            if f.locals.get_cloned(arg) is .Some(ty) && f.types.items[ty].size == k && field_float(f.types.items[ty].name) {
+                return .Some(move arg)
+            }
+        }
+        let word = if inner.starts_with("(uint${bits}_t)") {
+            let start = field_close(inner)?
+            inner[start+1..inner.len].clone()
+        } else { inner.clone() }
+        if field_scalar(f,word,FieldNeed { width:k, real:true }) is .Some(place) {
+            hits += 1
+            return .Some(place.text.clone())
+        }
+    }
+    if want.real && want.width == 4 && s.ends_with(".0f") {
+        let value = s[0..s.len-1].clone()
+        let d = std.num.parse_f64(value) ?? return .None
+        if d.to_f32().to_f64() == d { return .Some(move value) }
+    }
+    if !field_raw(f,s) { return .None }
+    .Some(raw.clone())
+}
+
+priv fn field_call(f: FieldScope, stmt: str) -> Option<(u64,str)> {
+    if !stmt.ends_with(")") { return .None }
+    if stmt.starts_with("((") {
+        let end = field_close(stmt)?
+        if end+2 >= stmt.len || stmt.byte(end+1) != '(' { return .None }
+        let start = stmt.find("))") ?? return .None
+        if start+2 >= end { return .None }
+        let addr = field_number(stmt[start+2..end])?
+        let id = f.targets.get(addr) ?? return .None
+        let t = f.types.items[id]
+        if f.types.items[t.base].size != 0 && !field_result_call(f,id) { return .None }
+        let mut_head = std.bytes.Bytes.new()
+        mut_head.push_str(if field_result_call(f,id) { "((uint64_t (*)(" } else { "((void (*)(" })
+        for j in 0u64..t.params.len() {
+            if j != 0 { mut_head.push_str(", ") }
+            mut_head.push_str("uint64_t")
+        }
+        mut_head.push_str("))")
+        let expected = mut_head.to_str() ?? return .None
+        if !stmt.starts_with(expected) { return .None }
+        return .Some((id,stmt[end+2..stmt.len-1].clone()))
+    }
+    let start = stmt.find("(") ?? return .None
+    let id = f.functions.get(stmt[0..start]) ?? return .None
+    for declared in f.targets.values_view() {
+        if declared == id { return .Some((id,stmt[start+1..stmt.len-1].clone())) }
+    }
+    .None
+}
+
+priv fn field_call_text(f: FieldScope, id: u64, params: str, mut hits: u64) -> Option<str> {
+    let args = std.text.split(params,", ")
+    let t = f.types.items[id]
+    if args.len() != t.params.len() { return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("${t.name}(")
+    for j in 0u64..args.len() {
+        if j > 0 { out.push_str(", ") }
+        let arg = t.params[j]
+        let want = field_need(f,arg.ty)
+        let value = if f.locals.get_cloned(args[j]) == .Some(arg.ty) {
+            args[j].clone()
+        } else if f.types.items[arg.ty].kind == "struct" || f.types.items[arg.ty].kind == "union" {
+            return .None
+        } else if want.pointer {
+            field_pointer(f,args[j],arg.ty,mut hits)?
+        } else {
+            field_expr(f,args[j],want,0,mut hits)?
+        }
+        out.push_str(value)
+    }
+    out.push_byte(')')
+    .Some(out.to_str() ?? return .None)
+}
+
+priv fn field_pointer(f: FieldScope, s: str, ty: u64, mut hits: u64) -> Option<str> {
+    if field_relative_step(f,s,ty) is .Some(step) { hits += 1; return .Some(move step) }
+    if field_row_expr(f,s,ty) is .Some(value) { hits += 1; return .Some(move value) }
+    let target = f.types.items[ty].base
+    if f.locals.get_cloned(s) == .Some(ty) { hits += 1; return .Some(s.clone()) }
+    let roots = field_roots(f,s,0)
+    if f.relative.get_view(ty) is .Some(rel) {
+        if roots.len() != 1 || roots[0].ty != rel.parent || roots[0].offset != rel.offset
+            || roots[0].index != "" || !roots[0].arrow { return .None }
+    }
+    if field_best(f.types,roots,FieldNeed { width:0, exact:target }) is .Some(obj) {
+        hits += 1
+        if obj.arrow { return .Some(obj.text.clone()) }
+        return .Some("&${obj.text}")
+    }
+    if f.relative.len() != 0 || !field_raw(f,s) { return .None }
+    .Some(s.clone())
+}
+
+// A scalar SIMD insert may keep the upper half of an incoming lane.
+// A subsequent low 32-bit extract discards it, including the read of
+// the otherwise-unused register. Only a pure register term is eligible.
+priv fn field_low_lane(s: str, lane: str) -> Option<str> {
+    let prefix = "bits_f32((uint32_t)(f64_bits($lane) & "
+    let start = s.find(prefix) ?? return .None
+    let rest = s[start+prefix.len..s.len]
+    let split = rest.find(" | (uint64_t)f32_bits(") ?? return .None
+    if field_number(rest[0..split]) != .Some(0xffff_ffff_0000_0000) { return .None }
+    let marker = " | (uint64_t)f32_bits"
+    let value = rest[split+marker.len..rest.len]
+    let end = field_close(value)?
+    if !value[end..value.len].starts_with(")))") { return .None }
+    .Some("${s[0..start]}${value[1..end]}${value[end+3..value.len]}")
+}
+
+priv fn field_lanes(f: FieldScope, mut lines: Vec<str>) {
+    let id = f.functions.get(f.owner) ?? return
+    let fn_type = f.types.items[id]
+    let head = lines[0].clone()
+    let start = head.find("(") ?? return
+    if !head.ends_with(") {") || head.len <= start+4 { return }
+    let args = std.text.split(head[start+1..head.len-3].clone(),", ")
+    if args.len() != fn_type.params.len()+1 { return }
+    let slot = std.text.split_whitespace(args[args.len()-1])
+    if slot.len() != 2 || slot[0] != "double" || !slot[1].starts_with("d") { return }
+    let removed = false
+    for j in 1u64..lines.len() {
+        if field_low_lane(lines[j],slot[1]) is .Some(line) { lines[j] = move line; removed = true }
+        if field_words(lines[j]).contains(slot[1]) { return }
+    }
+    if removed { lines[0] = "${head[0..head.len-args[args.len()-1].len-5]}) {" }
+}

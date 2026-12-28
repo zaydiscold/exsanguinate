@@ -209,10 +209,10 @@ def workflow_panel(results):
         return ''
     rows = ''.join(f"<tr><td>{escape(r['task'])}</td><td>{r['before_ms']:.2f}</td>"
                    f"<td>{r['after_ms']:.2f}</td></tr>" for r in runs)
-    return f"""<section id="workflows"><h2>Saved project performance</h2>
-<small>Two Exsanguinate builds with 4,096 functions per project. Median milliseconds over eight pairs.</small>
-<table><thead><tr><th>Command</th><th>Earlier</th><th>Current</th></tr></thead><tbody>{rows}</tbody></table>
-<small>All outputs matched byte for byte. The earlier executable was 3,684,473 bytes. Small timing differences can be noise.</small></section>"""
+    return f"""<section id="workflows"><h2>Earlier project measurements</h2>
+<small>Two previous Exsanguinate builds with 4,096 functions per project. Median milliseconds over eight pairs.</small>
+<table><thead><tr><th>Command</th><th>3.51 MiB</th><th>4.12 MiB</th></tr></thead><tbody>{rows}</tbody></table>
+<small>All outputs matched byte for byte. Small timing differences can be noise.</small></section>"""
 
 
 def module(item, references):
@@ -286,6 +286,9 @@ def render(data, results, folder):
     gates = ''.join(check(g, i) for i, g in enumerate(results['gates'])) or '<p>No checks recorded.</p>'
     speeds = ''.join(map(timing, results['benchmarks'])) or '<p>No timings recorded.</p>'
     gaps = ''.join(f'<li>{escape(gap)}</li>' for gap in results['remaining'])
+    provenance = ('<section><h2>Earlier timings</h2><small>The times below come from the prior measured build. '
+                  'The current executable reproduced its assembly and raw p-code across twelve targets.</small></section>'
+                  if results.get('timing_sha256') else '')
     size = ''
     if 'binary_bytes' in results:
         size = (f"<p>Executable · {results['binary_bytes']:,} bytes on Apple silicon."
@@ -301,7 +304,7 @@ def render(data, results, folder):
 {local}
 <div class="split"><section id="checks"><h2>Verification</h2>
 <small>Passed / tested · Pass rates apply only to the cases shown.</small>{gates}</section>
-<aside id="speed">{archive_panel(results)}<section><h2>SLEIGH decode time</h2>
+<aside id="speed">{provenance}{archive_panel(results)}<section><h2>SLEIGH decode time</h2>
 <small>Both builds use profile-guided optimization. Medians of ten alternating pairs on the same input. Lower is better. Each architecture has its own scale.</small>
 {speeds}<small>The timed loop decodes instructions, formats assembly and emits raw p-code. It excludes loading, program analysis and decompilation. RSS is the median whole-process peak across the same runs.</small></section>
 {workflow_panel(results)}

@@ -1,0 +1,135 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0 (the "License").
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+// http://www.apache.org/licenses/LICENSE-2.0
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// Snapshot columns and event-thread precedence from Ghidra 12.0.3 DBTraceSnapshot.
+namespace sang
+
+struct TraceSnap {
+    key: i64
+    millis: i64
+    schedule: str
+    version: i64
+    description: Option<str>
+    thread: u64
+    path: str = ""
+    display: str = ""
+}
+
+priv fn trace_snapshot(key: i64, b: [u8], threads: TraceThreads, spans: Vec<TraceSpan>) -> TraceSnap fails { DocError } {
+    let schedule = gzf_db_string(b, 8)?
+    let pos = 12 + schedule.len
+    if b.len - pos < 20 { fail DocError.InvalidRecord }
+    let millis = std.bytes.load_u64_be(b, 0).to_i64()
+    let version = std.bytes.load_u64_be(b, pos).to_i64()
+    let description: Option<str> = .None
+    if std.bytes.load_u32_be(b, pos + 8) == 0xffffffff {
+        if b.len - pos != 20 { fail DocError.InvalidRecord }
+    } else {
+        let text = gzf_db_string(b, pos + 8)?
+        if b.len - pos != 20 + text.len { fail DocError.InvalidRecord }
+        description = .Some(move text)
+    }
+    let thread = std.bytes.load_u64_be(b, b.len - 8)
+    if !threads.indices.contains(thread) {
+        thread = std.u64.MAX
+        if trace_lookup(spans, 0, key) is .Some(i) && threads.indices.contains(spans[i].child) {
+            thread = spans[i].child
+        }
+    }
+    let snap = TraceSnap { key, millis, schedule: move schedule, version, description: move description, thread }
+    if thread != std.u64.MAX {
+        if thread == 0 { fail DocError.InvalidRecord }
+        let index = threads.indices.get(thread) ?? fail DocError.InvalidRecord
+        snap.path = threads.items[index].path.clone()
+        if trace_lookup(spans, thread, key) is .Some(i) { snap.display = spans[i].text.clone() }
+    }
+    move snap
+}
+
+priv fn trace_json(name: str, threads: TraceThreads, snaps: Vec<TraceSnap>) -> std.bytes.Bytes fails { DocError } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"name\":")
+    bw.push_json(mut out, name)
+    out.push_str(",\"threads\":[")
+    let comma = false
+    for t in threads.items {
+        if !t.listed { continue }
+        if comma { out.push_byte(',') }
+        comma = true
+        out.push_str("{\"key\":${t.key},\"path\":")
+        bw.push_json(mut out, t.path)
+        out.push_byte('}')
+        if out.len() > PACKED_LIMIT { fail DocError.InvalidSpec }
+    }
+    out.push_byte(']')
+    out.push_str(",\"snapshots\":[")
+    for i in 0u64..snaps.len() {
+        let s = snaps[i]
+        if i != 0 { out.push_byte(',') }
+        out.push_str("{\"snapshot\":${s.key},\"real_time_ms\":${s.millis},\"schedule\":")
+        bw.push_json(mut out, s.schedule)
+        out.push_str(",\"version\":${s.version},\"description\":")
+        if s.description is .Some(text) { bw.push_json(mut out, text) } else { out.push_str("null") }
+        out.push_str(",\"event_thread\":")
+        if s.thread == std.u64.MAX { out.push_str("null") }
+        else {
+            out.push_str("{\"key\":${s.thread},\"path\":")
+            bw.push_json(mut out, s.path)
+            out.push_str(",\"name\":")
+            bw.push_json(mut out, s.display)
+            out.push_byte('}')
+        }
+        out.push_byte('}')
+        if out.len() > PACKED_LIMIT { fail DocError.InvalidSpec }
+    }
+    out.push_str("]}\n")
+    move out
+}
+
+priv fn trace_read(src: [u8], html: bool) -> std.bytes.Bytes fails { DocError } {
+    let packed = packed_header(src)?
+    if packed.content_type != "Trace" || packed.file_type != 0 { fail DocError.InvalidSpec }
+    let plain = packed_payload(src, packed)?
+    let data = plain.view_of()
+    let h = db_header(data)?
+    let tables = db_tables(data, h)?
+    let rows = trace_rows(data, h, tables, "Snapshots", 0, [3u8,4,3,4,3])?
+    if html && rows.len() > TIMELINE_MAX_ROWS { fail DocError.InvalidSpec }
+    let schema = trace_schema(data, h, tables)?
+    let threads = trace_threads(data, h, tables, schema)?
+    let spans = trace_values(data, h, tables, schema, mut threads)?
+    let snaps: Vec<TraceSnap> = []
+    let total = 0u64
+    for row in rows {
+        let bytes = db_record(data, h, row)?
+        let snap = trace_snapshot(row.key.to_i64(), bytes.view_of(), threads, spans)?
+        total += bytes.len() + snap.path.len + snap.display.len
+        if total > PACKED_LIMIT { fail DocError.InvalidSpec }
+        snaps.push(move snap)
+    }
+    let out = if html { trace_html(packed.name, snaps)? } else { trace_json(packed.name, threads, snaps)? }
+    if out.len() > PACKED_LIMIT { fail DocError.InvalidSpec }
+    move out
+}
+
+fn trace_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let html = args.len() == 3 && args[1] == "--timeline"
+    if !html && (args.len() != 2 || args[1] == "--timeline") {
+        std.sys.Stdio.eprintln("usage: exsanguinate trace [--timeline] SAVED_TRACE")
+        return 2
+    }
+    let file = std.sys.Fs.read_regular_bounded(args[args.len() - 1], PACKED_LIMIT)?
+    let out = try { trace_read(file.view_of(), html)? } catch {
+        err => { std.sys.Stdio.eprintln("exsanguinate trace: invalid, unsupported or oversized trace: ${err}"); return 1 },
+    }
+    std.sys.Stdio.write_out(out)?
+    0
+}

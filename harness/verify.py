@@ -5,6 +5,7 @@ The default suite uses installed Ghidra data files and offline Chromium.
 Use --headless to include Java comparisons. No Blood rebuild is performed.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import json
 import os
@@ -50,6 +51,24 @@ def suite(gd, headless, extra):
     yield 'version_check', SAMPLE
     yield 'compare_view.mjs', SAMPLE
     yield ('transfer_check',)
+    yield ('review_merge_check',)
+    yield ('report_check',)
+    yield ('report_print.mjs',)
+    yield ('coff_check',)
+    yield ('library_check',)
+    yield ('pdb_check',)
+    if headless:
+        yield ('trace_check',)
+    yield ('prototype_edit_check', *(['--ghidra'] if headless else []))
+    if headless:
+        yield ('gdt_edit_check',)
+    yield 'languages_check', PROCESSORS
+    yield ('jvm_check',)
+    for name in ('native_fields_check', 'native_flow_check', 'dtprint_enum_check'):
+        yield name, '--fixtures', gd / 'datatests'
+    yield ('desk_types.mjs', *([GHIDRA.parent] if headless else []))
+    yield ('demangle_check',)
+    yield ('cparse_bits_check',)
     yield ('history_check',)
     yield ('script_project_check',)
     yield ('batch_script_check',)
@@ -58,6 +77,8 @@ def suite(gd, headless, extra):
     yield ('history_view.mjs',)
     yield ('docs_check',)
     yield ('cparse_layout_check', *(['--headless'] if headless else []))
+    yield ('load_projects_check', *extra)
+    yield ('diff_sets_check', *(['--ghidra', GHIDRA.parent] if headless else []))
     yield ('program_diff_check', *(['--ghidra', GHIDRA.parent] if headless else []))
     yield ('project_workflow',)
     yield ('tree_edit_check', '--workbench',
@@ -91,14 +112,17 @@ def suite(gd, headless, extra):
         yield ('export_xml_ghidra',)
         yield ('gzf_annotations', '--reopen')
         yield ('gzf_write_check',)
+        yield ('gzf_edit_check',)
         yield ('export_headless_check',)
+        yield ('xml_records_check',)
         yield 'db_check', *extra
         for name in ('types_check', 'gzf_check', 'packed_check', 'annotations_check', 'scalar_compare'):
             yield (name,)
 
 
-def run(binary, name, *args):
-    print(f'▶ {name}', flush=True)
+def run(binary, name, *args, capture=False):
+    if not capture:
+        print(f'▶ {name}', flush=True)
     if name.endswith('.mjs'):
         cmd = ['node', HERE / name]
     elif name == 'docs_check':
@@ -111,8 +135,30 @@ def run(binary, name, *args):
     legacy_java = name in {'export_headless_check', 'db_check', 'types_check', 'gzf_check',
                            'packed_check', 'annotations_check', 'scalar_compare'}
     legacy_java |= name in {'stripped_check', 'stripped_variants'} and '--headless' in args
-    with slot('ghidra') if legacy_java else nullcontext():
-        subprocess.run([*cmd, binary, *args], cwd=ROOT, check=True)
+    external = 'ghidra' if legacy_java else 'chromium' if name.endswith('.mjs') else None
+    with slot(external) if external else nullcontext():
+        output = dict(stdout=subprocess.PIPE, stderr=subprocess.STDOUT) if capture else {}
+        return subprocess.run([*cmd, binary, *args], cwd=ROOT, check=not capture, **output)
+
+
+def regressions(binary, checks, jobs):
+    if jobs == 1:
+        for check in checks:
+            run(binary, *check)
+        return
+    # Each check runs in its own process. Keep logs in suite order for comparisons.
+    failures = []
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        pending = [(check[0], pool.submit(run, binary, *check, capture=True)) for check in checks]
+        for name, future in pending:
+            print(f'▶ {name}', flush=True)
+            result = future.result()
+            sys.stdout.buffer.write(result.stdout)
+            sys.stdout.buffer.flush()
+            if result.returncode:
+                failures.append(f'{name} ({result.returncode})')
+    if failures:
+        raise ValueError('Failed checks: ' + ', '.join(failures))
 
 
 def main():
@@ -120,6 +166,8 @@ def main():
     parser.add_argument('binary', type=Path)
     parser.add_argument('--gd', required=True, type=Path)
     parser.add_argument('--headless', action='store_true', help='include Ghidra Java checks')
+    parser.add_argument('--jobs', type=int, default=1, choices=range(1, 5),
+                        help='parallel regression processes, with the same shared Java slot limit')
     parser.add_argument('--extra-gzf', nargs='+', action='extend', default=[], type=Path,
                         help='additional archives for the Java database comparison')
     args = parser.parse_args()
@@ -144,8 +192,7 @@ def main():
     print('Preparing build/sample, build/demo.json and build/workbench.html', flush=True)
     demo(binary)
     checks = list(suite(gd, args.headless, extra))
-    for check in checks:
-        run(binary, *check)
+    regressions(binary, checks, args.jobs)
     print(f'{len(checks)} regression checks passed. Java comparisons '
           + ('included.' if args.headless else 'skipped.'), flush=True)
     print('Coverage measurements (misses are reported separately from regressions)', flush=True)

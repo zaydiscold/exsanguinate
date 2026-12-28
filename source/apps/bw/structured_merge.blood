@@ -1,0 +1,203 @@
+// Adapted from Ghidra ruleaction.cc RulePiece2Sext and RuleSubCommute
+// and merge.cc Merge::mergeOp and mergeTestRequired. IP: GHIDRA. Apache-2.0.
+namespace bw
+
+/// A full-width dividend has a single-width quotient and remainder if the
+/// upper half is exactly a sign or zero extension. Keep the helpers for
+/// genuine double-width inputs and for divisors which could trap.
+priv fn short_dividend(mut s: Ssa, i: u64) {
+    let n = s.nodes[i]
+    let signed = n.k == .DivWideS || n.k == .RemWideS
+    if n.w != 4 && n.w != 8 { return }
+    let d = (s.value(n.c) ?? 0) & mask_of(n.w)
+    if d == 0 { return }
+    if signed {
+        let top = s.nodes[s.real(n.a).to_u64()]
+        if top.tag != .Op || top.k != .Sar || top.w != n.w || d == mask_of(n.w) ||
+            s.real(top.a) != s.real(n.b) || s.value(top.b) != .Some(8 * n.w.to_u64() - 1) { return }
+    } else if s.value(n.a) != .Some(0) { return }
+    let left = n.b; let right = n.c
+    s.nodes[i].k = match n.k {
+        Il.DivWideS => .DivS, Il.RemWideS => .RemS, Il.DivWideU => .DivU, _ => .RemU,
+    }
+    s.nodes[i].a = left
+    s.nodes[i].b = right
+    s.nodes[i].c = NIL
+}
+
+/// Merge a low-lane XOR back into its untouched high half. Do not
+/// discard bits or manufacture ones outside the original lane.
+priv fn join_xor(mut s: Ssa, i: u64) {
+    let n = s.nodes[i]
+    if n.w < 4 { return }
+    let hi = s.nodes[s.real(n.a).to_u64()]
+    let lo = s.nodes[s.real(n.b).to_u64()]
+    if hi.tag != .Op || hi.k != .And || hi.w != n.w || lo.tag != .Op || lo.k != .Xor ||
+        lo.w >= n.w || s.real(hi.a) != s.real(lo.a) { return }
+    let mask = mask_of(lo.w)
+    let value = s.value(lo.b) ?? return
+    if value > mask || s.value(hi.b) != .Some(mask_of(n.w) ^ mask) { return }
+    let left = hi.a; let right = lo.b
+    s.nodes[i].k = .Xor
+    s.nodes[i].a = left
+    s.nodes[i].b = right
+}
+
+priv fn normalize_join_values(mut s: Ssa) {
+    for i in 0u64..s.nodes.len() {
+        if s.nodes[i].to != NIL || s.nodes[i].tag != .Op { continue }
+        match s.nodes[i].k {
+            Il.DivWideS | Il.DivWideU | Il.RemWideS | Il.RemWideU => short_dividend(mut s, i),
+            Il.Or => join_xor(mut s, i),
+            _ => {},
+        }
+    }
+}
+
+/// Identify the common arithmetic input of distinct arms at a merge.
+/// A bitwise consumer requires the bit pattern. Keep that input unsigned
+/// and let signed division or comparison request a local cast.
+priv fn shared_case_input(s: Ssa, mut cx: Cx, mut h: Shape, join: u32) {
+    let merge = s.nodes[join.to_u64()]
+    if merge.args.len() < 3 || s.stack_slot(join) is .Some(_) { return }
+    let common = NIL
+    let bits = false
+    let arithmetic = false
+    for src in merge.args {
+        let v = s.nodes[s.real(src).to_u64()]
+        if v.tag != .Op || v.w != cx.ty[join.to_u64()].w || s.value(v.b) is .None { return }
+        if v.k == .And || v.k == .Or || v.k == .Xor { bits = true }
+        else if v.k == .Add || v.k == .Sub || v.k == .Mul || v.k == .DivS || v.k == .RemS ||
+            v.k == .DivU || v.k == .RemU { arithmetic = true }
+        else { return }
+        let a = s.real(v.a)
+        if common == NIL { common = a }
+        else if common != a { return }
+    }
+    if !bits || !arithmetic || common == NIL { return }
+    let base = s.nodes[common.to_u64()]
+    if base.tag != .Op || base.k != .Add || !cx.named[common.to_u64()] ||
+        cx.ty[common.to_u64()].real || base.w != cx.ty[join.to_u64()].w || base.w < 4 { return }
+    let name = var_name(s, common)
+    if h.induction.contains(name) { return }
+    let ordinal = h.induction.len() + 1
+    h.induction.insert(name, "uVar$ordinal")
+    cx.ty[common.to_u64()] = uint(base.w)
+}
+
+priv fn plan_switch_merges(p: Program, s: Ssa, mut cx: Cx, mut h: Shape) {
+    let has_switch = for b in s.blocks {
+        if b.next.len() > 2 && s.is_op(b.last, .Jump) { break true }
+    } else { false }
+    if !has_switch { return }
+    // Whole-token substitution would also rename a colliding function.
+    for symbol in p.im.syms {
+        let name = symbol.name
+        if name.starts_with("v") && name.len > 1 && std.text.is_ascii_digit(name.byte(1)) { return }
+    }
+
+    for block in 0u64..s.blocks.len() {
+        let b = s.blocks[block]
+        for phi in b.phis {
+            let i = phi.to_u64()
+            if cx.live[i] && !cx.ty[i].real && s.nodes[i].to == NIL {
+                if h.head[block] { parameter_join(s, mut cx, mut h, block, phi) }
+                shared_case_input(s, mut cx, mut h, phi)
+            }
+        }
+    }
+}
+
+/// A parameter can hold a recurrent value when it feeds only the initial
+/// copy, and all latch paths redefine it before jumping straight to the
+/// header. Parallel copies still have to read the old value first.
+priv fn parameter_join(s: Ssa, mut cx: Cx, mut h: Shape, head: u64, phi: u32) {
+    let merge = s.nodes[phi.to_u64()]
+    if merge.args.len() != 2 || s.stack_slot(phi) is .Some(_) || cx.ty[phi.to_u64()].real { return }
+    let entry = if s.blocks[head].preds[0] == 0 { 0u64 } else { 1u64 }
+    if s.blocks[head].preds[entry] != 0 || s.blocks[0].next.len() != 1 { return }
+    let initial = s.real(merge.args[entry])
+    let init = s.nodes[initial.to_u64()]
+    if init.tag != .Op || init.k != .Copy || init.w != 4 || cx.uses[initial.to_u64()] != 1 { return }
+    let param = s.real(init.a)
+    if s.nodes[param.to_u64()].tag != .Param || !cx.named[param.to_u64()] ||
+        cx.ty[param.to_u64()] != uint(4) || cx.uses[param.to_u64()] != 1 { return }
+    let back = s.real(merge.args[1 - entry])
+    let latch = s.blocks[head].preds[1 - entry]
+    let join = s.nodes[back.to_u64()]
+    if join.tag != .Phi || join.block.to_u64() != latch || join.args.len() < 3 ||
+        s.stack_slot(back) is .Some(_) || cx.uses[back.to_u64()] != 1 || cx.ty[back.to_u64()].real ||
+        s.blocks[latch].next.len() != 1 || s.blocks[latch].next[0] != head ||
+        s.blocks[latch].body.len() != 0 || !dominates(h.dom, head, latch) { return }
+    // No other header transfer can observe the old parameter at the latch.
+    for other in s.blocks[head].phis {
+        if !cx.live[other.to_u64()] || other == phi { continue }
+        let arg = s.real(s.nodes[other.to_u64()].args[1 - entry])
+        let def = s.nodes[arg.to_u64()]
+        if def.tag != .Const && (def.tag != .Phi || def.block.to_u64() != latch) { return }
+    }
+    // The incoming copy clears the upper half. Every back edge either
+    // clears it again or changes only low bits of the same variable.
+    for id in join.args {
+        let value = s.real(id)
+        let def = s.nodes[value.to_u64()]
+        if def.tag != .Op || def.block.to_u64() == latch { return }
+        if s.width(value) <= 4 { continue }
+        if def.k != .Xor || s.real(def.a) != phi || (s.value(def.b) ?? std.u64.MAX) > 0xffff_ffff { return }
+    }
+    // A second read of cheap, pure arithmetic can remain an expression.
+    // Both operands are stable until the parallel transfers run.
+    for id in join.args {
+        let value = s.real(id).to_u64()
+        let v = s.nodes[value]
+        if cx.uses[value] == 2 && v.w == 4 && s.real(v.a) == phi &&
+            s.value(v.b) is .Some(_) && (v.k == .Add || v.k == .Sub || v.k == .Mul) {
+            cx.named[value] = false
+        }
+    }
+    let name = var_name(s, param)
+    h.parameters.insert(var_name(s, phi), name.clone())
+    h.parameters.insert(var_name(s, back), name.clone())
+    h.prior.insert(back, phi)
+    cx.ty[phi.to_u64()] = uint(4)
+    cx.ty[back.to_u64()] = uint(4)
+}
+
+/// In an assignment to an unsigned variable the usual conversions already
+/// promote a nonnegative int constant to the width of the left operand.
+priv fn case_assignment(s: Ssa, cx: Cx, h: Shape, phi: u32, id: u32) -> Option<str> {
+    if h.parameters.len() == 0 && h.induction.len() == 0 { return .None }
+    let n = s.nodes[id.to_u64()]
+    if n.tag != .Op || cx.named[id.to_u64()] { return .None }
+    let a = s.real(n.a)
+    if a == NIL || !cx.named[a.to_u64()] { return .None }
+    let left = var_name(s, a)
+    if !h.parameters.contains(left) && !h.induction.contains(left) { return .None }
+    let ty = cx.ty[a.to_u64()]
+    if ty.signed || ty.real || ty.w < 4 || cx.ty[phi.to_u64()].w != ty.w { return .None }
+    let x = s.value(n.b) ?? return .None
+    if x > 0x7fff_ffff || n.w != ty.w && !(n.k == .Xor && n.w > ty.w) { return .None }
+    let symbol = match n.k {
+        Il.Add => "+", Il.Sub => "-", Il.Mul => "*", Il.Xor => "^", Il.And => "&", Il.Or => "|",
+        _ => return .None,
+    }
+    let value = if x < 1024 { "$x" } else { hex_text(x) }
+    .Some("$left $symbol $value")
+}
+
+// RulePropagateCopy, restricted to a final edge copy and an immediate
+// return of the same whole unsigned value. No statement may intervene.
+priv fn return_constant(s: Ssa, cx: Cx, mut h: Shape, list: Vec<u32>, i: u64) -> bool {
+    if list.len() == 0 || cx.own.ret != .Int || cx.own.pair || !h.st[i].ends || h.st[i].k != .Line { return false }
+    let copy = h.st[list[list.len() - 1].to_u64()]
+    if copy.phi == NIL || cx.ty[copy.phi.to_u64()] != uint(8) || s.stack_slot(copy.phi) is .Some(_) { return false }
+    let name = var_name(s, copy.phi)
+    if h.st[i].t != "return $name;" || cx.uses[copy.phi.to_u64()] != 1 { return false }
+    let x = s.value(copy.source) ?? return false
+    if s.is_address(copy.source) { return false }
+    // The high bit forces an unsuffixed hexadecimal integer to be
+    // unsigned at 64 bits. Smaller values use ordinary literal rules.
+    let literal = if x >= 0x8000_0000_0000_0000 { hex_text(x) } else { c_literal(x, uint(8)) }
+    h.st[i].t = "return $literal;"
+    true
+}

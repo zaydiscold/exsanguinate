@@ -1,0 +1,149 @@
+/// Ghidra 12.0.3 Version Tracking distinguishes available, accepted, and
+/// rejected associations. Merge independent choices for reciprocal Exsanguinate
+/// pairs, leaving transfer to enforce the markup policy.
+namespace sang
+
+priv const REVIEW_BYTES: u64 = 16777216
+priv const REVIEW_ACCEPT: u8 = 1
+priv const REVIEW_REJECT: u8 = 2
+priv const REVIEW_CONFLICT: u8 = REVIEW_ACCEPT | REVIEW_REJECT
+
+@derive(Copy)
+struct ReviewMergeRow {
+    before: u64
+    after: u64
+    choice: u8
+}
+
+priv fn review_merge_project(raw: [u8]) -> VersionProject fails { VersionError, TransferReviewError } {
+    let doc = std.json.Doc.parse_bytes(raw) ?? fail VersionError.InvalidProject
+    let root = doc.root()
+    transfer_review_input(root)?
+    try { desk_validate_root(root)? } catch { _ => fail VersionError.InvalidProject }
+    version_project(raw)?
+}
+
+priv fn review_merge_rows(choices: Map<u64, u8>, a: VersionProject, b: VersionProject, matches: VersionMatches)
+    -> Vec<ReviewMergeRow> {
+    let rows: Vec<ReviewMergeRow> = []
+    for i in choices.keys_view() {
+        let choice = choices.get_cloned(i) ?? continue
+        let j = version_peer(matches, i) ?? continue
+        rows.push(ReviewMergeRow { before: a.functions[i].address, after: b.functions[j].address, choice })
+    }
+    rows.sort_by(|a: ReviewMergeRow, b: ReviewMergeRow| -> Ordering { a.before.cmp(b.before) })
+    move rows
+}
+
+priv fn review_merge_json(rows: Vec<ReviewMergeRow>, base: str, target: str, conflicts: bool) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let kind = if conflicts { "exsanguinate_review_conflicts" } else { "exsanguinate_review" }
+    let list = if conflicts { "conflicts" } else { "decisions" }
+    out.push_str("{\"$kind\":1,\"base_sha256\":\"$base\",\"target_sha256\":\"$target\",\"$list\":[")
+    let first = true
+    for i in 0u64..rows.len() {
+        let row = rows[i]
+        if conflicts && row.choice != REVIEW_CONFLICT { continue }
+        if !first { out.push_byte(',') }
+        first = false
+        out.push_str("{\"before\":\"0x")
+        sleigh.push_hex(mut out, row.before)
+        out.push_str("\",\"after\":\"0x")
+        sleigh.push_hex(mut out, row.after)
+        if conflicts {
+            out.push_str("\",\"state\":\"undecided\",\"choices\":[\"accept\",\"reject\"]}")
+        } else {
+            let decision = if row.choice == REVIEW_ACCEPT { "accept" } else { "reject" }
+            out.push_str("\",\"decision\":\"$decision\"}")
+        }
+    }
+    out.push_str("]}")
+    move out
+}
+
+priv fn review_merge_error(reason: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("exsanguinate review merge: $reason")
+    1
+}
+
+priv fn review_merge_reason(err: TransferReviewError) -> str {
+    match err {
+        .InvalidReview => "invalid review document",
+        .StaleBase => "base project does not match the review",
+        .StaleTarget => "target project does not match the review",
+        .InvalidDecision => "invalid decision or address spelling",
+        .DuplicateDecision => "duplicate source or target decision",
+        .UnmatchedPair => "pair is not a reciprocal match",
+        .AmbiguousInput => "ambiguous project fields",
+    }
+}
+
+fn review_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() < 6 || args[1] != "merge" { return usage() }
+    let end = args.len()
+    let resolved = args[end - 2] == "--resolve"
+    if resolved {
+        if end < 8 || args[end - 1].starts_with("--") { return usage() }
+        end -= 2
+    }
+    for i in 2u64..end {
+        if args[i].starts_with("--") { return usage() }
+    }
+
+    let before = std.sys.Fs.read_regular_bounded(args[2], REVIEW_BYTES)?
+    let after = std.sys.Fs.read_regular_bounded(args[3], REVIEW_BYTES)?
+    let a = try { review_merge_project(before.view_of())? } catch {
+        VersionError.InvalidProject | VersionError.DuplicateAddress => return review_merge_error("invalid base project"),
+        err => return review_merge_error("base project: ${review_merge_reason(err)}"),
+    }
+    let b = try { review_merge_project(after.view_of())? } catch {
+        VersionError.InvalidProject | VersionError.DuplicateAddress => return review_merge_error("invalid target project"),
+        err => return review_merge_error("target project: ${review_merge_reason(err)}"),
+    }
+    if a.processor == "" || a.processor != b.processor { return review_merge_error("project processors must match") }
+    let matches = version_match(a, b, true)
+    let base = ix_digest(before.view_of())
+    let target = ix_digest(after.view_of())
+    let choices: Map<u64, u8> = Map.new()
+    let conflicts: u64 = 0
+    for i in 4u64..end {
+        let path = args[i]
+        let raw = std.sys.Fs.read_regular_bounded(path, REVIEW_BYTES)?
+        let review = try { transfer_read_review(raw.view_of(), base, target, a, b, matches)? } catch {
+            err => return review_merge_error("$path: ${review_merge_reason(err)}"),
+        }
+        for index in review.keys_view() {
+            let previous = choices.get_cloned(index) ?? 0
+            let vote = if review.get_cloned(index) == .Some(true) { REVIEW_ACCEPT } else { REVIEW_REJECT }
+            let combined = previous | vote
+            if combined == REVIEW_CONFLICT && previous != REVIEW_CONFLICT { conflicts += 1 }
+            choices.insert(index, combined)
+        }
+    }
+
+    if resolved {
+        let raw = std.sys.Fs.read_regular_bounded(args[end + 1], REVIEW_BYTES)?
+        let decisions = try { transfer_read_review(raw.view_of(), base, target, a, b, matches)? } catch {
+            err => return review_merge_error("resolution: ${review_merge_reason(err)}"),
+        }
+        if decisions.len() != conflicts { return review_merge_error("resolution must cover exactly the current conflicts") }
+        for index in decisions.keys_view() {
+            if choices.get_cloned(index) != .Some(REVIEW_CONFLICT) {
+                return review_merge_error("resolution must cover exactly the current conflicts")
+            }
+            let choice = if decisions.get_cloned(index) == .Some(true) { REVIEW_ACCEPT } else { REVIEW_REJECT }
+            choices.insert(index, choice)
+        }
+    }
+    let pending = !resolved && conflicts > 0
+    let rows = review_merge_rows(choices, a, b, matches)
+    let out = review_merge_json(rows, base, target, pending)
+    out.push_byte('\n')
+    if pending {
+        std.sys.Stdio.write_err_bytes(out)?
+        return 3
+    }
+    if out.len() > REVIEW_BYTES { return review_merge_error("merged review exceeds 16 MiB") }
+    std.sys.Stdio.write_out(out)?
+    0
+}

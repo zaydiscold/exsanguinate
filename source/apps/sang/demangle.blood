@@ -1,0 +1,97 @@
+// Adapted from Ghidra 12.0.3 GnuDemangler.java and GnuDemanglerParser.java
+// (IP: GHIDRA, Apache-2.0). Use the in-process Blood Itanium reader and
+// return display text and a classification without changing a program.
+namespace sang
+
+/// GnuDemanglerParser's descriptive prefixes, using bw's LLVM spellings.
+priv fn gnu_kind(text: str) -> str {
+    if text.starts_with("vtable for ") || text.starts_with("VTT for ") ||
+       text.starts_with("construction vtable for ") || text.starts_with("typeinfo for ") ||
+       text.starts_with("typeinfo fn for ") { return "address-table" }
+    if text.starts_with("typeinfo name for ") { return "typeinfo-name" }
+    if text.starts_with("virtual thunk to ") || text.starts_with("non-virtual thunk to ") ||
+       text.starts_with("covariant return thunk to ") { return "thunk" }
+    if text.starts_with("thread-local initialization routine for ") { return "tls-init" }
+    if text.starts_with("thread-local wrapper routine for ") { return "tls-wrapper" }
+    if text.starts_with("guard variable for ") { return "guard" }
+    "symbol"
+}
+
+/// Keep the original spelling until the entire payload has been decoded.
+/// In particular a skipped Mach-O or versioned name keeps every underscore.
+priv fn gnu_symbol(raw: str) -> Option<(str, str)> {
+    if raw.len > 4096 || raw.contains("@") || raw.starts_with("___") { return .None }
+    let start: u64 = 0
+    let dwarf = raw.starts_with("DW.ref.")
+    if dwarf { start = 7 }
+    else if raw.starts_with("_GLOBAL_") { start = raw.find("_Z") ?? return .None }
+    let name = raw[start..raw.len]
+    if !name.starts_with("_Z") && !name.starts_with("__Z") { return .None }
+    for c in std.bytes.of_str(raw) {
+        if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' { continue }
+        if c != '_' && c != '.' && c != '$' && c < 128 { return .None }
+    }
+    let text = bw.demangle(name)?
+    if dwarf { return .Some(("DWARF Debug $text", "dwarf-reference")) }
+    if start != 0 {
+        let prefix = raw[0..start]
+        return .Some(("$prefix$text", "global"))
+    }
+    let kind = gnu_kind(text)
+    .Some((move text, move kind))
+}
+
+priv fn demangle_batch(args: Vec<str>, first: u64, json: bool) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    // Validate the whole batch before writing any line.
+    for i in first..args.len() {
+        for c in std.bytes.of_str(args[i]) {
+            if c < 32 || c == 127 {
+                std.sys.Stdio.eprintln("exsanguinate demangle: control character in symbol")
+                return 2
+            }
+        }
+    }
+    let out = std.bytes.Bytes.with_capacity(256)
+    if json { out.push_byte('[') }
+    for i in first..args.len() {
+        let raw = args[i]
+        let (text, kind) = gnu_symbol(raw) ?? (raw.clone(), "unchanged")
+        if json {
+            if i != first { out.push_byte(',') }
+            out.push_str("{\"symbol\":")
+            bw.push_json(mut out, raw)
+            out.push_str(",\"text\":")
+            bw.push_json(mut out, text)
+            out.push_str(",\"kind\":")
+            bw.push_json(mut out, kind)
+            out.push_byte('}')
+        } else {
+            out.push_str(text)
+            out.push_byte('\n')
+        }
+        if out.len() >= 65536 { std.sys.Stdio.write_out(out)?; out.clear() }
+    }
+    if json { out.push_str("]\n") }
+    std.sys.Stdio.write_out(out)?
+    0
+}
+
+fn demangle_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let usage = "usage: exsanguinate demangle [--json] (SYMBOL [SYMBOL ...] | --file PATH)"
+    let json = args.len() > 1 && args[1] == "--json"
+    let first = if json { 2u64 } else { 1u64 }
+    if args.len() <= first { std.sys.Stdio.eprintln(usage); return 2 }
+    if args[first] == "--file" {
+        if args.len() != first + 2 { std.sys.Stdio.eprintln(usage); return 2 }
+        let file = std.sys.Fs.read_regular_bounded(args[first + 1], 2097152)?
+        let text = file.to_str() ?? {
+            std.sys.Stdio.eprintln("exsanguinate demangle: expected a UTF-8 list of symbols")
+            return 2
+        }
+        let names = std.text.lines(text)
+        return demangle_batch(names, 0, json)?
+    }
+    if args[first] == "--" { first += 1 }
+    if first == args.len() { std.sys.Stdio.eprintln(usage); return 2 }
+    demangle_batch(args, first, json)?
+}

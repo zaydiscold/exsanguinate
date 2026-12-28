@@ -129,7 +129,7 @@ priv fn dt_use_style(maps: Vec<MappedConstant>, pc: u64, writer: Option<u64>, bi
     found
 }
 
-priv fn dt_call_literal(token: str) -> Option<u64> {
+fn dt_call_literal(token: str) -> Option<u64> {
     let t = token.trim()
     let end = t.len
     if t.ends_with("ull") { end -= 3 } else if t.ends_with("u") { end -= 1 }

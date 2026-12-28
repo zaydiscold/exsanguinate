@@ -1,0 +1,147 @@
+/// Read-only MSF 7 and PDB metadata. Format reference: Ghidra Features/PDB
+/// (Apache-2.0), msf/Msf700, MsfDirectoryStream700, MsfStreamTable and Pdb700.
+namespace sang
+
+@derive(Copy)
+enum PdbError { Format, Layout, Unsupported, Encoding }
+
+const PDB_LIMIT: u64 = 64 * 1024 * 1024
+const PDB_ABSENT: u64 = 0xffffffff
+
+@derive(Copy)
+struct PdbStream {
+    size: u64,
+    block_list_offset: u64,
+}
+
+fn pdb_bound(data: [u8], at: u64, size: u64) fails { PdbError } {
+    if at > data.len() || size > data.len() - at { fail PdbError.Layout }
+}
+
+fn pdb_u16(data: [u8], at: u64) -> u64 fails { PdbError } {
+    pdb_bound(data, at, 2)?
+    data[at].to_u64() | (data[at + 1].to_u64() << 8)
+}
+
+fn pdb_u32(data: [u8], at: u64) -> u64 fails { PdbError } {
+    pdb_bound(data, at, 4)?
+    data[at].to_u64() | (data[at + 1].to_u64() << 8) |
+        (data[at + 2].to_u64() << 16) | (data[at + 3].to_u64() << 24)
+}
+
+fn pdb_string(data: [u8], at: u64) -> (str, u64) fails { PdbError } {
+    let end = at
+    while end < data.len() && data[end] != 0 { end += 1 }
+    if end >= data.len() { fail PdbError.Layout }
+    let value = try { std.bytes.to_str(data[at..end])? } catch {
+        _ => fail PdbError.Encoding,
+    }
+    (value, end + 1)
+}
+
+priv fn pdb_blocks(size: u64, page: u64) -> u64 {
+    (size + page - 1) / page
+}
+
+priv fn pdb_msf_block(data: [u8], page: u64, block: u64) -> u64 fails { PdbError } {
+    if block == 0 || block >= data.len() / page { fail PdbError.Layout }
+    block * page
+}
+
+priv fn pdb_msf_read(data: [u8], page: u64, list: [u8], stream: PdbStream) -> std.bytes.Bytes fails { PdbError } {
+    if stream.size == PDB_ABSENT || stream.size > data.len() { fail PdbError.Layout }
+    let out = std.bytes.Bytes.with_capacity(stream.size)
+    for i in 0u64..pdb_blocks(stream.size, page) {
+        let block = pdb_u32(list, stream.block_list_offset + i * 4)?
+        let start = pdb_msf_block(data, page, block)?
+        let left = stream.size - i * page
+        let amount = if left < page { left } else { page }
+        out.push_bytes(data[start..start + amount])
+    }
+    out
+}
+
+priv fn pdb_msf_streams(data: [u8], page: u64, directory: [u8]) -> Vec<PdbStream> fails { PdbError } {
+    let count = pdb_u32(directory, 0)?
+    pdb_bound(directory, 4, count * 4)?
+    let streams: Vec<PdbStream> = []
+    let cursor = 4 + count * 4
+    for i in 0u64..count {
+        let size = pdb_u32(directory, 4 + i * 4)?
+        let blocks = if size == PDB_ABSENT { 0 } else { pdb_blocks(size, page) }
+        if size != PDB_ABSENT && size > data.len() { fail PdbError.Layout }
+        pdb_bound(directory, cursor, blocks * 4)?
+        streams.push(PdbStream { size: size, block_list_offset: cursor })
+        for index in 0u64..blocks {
+            let block = pdb_u32(directory, cursor + index * 4)?
+            let _ = pdb_msf_block(data, page, block)?
+        }
+        cursor += blocks * 4
+    }
+    if cursor != directory.len() || count < 4 { fail PdbError.Layout }
+    streams
+}
+
+priv fn pdb_document(data: [u8]) -> std.bytes.Bytes fails { PdbError } {
+    let magic = std.bytes.of_str("Microsoft C/C++ MSF 7.00\r\n")
+    if data.len() < 32 { fail PdbError.Format }
+    for i in 0u64..magic.len() {
+        if data[i] != magic[i] { fail PdbError.Format }
+    }
+    if data[magic.len()] != 0x1a || data[magic.len() + 1] != 'D' || pdb_u32(data, 28)? != 0x53 {
+        fail PdbError.Format
+    }
+    pdb_bound(data, 0, 56)?
+    let page = pdb_u32(data, 32)?
+    if page != 512 && page != 1024 && page != 2048 && page != 4096 && page != 8192 {
+        fail PdbError.Unsupported
+    }
+    let free_map = pdb_u32(data, 36)?
+    let blocks = pdb_u32(data, 40)?
+    if (free_map != 1 && free_map != 2) || blocks < 4 || blocks * page != data.len() {
+        fail PdbError.Layout
+    }
+    let directory_size = pdb_u32(data, 44)?
+    if directory_size < 4 || directory_size > data.len() { fail PdbError.Layout }
+    let directory_map_size = pdb_blocks(directory_size, page) * 4
+    if directory_map_size > page { fail PdbError.Unsupported }
+    let map = pdb_msf_block(data, page, pdb_u32(data, 52)?)?
+    let dir = pdb_msf_read(data, page, data[map..map + directory_map_size],
+        PdbStream { size: directory_size, block_list_offset: 0 })?
+    let directory = dir.view_of()
+    let streams = pdb_msf_streams(data, page, directory)?
+    let info = pdb_msf_read(data, page, directory, streams[1])?
+    let tpi = pdb_msf_read(data, page, directory, streams[2])?
+    let dbi = pdb_msf_read(data, page, directory, streams[3])?
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"format\":\"MSF 7.00\",\"block_size\":${page},\"block_count\":${blocks},\"streams\":[")
+    for i in 0u64..streams.len() {
+        if i != 0 { out.push_byte(',') }
+        let size = streams[i].size
+        if size == PDB_ABSENT { out.push_str("null") } else { out.push_u64(size) }
+    }
+    out.push_str("],\"info\":")
+    pdb_info(info.view_of(), streams, mut out)?
+    out.push_str(",\"dbi\":")
+    pdb_dbi(dbi.view_of(), streams, mut out)?
+    out.push_str(",\"tpi\":")
+    pdb_tpi(tpi.view_of(), mut out)?
+    out.push_str("}\n")
+    out
+}
+
+fn pdb_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() != 2 {
+        std.sys.Stdio.eprintln("usage: exsanguinate pdb FILE.pdb")
+        return 2
+    }
+    let file = std.sys.Fs.read_regular_bounded(args[1], PDB_LIMIT)?
+    let doc = try { pdb_document(file.view_of())? } catch {
+        PdbError.Format => { std.sys.Stdio.eprintln("exsanguinate: expected a Microsoft MSF 7.00 PDB"); return 2 },
+        PdbError.Layout => { std.sys.Stdio.eprintln("exsanguinate: invalid or truncated PDB metadata"); return 2 },
+        PdbError.Unsupported => { std.sys.Stdio.eprintln("exsanguinate: unsupported PDB metadata variant"); return 2 },
+        PdbError.Encoding => { std.sys.Stdio.eprintln("exsanguinate: PDB metadata names must use UTF-8"); return 2 },
+    }
+    std.sys.Stdio.write_out(doc.view_of())?
+    0
+}

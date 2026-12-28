@@ -1,0 +1,145 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0 (the "License").
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+// http://www.apache.org/licenses/LICENSE-2.0
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// Ghidra 12.0.3 DBTraceObject, DBTraceObjectValueData and DBTraceSnapshot.
+namespace sang
+
+// Owner 0 is reserved for the EventScope root's _event_thread links.
+// Positive owners carry the successive _display values of an object.
+struct TraceSpan {
+    owner: u64
+    first: i64
+    last: i64
+    child: u64
+    text: str
+}
+
+priv fn trace_rows(src: [u8], h: DbHeader, tables: Vec<DbTable>, name: str,
+                   version: u32, types: [u8]) -> Vec<DbRow> fails { DocError } {
+    for t in tables {
+        if t.name != name { continue }
+        if t.key_type != 3 || t.version != version || t.types.len() != types.len ||
+            t.count > 1048576 { fail DocError.InvalidSpec }
+        for i in 0u64..types.len {
+            if t.types[i] != types[i] { fail DocError.InvalidSpec }
+        }
+        let rows = db_rows(src, h, t.root)?
+        if rows.len() != t.count.to_u64() { fail DocError.InvalidRecord }
+        return move rows
+    }
+    fail DocError.InvalidSpec
+}
+
+struct TraceThread {
+    key: u64
+    path: str
+    display_key: str
+    listed: bool
+}
+
+struct TraceThreads {
+    paths: Map<u64, str> = Map.new()
+    items: Vec<TraceThread> = []
+    indices: Map<u64, u64> = Map.new()
+}
+
+priv fn trace_threads(src: [u8], h: DbHeader, tables: Vec<DbTable>, schema: TraceSchema) -> TraceThreads fails { DocError } {
+    let threads = TraceThreads {}
+    let total = 0u64
+    for row in trace_rows(src, h, tables, "Objects", 0, [4u8])? {
+        let data = db_record(src, h, row)?
+        total += data.len()
+        if total > src.len { fail DocError.InvalidRecord }
+        let path = gzf_db_string(data.view_of(), 0)?
+        if path.len + 4 != data.len() || (row.key == 0) != (path == "") { fail DocError.InvalidRecord }
+        if row.key.to_i64() < 0 || schema.root == "" { fail DocError.InvalidRecord }
+        threads.paths.insert(row.key, path.clone())
+        let (name, canonical) = trace_path_schema(schema, path)?
+        if !schema.threads.contains(name) { continue }
+        let display_key = schema.display.get_cloned(name) ?? "_display"
+        threads.indices.insert(row.key, threads.items.len())
+        threads.items.push(TraceThread { key: row.key, path: move path, display_key: move display_key, listed: canonical })
+    }
+    if schema.root != "" && !threads.paths.contains(0) { fail DocError.InvalidRecord }
+    move threads
+}
+
+priv fn trace_values(src: [u8], h: DbHeader, tables: Vec<DbTable>, schema: TraceSchema, mut threads: TraceThreads) -> Vec<TraceSpan> fails { DocError } {
+    let spans: Vec<TraceSpan> = []
+    let links = TraceLinks {}
+    let root_seen = false
+    let total = 0u64
+    for row in trace_rows(src, h, tables, "ObjectValue", 1, [3u8,3,4,3,3,3,5])? {
+        let data = db_record(src, h, row)?
+        total += data.len()
+        if total > src.len { fail DocError.InvalidRecord }
+        let b = data.view_of()
+        let entry = gzf_db_string(b, 16)?
+        let pos = 20 + entry.len
+        if b.len - pos < 28 { fail DocError.InvalidRecord }
+        let owner = std.bytes.load_u64_be(b, 8)
+        let first = std.bytes.load_u64_be(b, pos).to_i64()
+        let last = std.bytes.load_u64_be(b, pos + 8).to_i64()
+        let child = std.bytes.load_u64_be(b, pos + 16)
+        let n = std.bytes.load_u32_be(b, pos + 24)
+        let size = if n == 0xffffffff { 0u64 } else { n.to_u64() }
+        if first > last || b.len - pos - 28 != size { fail DocError.InvalidRecord }
+        if owner == std.u64.MAX {
+            if root_seen || row.key != 0 || child != 0 || entry != "" || n != 0xffffffff ||
+                first != std.i64.MIN || last != std.i64.MAX { fail DocError.InvalidRecord }
+            root_seen = true
+            continue
+        }
+        if !threads.paths.contains(owner) { fail DocError.InvalidRecord }
+        if child != std.u64.MAX && child != 0 {
+            if n != 0xffffffff { fail DocError.InvalidRecord }
+            trace_link(mut links, threads.paths, owner, child, entry, first, last)?
+        }
+        if owner == 0 && schema.scope && entry == schema.event {
+            if child == std.u64.MAX || n != 0xffffffff { fail DocError.InvalidSpec }
+            spans.push(TraceSpan { owner, first, last, child, text: "" })
+        } else if owner != 0 {
+            let index = threads.indices.get(owner) ?? continue
+            if entry != threads.items[index].display_key { continue }
+            // VariantDBFieldCodec's string discriminator precedes UTF-8 bytes.
+            if child != std.u64.MAX || size == 0 || b[pos + 28] != 6 { fail DocError.InvalidSpec }
+            let text = std.bytes.to_str(b[pos + 29..b.len]) ?? fail DocError.InvalidRecord
+            spans.push(TraceSpan { owner, first, last, child, text: move text })
+        }
+    }
+    if root_seen != (schema.root != "") { fail DocError.InvalidRecord }
+    for i in 0u64..threads.items.len() {
+        if threads.items[i].listed {
+            let key = threads.items[i].key
+            threads.items[i].listed = trace_connected(mut links, key)?
+        }
+    }
+    spans.sort_by(|a: TraceSpan, b: TraceSpan| -> Ordering { a.owner.cmp(b.owner).then(a.first.cmp(b.first)) })
+    for i in 1u64..spans.len() {
+        if spans[i - 1].owner == spans[i].owner && spans[i - 1].last >= spans[i].first {
+            fail DocError.InvalidRecord
+        }
+    }
+    move spans
+}
+
+priv fn trace_lookup(spans: Vec<TraceSpan>, owner: u64, snap: i64) -> Option<u64> {
+    let lo = 0u64
+    let hi = spans.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let s = spans[mid]
+        if s.owner < owner || (s.owner == owner && s.last < snap) { lo = mid + 1 }
+        else if s.owner > owner || s.first > snap { hi = mid }
+        else { return .Some(mid) }
+    }
+    .None
+}

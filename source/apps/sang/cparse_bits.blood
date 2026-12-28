@@ -1,0 +1,55 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0. See LICENSE.
+// Adapted from Ghidra 12.0.3 CParser.StructDeclarator, CompositeHandler,
+// BitFieldDataType and AlignedComponentPacker. Layout follows x86 Clang.
+namespace sang
+
+@derive(Copy)
+struct CpCompositeLayout {
+    bits: u64 = 0
+    alignment: u64 = 1
+}
+
+priv fn cp_bit_width(mut p: CpParser, id: u64, named: bool) -> i64 fails { CParseError } {
+    let slot = id
+    while p.items[slot].kind == "typedef" { slot = p.items[slot].base }
+    let item = p.items[slot]
+    if item.size == 0 { fail CParseError.IncompleteType }
+    if item.kind != "enum" && (item.kind != "builtin" || item.name == "float" || item.name == "double") {
+        fail CParseError.InvalidBitField
+    }
+    let width = cp_number(mut p)?
+    let limit = if item.name == "_Bool" && item.kind == "builtin" { 1i64 } else { item.size.to_i64() * 8 }
+    if width < 0 || width > limit || (width == 0 && named) { fail CParseError.InvalidBitField }
+    width
+}
+
+priv fn cp_place_member(p: CpParser, mut layout: CpCompositeLayout, mut field: CpField, union: bool)
+    fails { CParseError } {
+    let item = p.items[field.ty]
+    if item.size == 0 { fail CParseError.IncompleteType }
+    let natural = item.alignment
+    let alignment = if p.pack != 0 && p.pack < natural { p.pack } else { natural }
+    let start = if union { 0u64 } else { layout.bits }
+    let width = item.size * 8
+    if field.bit_size < 0 {
+        start = cp_round(start, alignment * 8)
+    } else {
+        width = field.bit_size.to_u64()
+        if width == 0 {
+            // A zero-width field aligns the next bit without raising record alignment.
+            start = cp_round(start, natural * 8)
+        } else if p.pack == 0 && start % (natural * 8) + width > item.size * 8 {
+            // The base type's allocation window may overlap earlier storage.
+            start = cp_round(start, natural * 8)
+        }
+    }
+    if start + width > 2147483647 * 8 { fail CParseError.TooLarge }
+    if (field.bit_size < 0 || field.name != "") && alignment > layout.alignment {
+        layout.alignment = alignment
+    }
+    if start + width > layout.bits { layout.bits = start + width }
+    field.offset = start / 8
+    field.bit_offset = start % 8
+    field.size = cp_round(field.bit_offset + width, 8) / 8
+}

@@ -124,7 +124,7 @@ fn usage() -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("       exsanguinate export-xml PROJECT.json [INPUT.bytes]")
     std.sys.Stdio.eprintln("       exsanguinate typeview ARCHIVE.gdt")
     std.sys.Stdio.eprintln("       exsanguinate import-gzf PROGRAM.gzf")
-    std.sys.Stdio.eprintln("       exsanguinate export-gzf ORIGINAL.gzf EDITED.json NEW.gzf")
+    std.sys.Stdio.eprintln("       exsanguinate export-gzf ORIGINAL.gzf EDITED.json NEW.gzf [--edit-comments]")
     std.sys.Stdio.eprintln("       exsanguinate compare BEFORE.json AFTER.json [--html]")
     std.sys.Stdio.eprintln("       exsanguinate history save PROJECT.json HISTORY_DIR COMMENT")
     std.sys.Stdio.eprintln("       exsanguinate history list HISTORY_DIR")
@@ -146,16 +146,32 @@ fn usage() -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("       exsanguinate bundle unpack FILE.bundle NEW_DIR")
     std.sys.Stdio.eprintln("       exsanguinate history browse HISTORY_DIR")
     std.sys.Stdio.eprintln("       exsanguinate batch script NEW_DIR SCRIPT.json PROJECT.json [PROJECT.json ...]")
-    std.sys.Stdio.eprintln("       exsanguinate diff BASE.json TARGET.json [BASE.bytes TARGET.bytes]")
+    std.sys.Stdio.eprintln("       exsanguinate diff [--sets] BASE.json TARGET.json [BASE.bytes TARGET.bytes]")
     std.sys.Stdio.eprintln("       exsanguinate archive PROJECT.gar|PROJECT.gpr|PROJECT.rep")
     std.sys.Stdio.eprintln("       exsanguinate export-c ARCHIVE.gdt [NAME|/CATEGORY/NAME]")
     std.sys.Stdio.eprintln("       exsanguinate parse-c HEADER.h [--abi lp64|ilp32] [--html|--project PROJECT.json]")
     std.sys.Stdio.eprintln("       exsanguinate symmap import PROJECT.json ascii|system|ld64 MAP")
     std.sys.Stdio.eprintln("       exsanguinate symmap export PROJECT.json")
+    std.sys.Stdio.eprintln("       exsanguinate review merge BASE.json TARGET.json A.review.json B.review.json [more...] [--resolve RESOLUTION.json]")
+    std.sys.Stdio.eprintln("       exsanguinate demangle [--json] (SYMBOL [SYMBOL ...] | --file PATH)")
+    std.sys.Stdio.eprintln("       exsanguinate report PROJECT.json TABLE [--range START END] [--fields FIELD,...] [--format json|csv|html]")
+    std.sys.Stdio.eprintln("       exsanguinate coff FILE")
+    std.sys.Stdio.eprintln("       exsanguinate library ARCHIVE.a")
+    std.sys.Stdio.eprintln("       exsanguinate library export ARCHIVE.a MEMBER_ID NEW_FILE")
+    std.sys.Stdio.eprintln("       exsanguinate pdb FILE.pdb")
+    std.sys.Stdio.eprintln("       exsanguinate trace [--timeline] SAVED_TRACE")
+    std.sys.Stdio.eprintln("       exsanguinate prototype inspect PROJECT.json ADDRESS")
+    std.sys.Stdio.eprintln("       exsanguinate prototype apply PROJECT.json ADDRESS --expect TOKEN --signature DECLARATION")
+    std.sys.Stdio.eprintln("       exsanguinate edit-gdt ORIGINAL.gdt NEW.gdt /CATEGORY/NAME --description TEXT")
+    std.sys.Stdio.eprintln("       exsanguinate edit-gdt ORIGINAL.gdt NEW.gdt /CATEGORY/NAME --field-name ORDINAL NAME")
+    std.sys.Stdio.eprintln("       exsanguinate edit-gdt ORIGINAL.gdt NEW.gdt /CATEGORY/NAME --field-comment ORDINAL TEXT")
+    std.sys.Stdio.eprintln("       exsanguinate jvm FILE")
     std.sys.Stdio.eprintln("       exsanguinate transfer BASE.json TARGET.json [--review DECISIONS.json]")
     std.sys.Stdio.eprintln("       exsanguinate batch process NEW_DIR PROJECT.json [PROJECT.json ...]")
     std.sys.Stdio.eprintln("       exsanguinate batch import NEW_DIR PROCESSORS_DIR PROGRAM [PROGRAM ...]")
     std.sys.Stdio.eprintln("       exsanguinate open PROGRAM PROCESSORS_DIR")
+    std.sys.Stdio.eprintln("       exsanguinate open PROJECT.json|PROGRAM.gzf|PROGRAM.xml [--bytes MEMORY.bytes]")
+    std.sys.Stdio.eprintln("       exsanguinate batch load NEW_DIR PROJECT [PROJECT ...]")
     std.sys.Stdio.eprintln("       exsanguinate workbench PROJECT.json")
     std.sys.Stdio.eprintln("       exsanguinate view PROJECT.json")
     std.sys.Stdio.eprintln("       exsanguinate graph PROJECT.json FUNCTION_NAME_OR_ADDRESS")
@@ -165,7 +181,7 @@ fn usage() -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("       exsanguinate project diff BEFORE.xml AFTER.xml")
     std.sys.Stdio.eprintln("       exsanguinate datatest image|script|trial TEST.xml")
     std.sys.Stdio.eprintln("       exsanguinate datatest check TEST.xml OUTPUT.c")
-    std.sys.Stdio.eprintln("       exsanguinate languages PROCESSORS_DIR")
+    std.sys.Stdio.eprintln("       exsanguinate languages PROCESSORS_DIR [--json] [--processor NAME]")
     std.sys.Stdio.eprintln("       exsanguinate listing PROCESSORS_DIR LANGUAGE_ID CODE BASE [--fold]")
     std.sys.Stdio.eprintln("       exsanguinate eval RECORDS")
     std.sys.Stdio.eprintln("       exsanguinate annotations INPUT.xml OUTPUT.xml [comment|bookmark|label ADDRESS TYPE_OR_CATEGORY_OR_NAME VALUE]")
@@ -201,6 +217,17 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         "batch" => return batch_command(args),
         "export-c" => return try { cheader_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },
         "parse-c" => return try { cparse_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },
+        "review" => return try { review_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },
+        "demangle" => return try { demangle_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },
+        "report" => return try { report_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate report: ${e.kind.message()}"); 2 } },
+        "coff" => return try { coff_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate coff: ${e.kind.message()}"); 2 } },
+        "library" => return try { library_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate library: ${e.kind.message()}"); 2 } },
+        "pdb" => return try { pdb_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate pdb: ${e.kind.message()}"); 2 } },
+        "trace" => return try { trace_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate trace: ${e.kind.message()}"); 2 } },
+        "prototype" => return try { prototype_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate prototype: ${e.kind.message()}"); 2 } },
+        "edit-gdt" => return try { gdt_edit_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate edit-gdt: ${e.kind.message()}"); 2 } },
+        "languages" => return try { languages_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate languages: ${e.kind.message()}"); 2 } },
+        "jvm" => return try { jvm_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate jvm: ${e.kind.message()}"); 2 } },
         "transfer" => return try { transfer_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },
         "symmap" => return try { symmap_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },
         "open" => return try { open_command(args)? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } },
@@ -222,7 +249,7 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     if args.len() == 2 && args[0] == "eval" {
         return try { eval_records(args[1])? } catch { e => { std.sys.Stdio.eprintln("exsanguinate: ${e.kind.message()}"); 2 } }
     }
-    if args.len() > 0 && (args[0] == "languages" || args[0] == "listing") {
+    if args[0] == "listing" {
         return try { catalog_command(args)? } catch {
             std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("exsanguinate: ${kind.message()}"); 2 },
             err => { std.sys.Stdio.eprintln("exsanguinate: ${err}"); 1 },

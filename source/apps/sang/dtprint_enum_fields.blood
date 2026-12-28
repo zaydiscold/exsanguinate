@@ -1,0 +1,255 @@
+/// Bind enum fields to script-visible declarations and actual load sizes.
+/// Both supported 64-bit language/compiler pairs use little-endian storage.
+namespace sang
+
+priv struct EnumField {
+    offset: u64
+    name: str
+    which: u64
+}
+
+priv struct EnumRecord {
+    name: str
+    size: u64
+    fields: Vec<EnumField>
+}
+
+priv struct EnumTypes {
+    enums: Vec<DtEnum>
+    types: Map<str, u64>
+    records: Vec<EnumRecord>
+}
+
+priv fn dt_enum_layout(t: EnumTypes, name: str, body: str) -> Option<EnumRecord> {
+    if !body.trim().ends_with(";") { return .None }
+    let r = EnumRecord { name: name.clone(), size: 0, fields: [] }
+    let alignment: u64 = 1
+    let used: Map<str, bool> = Map.new()
+    for field in std.text.split(body, ";") {
+        let w = std.text.split_whitespace(field)
+        if w.len() == 0 { continue }
+        if w.len() != 2 || !dt_parameter_name(w[1]) || used.contains(w[1]) { return .None }
+        used.insert(w[1].clone(), true)
+        let width = dt_proto_integer_width(w[0])
+        if w[0] == "float4" { width = 4 }
+        if w[0] == "float8" { width = 8 }
+        if t.types.get_cloned(w[0]) is .Some(n) { width = t.enums[n].width }
+        if width == 0 { return .None }
+        if width > alignment { alignment = width }
+        let offset = (r.size+width-1) / width * width
+        if t.types.get_cloned(w[0]) is .Some(n) {
+            r.fields.push(EnumField { offset, name: w[1].clone(), which: n })
+        }
+        r.size = offset + width
+    }
+    r.size = (r.size+alignment-1) / alignment * alignment
+    .Some(move r)
+}
+
+priv fn dt_enum_types(script: DtScript, index: u64) -> Option<EnumTypes> {
+    let t = EnumTypes { enums: [], types: Map.new(), records: [] }
+    let used: Map<str, bool> = Map.new()
+    let seen: u64 = 0
+    for line in script.commands {
+        let w = std.text.split_whitespace(line)
+        if w.len() == 0 { continue }
+        if w[0] == "quit" || line.contains("volatile") || line.contains("#pragma") { return .None }
+        if w.len() == 2 && w[0] == "print" && w[1] == "C" {
+            if seen == index {
+                if t.enums.len() == 0 { return .None }
+                return .Some(move t)
+            }
+            seen += 1
+        }
+        if w.len() < 3 || w[0] != "parse" || w[1] != "line" { continue }
+        if w[2] == "extern" { continue }
+        if w[2] != "enum" && w[2] != "struct" { return .None }
+        let raw = line.trim()
+        let open = raw.find("{") ?? return .None
+        let close = raw.find("}") ?? return .None
+        if close <= open || raw[close+1..raw.len].clone().trim() != ";" { return .None }
+        let head = std.text.split_whitespace(raw[0..open].clone())
+        if head.len() != 4 || !dt_parameter_name(head[3]) || used.contains(head[3])
+            || dt_proto_integer_width(head[3]) != 0 || head[3] == "float4" || head[3] == "float8" { return .None }
+        used.insert(head[3].clone(), true)
+        let body = raw[open+1..close]
+        if w[2] == "enum" {
+            // TypeFactory::setupSizes defaults to the address size.
+            let e = dt_enum_members(body, 8)?
+            for member in e.members {
+                if used.contains(member.name) { return .None }
+                used.insert(member.name.clone(), true)
+            }
+            t.types.insert(head[3].clone(), t.enums.len())
+            t.enums.push(move e)
+        } else {
+            let record = dt_enum_layout(t, head[3], body)?
+            if record.fields.len() != 0 { t.records.push(move record) }
+        }
+    }
+    .None
+}
+
+priv struct EnumObject {
+    record: u64
+    name: str
+    stack: u64 = 0
+}
+
+priv fn dt_enum_object(t: EnumTypes, s: bw.Ssa, addr: u64, script: DtScript, index: u64, calls: Vec<DtCallProto>) -> Option<EnumObject> {
+    let object: Option<EnumObject> = .None
+    for call in calls {
+        if !call.complete || call.proto.widths != [8] { continue }
+        let decl = dtproto_declaration(script, index, call.proto.name) ?? continue
+        let start = decl.find("(") ?? continue
+        let end = decl.find(")") ?? continue
+        if end <= start { continue }
+        let args = std.text.split_whitespace(std.text.replace(decl[start+1..end].clone(), "*", " * "))
+        if args.len() != 3 || args[1] != "*" || !dt_parameter_name(args[2]) { continue }
+        let record = for i in 0u64..t.records.len() {
+            if args[0] == t.records[i].name { break i }
+        } else { continue }
+        if call.addr == addr {
+            if object is .Some(_) { return .None }
+            object = .Some(EnumObject { record, name: args[2].clone() })
+            continue
+        }
+        for n in s.nodes {
+            if n.tag != .Call || n.args.len() == 0 || s.value(n.a) != .Some(call.addr) { continue }
+            let base = s.stack_offset(n.args[0]) ?? continue
+            if base >= 0 || base < -2147483647 { continue }
+            let depth = (-base).to_u64()
+            if t.records[record].size > depth || object is .Some(_) { return .None }
+            let hex = ix_hex(depth)
+            object = .Some(EnumObject { record, name: "Stack_${hex[2..hex.len]}", stack: depth })
+        }
+    }
+    move object
+}
+
+priv fn EnumObject.address(o: EnumObject, offset: u64, mode: str) -> str {
+    if o.stack != 0 {
+        let value = dtprint_literals("${o.stack-offset}", mode)
+        return "(uint64_t)(frame_end - $value)"
+    }
+    if offset == 0 { return "a1" }
+    let value = dtprint_literals("$offset", mode)
+    "(a1 + $value)"
+}
+
+/// A masked zero test may widen without bringing in any additional bits.
+/// Retain a high stack slice's storage offset and shift its names back.
+priv fn dt_enum_condition(t: EnumTypes, o: EnumObject, sides: Vec<str>, cmp: str, mode: str) -> Option<str> {
+    let lhs = sides[0]
+    let rhs = sides[1]
+    let expected = dt_call_literal(rhs)?
+    let terms = std.text.split(lhs, " & ")
+    if terms.len() != 1 && terms.len() != 2 { return .None }
+    let masked = terms.len() == 2
+    let mask: u64 = 0
+    if masked {
+        if expected != 0 || !terms[1].ends_with(")") { return .None }
+        mask = dt_call_literal(terms[1][0..terms[1].len-1])?
+    }
+    let record = t.records[o.record]
+    for field in record.fields {
+        let e = t.enums[field.which]
+        for width in [1u64,2u64,4u64,8u64] {
+            if width > e.width || mask > bw.mask_of(width.to_u8()) { continue }
+            let ty = "uint${width*8}_t"
+            for delta in 0u64..e.width-width+1 {
+                let base = o.address(field.offset+delta, mode)
+                let load = "*($ty *)$base"
+                let access = if o.stack > 0 { "${o.name}.${field.name}" } else { "${o.name}->${field.name}" }
+                if !masked {
+                    if terms[0] != load || width != e.width { continue }
+                    let names = e.literal(expected, 0, width, mode)?
+                    return .Some("$access $cmp $names")
+                }
+                if terms[0] != "($load" && terms[0] != "($ty)($load" { continue }
+                let partial = delta != 0 && o.stack != 0
+                if partial { access = "${access}._${delta}_${width}_" }
+                let names = if partial { e.literal(mask, delta, width, mode)? }
+                    else { e.literal(mask << (delta*8), 0, e.width, mode)? }
+                return .Some("($access & $names) $cmp $rhs")
+            }
+        }
+    }
+    .None
+}
+
+priv fn dt_enum_branch(t: EnumTypes, o: EnumObject, line: str, mode: str) -> Option<str> {
+    let head = line.find("if (") ?? return .None
+    if line[0..head].clone().trim() != "" || !line.ends_with(") {") || line.len < head+8 { return .None }
+    let expression = line[head+4..line.len-3].clone()
+    for op in ["==","!="] {
+        let sides = std.text.split(expression, " $op ")
+        if sides.len() != 2 { continue }
+        let predicate = dt_enum_condition(t, o, sides, op, mode)?
+        return .Some("${line[0..head]}if ($predicate) {")
+    }
+    .None
+}
+
+fn dt_enum_has_word(text: str, word: str) -> bool {
+    let i: u64 = 0
+    while i < text.len {
+        if text.byte(i) != '_' && !std.text.is_ascii_alnum(text.byte(i)) { i += 1; continue }
+        let pos = i
+        while i < text.len && (text.byte(i) == '_' || std.text.is_ascii_alnum(text.byte(i))) { i += 1 }
+        if text[pos..i] == word { return true }
+    }
+    false
+}
+
+fn dt_enum_c(p: bw.Program, bytes: [u8], i: u64, script: DtScript, index: u64, calls: Vec<DtCallProto>, text: str) -> Option<str> {
+    if !text.contains("if (") || !text.contains("*(uint") || text.len > 65536 { return .None }
+    let t = dt_enum_types(script, index)?
+    let s = bw.analyse(p, bytes, p.funcs[i]).ssa
+    let o = dt_enum_object(t, s, p.funcs[i].addr, script, index, calls)?
+    let record = t.records[o.record]
+    let mode = dtprint_format(script, index)
+    let lines = std.text.split(text.trim(), "\n")
+    if lines.len() < 3 || mode == "" || dt_enum_has_word(text, o.name) { return .None }
+    for sym in p.im.syms { if sym.name == o.name { return .None } }
+    for field in record.fields {
+        for member in t.enums[field.which].members {
+            if member.name == o.name || dt_enum_has_word(text, member.name) { return .None }
+        }
+    }
+    let frame = o.stack > 0
+    let start: u64 = 1
+    let out = std.bytes.Bytes.new()
+    if frame {
+        if !lines[1].trim().starts_with("_Alignas(") || !lines[1].contains("uint8_t frame[")
+            || lines[2].trim() != "uint8_t *frame_end = frame + sizeof frame;" { return .None }
+        out.push_str("${lines[0]}\n    ${record.name} ${o.name};\n")
+        start = 3
+    } else {
+        let prefix = "(uint64_t a1"
+        if !lines[0].contains("$prefix,") && !lines[0].contains("$prefix)") { return .None }
+        out.push_str(std.text.replace(lines[0], prefix, "(${record.name} *${o.name}"))
+        out.push_byte(10)
+    }
+    let changed = false
+    let base = o.address(0, mode)
+    let addressed = false
+    for k in start..lines.len() {
+        let line = lines[k]
+        if dt_enum_branch(t, o, line, mode) is .Some(branch) {
+            changed = true
+            out.push_str(branch)
+        } else if frame {
+            if line.contains(base) { addressed = true }
+            let replaced = std.text.replace(line, base, "(uint64_t)&${o.name}")
+            if dt_enum_has_word(replaced, "frame_end") || dt_enum_has_word(replaced, "frame") { return .None }
+            out.push_str(replaced)
+        } else {
+            if dt_enum_has_word(line, "a1") { return .None }
+            out.push_str(line)
+        }
+        out.push_byte(10)
+    }
+    if !changed || frame && !addressed { return .None }
+    .Some(out.to_str() ?? return .None)
+}

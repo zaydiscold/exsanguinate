@@ -1,0 +1,167 @@
+/// Coalesce a floating-point copy only when no alternative in the
+/// emitted branch tree overwrites the destination before that copy.
+namespace sang
+
+priv fn dt_scalar_copies(lines: Vec<str>, source: str) -> Option<(str,u64)> {
+    let assignment = ""
+    let target = ""
+    let pos: u64 = 0
+    for i in 1u64..lines.len()-1 {
+        let line = lines[i].trim()
+        if !dt_enum_has_word(line, source) || line == "double $source;" { continue }
+        if line.starts_with("$source = ") {
+            if pos != 0 || !lines[i].starts_with("    $source = ") { return .None }
+            let cast = "$source = (double)"
+            if !line.starts_with(cast) || !line.ends_with(";") || line.len <= cast.len+1 { return .None }
+            let param = line[cast.len..line.len-1]
+            if !dt_parameter_name(param) || !lines[0].contains("float4 $param") { return .None }
+            pos = i
+            assignment = line.clone()
+            continue
+        }
+        let w = std.text.split_whitespace(line)
+        if pos == 0 || w.len() != 3 || w[1] != "=" || w[2] != "$source;" { return .None }
+        if target != "" && w[0] != target { return .None }
+        target = w[0].clone()
+    }
+    if target == "" || target == source || dt_enum_has_word(assignment, target) { return .None }
+    let declared = false
+    let written = false
+    let stack: Vec<(bool, bool)> = []
+    for i in 1u64..lines.len()-1 {
+        let line = lines[i].trim()
+        if line == "double $target;" && i < pos { declared = true; continue }
+        if line.starts_with("if (") && line.ends_with(") {") {
+            stack.push((written, written))
+        } else if line == "} else {" {
+            let (before, _) = stack.pop() ?? return .None
+            stack.push((before, written))
+            written = before
+        } else if line == "}" {
+            let (_, other) = stack.pop() ?? return .None
+            written = written || other
+        } else if line.contains("{") || line.contains("}") || line.contains("goto ") || line.ends_with(":") {
+            return .None
+        }
+        if i == pos && stack.len() > 0 { return .None }
+        if !dt_enum_has_word(line, target) { continue }
+        if i < pos { return .None }
+        if line == "$target = $source;" {
+            if written { return .None }
+        } else if line.starts_with("$target = ") { written = true }
+    }
+    if stack.len() != 0 || !declared { return .None }
+    .Some((move target, pos))
+}
+
+fn dt_float_merge(mut lines: Vec<str>) {
+    for i in 1u64..lines.len()-1 {
+        let .Some((ty, source)) = dt_float_local(lines[i]) else { continue }
+        if ty != "double" { continue }
+        let .Some((target, pos)) = dt_scalar_copies(lines, source) else { continue }
+        lines[i] = ""
+        lines[pos] = dt_float_subst(lines[pos], source, target)
+        for k in pos+1..lines.len()-1 {
+            if lines[k].trim() == "$target = $source;" { lines[k] = "" }
+        }
+    }
+}
+
+/// Common first assignments to a constant can be factored out of a
+/// side-effect-free scalar equality test. Keep the branches themselves.
+fn dt_float_hoist(mut lines: Vec<str>) {
+    let at: u64 = 1
+    while at + 3 < lines.len() {
+        let i = at
+        at += 1
+        let cond = lines[i].trim()
+        if !cond.starts_with("if (") || !cond.ends_with(") {") || cond.len <= 7 { continue }
+        let w = std.text.split_whitespace(cond[4..cond.len-3].clone())
+        if w.len() != 3 || !dt_parameter_name(w[0]) || w[1] != "==" && w[1] != "!=" || dt_call_literal(w[2]) is .None { continue }
+        let set = lines[i+1].trim()
+        let parts = std.text.split(set," = ")
+        if parts.len() != 2 || parts[0] == w[0] || !parts[1].starts_with("bits_f64(") || !parts[1].ends_with(");")
+            || parts[1].len <= 11 || dt_call_literal(parts[1][9..parts[1].len-2]) is .None { continue }
+        let local = for k in 1u64..i { if lines[k].trim() == "double ${parts[0]};" { break true } } else { false }
+        if !local { continue }
+        let pad = lines[i].find("if (") ?? continue
+        let indentation = lines[i][0..pad].clone()
+        let alternate = for k in i+2..lines.len()-1 {
+            if lines[k] == "$indentation} else {" { break k+1 }
+            if lines[k].contains("{") || lines[k].contains("}") { break 0u64 }
+        } else { 0u64 }
+        if alternate == 0 || lines[alternate].trim() != set { continue }
+        let empty = for k in i+2..alternate-1 { if lines[k] != "" { break false } } else { true }
+        let guard = lines[i].clone()
+        let shared = "$indentation$set"
+        if empty {
+            let op = if w[1] == "==" { "!=" } else { "==" }
+            guard = "${indentation}if (${w[0]} $op ${w[2]}) {"
+            lines[alternate-1] = ""
+        } else {
+            for k in alternate+1..lines.len() {
+                if lines[k] == "" { continue }
+                if lines[k] == "$indentation}" { lines[alternate-1] = "" }
+                break
+            }
+        }
+        lines[i] = move shared
+        lines[i+1] = move guard
+        lines[alternate] = ""
+    }
+}
+
+test "floating copies require noninterfering writes on every branch" {
+    let lines: Vec<str> = ["float8 f(float4 x) {", "    double v1;", "    double v2;", "    v1 = (double)x;",
+        "    if (flag) {", "        v2 = v1;", "    } else {", "        v2 = 2.0;", "    }", "    return v2;", "}"]
+    assert dt_scalar_copies(lines, "v1") == .Some(("v2",3))
+    lines[9] = "    v2 = v1;"
+    assert dt_scalar_copies(lines, "v1") is .None
+}
+
+test "factoring a shared float assignment inverts an empty true arm" {
+    let lines: Vec<str> = ["float8 f(uint32_t tag) {", "    double v1;", "    double v2;", "    if (tag != 5) {",
+        "        v1 = bits_f64(0x4004000000000000);", "    } else {", "        v1 = bits_f64(0x4004000000000000);",
+        "        v2 = v1;", "    }", "    return v1;", "}"]
+    dt_float_hoist(mut lines)
+    assert lines[3] == "    v1 = bits_f64(0x4004000000000000);"
+    assert lines[4] == "    if (tag == 5) {"
+    assert lines[5] == "" && lines[6] == ""
+}
+/// Represent an else-if chain as its nested branches before computing
+/// reaching definitions and factoring common assignments.
+fn dt_float_branches(rows: Vec<str>) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    let levels: Vec<u64> = []
+    let pad = ""
+    for line in rows {
+        let stmt = line.trim()
+        if stmt.starts_with("} else if (") && stmt.ends_with(") {") {
+            if levels.len() >= 32 { return .None }
+            let n = line.find("}") ?? return .None
+            let prefix = line[0..n]
+            out.push("$pad$prefix} else {")
+            levels.push(n)
+            pad.push("    ")
+            out.push("$pad$prefix${stmt[7..stmt.len]}")
+        } else {
+            out.push("$pad$line")
+            if stmt != "}" { continue }
+            let n = line.find("}") ?? return .None
+            while levels.len() > 0 && levels[levels.len()-1] == n {
+                let _ = levels.pop() ?? return .None
+                pad = pad[0..pad.len-4].clone()
+                out.push("$pad$line")
+            }
+        }
+    }
+    if levels.len() != 0 { return .None }
+    .Some(move out)
+}
+
+test "floating branch chains restore each closing scope" {
+    let flat: Vec<str> = ["if (a) {", "} else if (b) {", "} else if (c) {", "} else {", "    x = 1;", "}"]
+    let nested: Vec<str> = ["if (a) {","} else {","    if (b) {","    } else {","        if (c) {",
+        "        } else {", "            x = 1;", "        }", "    }", "}"]
+    assert dt_float_branches(flat) == .Some(nested)
+}

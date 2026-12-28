@@ -1,0 +1,51 @@
+// A register-sized record can travel through a right shift before a
+// subpiece. Check the original width, signed shift and exact byte range.
+namespace sang
+
+priv fn field_extract(f: FieldScope, raw: str) -> Option<(FieldPlace,u64,bool)> {
+    let s = field_strip(raw)
+    let (value,op,amount) = field_binary(s)?
+    let count = field_number(amount)?
+    if op != ">>" || count == 0 || count >= 64 || count % 8 != 0 { return .None }
+    let shift = 0u64
+    let signed = f.signed_words.contains(value)
+    if field_cast(value) is .Some((cast,part)) {
+        if cast != "int64_t" && cast != "uint64_t" { return .None }
+        signed = cast == "int64_t"
+        let (src,shl,n) = field_binary(field_strip(part))?
+        if shl != "<<" || !src.starts_with("(uint64_t)") { return .None }
+        shift = field_number(n)?
+        if shift > count || shift % 8 != 0 { return .None }
+        value = src[10..src.len].clone()
+    }
+    let ty = f.locals.get(value) ?? return .None
+    let t = f.types.items[ty]
+    if t.size != 8 || t.kind != "struct" && t.kind != "union" { return .None }
+    .Some((FieldPlace { text: value.clone(), ty, offset:(count-shift)/8 },(64-count)/8,signed))
+}
+
+priv fn field_subpiece(f: FieldScope, s: str, context: FieldNeed, want: FieldNeed) -> Option<str> {
+    let (root,size,signed) = field_extract(f,s)?
+    if size > context.width { return .None }
+    let leaf = field_best(f.types,[root.clone()],FieldNeed { width:size, sign:if signed { "i" } else { "u" } })?
+    if size == context.width { return .Some(leaf.text.clone()) }
+    let t = f.types.items[leaf.ty]
+    if signed == field_unsigned(t.name) { return .None }
+    let prefix = if signed && (want.sign == "i" || want.width == context.width) { "int" } else { "uint" }
+    .Some("($prefix${context.width})${leaf.text}")
+}
+
+priv fn field_result_call(f: FieldScope, id: u64) -> bool {
+    let t = f.types.items[f.types.items[id].base]
+    t.kind == "struct" && t.size == 8
+}
+
+priv fn field_result_slot(mut f: FieldScope, key: str, id: u64, signed: bool) -> bool {
+    if !field_result_call(f,id) { return false }
+    let ty = f.types.items[id].base
+    let name = field_var(f,ty) ?? return false
+    if signed { f.signed_words.insert(name.clone(),true) }
+    f.locals.insert(name.clone(),ty)
+    f.rename.insert(key.clone(),move name)
+    true
+}

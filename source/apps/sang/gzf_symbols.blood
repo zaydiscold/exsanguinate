@@ -9,45 +9,51 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //
-// Adapted from Ghidra 12.0.3 SymbolDatabaseAdapterV4 and SparseRecord.
+// Adapted from Ghidra SymbolDatabaseAdapterV4 (12.0.3),
+// SymbolDatabaseAdapterV5 (12.2) and SparseRecord.
 namespace sang
 
-priv fn gzf_symbol_schema(t: DbTable) fails { DocError } {
-    // A schema's sparse extension lists columns 5–12 in unspecified order.
-    let layout: Vec<u8> = [4, 3, 3, 0, 0, 3, 3, 3, 2, 4, 4, 4, 4, 0xff, 1]
-    if t.version != 4 || t.key_type != 3 || t.types.len() != layout.len() + 8 {
-        fail DocError.InvalidSpec
-    }
+priv fn gzf_symbol_schema(t: DbTable) -> u8 fails { DocError } {
+    if t.key_type != 3 || (t.version != 4 && t.version != 5) { fail DocError.InvalidSpec }
+    let layout: Vec<u8> = [4, 3, 3, 0, 0, 3, 3, 3, 2, 4, 4, 4, 4]
+    // V5 appends the optional LibOrdinal Int field.
+    if t.version == 5 { layout.push(2) }
+    let last_sparse = (layout.len() - 1).to_u8()
+    layout.push(0xff)
+    layout.push(1)
+    if t.types.len() != layout.len() + last_sparse.to_u64() - 4 { fail DocError.InvalidSpec }
     for i in 0u64..layout.len() {
         if t.types[i] != layout[i] { fail DocError.InvalidSpec }
     }
+    // The sparse extension lists each sparse column in unspecified order.
     let seen: u64 = 0
     for i in layout.len()..t.types.len() {
-        let col = t.types[i].to_u64()
-        if col < 5 || col > 12 { fail DocError.InvalidSpec }
-        let bit = 1u64 << col
+        let col = t.types[i]
+        if col < 5 || col > last_sparse { fail DocError.InvalidSpec }
+        let bit = 1u64 << col.to_u64()
         if (seen & bit) != 0 { fail DocError.InvalidSpec }
         seen = seen | bit
     }
+    last_sparse
 }
 
-priv fn gzf_symbol_sparse(record: [u8], at: u64) -> (bool, str) fails { DocError } {
+priv fn gzf_symbol_sparse(record: [u8], at: u64, last_sparse: u8) -> (bool, str) fails { DocError } {
     let external_address = ""
     let count = record[at].to_u64()
-    if count > 8 { fail DocError.InvalidRecord }
+    if count > last_sparse.to_u64() - 4 { fail DocError.InvalidRecord }
     let pos = at + 1
     let seen: u64 = 0
     for i in 0u64..count {
         if pos == record.len { fail DocError.InvalidRecord }
-        let col = record[pos].to_u64()
+        let col = record[pos]
         pos += 1
-        if col < 5 || col > 12 { fail DocError.InvalidRecord }
-        let bit = 1u64 << col
+        if col < 5 || col > last_sparse { fail DocError.InvalidRecord }
+        let bit = 1u64 << col.to_u64()
         if (seen & bit) != 0 { fail DocError.InvalidRecord }
         seen = seen | bit
         let size: u64 = 0
         if col <= 7 { size = 8 }
-        else if col == 8 { size = 4 }
+        else if col == 8 || col == 13 { size = 4 }
         else {
             if record.len - pos < 4 { fail DocError.InvalidRecord }
             size = std.bytes.load_u32_be(record, pos).to_u64()
@@ -89,7 +95,7 @@ struct GzfDirectory {
 fn gzf_symbols(src: [u8], h: DbHeader, tables: Vec<DbTable>) -> GzfDirectory fails { DocError } {
     for t in tables {
         if t.name != "Symbols" { continue }
-        gzf_symbol_schema(t)?
+        let last_sparse = gzf_symbol_schema(t)?
         let rows = db_rows(src, h, t.root)?
         if rows.len() != t.count.to_u64() { fail DocError.InvalidRecord }
         let directory = GzfDirectory { parents: Map.new() }
@@ -102,7 +108,7 @@ fn gzf_symbols(src: [u8], h: DbHeader, tables: Vec<DbTable>) -> GzfDirectory fai
             let name_len = if size == 0xffffffff { 0u64 } else { size.to_u64() }
             if name_len > record.len - 23 { fail DocError.InvalidRecord }
             let at = 4 + name_len
-            let (primary, external_address) = gzf_symbol_sparse(record, at + 18)?
+            let (primary, external_address) = gzf_symbol_sparse(record, at + 18, last_sparse)?
             let typ = record[at + 16]
             if typ == 1 || typ == 3 || typ == 4 || typ == 5 {
                 directory.parents.insert(row.key, directory.symbols.len())

@@ -1,0 +1,156 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0. See LICENSE-GHIDRA.txt.
+// IfcPointerSetting, TypePointerRel::evaluateThruParent and PrintC::opPtrsub.
+namespace sang
+
+@derive(Copy)
+priv struct FieldRelative {
+    parent: u64
+    offset: u64
+}
+
+priv fn field_setting(mut f: FieldScope, words: Vec<str>) -> bool {
+    if words.len() != 6 || words[4] != "offset" || !dt_parameter_name(words[2]) { return false }
+    let label = words[2]
+    if label == "ADJ" || f.types.names.contains(label) || f.functions.contains(label) { return false }
+    let id = f.types.names.get(words[3]) ?? return false
+    let parent = f.types.items[id]
+    let n = if words[5].starts_with("0x") {
+        let token = words[5]
+        std.num.parse_u64_radix(token[2..token.len],16) ?? return false
+    } else {
+        if words[5].starts_with("0") { return false }
+        std.num.parse_u64(words[5]) ?? return false
+    }
+    if parent.kind != "struct" || n == 0 || n >= parent.size { return false }
+    let base = for member in parent.fields {
+        if member.offset == n && member.name != "" { break member.ty }
+    } else { return false }
+    let child = f.types.items[base]
+    if child.kind != "struct" && child.kind != "builtin" { return false }
+    let ty = f.types.items.len()
+    f.types.items.push(CpType { kind:"pointer", name:label.clone(), base, size:8, alignment:8 })
+    f.types.names.insert(label.clone(),ty)
+    f.relative.insert(ty,FieldRelative { parent:id, offset:n })
+    true
+}
+
+priv fn field_relative(f: FieldScope, s: str) -> Option<FieldPlace> {
+    let base = s.clone()
+    let offset = 0i64
+    if field_binary(s) is .Some((arg,op,num)) {
+        if op != "-" && op != "+" { return .None }
+        let n = field_number(num)?
+        if n > 0x7fff_ffff { return .None }
+        offset = if op == "-" { -n.to_i64() } else { n.to_i64() }
+        base = move arg
+    }
+    let ty = f.locals.get(base) ?? return .None
+    let rel = f.relative.get_cloned(ty)?
+    let inner = f.types.items[ty].base
+    let t = f.types.items[inner]
+    if t.kind == "struct" && offset >= 0 && offset.to_u64() < t.size {
+        return .Some(FieldPlace { text:move base, ty:inner, arrow:true, offset:offset.to_u64() })
+    }
+    let pos = rel.offset.to_i64() + offset
+    if pos < 0 || pos.to_u64() >= f.types.items[rel.parent].size { return .None }
+    .Some(FieldPlace { text:"ADJ($base)", ty:rel.parent, arrow:true, offset:pos.to_u64() })
+}
+
+priv fn field_float_store(f: FieldScope, dest: str, value: str) -> Option<str> {
+    let (root,width) = field_region(f,dest)?
+    if width != 4 && width != 8 { return .None }
+    if field_paths(f.types,[root.clone()],FieldNeed { width }).len() != 0 { return .None }
+    let place = field_best(f.types,[root.clone()],FieldNeed { width,real:true })?
+    let literal = field_bit_literal(value,width)?
+    .Some("${place.text} = $literal;")
+}
+
+// A script rename describes an entry-relative slot. Bind only the first
+// live merge of that slot. A later join may carry a different C width.
+priv fn field_stack_names(mut f: FieldScope, graph: bw.Ssa, script: DtScript, index: u64, lines: Vec<str>, addr: u64) -> bool {
+    if lines.len() > 256 { return false }
+    let slots: Map<str,(str,u64)> = Map.new()
+    let offsets: Map<i64,bool> = Map.new()
+    for line in lines {
+        let .Some((ty,key,id)) = field_temporary(line.trim()) else { continue }
+        if id.to_u64() >= graph.nodes.len() || graph.nodes[id.to_u64()].tag != .Phi { continue }
+        let .Some((off,size)) = graph.stack_slot(id) else { continue }
+        if off >= 0 || off < -2147483647 || offsets.contains(off) { continue }
+        let hex = std.bytes.Bytes.new()
+        bw.push_hex_min(mut hex,(-off).to_u64())
+        let suffix = hex.to_str() ?? return false
+        let width = size.to_u64()
+        if ty == "uint64_t" && size == 8 {
+            slots.insert("piStack_$suffix",(key.clone(),0))
+        } else if ty == "float" && size == 4 {
+            let ft = f.types.names.get("float4") ?? return false
+            slots.insert("fStack_$suffix",(key.clone(),ft))
+        } else if width == 4 && (ty == "int32_t" || ty == "uint64_t") {
+            if ty == "uint64_t" {
+                if f.types.items[f.result].size != width { continue }
+                let safe = true
+                for other in lines {
+                    let body = other.trim()
+                    if body == line.trim() { continue }
+                    let rhs = if body.starts_with("$key = ") { body[key.len+3..body.len].clone() } else { body.clone() }
+                    let reads = std.text.replace(rhs,"(uint32_t)$key","")
+                    if !field_words(reads).contains(key) { continue }
+                    if !body.ends_with(" = $key;") { safe = false; break }
+                    let dst = std.text.split(body," = ")
+                    if dst.len() != 2 || !dst[0].starts_with("v") { safe = false; break }
+                    let result = std.num.parse_u64(dst[0][1..dst[0].len]) ?? return false
+                    if result >= graph.nodes.len() || graph.stack_slot(result.to_u32()) != .Some((off,size)) { safe = false; break }
+                    for use_line in lines {
+                        let use_text = use_line.trim()
+                        if !field_words(use_text).contains(dst[0]) || use_text.starts_with("${dst[0]} = ") { continue }
+                        if use_text != "return ${dst[0]};" && use_text != "uint64_t ${dst[0]};" { safe = false }
+                    }
+                }
+                if !safe { continue }
+            }
+            let it = f.types.names.get("int4") ?? return false
+            slots.insert("iStack_$suffix",(key.clone(),it))
+        } else { continue }
+        offsets.insert(off,true)
+    }
+    let selected = false
+    let seen = 0u64
+    for line in script.commands {
+        let w = std.text.split_whitespace(line)
+        if w.len() < 2 { continue }
+        if w[0] == "print" && w[1] == "C" {
+            if seen == index { break }
+            seen += 1
+        }
+        if w.len() >= 3 && (w[0] == "lo" || w[0] == "load") {
+            selected = w[2] == f.owner || (try dt_native_address(w[2])) == .Ok(addr)
+        }
+        if w.len() >= 4 && w[0] == "map" && (w[1] == "fun" || w[1] == "function") {
+            selected = w.len() == 4 && w[3] == f.owner
+        }
+        if !selected || w[0] != "rename" && w[0] != "retype" { continue }
+        let (key,ty) = slots.get_cloned(w[1]) ?? return false
+        if w[0] == "retype" {
+            if ty != 0 || w.len() != 4 { return false }
+            ty = f.types.names.get(w[2]) ?? return false
+            if !f.relative.contains(ty) { return false }
+        } else if w.len() != 3 || ty == 0 { return false }
+        let label = w[w.len()-1]
+        if !dt_parameter_name(label) || label == "ADJ" || f.types.names.contains(label) { return false }
+        let reserved = f.reserved.clone()
+        if !field_bind(mut f,reserved,key,label,ty) { return false }
+    }
+    true
+}
+
+priv fn field_relative_step(f: FieldScope, s: str, ty: u64) -> Option<str> {
+    let rel = f.relative.get_cloned(ty)?
+    let (base,op,k) = field_binary(s)?
+    if op != "+" || f.locals.get_cloned(base) != .Some(ty) { return .None }
+    let bytes = field_number(k)?
+    if bytes != f.types.items[rel.parent].size { return .None }
+    // The interior member is not itself an array. Step by a complete parent
+    // in bytes, preserving the original integer address arithmetic.
+    .Some("(${f.types.items[ty].name})((uintptr_t)$base + $k)")
+}

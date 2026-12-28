@@ -4,9 +4,9 @@ Exsanguinate aims to port Ghidra to Blood, identify limits in the language and m
 
 ## Scope of the current measurements
 
-The scorecard links specific checks to 19 of 98 installed modules. Each link identifies a related workflow. The modules differ in size, and even a passing workflow can cover a small part of its module. For example, the timeline renders a saved event list while native trace storage and a live debugger remain open.
+The [scorecard](docs/progress.md) links 48 measurements to 24 of 98 installed modules. Modules differ in size. A match covers a specific behavior, such as opening a packed trace and selecting an event, while live debugging remains open.
 
-The most useful target for the next decompiler pass is the [530-check text corpus](docs/lanes/decomp-rules.md). Preserve all 169 current matches. Reduce the 293 mismatches, 68 skipped checks and seven refused programs. Recheck the 1,072 execution configurations and the stripped fixtures after each change.
+The native C printer [retained 169 checks and gained 204](docs/run/native-changes.json). It emits 57 of 62 eligible programs. The next pass must preserve all 373 matches, resolve 114 mismatches and bring the 43 skipped checks back into scope. Five refusals involve unsupported instructions, an indirect return or a fixture outside the current model. Review all 17 programs outside these language pairs separately. Preserve observable behavior when the reference's C spelling depends on the platform's character width.
 
 ## What the next build has to demonstrate
 
@@ -15,11 +15,11 @@ The most useful target for the next decompiler pass is the [530-check text corpu
 | Processor model | Loads compiled languages and displays assembly and p-code with context | Compile source definitions and compare typed operands, register use, flow and references on complete programs |
 | Decompiler | Native C on selected x86-64 and AArch64 functions, plus a separate raw p-code SSA path | Account for all 79 upstream fixtures, emit more typed functions, compare output against the compiled original and report refusals |
 | Analysis | Function discovery, evidence, symbols and source locations for supported inputs | Recover disconnected starts without converting padding and unreferenced data into functions on a held-out set |
-| Project storage | Portable local revisions, offline bundles, batch scripts, archive inspection, XML with bytes and page-local GZF edits verified by reopening in Ghidra | Allocate records and split pages, then check all neighboring data across save and reopen |
-| Code Browser | Offline navigation, tree edits, labels, typed properties and revision-checked CSV editing | Make listing and type updates transactional across multiple programs, including cancel, undo and reload |
-| Data types | Compare archive layouts, import selected C prototypes and packed structs, export headers | Compare fields, prototypes, calling conventions and bitfields against Clang and Ghidra on multiple ABIs |
-| Version Tracking | Reciprocal matches, persistent accept and reject decisions, selective markup transfer | Merge independent reviews with explicit conflict resolution and preserve the history of each decision |
-| Wider application | Local edit scripts and a saved event timeline with thread and source navigation | Import a native trace through the documented storage format and compare time, thread and source selections |
+| Project storage | Portable local revisions, offline bundles, batch scripts, archive inspection, direct GZF and XML import, mixed collections, GZF comment allocation and rebalancing | Preserve related indexes and secondary tables when creating or deleting bookmarks |
+| Code Browser | Offline navigation, tree edits, labels, structure editing, range application, typed properties and revision-checked CSV editing | Make listing and type updates transactional across multiple programs, including cancel, undo and reload |
+| Data types | Edit archive descriptions and field names, compare layouts, import selected C prototypes and packed structs, export headers | Extend layout edits to new types and validate alignment and calling conventions on more ABIs |
+| Version Tracking | Reciprocal matches, selective markup transfer and explicit conflict resolution across independent reviews | Preserve the full decision history and reopen sessions across edits |
+| Wider application | Local edit scripts, printable reports and stored Ghidra trace timelines | Resolve stored module and source mappings at each selected snapshot and compare historical states |
 
 ## How to compare
 

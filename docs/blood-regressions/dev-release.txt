@@ -1,0 +1,13 @@
+blood 0.0.25 (#a8bfe560, store vintage #33f2e756)
+question lint exit 0
+ok: 0 lint findings
+ok: check
+question run exit 0
+coalesce lint exit 1
+probe/main.blood:5:16: warning lint[silent_catch] (probe.decode): catch-all arm drops the failure: it neither fails again, reports it, nor returns an error value | fix: name the failures this arm expects, and let the rest propagate or report them
+ok: check
+coalesce run exit 0
+typed lint exit 0
+ok: 0 lint findings
+ok: check
+typed run exit 0

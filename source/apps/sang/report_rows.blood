@@ -1,0 +1,136 @@
+namespace sang
+
+priv const REPORT_MAX_OUTPUT: u64 = 67108864
+
+priv struct ReportWriter {
+    out: std.bytes.Bytes
+    first: bool = true
+}
+
+priv fn report_unique(node: std.json.DocNode) fails { ReportError } {
+    try { graphio_unique(node)? } catch { _ => fail ReportError.InvalidProject }
+}
+
+priv fn report_array(node: std.json.DocNode, key: str) -> Option<std.json.DocNode> fails { ReportError } {
+    let list = node.get(key) ?? return .None
+    if !list.is_array() { fail ReportError.InvalidProject }
+    .Some(list)
+}
+
+priv fn report_address(row: std.json.DocNode, key: str) -> u64 fails { ReportError } {
+    let field = row.get(key) ?? fail ReportError.InvalidProject
+    let text = field.as_str() ?? fail ReportError.InvalidProject
+    report_hex(text) ?? fail ReportError.InvalidProject
+}
+
+priv fn report_cell(mut out: std.bytes.Bytes, value: Option<std.json.DocNode>, csv: bool) fails { ReportError } {
+    if value is .Some(node) {
+        if !csv { out.push_bytes(node.raw_bytes()); return }
+        if !node.is_null() {
+            if node.as_str() is .Some(text) {
+                markup_csv_quote(mut out, text)
+            } else {
+                let raw = std.bytes.to_str(node.raw_bytes()) ?? fail ReportError.InvalidProject
+                markup_csv_quote(mut out, raw)
+            }
+            return
+        }
+    }
+    out.push_str(if csv { "\"\"" } else { "null" })
+}
+
+priv fn ReportWriter.row(mut writer: ReportWriter, row: std.json.DocNode, opts: ReportOptions) fails { ReportError } {
+    report_unique(row)?
+    if opts.table != "source" {
+        let key = if opts.table == "references" { "at" } else { "address" }
+        if opts.table == "references" { let _ = report_address(row, "to")? }
+        if opts.table == "strings" && row.get(key).is_none() {
+            if opts.range.is_some() { return }
+        } else {
+            let addr = report_address(row, key)?
+            if opts.range is .Some(range) {
+                if addr < range.start || addr > range.end { return }
+            }
+        }
+    }
+    if opts.format is .Html {
+        report_html_row(mut writer.out, row, opts.fields)?
+        writer.first = false
+        return
+    }
+    let csv = opts.format is .Csv
+    if !csv {
+        if !writer.first { writer.out.push_byte(',') }
+        writer.out.push_byte('{')
+    }
+    writer.first = false
+    for i in 0u64..opts.fields.len() {
+        if i != 0 { writer.out.push_byte(',') }
+        let key = opts.fields[i]
+        if !csv {
+            bw.push_json(mut writer.out, key)
+            writer.out.push_byte(':')
+        }
+        report_cell(mut writer.out, row.get(key), csv)?
+        if writer.out.len() > REPORT_MAX_OUTPUT { fail ReportError.TooLarge }
+    }
+    if csv { writer.out.push_str("\r\n") } else { writer.out.push_byte('}') }
+}
+
+priv fn ReportWriter.rows(mut writer: ReportWriter, list: std.json.DocNode, opts: ReportOptions) fails { ReportError } {
+    let it = list.elems()
+    while it.next(list) is .Some(row) { writer.row(row, opts)? }
+}
+
+priv fn ReportWriter.records(mut writer: ReportWriter, root: std.json.DocNode, opts: ReportOptions) fails { ReportError } {
+    if opts.table == "source" { writer.row(root, opts)?; return }
+    let key = match opts.table {
+        "defined-data" => "defined_data",
+        "memory" => "regions",
+        _ => opts.table,
+    }
+    if report_array(root, key)? is .Some(list) {
+        writer.rows(list, opts)?
+    } else if opts.table == "symbols" {
+        if report_array(root, "labels")? is .Some(list) { writer.rows(list, opts)? }
+    } else if opts.table == "references" {
+        let functions = report_array(root, "functions")? ?? fail ReportError.InvalidProject
+        let it = functions.elems()
+        while it.next(functions) is .Some(f) {
+            report_unique(f)?
+            if report_array(f, "references")? is .Some(list) { writer.rows(list, opts)? }
+        }
+    }
+}
+
+priv fn report_project(src: [u8], opts: ReportOptions) -> std.bytes.Bytes fails { ReportError, std.json.Bad } {
+    let doc = std.json.Doc.parse_bytes_with(src, std.json.ParseOptions { surrogates: .Reject })?
+    let root = doc.root()
+    report_unique(root)?
+    let version = root.get("bloodwork_project") ?? fail ReportError.InvalidProject
+    let _ = report_array(root, "functions")? ?? fail ReportError.InvalidProject
+    let _ = report_array(root, "strings")? ?? fail ReportError.InvalidProject
+    if version.as_u64() != .Some(1) { fail ReportError.InvalidProject }
+
+    let writer = ReportWriter { out: std.bytes.Bytes.new() }
+    match opts.format {
+        .Csv => {
+            for i in 0u64..opts.fields.len() {
+                if i != 0 { writer.out.push_byte(',') }
+                markup_csv_quote(mut writer.out, opts.fields[i])
+            }
+            writer.out.push_str("\r\n")
+        },
+        .Json => writer.out.push_byte('['),
+        .Html => report_html_open(mut writer.out, root, opts),
+    }
+    if writer.out.len() > REPORT_MAX_OUTPUT { fail ReportError.TooLarge }
+    writer.records(root, opts)?
+    match opts.format {
+        .Csv => {},
+        .Json => writer.out.push_str("]\n"),
+        .Html => report_html_close(mut writer.out, writer.first),
+    }
+    if writer.out.len() > REPORT_MAX_OUTPUT { fail ReportError.TooLarge }
+    move writer.out
+}

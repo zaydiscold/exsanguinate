@@ -1,0 +1,247 @@
+// IP: GHIDRA
+// Licensed under the Apache License, Version 2.0 (the "License").
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+// http://www.apache.org/licenses/LICENSE-2.0
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+// LocalBufferFile, TableRecord, LongKeyInteriorNode, VarRecNode and ChainedBuffer
+// layouts from Ghidra 12.0.3. All changes are in a private unpacked image.
+namespace sang
+
+priv struct GzfCommentTree {
+    root_at: u64 = 0
+    count_at: u64 = 0
+    pages: Vec<u32> = []
+    reserved: Map<u32, bool> = Map.new()
+}
+
+priv fn GzfCommentTree.claim(mut tree: GzfCommentTree, id: u32) fails { DocError } {
+    if id == 0 || tree.reserved.contains(id) { fail DocError.AmbiguousEdit }
+    tree.reserved.insert(id, true)
+    tree.pages.push(id)
+}
+
+// db_tables has already validated the catalog layout. Locate the two mutable
+// regions in its primary record and reject secondary indexes on Comments.
+priv fn gzf_comment_catalog(data: [u8], h: DbHeader) -> GzfCommentTree fails { DocError, GzfWriteLimit } {
+    let tree = GzfCommentTree {}
+    let catalog = std.bytes.load_u32_be(data, h.block_size + 11)
+    tree.reserved.insert(catalog, true)
+    for row in db_rows(data, h, catalog)? {
+        if row.indirect { fail GzfWriteLimit { reason: "indirect table catalog records are unsupported" } }
+        let page = (row.start / h.block_size - 1).to_u32()
+        tree.reserved.insert(page, true)
+        let b = data[row.start..row.end]
+        let name = gzf_db_string(b, 0)?
+        let root = std.bytes.load_u32_be(b, 8 + name.len)
+        if name != "Comments" {
+            if root != 0xffffffff { tree.reserved.insert(root, true) }
+            continue
+        }
+        if tree.root_at != 0 || std.bytes.load_u32_be(b, b.len - 16) != 0xffffffff {
+            fail GzfWriteLimit { reason: "expected one unindexed Comments table" }
+        }
+        tree.root_at = row.start + 8 + name.len
+        tree.count_at = row.end - 4
+    }
+    if tree.root_at == 0 { fail GzfWriteLimit { reason: "no Comments table in this program" } }
+    move tree
+}
+
+// db_rows checks allocation, IDs, links, key order and cycles before this walk.
+// Only collect the root and its immediate leaf children. Verify separators too.
+priv fn GzfCommentTree.collect(mut tree: GzfCommentTree, data: [u8], h: DbHeader, t: DbTable) fails { DocError, GzfWriteLimit } {
+    let old = db_rows(data, h, t.root)?
+    if old.len() != t.count.to_u64() { fail DocError.InvalidRecord }
+    if t.root == 0xffffffff { return }
+    tree.claim(t.root)?
+    let base = (1 + t.root.to_u64()) * h.block_size + 5
+    if data[base] == 0 {
+        let n = std.bytes.load_u32_be(data, base + 1).to_u64()
+        for i in 0u64..n {
+            let slot = base + 5 + 12 * i
+            let id = std.bytes.load_u32_be(data, slot + 8)
+            let child = (1 + id.to_u64()) * h.block_size + 5
+            if data[child] != 1 { fail GzfWriteLimit { reason: "Comments tree exceeds two levels" } }
+            if std.bytes.load_u32_be(data, child + 1) == 0 ||
+                std.bytes.load_u64_be(data, child + 13) != std.bytes.load_u64_be(data, slot) {
+                fail DocError.InvalidRecord
+            }
+            tree.claim(id)?
+        }
+    }
+    for row in old {
+        if !row.indirect { continue }
+        // The original import has validated all referenced buffers. Reject a
+        // longer index chain before collecting any of its data pages.
+        let id = std.bytes.load_u32_be(data, row.start)
+        tree.claim(id)?
+        let at = (1 + id.to_u64()) * h.block_size + 5
+        if data[at] == 9 { continue }
+        let length = std.bytes.load_u32_be(data, at + 1).to_u64()
+        let count = (length - 1) / (h.buffer_size - 1) + 1
+        if count > (h.buffer_size - 9) / 4 || std.bytes.load_u32_be(data, at + 5) != 0xffffffff {
+            fail GzfWriteLimit { reason: "multiple comment overflow index buffers" }
+        }
+        for i in 0u64..count { tree.claim(std.bytes.load_u32_be(data, at + 9 + 4 * i))? }
+    }
+}
+
+priv fn gzf_comment_splits(rows: Vec<GzfCommentRow>, size: u64, inline_limit: u64)
+    -> Vec<u64> fails { GzfWriteLimit } {
+    let starts: Vec<u64> = []
+    let free = 0u64
+    for i in 0u64..rows.len() {
+        let length = rows[i].bytes.len()
+        if length > ((size - 9) / 4) * (size - 1) {
+            fail GzfWriteLimit { reason: "comment row requires multiple overflow index buffers" }
+        }
+        let cost = 13 + (if length > inline_limit { 4u64 } else { length })
+        if cost > free {
+            starts.push(i)
+            free = size - 13
+        }
+        free -= cost
+    }
+    if starts.len() > (size - 5) / 12 { fail GzfWriteLimit { reason: "Comments tree would exceed two levels" } }
+    starts.push(rows.len())
+    move starts
+}
+
+// Reuse only pages owned by this table. Append any deficit without borrowing
+// from the database free list. Clear and chain any surplus into that list.
+priv fn GzfCommentTree.allocate(mut tree: GzfCommentTree, mut data: Vec<u8>, h: DbHeader, needed: u64)
+    fails { GzfWriteLimit } {
+    let zero: Vec<u8> = Vec.filled(h.block_size, 0)
+    let head = std.bytes.load_u32_be(data.view_of(), 24)
+    for i in 0u64..tree.pages.len() {
+        let id = tree.pages[i]
+        let at = (1 + id.to_u64()) * h.block_size
+        data.copy_from_slice(at, zero.view_of(), 0, h.block_size)
+        if i < needed { data.put_u32_be(at + 1, id) }
+        else {
+            data[at] = 1
+            data.put_u32_be(at + 1, head)
+            head = id
+        }
+    }
+    data.put_u32_be(24, head)
+    while tree.pages.len() < needed {
+        let at = data.len()
+        if at + h.block_size > 134217728 { fail GzfWriteLimit { reason: "unpacked file exceeds 128 MiB" } }
+        let id = (at / h.block_size - 1).to_u32()
+        data.resize_u8(at + h.block_size, 0)
+        data.put_u32_be(at + 1, id)
+        tree.pages.push(id)
+    }
+}
+
+// Non-indexed buffers carry the size in their five-byte header. For larger
+// records the index holds the size and each data page has only a node tag.
+priv fn gzf_comment_overflow(mut data: Vec<u8>, h: DbHeader, bytes: [u8], pages: Vec<u32>,
+    mut cursor: u64) -> u32 {
+    let id = pages[cursor]
+    cursor += 1
+    let at = (1 + id.to_u64()) * h.block_size + 5
+    data.put_u32_be(at + 1, bytes.len.to_u32())
+    if bytes.len <= h.buffer_size - 5 {
+        data[at] = 9
+        data.copy_from_slice(at + 5, bytes, 0, bytes.len)
+        return id
+    }
+    data[at] = 8
+    data.put_u32_be(at + 5, 0xffffffff)
+    let pos = 0u64
+    for i in 0u64..((h.buffer_size - 9) / 4) {
+        let slot = at + 9 + 4 * i
+        if pos == bytes.len {
+            data.put_u32_be(slot, 0xffffffff)
+            continue
+        }
+        let child = pages[cursor]
+        cursor += 1
+        data.put_u32_be(slot, child)
+        let base = (1 + child.to_u64()) * h.block_size + 5
+        data[base] = 9
+        let left = bytes.len - pos
+        let take = if left < h.buffer_size { left } else { h.buffer_size - 1 }
+        data.copy_from_slice(base + 1, bytes, pos, take)
+        pos += take
+    }
+    id
+}
+
+priv fn gzf_comment_leaf(mut data: Vec<u8>, h: DbHeader, at: u64, rows: Vec<GzfCommentRow>,
+    first: u64, limit: u64, inline_limit: u64, pages: Vec<u32>, mut overflow: u64) {
+    data[at] = 1
+    data.put_u32_be(at + 1, (limit - first).to_u32())
+    let pos = h.buffer_size
+    for i in first..limit {
+        let slot = at + 13 + 13 * (i - first)
+        let row = rows[i]
+        let length = row.bytes.len()
+        data.put_u64_be(slot, row.key)
+        if length <= inline_limit {
+            pos -= length
+            data.copy_from_slice(at + pos, row.bytes.view_of(), 0, length)
+        } else {
+            let id = gzf_comment_overflow(mut data, h, row.bytes.view_of(), pages, mut overflow)
+            pos -= 4
+            data.put_u32_be(at + pos, id)
+            data[slot + 12] = 1
+        }
+        data.put_u32_be(slot + 8, pos.to_u32())
+    }
+}
+
+fn gzf_rebuild_comments(mut data: Vec<u8>, h: DbHeader, tables: Vec<DbTable>,
+    original: std.json.DocNode, comments: std.json.DocNode) fails { DocError, GzfWriteLimit } {
+    if h.buffer_size < 13 + 4 * 33 { fail DocError.InvalidSpec }
+    let rows = gzf_comment_rows(original, comments)?
+    let tree = gzf_comment_catalog(data.view_of(), h)?
+    for t in tables {
+        if t.name == "Comments" { tree.collect(data.view_of(), h, t)? }
+    }
+    let inline_limit = (h.buffer_size - 13) / 4 - 13
+    let starts = gzf_comment_splits(rows, h.buffer_size, inline_limit)?
+    let leaves = starts.len() - 1
+    let offset = if leaves > 1 { 1u64 } else { 0u64 }
+    let overflow = leaves + offset
+    let needed = overflow
+    for row in rows {
+        let length = row.bytes.len()
+        if length > inline_limit { needed += 1 }
+        if length > h.buffer_size - 5 { needed += (length - 1) / (h.buffer_size - 1) + 1 }
+    }
+    tree.allocate(mut data, h, needed)?
+    data.put_u32_be(tree.count_at, rows.len().to_u32())
+    if leaves == 0 {
+        data.put_u32_be(tree.root_at, 0xffffffff)
+        return
+    }
+    data.put_u32_be(tree.root_at, tree.pages[0])
+    let high = std.bytes.load_u64_be(data.view_of(), tree.count_at - 8)
+    let last = rows[rows.len() - 1].key
+    if high.to_i64() < last.to_i64() { data.put_u64_be(tree.count_at - 8, last) }
+    let root = (1 + tree.pages[0].to_u64()) * h.block_size + 5
+    if leaves > 1 { data.put_u32_be(root + 1, leaves.to_u32()) }
+    for i in 0u64..leaves {
+        let id = tree.pages[offset + i]
+        let at = (1 + id.to_u64()) * h.block_size + 5
+        if leaves > 1 {
+            data.put_u64_be(root + 5 + i * 12, rows[starts[i]].key)
+            data.put_u32_be(root + 13 + i * 12, id)
+        }
+        let prev = if i == 0 { 0xffffffffu32 } else { tree.pages[offset + i - 1] }
+        let next = if i + 1 == leaves { 0xffffffffu32 } else { tree.pages[offset + i + 1] }
+        data.put_u32_be(at + 5, prev)
+        data.put_u32_be(at + 9, next)
+        gzf_comment_leaf(mut data, h, at, rows, starts[i], starts[i + 1], inline_limit, tree.pages, mut overflow)
+    }
+    if overflow != needed { fail DocError.InvalidRecord }
+}

@@ -1,0 +1,120 @@
+/// Render typed floating-point expressions after resolving the declared
+/// register slots. Every unsupported expression keeps its original tokens.
+namespace sang
+
+priv fn dt_float_constants(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < text.len {
+        if text.byte(at) == 'b' && (at == 0 || text.byte(at-1) != '_' && !std.text.is_ascii_alnum(text.byte(at-1))) {
+            let rest = text[at..text.len]
+            let width = if rest.starts_with("bits_f32(") { 4u64 } else if rest.starts_with("bits_f64(") { 8u64 } else { 0u64 }
+            if width != 0 && (try rest.find(")")) is .Ok(end) && end > 9 {
+                if dt_call_literal(rest[9..end]) is .Some(bits) && dt_float_literal(bits, width) is .Some(token) {
+                    // Binary32 arithmetic must not acquire a double operand.
+                    if !token.contains("NAN") && !token.contains("INFINITY") {
+                        out.push_str(token)
+                        if width == 4 { out.push_byte('f') }
+                        at += end+1
+                        continue
+                    }
+                }
+            }
+        }
+        out.push_byte(text.byte(at)); at += 1
+    }
+    out.to_str() ?? text.clone()
+}
+
+fn dt_float_local(line: str) -> Option<(str, str)> {
+    let words = std.text.split_whitespace(line)
+    if words.len() != 2 || words[1].len < 3 || !words[1].starts_with("v") || !words[1].ends_with(";") { return .None }
+    let key = words[1][0..words[1].len-1]
+    for i in 1u64..key.len { if !std.text.is_ascii_digit(key.byte(i)) { return .None } }
+    .Some((words[0].clone(), key.clone()))
+}
+
+/// A narrow result replaces the low lane. Conversion to uint32_t drops
+/// every retained bit of the high lane before the bitcast back to float.
+priv fn dt_float_result(mut lines: Vec<str>) {
+    for idx in 0u64..lines.len() {
+        let line = lines[idx].clone()
+        let .Some((ty, key)) = dt_float_local(line) else { continue }
+        if ty != "double" { continue }
+        let prefix = "return bits_f32((uint32_t)(f64_bits($key) & "
+        let suffix = " | (uint64_t)f32_bits((float)$key)));"
+        for j in 1u64..lines.len() {
+            let raw = lines[j].trim()
+            if !raw.starts_with(prefix) || !raw.ends_with(suffix) || raw.len <= prefix.len+suffix.len { continue }
+            if dt_call_literal(raw[prefix.len..raw.len-suffix.len]) != .Some(0xffffffff00000000) { continue }
+            let pos = lines[j].find("return") ?? continue
+            lines[j] = "${lines[j][0..pos]}return (float)$key;"
+        }
+    }
+}
+
+/// Inline an immediately consumed, same-width arithmetic assignment. Its
+/// operands are either two doubles or a u64 slot and a small unsigned value.
+priv fn dt_float_inline(mut lines: Vec<str>) {
+    if lines.len() < 5 { return }
+    let index = lines.len()-3
+    let set = std.text.split_whitespace(lines[index])
+    if set.len() != 5 || set[1] != "=" || set[2] == set[0] || !set[4].ends_with(";") { return }
+    if set[3] != "-" && set[3] != "+" && set[3] != "*" { return }
+    let key = set[0]
+    let a = set[2]
+    let b = set[4][0..set[4].len-1]
+    let ret = lines[index+1].clone()
+    if !ret.trim().starts_with("return ") || !dt_enum_has_word(ret, key) { return }
+    let declared = for k in 1u64..index {
+        let .Some((ty, local)) = dt_float_local(lines[k]) else { continue }
+        if local == key { break (ty.clone(), k) }
+    } else { return }
+    let (ty, slot) = declared
+    for k in 0u64..index { if k != slot && dt_enum_has_word(lines[k], key) { return } }
+    if ty == "uint64_t" {
+        let number = dt_call_literal(b) ?? return
+        if number > 0x7fffffff || !lines[0].contains("uint64_t $a)") && !lines[0].contains("uint64_t $a,") { return }
+    } else if ty == "double" {
+        let first = for line in lines { if line.trim() == "double $a;" { break true } } else { false }
+        let second = for line in lines { if line.trim() == "double $b;" { break true } } else { false }
+        if !first || !second { return }
+    } else { return }
+    if std.text.split(ret, key).len() != 2 { return }
+    lines[slot] = ""
+    lines[index] = ""
+    lines[index+1] = dt_float_subst(ret, key, "($a ${set[3]} $b)")
+}
+
+fn dt_float_casts(p: bw.Program, i: u64, script: DtScript, index: u64, text: str) -> Option<str> {
+    let name = p.name_of(p.funcs[i].addr)
+    let typed = dt_float_slots(text, script, index, name, p.im.arch)?
+    let lines = dt_float_branches(std.text.split(typed.trim(), "\n"))?
+    if lines.len() < 3 || lines.len() > 512 { return .None }
+    dt_float_result(mut lines)
+    dt_float_inline(mut lines)
+    dt_float_merge(mut lines)
+    dt_float_hoist(mut lines)
+    dt_float_sign(mut lines)
+    let result: str = ""
+    let locals: Vec<str> = []
+    for row in lines {
+        if row == "" { continue }
+        if dt_float_local(row) is .Some((ty, key)) && (ty == "double" || ty == "float") { locals.push(key.clone()) }
+        result.push(row); result.push("\n")
+    }
+    for j in 0u64..locals.len() { result = dt_float_subst(result, locals[j], "fVar${j+1}") }
+    result = dt_float_subst(result, "double", "float8")
+    result = dt_float_subst(result, "float", "float4")
+    result = std.text.replace(result, "(int32_t)", "(int4)")
+    result = std.text.replace(result, "(int64_t)", "(int8)")
+    .Some(dt_float_constants(result))
+}
+
+test "float constants require an entire bit literal and retain arithmetic width" {
+    assert dt_float_constants("a * bits_f32(0x3fc00000)") == "a * 1.5f"
+    assert dt_float_constants("bits_f64(0x4004000000000000)") == "2.5"
+    for text in ["not_bits_f64(0)", "bits_f32(1 + 1)", "bits_f32(variable)", "bits_f32(0xff800000)"] {
+        assert dt_float_constants(text) == text
+    }
+}

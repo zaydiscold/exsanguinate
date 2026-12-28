@@ -1,0 +1,128 @@
+namespace sang
+
+priv fn prototype_signature_args(mut out: std.bytes.Bytes, p: CpParser, t: CpType) {
+    if t.params.len() == 0 { out.push_str("void") }
+    let first = true
+    for param in t.params {
+        if !first { out.push_str(", ") }
+        first = false
+        out.push_str(p.items[param.ty].name)
+        if param.name != "" { out.push_str(" ${param.name}") }
+    }
+    if t.variadic { out.push_str(", ...") }
+}
+
+// Ghidra's PROGRAM importer passes TYPEINFO_CMT to CParserUtils.parseSignature.
+// Use the parsed declarator types and the space before the function name that
+// its signature splitter expects (including for pointer results).
+priv fn prototype_signature(mut out: std.bytes.Bytes, root: std.json.DocNode, row: std.json.DocNode,
+    declaration: str) fails { PrototypeEditError } {
+    if declaration.len > 65535 { fail PrototypeEditError.TooLarge }
+    if declaration.contains("#") { fail PrototypeEditError.UnsupportedSignature }
+    let language = export_xml_text(root, "language")
+    let abi = if language.starts_with("x86:LE:32:") { "ilp32" } else { "lp64" }
+    let p = CpParser { word: if abi == "ilp32" { 4 } else { 8 } }
+    try {
+        cp_check_abi(root, abi, false)?
+        cp_lex(mut p, std.bytes.of_str(declaration))?
+        let base = cp_spec(mut p, false, false)?
+        cp_function(mut p, base, 0)?
+    } catch { reason => fail PrototypeEditError.InvalidDeclaration { reason } }
+    let _ = cp_take(mut p, ";")
+    if p.at != p.tokens.len() { fail PrototypeEditError.UnsupportedSignature }
+    // Storage names omit qualifiers. Reconstructing a signature from those
+    // names would silently change the declared type.
+    for token in p.tokens {
+        if token.text == "const" || token.text == "volatile" { fail PrototypeEditError.UnsupportedSignature }
+    }
+    let t = p.items[p.items.len() - 1]
+    let qualified = export_xml_text(row, "name")
+    let split = std.text.rfind(qualified, "::") ?? qualified.len
+    let skip = if split == qualified.len { 0u64 } else { split + 2 }
+    if t.name != qualified[skip..qualified.len] { fail PrototypeEditError.NameMismatch }
+    prototype_check_types(root, p)?
+    let signature = std.bytes.Bytes.new()
+    signature.push_str("${p.items[t.base].name} ${t.name}(")
+    prototype_signature_args(mut signature, p, t)
+    signature.push_byte(')')
+    let text = signature.to_str() ?? fail PrototypeEditError.UnsupportedSignature
+    ix_field(mut out, "prototype", text)
+    out.push_str(",\"return_type\":{\"size\":\"${p.items[t.base].size}\"")
+    cp_xml_reference(mut out, p, t.base)
+    out.push_byte('}')
+}
+
+priv fn prototype_check_types(root: std.json.DocNode, p: CpParser) fails { PrototypeEditError } {
+    let occupied: Map<str, bool> = Map.new()
+    if root.get("data_types") is .Some(rows) {
+        if !rows.is_array() { fail PrototypeEditError.InvalidProject }
+        let it = rows.elems()
+        while it.next(rows) is .Some(row) {
+            let name = export_xml_text(row, "name")
+            if name == "" { fail PrototypeEditError.InvalidProject }
+            occupied.insert(move name, true)
+        }
+    }
+    for i in 0u64..p.items.len() - 1 {
+        let typ = p.items[i]
+        if typ.kind == "pointer" { continue }
+        if typ.kind != "builtin" { fail PrototypeEditError.UnsupportedSignature }
+        if occupied.contains(typ.name) { fail PrototypeEditError.AmbiguousDatatype }
+        prototype_check_builtin(p, i, occupied)?
+    }
+}
+
+priv fn prototype_check_builtin(p: CpParser, slot: u64, occupied: Map<str, bool>) fails { PrototypeEditError } {
+    let xml = std.bytes.Bytes.new()
+    xml.push_str("{\"size\":\"0\"")
+    cp_xml_reference(mut xml, p, slot)
+    xml.push_byte('}')
+    let reference = std.json.Doc.parse_bytes(xml.view_of()) ?? fail PrototypeEditError.InvalidProject
+    try { cp_check_binding(reference.root(), occupied)? } catch {
+        _ => fail PrototypeEditError.AmbiguousDatatype,
+    }
+}
+
+priv fn prototype_field(mut out: std.bytes.Bytes, field: std.json.DocField) {
+    bw.push_json(mut out, field.key_str())
+    out.push_byte(':')
+    out.push_bytes(field.value.raw_bytes())
+}
+
+priv fn prototype_apply(root: std.json.DocNode, rows: std.json.DocNode, row: std.json.DocNode,
+    index: u64, declaration: str) -> std.bytes.Bytes fails { PrototypeEditError } {
+    let replacement = std.bytes.Bytes.new()
+    replacement.push_str("{\"address\":")
+    bw.push_json(mut replacement, export_xml_text(row, "address"))
+    prototype_signature(mut replacement, root, row, declaration)?
+    let fields = row.fields()
+    while fields.next(row) is .Some(field) {
+        let key = field.key_str()
+        // XML REGISTER_VAR records are parameter storage for the old signature.
+        if key == "address" || key == "prototype" || key == "return_type" || key == "register_vars" { continue }
+        replacement.push_byte(',')
+        if key == "stack_frame" { prototype_stack_frame(mut replacement, field.value)? }
+        else { prototype_field(mut replacement, field) }
+    }
+    replacement.push_byte('}')
+    let out = std.bytes.Bytes.new()
+    out.push_byte('{')
+    let top = root.fields()
+    while top.next(root) is .Some(field) {
+        if out.len() > 1 { out.push_byte(',') }
+        if field.key_str() != "functions" { prototype_field(mut out, field); continue }
+        out.push_str("\"functions\":[")
+        let it = rows.elems()
+        let i = 0u64
+        while it.next(rows) is .Some(f) {
+            if i > 0 { out.push_byte(',') }
+            if i == index { out.push_bytes(replacement.view_of()) }
+            else { out.push_bytes(f.raw_bytes()) }
+            i += 1
+        }
+        out.push_byte(']')
+    }
+    out.push_str("}\n")
+    if out.len() > 16777216 { fail PrototypeEditError.TooLarge }
+    move out
+}

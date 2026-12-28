@@ -1,0 +1,164 @@
+namespace sang
+
+test "native C traverses an aligned union and rejects ambiguous, padding or partial accesses" {
+    let script = DtScript { commands: [
+        "parse line union payload { int4 n; float4 f; };",
+        "parse line struct packet { char tag; payload value; };",
+        "parse line extern void write(packet *record, int4 delta);",
+        "lo fu write", "print C"], checks: [] }
+    let .Some(f) = field_scope(script, 0, "write", 0x300, []) else { assert false; return }
+    let head = "void write(uint64_t a1, uint32_t a2) {"
+    let body = "    *(uint32_t *)(a1 + 4) = a2 + 2;"
+    let .Some(header) = field_header(mut f,head,field_words(body),.X64) else { assert false; return }
+    let .Some(out) = field_body(f,header,[head.clone(),body.clone(),"    return;","}"]) else { assert false; return }
+    assert out.contains("(record->value).n = delta + 2;")
+    for line in ["    *(uint8_t *)(a1 + 2) = 0;", "    *(uint16_t *)(a1 + 4) = 0;", "    return a1;"] {
+        assert field_body(f,header,[head.clone(),body.clone(),line.clone(),"}"]) is .None
+    }
+}
+
+test "pointer-to-array stride comes from the whole declarator" {
+    let script = DtScript { commands: [
+        "parse line extern void use(int2 (*row)[7]);",
+        "parse line extern void pass(int2 *col);", "lo fu use", "print C"], checks: [] }
+    let .Some(f) = field_scope(script, 0, "use", 0x300, []) else { assert false; return }
+    let ty = f.types.items[f.functions.get("use")?].params[0].ty
+    let col = f.types.items[f.functions.get("pass")?].params[0].ty
+    f.locals.insert("row",ty)
+    assert field_row_expr(f,"row + 28",ty) == .Some("row + 2")
+    assert field_row_expr(f,"row + 28",col) == .Some("row[2]")
+    assert field_row_expr(f,"row + 8",col) is .None
+}
+
+test "never mix an array with raw aliased frame or global bytes" {
+    let script = DtScript { commands: ["lo fu change", "map addr s0xffffffffffffffe0 int4 words[4]",
+        "map addr r0x3000 int4 g[4]", "print C"], checks: [] }
+    let .Some(f) = field_scope(script, 0, "change", 0x1000, []) else { assert false; return }
+    assert field_disjoint(f,"*(uint64_t *)(uint64_t)(frame_end - 0x10) = x;")
+    assert !field_disjoint(f,"*(uint64_t *)(uint64_t)(frame_end - 0x18) = x;")
+    assert !field_disjoint(f,"other((uint64_t)(frame_end - 0x18));")
+    assert !field_disjoint(f,"*(uint8_t *)data_3004 = 0;")
+}
+
+test "only an immutable address term can be projected into multiple aggregate arrays" {
+    let script = DtScript { commands: [
+        "parse line struct section { int4 tag; int4 rows[3]; int4 values[3]; };",
+        "parse line extern void edit(section *table, int4 idx);", "lo fu edit", "print C"], checks: [] }
+    let .Some(f) = field_scope(script, 0, "edit", 0x300, []) else { assert false; return }
+    let lines: Vec<str> = ["void edit(uint64_t a1, int32_t a2) {", "    uint64_t v30;",
+        "    v30 = a1 + ((uint64_t)(int64_t)a2 << 2);",
+        "    *(uint32_t *)(v30 + 4) = 7;", "    *(uint32_t *)(v30 + 0x10) = 8;", "}"]
+    let .Some(header) = field_header(mut f,lines[0],field_words(lines[0]),.X64) else { assert false; return }
+    let other = f.clone()
+    field_aliases(mut f,lines)
+    let .Some(text) = field_body(f,header,lines) else { assert false; return }
+    assert text.contains("table->rows[idx] = 7;") && text.contains("table->values[idx] = 8;")
+    lines.push("    a2 = 0;")
+    field_aliases(mut other,lines)
+    assert !other.aliases.contains("v30")
+}
+
+test "split a complete integer store but never write through a gap" {
+    for decl in ["int2 b; int2 c;", "char b; int2 c;"] {
+        let script = DtScript { commands: ["parse line struct item { $decl };",
+            "parse line extern void set(item *p);","print C"], checks: [] }
+        let .Some(f) = field_scope(script,0,"set",1,[]) else { assert false; return }
+        let id = f.functions.get("set")?
+        let ty = f.types.items[id].params[0].ty
+        f.locals.insert("p",ty)
+        let text = field_store(f,"*(uint32_t *)p","0xffff0007u")
+        if decl.starts_with("char") { assert text is .None }
+        else { assert text == .Some("p->b = 7;\np->c = -1;") }
+    }
+}
+
+test "formal relative pointers need a member boundary and a matching parent" {
+    let script = DtScript { commands: [
+        "parse line struct inner { int4 x; int4 y; };",
+        "parse line struct envelope { int4 tag; inner payload; };",
+        "pointer setting cursor envelope offset 4",
+        "parse line extern envelope *parent(cursor item);", "print C"], checks: [] }
+    let .Some(f) = field_scope(script,0,"parent",10,[]) else { assert false; return }
+    let ty = f.types.names.get("cursor")?
+    f.locals.insert("item",ty)
+    let .Some(direct) = field_access(f,"*(uint32_t *)(item + 4)","") else { assert false; return }
+    let .Some(before) = field_access(f,"*(uint32_t *)(item - 4)","") else { assert false; return }
+    assert direct.text == "item->y" && before.text == "ADJ(item)->tag"
+    assert field_access(f,"*(uint32_t *)(item + 8)","") is .None
+    assert field_access(f,"*(uint32_t *)(item - 8)","") is .None
+    for off in ["0","2","8","12","-4","4junk"] {
+        script.commands[2] = "pointer setting cursor envelope offset $off"
+        assert field_scope(script,0,"parent",10,[]) is .None
+    }
+}
+
+test "mapped array projection requires all subscripts and the actual scalar type" {
+    let script = DtScript { commands: ["map addr r0x3010 int4 grid[4][8]", "print C"], checks: [] }
+    let .Some(f) = field_scope(script,0,"visit",1,[]) else { assert false; return }
+    let ty = f.types.names.get("int4")?
+    assert field_element(f,"grid[i][j]",ty)
+    assert !field_element(f,"grid[i][j]",f.types.names.get("uint4")?)
+    assert !field_element(f,"grid[i]",ty)
+    assert !field_element(f,"grid[i][j][k]",ty)
+    assert !field_element(f,"grid[i++][j]",ty)
+}
+
+test "a completed frame overlay accepts existing records and rejects inferred members" {
+    let script = DtScript { commands: [
+        "parse line struct record { int4 x; int4 y; };",
+        "parse line extern void consume(record *input);",
+        "lo fu caller", "map addr s0xffffffffffffffd0 record mapped", "print C"], checks: [] }
+    let .Some(f) = field_scope(script,0,"caller",0x1000,[]) else { assert false; return }
+    let id = f.functions.get("consume")?
+    f.targets.insert(0x2000,id)
+    let lines: Vec<str> = ["void caller(void) {",
+        "    _Alignas(16) uint8_t frame[64];",
+        "    uint8_t *frame_end = frame + sizeof frame;",
+        "    ((void (*)(uint64_t))0x3000u)((uint64_t)(frame_end - 0x30));",
+        "    consume((uint64_t)(frame_end - 0x20));", "}"]
+    let separate = f.clone()
+    assert field_overlay(mut f,lines) && f.overlay.contains("record mapped;")
+    assert !field_stack_records(mut f,lines)
+    assert f.objects.len() == 1
+    lines[4] = "    consume((uint64_t)(frame_end - 0x30));"
+    assert field_stack_records(mut f,lines) && f.objects.len() == 1
+    lines[3] = "    consume((uint64_t)(frame_end - 0x20));"
+    assert field_overlay(mut separate,lines) && separate.overlay == ""
+    assert field_stack_records(mut separate,lines) && separate.objects.len() == 2
+}
+
+test "packed arguments in successive calls have separate block scopes" {
+    let script = DtScript { commands: [
+        "parse line struct point { int4 x; int4 y; };",
+        "parse line extern void show(point data);",
+        "parse line extern void caller(int4 left, int4 right);", "print C"], checks: [] }
+    let .Some(f) = field_scope(script,0,"caller",0x1000,[]) else { assert false; return }
+    f.targets.insert(0x2000,f.functions.get("show")?)
+    let lines: Vec<str> = ["void caller(uint32_t a1, uint32_t a2) {",
+        "    show((uint64_t)a1 | (uint64_t)a2 << 32);",
+        "    show((uint64_t)a2 | (uint64_t)a1 << 32);", "}"]
+    let .Some(header) = field_header(mut f,lines[0],field_words(lines[0]),.X64) else { assert false; return }
+    let .Some(out) = field_body(f,header,lines) else { assert false; return }
+    assert out.contains("pVar1.x = left;") && out.contains("pVar1.x = right;")
+    assert out.contains("show(pVar1);\n    }\n    {\n        point pVar1;")
+    lines[2] = "    show(7);"
+    assert field_body(f,header,lines) is .None
+}
+
+test "a by-value aggregate needs a constructed value or an exact local type" {
+    for kind in ["struct","union"] {
+        let script = DtScript { commands: [
+            "parse line $kind packet { int8 n; };",
+            "parse line extern void send(packet item);", "print C"], checks: [] }
+        let .Some(f) = field_scope(script,0,"caller",0x1000,[]) else { assert false; return }
+        let id = f.functions.get("send")?
+        let ty = f.types.names.get("packet")?
+        let raw = f.types.names.get("uint8")?
+        f.locals.insert("good",ty)
+        f.locals.insert("word",raw)
+        let hits = 0u64
+        assert field_call_text(f,id,"good",mut hits) == .Some("send(good)")
+        assert field_call_text(f,id,"word",mut hits) is .None
+        assert field_call_text(f,id,"7",mut hits) is .None
+    }
+}

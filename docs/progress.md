@@ -1,16 +1,20 @@
 # Port progress
 
-**2026-12-27** · Ghidra 12.0.3 reference · 4,315,513 byte executable
+**2026-12-27** · Ghidra 12.0.3 reference · 5,128,009 byte executable
 
 [Build and try it](../README.md#build) · [Measurement notes](compatibility.md) · [Roadmap](../PLAN.md) · [Source data](results.json)
 
-The 33 checks below touch **19 of 98** module directories in the [reference inventory](ghidra-inventory.json). A single check may touch multiple modules. Passing a sample tells us which behavior matched. It cannot measure the share of the whole application ported.
+The 48 checks below touch **24 of 98** module directories in the [reference inventory](ghidra-inventory.json). A single check may touch multiple modules. Passing a sample tells us which behavior matched. It cannot measure the share of the whole application ported.
+
+[![Native C text comparison](assets/native-c.svg)](run/native-changes.json)
+
+See the [individual changes](run/native-changes.json), [same-input executions](run/roundtrip-core.json) and [full test log](run/verification-core.txt).
 
 ## Time on matched inputs
 
 ![Four paired timing comparisons](assets/performance.svg)
 
-Each pair has its own scale. Archive times include startup and file I/O for a pass through all 16 archives. Decode loops exclude loading. [Samples, peak memory and timing boundaries](compatibility.md#database-reports-and-type-extraction).
+These are preserved measurements from the previous build. The new executable passed the same listing comparison on all twelve targets. Each pair has its own scale. Archive times include startup and file I/O for a pass through all 16 archives. Decode loops exclude loading. [Samples, peak memory and timing boundaries](compatibility.md#database-reports-and-type-extraction).
 
 | Workload | Blood | Ghidra | Time saved |
 |---|---:|---:|---:|
@@ -29,8 +33,8 @@ The rate belongs to that row’s input set. Some inputs are repeated across conf
 
 | Check | Matched | Rate | Scope |
 |---|---:|---:|---|
-| Native C text expectations | 169 / 530 | 31.9% | 293 mismatches and 68 skipped checks. The earlier decode benchmark build matched 148. The C++ reference matched 528. |
-| Eligible programs emitting native C | 55 / 62 | 88.7% | Seven refused. Another 17 of the 79 source programs are outside the eligible language pairs. |
+| Native C text expectations | 373 / 530 | 70.4% | 114 mismatches and 43 skipped. Kept all 169 prior matches and gained 204. The reference matched 528. |
+| Eligible programs emitting native C | 57 / 62 | 91.9% | 5 refused. Another 17 programs are outside the eligible language pairs. |
 
 ### Analysis
 
@@ -46,6 +50,7 @@ The rate belongs to that row’s input set. Some inputs are repeated across conf
 | Stock engine listing comparisons | 185 / 185 | 100.0% | Short samples across 181 catalog IDs, including 12 deprecated IDs. |
 | Compiled processor and context pairs | 148 / 148 | 100.0% | 4,096 seeded bytes per pair, 1,734,473 equal lines against the patched comparison engine. Includes decode and p-code failures. |
 | Cross-compiled listing comparisons | 12 / 12 | 100.0% | 3,489,224 identical assembly and raw p-code lines across twelve target configurations. The same three C kernels are repeated in each input. |
+| Language catalog IDs | 181 / 181 | 100.0% | 12.0.3 XML, 58 processor filters and 271 compiler selections. Separately verified 189 IDs in 12.2. |
 
 ### P-code
 
@@ -75,6 +80,9 @@ The rate belongs to that row’s input set. Some inputs are repeated across conf
 | Typed property changes | 8 / 8 | 100.0% | Reopened in Ghidra with 18 properties. Updates cover existing entries only. |
 | Revision exports | 2 / 2 | 100.0% | Byte-exact restores including C declarations, annotations and stale CSV rejection. Local format only. |
 | Batch script outcomes | 3 / 3 | 100.0% | Two successful edits and one expected rollback. All project data and local pages survived a bundle round trip. |
+| Comments after page allocation | 147 / 147 | 100.0% | 144 rows, seven indirect values, 4 bookmarks. Also checked shrinking, clearing and restoring the table. |
+| Direct imports compared with two-step workbenches | 3 / 3 | 100.0% | JSON, XML and packed GZF. A mixed collection with four failed rows survived a bundle round trip. |
+| Report tables | 10 / 10 | 100.0% | Projected fields, inclusive ranges, empty reports and escaped output for saved projects. |
 
 ### Types
 
@@ -84,18 +92,21 @@ The rate belongs to that row’s input set. Some inputs are repeated across conf
 | C prototypes on two ABIs | 20 / 20 | 100.0% | Ten signatures on each ABI with Clang and Ghidra. Nine fixed signatures per ABI through XML. Variadic declaration through the C parser. |
 | Generated C struct layouts | 1,000 / 1,000 | 100.0% | 3,000 field layouts against Clang on LP64. Restricted C grammar. |
 | Type archives exported to C headers | 16 / 16 | 100.0% | Clang compared generated layouts against Ghidra. Unsupported definitions may need opaque storage. |
+| Bitfield layouts | 568 / 568 | 100.0% | 284 layouts per x86 ABI with 936 bitfields each, checked against Clang. |
+| Type archive edits reopened | 12 / 12 | 100.0% | Ghidra checked 305 composites after each edit. The writer only changes supported inline metadata. |
+| Structures applied to the listing | 4 / 4 | 100.0% | Two layouts and four typed instances reopened with unchanged bytes. |
 
 ### Build
 
 | Check | Matched | Rate | Scope |
 |---|---:|---:|---|
-| Native tests | 317 / 317 | 100.0% | Zero skipped or refused. Targeted lint passed on the paired development compiler. |
+| Native tests | 351 / 351 | 100.0% | Zero skipped or refused. Targeted lint passed with the pinned development compiler. |
 
 ### Integration
 
 | Check | Matched | Rate | Scope |
 |---|---:|---:|---|
-| Regression suites | 68 / 68 | 100.0% | Includes Ghidra headless, offline Chromium and comparison checks. Coverage measurements are separate. |
+| Regression suites | 89 / 89 | 100.0% | Includes headless Ghidra, offline Chromium, LLVM and Clang checks. |
 
 ### Source
 
@@ -114,6 +125,7 @@ The rate belongs to that row’s input set. Some inputs are repeated across conf
 | Check | Matched | Rate | Scope |
 |---|---:|---:|---|
 | Program Diff address sets | 4 / 4 | 100.0% | Compared byte and extent changes, comments, symbols and bookmarks with Ghidra. Flat addresses on one synthetic pair. |
+| Additional Program Diff sets | 4 / 4 | 100.0% | References, equates, defined data and functions. Verified separately from the byte and markup sets. |
 
 ### Data types
 
@@ -126,12 +138,24 @@ The rate belongs to that row’s input set. Some inputs are repeated across conf
 | Check | Matched | Rate | Scope |
 |---|---:|---:|---|
 | Intel HEX and S-record imports | 2 / 2 | 100.0% | Both loaders recovered 54 bytes in three ranges. Ghidra did not expose the Motorola start address. |
+| XML register ranges | 31 / 31 | 100.0% | Two functions with modern and legacy records, including edited storage. |
 
 ### Offline timeline
 
 | Check | Matched | Rate | Scope |
 |---|---:|---:|---|
 | Saved timeline navigation suite | 1 / 1 | 100.0% | Synthetic snapshots, threads and source locations. This tests one interface workflow. Native traces and live debugging remain open. |
+| Packed trace snapshots | 4,107 / 4,107 | 100.0% | Four saved traces, including 517 listed threads in total. Tested event navigation on two small traces. |
+
+### Objects and symbols
+
+| Check | Matched | Rate | Scope |
+|---|---:|---:|---|
+| COFF objects | 7 / 7 | 100.0% | LLVM comparison of 72 sections, 114 primary symbols and 65,651 relocations. |
+| PDB type records | 395 / 395 | 100.0% | 377 x86-64 and 18 ARM64 type records checked against LLVM. Metadata only. |
+| Itanium C++ names | 128 / 128 | 100.0% | 64 decoded names per target. Unknown names are kept verbatim. |
+| JVM class models | 13 / 13 | 100.0% | Synthetic classes checked against javap and raw Code offsets. |
+| Archive formats | 3 / 3 | 100.0% | GNU, BSD and Darwin ar member order, symbols and exported bytes checked against LLVM. |
 
 ## Module map
 
@@ -150,12 +174,12 @@ The list includes every installed module under Ghidra. A dash means that no chec
 | `Debug/Debugger-isf` | — |
 | `Debug/Debugger-jpda` | — |
 | `Debug/Debugger-rmi-trace` | — |
-| `Debug/Framework-TraceModeling` | — |
+| `Debug/Framework-TraceModeling` | Packed trace snapshots |
 | `Debug/ProposedUtils` | — |
 | `Debug/TaintAnalysis` | — |
 | `Features/BSim` | — |
 | `Features/BSimFeatureVisualizer` | — |
-| `Features/Base` | Stripped C function starts, Stripped assembly with embedded data, GZF annotations after resizing, Successful programs reopened after batch import, C prototypes on two ABIs, Generated C struct layouts, Type archives exported to C headers, Packed layout checks, Typed property changes, Batch script outcomes, Intel HEX and S-record imports |
+| `Features/Base` | Stripped C function starts, Stripped assembly with embedded data, GZF annotations after resizing, Successful programs reopened after batch import, C prototypes on two ABIs, Generated C struct layouts, Type archives exported to C headers, Packed layout checks, Typed property changes, Batch script outcomes, Intel HEX and S-record imports, Bitfield layouts, Structures applied to the listing, Report tables, XML register ranges, COFF objects |
 | `Features/BytePatterns` | — |
 | `Features/ByteViewer` | — |
 | `Features/CodeCompare` | — |
@@ -163,21 +187,21 @@ The list includes every installed module under Ghidra. A dash means that no chec
 | `Features/DebugUtils` | — |
 | `Features/Decompiler` | Native C text expectations, Eligible programs emitting native C, ARM64 arithmetic return values, Unsigned constant arithmetic, Function configurations with agreeing results |
 | `Features/DecompilerDependent` | — |
-| `Features/FileFormats` | — |
+| `Features/FileFormats` | Archive formats |
 | `Features/FunctionGraph` | GraphML and DOT reference graphs |
 | `Features/FunctionGraphDecompilerExtension` | — |
 | `Features/FunctionID` | — |
 | `Features/GhidraGo` | — |
 | `Features/GhidraServer` | — |
-| `Features/GnuDemangler` | — |
+| `Features/GnuDemangler` | Itanium C++ names |
 | `Features/GraphFunctionCalls` | — |
 | `Features/GraphServices` | GraphML and DOT reference graphs |
 | `Features/Jython` | — |
 | `Features/MicrosoftCodeAnalyzer` | — |
 | `Features/MicrosoftDemangler` | — |
 | `Features/MicrosoftDmang` | — |
-| `Features/PDB` | — |
-| `Features/ProgramDiff` | Program Diff address sets |
+| `Features/PDB` | PDB type records |
+| `Features/ProgramDiff` | Program Diff address sets, Additional Program Diff sets |
 | `Features/ProgramGraph` | — |
 | `Features/PyGhidra` | — |
 | `Features/Recognizers` | — |
@@ -188,7 +212,7 @@ The list includes every installed module under Ghidra. A dash means that no chec
 | `Features/VersionTracking` | Transfer decisions enforced |
 | `Features/VersionTrackingBSim` | — |
 | `Features/WildcardAssembler` | — |
-| `Framework/DB` | Database and table reports, GZF annotations after resizing |
+| `Framework/DB` | Database and table reports, GZF annotations after resizing, Type archive edits reopened, Comments after page allocation |
 | `Framework/Docking` | — |
 | `Framework/Emulation` | Scalar operations against Ghidra C++ |
 | `Framework/FileSystem` | — |
@@ -196,9 +220,9 @@ The list includes every installed module under Ghidra. A dash means that no chec
 | `Framework/Graph` | — |
 | `Framework/Gui` | — |
 | `Framework/Help` | — |
-| `Framework/Project` | Private project and archive inputs, Successful programs reopened after batch import, Offline project browser rows, Revision exports, Batch script outcomes |
+| `Framework/Project` | Private project and archive inputs, Successful programs reopened after batch import, Offline project browser rows, Revision exports, Batch script outcomes, Direct imports compared with two-step workbenches |
 | `Framework/Pty` | — |
-| `Framework/SoftwareModeling` | Stock engine listing comparisons, Compiled processor and context pairs, Composite type records, C prototypes on two ABIs, Type archives exported to C headers, Interchange of memory references, Packed layout checks |
+| `Framework/SoftwareModeling` | Stock engine listing comparisons, Compiled processor and context pairs, Composite type records, C prototypes on two ABIs, Type archives exported to C headers, Interchange of memory references, Packed layout checks, Language catalog IDs, Bitfield layouts, Type archive edits reopened |
 | `Framework/Utility` | — |
 | `Processors/6502` | — |
 | `Processors/68000` | — |
@@ -215,7 +239,7 @@ The list includes every installed module under Ghidra. A dash means that no chec
 | `Processors/Dalvik` | — |
 | `Processors/HCS08` | — |
 | `Processors/HCS12` | — |
-| `Processors/JVM` | — |
+| `Processors/JVM` | JVM class models |
 | `Processors/Loongarch` | — |
 | `Processors/M16C` | — |
 | `Processors/M8C` | — |
@@ -240,8 +264,8 @@ The list includes every installed module under Ghidra. A dash means that no chec
 
 ## Build identity
 
-Executable SHA-256 `32c6cc6d383dcacfe9029368fd47cc04ec88193fa001e60f18014323310e768a`
+Executable SHA-256 `dbfaee66f2c78f62881ff2301f2fe561bf1f4812a3550d8ffbe480a3941c1b14`
 
-Blood [development compiler](https://github.com/anomalyco/blood/commit/2be9cb629007127ce459b0fe6cb4359863f5cc9d)
+Blood [development compiler](https://github.com/anomalyco/blood/commit/aeb7ecb59844eafce33d6de8811efe05df57135f)
 
 Regenerate this page and the chart from the repository root with `python3 -I harness/progress.py`.

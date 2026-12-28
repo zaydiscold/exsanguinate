@@ -1,0 +1,49 @@
+namespace sang
+
+// getAllThreads searches canonical containers along paths whose value
+// lifespans intersect. A direct snapshot key can still name an unlinked object.
+@derive(Copy)
+struct TraceLink {
+    parent: u64
+    first: i64
+    last: i64
+    next: u64
+}
+
+struct TraceLinks {
+    heads: Map<u64, u64> = Map.new()
+    edges: Vec<TraceLink> = []
+    visits: u64 = 0
+}
+
+priv fn trace_link(mut links: TraceLinks, paths: Map<u64, str>, parent: u64, child: u64,
+                   entry: str, first: i64, last: i64) fails { DocError } {
+    let base = paths.get_view(parent) ?? fail DocError.InvalidRecord
+    let path = paths.get_view(child) ?? fail DocError.InvalidRecord
+    if entry == "" { fail DocError.InvalidRecord }
+    let dot = if base == "" || entry.starts_with("[") { "" } else { "." }
+    if path.len != base.len + dot.len + entry.len || path != "$base$dot$entry" { return }
+    let next = links.heads.get(child) ?? std.u64.MAX
+    links.heads.insert(child, links.edges.len())
+    links.edges.push(TraceLink { parent, first, last, next })
+}
+
+priv fn trace_connected(mut links: TraceLinks, key: u64) -> bool fails { DocError } {
+    let pending: Vec<TraceLink> = [TraceLink { parent: key, first: std.i64.MIN, last: std.i64.MAX, next: std.u64.MAX }]
+    while pending.len() > 0 {
+        let span = pending.pop() ?? fail DocError.InvalidRecord
+        let index = links.heads.get(span.parent) ?? continue
+        while index != std.u64.MAX {
+            links.visits += 1
+            if links.visits > 8388608 { fail DocError.InvalidSpec }
+            let edge = links.edges[index]
+            index = edge.next
+            if edge.first > span.last || edge.last < span.first { continue }
+            if edge.parent == 0 { return true }
+            if edge.first < span.first { edge.first = span.first }
+            if edge.last > span.last { edge.last = span.last }
+            pending.push(edge)
+        }
+    }
+    false
+}

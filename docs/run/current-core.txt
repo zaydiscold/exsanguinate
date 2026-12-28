@@ -1,0 +1,8 @@
+Ghidra 12.2 at /opt/homebrew/Cellar/ghidra/12.2/libexec/Ghidra. openjdk version "25.0.5.1" 2026-11-17.
+16 GDTs matched for packed db, tables and types. 277 main tables, 1,009,338 table records, 16,002 structs and 804 unions. Schemas {6: 16}.
+Synthetic GZF matched for packed db and tables. 54 main tables and 3,528 table records.
+Synthetic PROGRAM XML matched after normalization and both fresh Ghidra imports. 5 DATATYPES, 1 MEMORY_MAP, 5 DATA, 1 EQUATES, 7 COMMENTS, 15 PROPERTIES, 3 BOOKMARKS, 1 PROGRAM_TREES, 1 PROGRAM_ENTRY_POINTS, 2 SYMBOL_TABLE, 1 FUNCTIONS, 2 MARKUP.
+Synthetic GZF matched the Java oracle for 5 symbols, 1,711 memory references, and the fixture's other checked fields. Ghidra reopened the native edit with all comments, bookmarks, and 64 initialized bytes intact.
+/Applications/ghidra_12.0.3/Ghidra/Processors: 181 IDs, 58 processor filters, 12 deprecated, 271 compiler selections, 537 external names, 18 truncations
+/opt/homebrew/opt/ghidra/libexec/Ghidra/Processors: 189 IDs, 59 processor filters, 12 deprecated, 282 compiler selections, 595 external names, 18 truncations
+Nested XML, hidden entry, escaping, ordered default and aliases matched, 47 inputs rejected with empty stdout

@@ -436,7 +436,7 @@ def main():
             check_bulk(binary, directory)
         invalid = directory / "invalid.h"
         for suffix in [
-            "struct T { unsigned value:2; };", "struct T { int value, value; };",
+            "struct T { unsigned value:0; };", "struct T { int value, value; };",
             "struct T { Unknown x; };", "struct Loop { struct Loop next; };",
             "struct T { int *a[0]; };", "struct T { int a[2147483647]; };",
             "struct T { int a[]; };", "struct T { void (*callback)(void); };",

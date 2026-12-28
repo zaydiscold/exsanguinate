@@ -1,0 +1,225 @@
+namespace sang
+
+const LIBRARY_MAX_BYTES: u64 = 134217728
+priv const LIBRARY_REPORT_BYTES: u64 = 33554432
+priv const LIBRARY_MAX_GNU_NAME: u64 = 4096
+
+@derive(Show, Copy, Eq)
+enum LibraryError {
+    InvalidArchive, ThinArchive, InvalidHeader, InvalidName, InvalidIndex, MissingMember, SizeLimit
+}
+
+struct LibraryHeader {
+    timestamp: Option<u64>
+    uid: Option<u64>
+    gid: Option<u64>
+    mode: Option<u64>
+    stored_size: u64
+}
+
+struct LibraryMember {
+    name: str
+    header_offset: u64
+    data_offset: u64
+    size: u64
+    header: LibraryHeader
+}
+
+struct LibrarySymbol {
+    name: str
+    member_id: u64
+    header_offset: u64
+}
+
+struct LibraryCatalog {
+    members: Vec<LibraryMember>
+    tables: Vec<LibraryMember>
+    symbols: Vec<LibrarySymbol>
+}
+
+priv fn library_optional_number(raw: [u8], radix: u64) -> Option<u64> fails { LibraryError } {
+    let text = binfmt.trim_ascii(raw)
+    if text == "" { return .None }
+    // The optional numeric fields occupy at most twelve ASCII bytes.
+    let value: u64 = 0
+    for byte in std.bytes.of_str(text) {
+        if byte < '0' || byte > '9' { fail LibraryError.InvalidHeader }
+        let digit = (byte - '0').to_u64()
+        if digit >= radix { fail LibraryError.InvalidHeader }
+        value = value * radix + digit
+    }
+    .Some(value)
+}
+
+priv fn library_header(raw: [u8], at: u64) -> LibraryHeader fails { LibraryError } {
+    let header = raw[at..at + 60]
+    let size = binfmt.parse_decimal(header[48..58]) ?? fail LibraryError.InvalidHeader
+    let end = at + 60 + size
+    if (size & 1) != 0 && (end >= raw.len || raw[end] != '\n') { fail LibraryError.InvalidHeader }
+    LibraryHeader {
+        timestamp: library_optional_number(header[16..28], 10)?
+        uid: library_optional_number(header[28..34], 10)?
+        gid: library_optional_number(header[34..40], 10)?
+        mode: library_optional_number(header[40..48], 8)?
+        stored_size: size
+    }
+}
+
+priv fn library_gnu_names(names: [u8]) fails { LibraryError } {
+    let at: u64 = 0
+    while at < names.len {
+        if at + 1 == names.len && names[at] == '\n' { return }
+        let limit = std.num.min<u64>(at + LIBRARY_MAX_GNU_NAME + 2, names.len)
+        let end = std.bytes.find_byte2(names, at, limit, '\n', 0)
+        if end == limit || names[end] != '\n' || end <= at + 1 || names[end - 1] != '/' {
+            fail LibraryError.InvalidName
+        }
+        at = end + 1
+    }
+}
+
+priv fn library_name(raw: [u8], entry: binfmt.ArMember, names: [u8]) fails { LibraryError } {
+    if entry.name == "" || entry.name.contains("\0") { fail LibraryError.InvalidName }
+    let label = binfmt.trim_ascii(raw[entry.header_offset..entry.header_offset + 16])
+    if label.starts_with("/") && !entry.is_symbol_table && !entry.is_string_table {
+        let at = binfmt.parse_decimal_view(label, 1, label.len) ?? fail LibraryError.InvalidName
+        if at >= names.len || (at > 0 && names[at - 1] != '\n') { fail LibraryError.InvalidName }
+    }
+    if label.starts_with("#1/") {
+        let name = raw[entry.header_offset + 60..entry.data_offset]
+        let end = std.bytes.find_byte(name, 0, name.len, 0)
+        for byte in name[end..name.len] {
+            if byte != 0 { fail LibraryError.InvalidName }
+        }
+    }
+}
+
+priv fn library_catalog(raw: [u8]) -> LibraryCatalog fails { LibraryError } {
+    if raw.len >= 8 && std.bytes.eq(raw[0..8], "!<thin>\n") { fail LibraryError.ThinArchive }
+    let archive = binfmt.parse_ar(raw) ?? fail LibraryError.InvalidArchive
+    let members: Vec<LibraryMember> = []
+    let tables: Vec<LibraryMember> = []
+    let ids: Map<u64, u64> = Map.new()
+    let names = raw[0..0]
+    let index: Option<u64> = .None
+    let saw_names = false
+    let end: u64 = 8
+    for entry in archive.members {
+        let header = library_header(raw, entry.header_offset)?
+        library_name(raw, entry, names)?
+        end = entry.header_offset + 60 + header.stored_size + (header.stored_size & 1)
+        let row = LibraryMember {
+            name: entry.name.clone(), header_offset: entry.header_offset,
+            data_offset: entry.data_offset, size: entry.size, header
+        }
+        if entry.is_string_table {
+            if saw_names || members.len() != 0 {
+                fail LibraryError.InvalidName
+            }
+            names = raw[entry.data_offset..entry.data_offset + entry.size]
+            library_gnu_names(names)?
+            saw_names = true
+            tables.push(move row)
+        } else if entry.is_symbol_table || (entry.header_offset == 8 && library_bsd_index(entry.name)) {
+            if entry.header_offset != 8 { fail LibraryError.InvalidIndex }
+            index = .Some(tables.len())
+            tables.push(move row)
+        } else {
+            ids.insert(entry.header_offset, members.len())
+            members.push(move row)
+        }
+    }
+    if end != raw.len { fail LibraryError.InvalidArchive }
+    let symbols: Vec<LibrarySymbol> = if index is .Some(i) {
+        library_symbols(raw, tables[i], ids)?
+    } else { [] }
+    LibraryCatalog { members: move members, tables: move tables, symbols: move symbols }
+}
+
+priv fn library_number(mut out: std.bytes.Bytes, value: Option<u64>) {
+    if value is .Some(n) { out.push_str("$n") } else { out.push_str("null") }
+}
+
+priv fn library_member_json(mut out: std.bytes.Bytes, row: LibraryMember) {
+    out.push_str("\"name\":")
+    bw.push_json(mut out, row.name)
+    out.push_str(",\"header_offset\":${row.header_offset},\"data_offset\":${row.data_offset},\"size\":${row.size}")
+    out.push_str(",\"stored_size\":${row.header.stored_size},\"timestamp\":")
+    library_number(mut out, row.header.timestamp)
+    out.push_str(",\"uid\":")
+    library_number(mut out, row.header.uid)
+    out.push_str(",\"gid\":")
+    library_number(mut out, row.header.gid)
+    out.push_str(",\"mode\":")
+    library_number(mut out, row.header.mode)
+    out.push_byte('}')
+}
+
+priv fn library_report(catalog: LibraryCatalog) -> std.bytes.Bytes fails { LibraryError } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"format\":\"ar\",\"members\":[")
+    for i in 0u64..catalog.members.len() {
+        if i != 0 { out.push_byte(',') }
+        out.push_str("{\"id\":$i,")
+        library_member_json(mut out, catalog.members[i])
+        if out.len() > LIBRARY_REPORT_BYTES { fail LibraryError.SizeLimit }
+    }
+    out.push_str("],\"tables\":[")
+    for i in 0u64..catalog.tables.len() {
+        if i != 0 { out.push_byte(',') }
+        out.push_byte('{')
+        library_member_json(mut out, catalog.tables[i])
+        if out.len() > LIBRARY_REPORT_BYTES { fail LibraryError.SizeLimit }
+    }
+    out.push_str("],\"symbols\":[")
+    for i in 0u64..catalog.symbols.len() {
+        if i != 0 { out.push_byte(',') }
+        let symbol = catalog.symbols[i]
+        out.push_str("{\"name\":")
+        bw.push_json(mut out, symbol.name)
+        out.push_str(",\"member_id\":${symbol.member_id},\"header_offset\":${symbol.header_offset}}")
+        if out.len() > LIBRARY_REPORT_BYTES { fail LibraryError.SizeLimit }
+    }
+    out.push_str("]}\n")
+    move out
+}
+
+priv fn library_export(raw: [u8], catalog: LibraryCatalog, selector: str, output: str)
+    needs { std.sys.Fs } fails { LibraryError, std.sys.IoError } {
+    let id = binfmt.parse_decimal_view(selector, 0, selector.len) ?? fail LibraryError.MissingMember
+    if id >= catalog.members.len() { fail LibraryError.MissingMember }
+    let row = catalog.members[id]
+    history_write_new(output, raw[row.data_offset..row.data_offset + row.size], 384u32)?
+}
+
+priv fn library_reason(err: LibraryError) -> str {
+    match err {
+        .InvalidArchive => "invalid or unsupported ar archive",
+        .ThinArchive => "thin libraries are unsupported because their members are external",
+        .InvalidHeader => "invalid archive header or member padding",
+        .InvalidName => "invalid archive member name or GNU name table reference",
+        .InvalidIndex => "invalid or unsupported archive symbol index",
+        .MissingMember => "expected an existing numeric member ID from the listing",
+        .SizeLimit => "archive exceeds the supported index or report size",
+    }
+}
+
+fn library_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let count = args.len()
+    if count < 2 { return usage() }
+    let export = args[1] == "export"
+    if (export && count != 5) || (!export && count != 2) { return usage() }
+    let input = if export { args[2] } else { args[1] }
+    if input == "" || input == "-" || (export && (args[4] == "" || args[4] == "-")) { return usage() }
+    let file = std.sys.Fs.read_regular_bounded_nofollow(input, LIBRARY_MAX_BYTES)?
+    let raw = file.view_of()
+    try {
+        let catalog = library_catalog(raw)?
+        if export { library_export(raw, catalog, args[3], args[4])? }
+        else { std.sys.Stdio.write_out(library_report(catalog)?)? }
+        0
+    } catch {
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+        err => { std.sys.Stdio.eprintln("exsanguinate library: ${library_reason(err)}"); 1 },
+    }
+}

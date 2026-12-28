@@ -37,6 +37,7 @@ priv fn bundle_mode(mode: u64) -> str {
         1 => "process",
         2 => "import",
         3 => "script",
+        4 => "load",
         _ => "",
     }
 }
@@ -78,6 +79,7 @@ priv fn bundle_encode(dir: str, src: [u8]) -> std.bytes.Bytes
         "process" => 1,
         "import" => 2,
         "script" => 3,
+        "load" => 4,
         _ => fail BundleError.InvalidIndex,
     }
     let items = root.get("items") ?? fail BundleError.InvalidIndex

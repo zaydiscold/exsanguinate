@@ -1,0 +1,129 @@
+// Adapted from FlowInfo::inlineClone, inlineEZClone, inlineSubFunction
+// and testHardInlineRestrictions in Ghidra flow.cc. IP: GHIDRA. Apache-2.0.
+namespace bw
+
+/// A copied return can become a direct edge only if every path reads
+/// the original return slot. Reject unresolved control flow and stores
+/// that might overwrite that slot. Ordinary calls use the x86-64 ABI.
+priv fn inline_body(part: Flow) -> Option<bool> {
+    if part.missed != 0 || part.blocks.len() == 0 || part.blocks.len() > 256 ||
+        part.ops.len() > 8192 || part.blocks[0].start != part.entry { return .None }
+    let simple = part.blocks.len() == 1
+    for b in part.blocks {
+        if b.from == b.to || b.start == b.end { return .None }
+        let last = part.ops[b.to - 1]
+        if last.k == .CJump && b.next.len() != 2 { return .None }
+        if last.k == .Jump && (last.a is .Slot(_) || b.next.len() != 1) { return .None }
+        if b.next.len() == 0 && last.k != .Return { return .None }
+        if last.k != .Return { continue }
+        if b.to - b.from < 3 { return .None }
+        let pop = part.ops[b.to - 2]
+        let read = part.ops[b.to - 3]
+        if read.k != .Load || read.w != 8 || read.a != .Slot(4) || last.a != .Slot(read.out) ||
+            pop.k != .Add || pop.out != 4 || pop.w != 8 || pop.a != .Slot(4) || pop.b != .Const(8) {
+            return .None
+        }
+    }
+    let s = build_ssa(.X64, part)
+    s.settle()
+    let returned = false
+    for n in s.nodes {
+        if n.tag == .Call {
+            if s.value(n.a) is .None || (s.stack_offset(n.x.to_u32()) ?? 0) > -8 { return .None }
+            simple = false
+        }
+        if n.tag != .Op { continue }
+        if n.k == .Store {
+            let offset = s.stack_offset(n.a) ?? return .None
+            if offset < 8 && offset > -n.w.to_i64() { return .None }
+        }
+        if n.k == .Return {
+            let load = s.nodes[s.real(n.a).to_u64()]
+            if load.k != .Load || s.stack_offset(load.a) != .Some(0) { return .None }
+            returned = true
+        }
+    }
+    if returned { .Some(simple) } else { .None }
+}
+
+/// Split the caller at a direct call. The caller's push and the callee's
+/// pop remain in the IL so stack promotion can prove their actual effects.
+priv fn link_inline(mut flow: Flow, block: u64, site: u64, part: Flow, simple: bool) -> bool {
+    let prev = flow.blocks[block].clone()
+    if site < prev.from + 2 { return false }
+    let store = flow.ops[site - 1]
+    let push = flow.ops[site - 2]
+    if store.k != .Store || store.w != 8 || store.a != .Slot(4) || push.k != .Sub ||
+        push.out != 4 || push.w != 8 || push.a != .Slot(4) || push.b != .Const(8) { return false }
+    let .Const(pc) = store.b else { return false }
+    let callpc = flow.at[site]
+    if pc <= callpc || flow.at[site - 2] != callpc || flow.at[site - 1] != callpc { return false }
+    let resume = flow.blocks.len()
+    if site + 1 == prev.to {
+        if prev.next.len() != 1 || flow.blocks[prev.next[0]].start != pc { return false }
+        resume = prev.next[0]
+    } else if pc > flow.at[site + 1] { return false }
+    let ops = flow.ops.len()
+    if !append_operations(mut flow, part) { return false }
+    if resume == flow.blocks.len() {
+        flow.blocks.push(Block { start: pc, end: prev.end, from: site + 1, to: prev.to, next: prev.next.clone() })
+    }
+    let base = flow.blocks.len()
+    flow.ops[site].k = .Jump
+    flow.blocks[block].to = site + 1
+    flow.blocks[block].end = pc
+    flow.blocks[block].next = [base]
+    for b in part.blocks {
+        let next: Vec<u64> = []
+        for dest in b.next { next.push(base + dest) }
+        let last = ops + b.to - 1
+        if flow.ops[last].k == .Return {
+            flow.ops[last].k = .Jump
+            flow.ops[last].a = .Const(pc)
+            next.push(resume)
+        }
+        if simple { for j in ops + b.from..ops + b.to { flow.at[j] = callpc } }
+        flow.blocks.push(Block { start: b.start, end: b.end, from: ops + b.from, to: ops + b.to, next: move next })
+    }
+    true
+}
+
+/// Only the currently selected caller uses the script's inline options.
+/// Straight-line leaves can be cloned repeatedly. Keeping the original PCs
+/// of branches and nested calls makes a second complex clone ambiguous.
+priv fn inline_direct(p: Program, bytes: [u8], mut flow: Flow) {
+    if p.im.arch != .X64 || flow.missed != 0 { return }
+    let seen: Map<u64, bool> = Map.new()
+    seen.insert(flow.entry, true)
+    let attempts: u64 = 0
+    let block: u64 = 0
+    while block < flow.blocks.len() {
+        if flow.blocks.len() > 2048 || flow.ops.len() > 65536 { return }
+        let start = flow.blocks[block].from
+        let end = flow.blocks[block].to
+        for j in start..end {
+            if flow.ops[j].k != .Call { continue }
+            let .Const(target) = flow.ops[j].a else { continue }
+            if !(p.inline_options.get(target) ?? false) { continue }
+            if attempts >= 64 { return }
+            attempts += 1
+            if seen.get(target) ?? false {
+                flow.inline_notes.push("Could not inline here")
+                continue
+            }
+            let id = p.function_at(target) ?? continue
+            let f = p.funcs[id]
+            if !p.returns(target) || f.end - f.addr > 65536 { continue }
+            let part = build_flow(p, bytes, f, [])
+            let simple = inline_body(part) ?? continue
+            if !link_inline(mut flow, block, j, part, simple) { continue }
+            if seen.get_view(target) is .None {
+                let name = p.name_of(target)
+                flow.inline_notes.push("Inlined function: $name")
+            }
+            seen.insert(target, !simple)
+            break
+        }
+        block += 1
+    }
+}

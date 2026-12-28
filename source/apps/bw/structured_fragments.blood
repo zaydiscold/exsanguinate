@@ -1,0 +1,136 @@
+// Adapted from FlowInfo::newAddress and FlowInfo::target in Ghidra flow.cc.
+// IP: GHIDRA. Apache-2.0. Keep addresses sparse across the XML byte chunks.
+namespace bw
+
+/// A synthetic branch or loop preheader may share the address of the
+/// real block. Bind by SSA block number after checking the original PC.
+priv fn bind_flow_comments(p: Program, flow: Flow, mut h: Shape) {
+    let first: u64 = 0
+    for i in 0u64..flow.blocks.len() {
+        let b = flow.blocks[i]
+        if b.start == flow.entry && b.from == b.to { first = i }
+    }
+    let order = postorder(flow, first)
+    for (pc, text) in p.flow_comments {
+        for i in 0u64..order.len() {
+            let block = flow.blocks[order[i]]
+            if pc < block.start || pc >= block.end { continue }
+            let found = for j in block.from..block.to {
+                if flow.at[j] == pc { break true }
+            } else { false }
+            if !found {
+                for site in flow.empty_sites { if site == pc { found = true; break } }
+            }
+            if found { h.notes.push((i, text.clone())) }
+            break
+        }
+    }
+}
+
+priv fn shift_temp(arg: Arg, delta: u32) -> Arg {
+    if arg is .Slot(slot) && slot >= SLOT_TEMP && slot != SLOT_NONE { return .Slot(slot + delta) }
+    arg
+}
+
+/// Fragment lifters start with an empty temporary namespace. Registers and
+/// instruction PCs stay absolute when the blocks are joined.
+priv fn append_operations(mut flow: Flow, part: Flow) -> bool {
+    let delta = flow.temps - SLOT_TEMP
+    if part.temps > SLOT_NONE - delta { return false }
+    for raw in part.ops {
+        let op = raw
+        if op.out >= SLOT_TEMP && op.out != SLOT_NONE { op.out += delta }
+        op.a = shift_temp(op.a, delta)
+        op.b = shift_temp(op.b, delta)
+        op.c = shift_temp(op.c, delta)
+        flow.ops.push(op)
+    }
+    for pc in part.at { flow.at.push(pc) }
+    for site in part.empty_sites { flow.empty_sites.push(site) }
+    flow.temps = part.temps + delta
+    flow.count += part.count
+    true
+}
+
+priv fn attach_fragment(p: Program, mut flow: Flow, part: Flow, from: u64) -> bool {
+    if part.blocks.len() == 0 || part.missed != 0 { return false }
+    let block_base = flow.blocks.len()
+    let op_base = flow.ops.len()
+    let entry = NO_BLOCK
+    for j in 0u64..part.blocks.len() {
+        let b = part.blocks[j]
+        if b.start == part.entry && (b.start != b.end || b.from == b.to) { entry = block_base + j }
+        if b.start == b.end { continue }
+        if b.to == b.from && b.next.len() == 0 { return false }
+        if b.to != b.from {
+            let last = part.ops[b.to - 1]
+            if last.k == .CJump && b.next.len() == 0 { return false }
+            if b.next.len() == 0 && last.k != .Jump && last.k != .Return && last.k != .Trap {
+                if last.k != .Call { return false }
+                let .Const(target) = last.a else { return false }
+                if p.returns(target) { return false }
+            }
+        }
+        for prev in flow.blocks {
+            if prev.start != prev.end && prev.start < b.end && b.start < prev.end { return false }
+        }
+    }
+    if entry == NO_BLOCK || !append_operations(mut flow, part) { return false }
+    for b in part.blocks {
+        let next: Vec<u64> = []
+        for id in b.next { next.push(id + block_base) }
+        flow.blocks.push(Block { start: b.start, end: b.end, from: b.from + op_base, to: b.to + op_base, next: move next })
+    }
+    flow.blocks[from].next.push(entry)
+    true
+}
+
+/// Only a direct branch can introduce an unnamed, read-only fragment.
+/// The taken arm comes first. A conditional at the exact end of a chunk
+/// also needs its fallthrough, and that chunk must be adjacent.
+fn follow_fragments(p: Program, bytes: [u8], f: Func, tables: Vec<Table>, mut flow: Flow) {
+    let limit = std.u64.MAX
+    for other in p.funcs { if other.addr >= f.end { limit = other.addr; break } }
+    for symbol in p.im.syms { if symbol.addr >= f.end && symbol.addr < limit { limit = symbol.addr; break } }
+    let i: u64 = 0
+    while i < flow.blocks.len() {
+        let from = i
+        i += 1
+        let b = flow.blocks[from]
+        if b.to == b.from { continue }
+        let last = flow.ops[b.to - 1]
+        let fall = last.k == .CJump && b.next.len() != 2
+        let to = b.end
+        if fall {
+            if b.next.len() != 1 || to < f.end || to >= limit { flow.missed += 1; return }
+        } else {
+            if b.next.len() != 0 || last.k != .Jump { continue }
+            let .Const(target) = last.a else { continue }
+            if target < f.addr || target >= limit { continue }
+            to = target
+        }
+        let existing = for j in 0u64..flow.blocks.len() {
+            let dest = flow.blocks[j]
+            if dest.start == to && dest.start != dest.end { break j }
+        } else { NO_BLOCK }
+        if existing != NO_BLOCK {
+            if to == f.addr { flow.missed += 1; return }
+            flow.blocks[from].next.push(existing)
+            continue
+        }
+        if to < f.end { flow.missed += 1; return }
+        let home = for j in 0u64..p.im.regions.len() {
+            let r = p.im.regions[j]
+            if to >= r.addr && to - r.addr < r.len && !r.exec && !r.write { break j }
+        } else { NO_BLOCK }
+        if home == NO_BLOCK {
+            if fall { flow.missed += 1; return }
+            continue
+        }
+        if p.im.arch == .A64 && (to & 3) != 0 { flow.missed += 1; return }
+        let end = p.im.regions[home].addr + p.im.regions[home].len
+        let span = Func { addr: to, end: if end < limit { end } else { limit }, sym: .None, evidence: "branch" }
+        let part = region_flow(p, bytes, span, tables, .Some(home))
+        if !attach_fragment(p, mut flow, part, from) { flow.missed += 1; return }
+    }
+}

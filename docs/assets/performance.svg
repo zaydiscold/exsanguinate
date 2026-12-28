@@ -6,7 +6,7 @@
 <g font-family="sans-serif" fill="#fff3e3" font-size="26">
 <path fill="#fff3e3" d="M24 21l11 7-5 20zM56 21l-11 7 5 20z"/>
 <path fill="#ff494e" d="M40 28C39 36 34 44 34 48a6 6 0 0 0 12 0C46 44 41 36 40 28Z"/>
-<text x="74" y="49" font-size="32" font-weight="bold">Median time</text>
+<text x="74" y="49" font-size="32" font-weight="bold">Earlier medians</text>
 <text x="774" y="47" text-anchor="end" fill="#d6b9bb">Apple silicon · Ghidra 12.0.3</text>
 <path d="M0 77H800" stroke="#a12a3c" stroke-width="2"/>
 <path d="M400 78V498" stroke="#482535"/>

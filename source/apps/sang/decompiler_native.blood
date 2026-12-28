@@ -119,6 +119,8 @@ fn dt_native(image: DtImage, script: DtScript) -> str needs { std.sys.Stdio } fa
         let addr = order[index]
         let .Some(i) = program.function_at(addr) else { fail DocError.InvalidSpec }
         let calls = dt_call_protos(image, script, index, pointer_width)
+        dt_composite_transport(mut calls, image, script, index, arch)
+        dt_character_transport(mut calls, script, index)
         let explicit: Map<u64, bw.Sig> = Map.new()
         let is_void = false
         for call in calls {
@@ -137,6 +139,7 @@ fn dt_native(image: DtImage, script: DtScript) -> str needs { std.sys.Stdio } fa
             })
         }
         program.external = explicit.clone()
+        dt_flow_mappings(mut program, image, script, index, calls, bytes.view_of(), i)
         let sigs = bw.signatures_with(program, bytes.view_of(), explicit)
         if sigs[i].stub {
             std.sys.Stdio.eprintln("exsanguinate: function at ${addr} is a stub")
@@ -153,7 +156,17 @@ fn dt_native(image: DtImage, script: DtScript) -> str needs { std.sys.Stdio } fa
         let named = dt_named_trial(calls, program, addr, sigs[i], text)
         let rendered = dtprint_c(named, script, index, program.name_of(addr))
         let mapped = dt_convert_literals(program, bytes.view_of(), i, script, index, calls, rendered)
-        out.push_str(mapped ?? rendered)
+        let shown = mapped ?? rendered
+        let composite = dt_composite_c(program, bytes.view_of(), sigs, i, script, index, calls, shown)
+        let typed = composite ?? shown
+        let floated = dt_float_globals(program, bytes.view_of(), i, script, index, calls, typed)
+        let formatted = floated ?? typed
+        let enums = dt_enum_c(program, bytes.view_of(), i, script, index, calls, formatted)
+        let fields = enums ?? formatted
+        let casts = dt_float_casts(program, i, script, index, fields)
+        let scalars = casts ?? fields
+        let strings = dt_string_c(program, bytes.view_of(), i, script, index, calls, scalars)
+        out.push_str(strings ?? scalars)
     }
     out.to_str() ?? fail DocError.InvalidSpec
 }

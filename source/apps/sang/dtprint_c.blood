@@ -3,7 +3,7 @@ namespace sang
 
 /// Ghidra's PrintLanguage::setIntegerFormat accepts prefixes. The option
 /// persists across function selections, but never affects earlier prints.
-priv fn dtprint_format(script: DtScript, index: u64) -> str {
+fn dtprint_format(script: DtScript, index: u64) -> str {
     let mode = "best"
     let seen: u64 = 0
     for line in script.commands {

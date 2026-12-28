@@ -4,9 +4,9 @@
     {
       "area": "Decompiler",
       "label": "Native C text expectations",
-      "passed": 169,
+      "passed": 373,
       "total": 530,
-      "note": "293 mismatches and 68 skipped checks. The earlier decode benchmark build matched 148. The C++ reference matched 528.",
+      "note": "114 mismatches and 43 skipped. Kept all 169 prior matches and gained 204. The reference matched 528.",
       "modules": [
         "Features/Decompiler"
       ]
@@ -14,9 +14,9 @@
     {
       "area": "Decompiler",
       "label": "Eligible programs emitting native C",
-      "passed": 55,
+      "passed": 57,
       "total": 62,
-      "note": "Seven refused. Another 17 of the 79 source programs are outside the eligible language pairs.",
+      "note": "5 refused. Another 17 programs are outside the eligible language pairs.",
       "modules": [
         "Features/Decompiler"
       ]
@@ -135,16 +135,16 @@
     {
       "area": "Build",
       "label": "Native tests",
-      "passed": 317,
-      "total": 317,
-      "note": "Zero skipped or refused. Targeted lint passed on the paired development compiler."
+      "passed": 351,
+      "total": 351,
+      "note": "Zero skipped or refused. Targeted lint passed with the pinned development compiler."
     },
     {
       "area": "Integration",
       "label": "Regression suites",
-      "passed": 68,
-      "total": 68,
-      "note": "Includes Ghidra headless, offline Chromium and comparison checks. Coverage measurements are separate."
+      "passed": 89,
+      "total": 89,
+      "note": "Includes headless Ghidra, offline Chromium, LLVM and Clang checks."
     },
     {
       "area": "Recompiled C",
@@ -344,6 +344,158 @@
       "modules": [
         "Debug/Debugger"
       ]
+    },
+    {
+      "area": "Processors",
+      "label": "Language catalog IDs",
+      "passed": 181,
+      "total": 181,
+      "note": "12.0.3 XML, 58 processor filters and 271 compiler selections. Separately verified 189 IDs in 12.2.",
+      "modules": [
+        "Framework/SoftwareModeling"
+      ]
+    },
+    {
+      "area": "Types",
+      "label": "Bitfield layouts",
+      "passed": 568,
+      "total": 568,
+      "note": "284 layouts per x86 ABI with 936 bitfields each, checked against Clang.",
+      "modules": [
+        "Framework/SoftwareModeling",
+        "Features/Base"
+      ]
+    },
+    {
+      "area": "Types",
+      "label": "Type archive edits reopened",
+      "passed": 12,
+      "total": 12,
+      "note": "Ghidra checked 305 composites after each edit. The writer only changes supported inline metadata.",
+      "modules": [
+        "Framework/DB",
+        "Framework/SoftwareModeling"
+      ]
+    },
+    {
+      "area": "Types",
+      "label": "Structures applied to the listing",
+      "passed": 4,
+      "total": 4,
+      "note": "Two layouts and four typed instances reopened with unchanged bytes.",
+      "modules": [
+        "Features/Base"
+      ]
+    },
+    {
+      "area": "Projects",
+      "label": "Comments after page allocation",
+      "passed": 147,
+      "total": 147,
+      "note": "144 rows, seven indirect values, 4 bookmarks. Also checked shrinking, clearing and restoring the table.",
+      "modules": [
+        "Framework/DB"
+      ]
+    },
+    {
+      "area": "Projects",
+      "label": "Direct imports compared with two-step workbenches",
+      "passed": 3,
+      "total": 3,
+      "note": "JSON, XML and packed GZF. A mixed collection with four failed rows survived a bundle round trip.",
+      "modules": [
+        "Framework/Project"
+      ]
+    },
+    {
+      "area": "Projects",
+      "label": "Report tables",
+      "passed": 10,
+      "total": 10,
+      "note": "Projected fields, inclusive ranges, empty reports and escaped output for saved projects.",
+      "modules": [
+        "Features/Base"
+      ]
+    },
+    {
+      "area": "Project differences",
+      "label": "Additional Program Diff sets",
+      "passed": 4,
+      "total": 4,
+      "note": "References, equates, defined data and functions. Verified separately from the byte and markup sets.",
+      "modules": [
+        "Features/ProgramDiff"
+      ]
+    },
+    {
+      "area": "Interchange",
+      "label": "XML register ranges",
+      "passed": 31,
+      "total": 31,
+      "note": "Two functions with modern and legacy records, including edited storage.",
+      "modules": [
+        "Features/Base"
+      ]
+    },
+    {
+      "area": "Offline timeline",
+      "label": "Packed trace snapshots",
+      "passed": 4107,
+      "total": 4107,
+      "note": "Four saved traces, including 517 listed threads in total. Tested event navigation on two small traces.",
+      "modules": [
+        "Debug/Framework-TraceModeling"
+      ]
+    },
+    {
+      "area": "Objects and symbols",
+      "label": "COFF objects",
+      "passed": 7,
+      "total": 7,
+      "note": "LLVM comparison of 72 sections, 114 primary symbols and 65,651 relocations.",
+      "modules": [
+        "Features/Base"
+      ]
+    },
+    {
+      "area": "Objects and symbols",
+      "label": "PDB type records",
+      "passed": 395,
+      "total": 395,
+      "note": "377 x86-64 and 18 ARM64 type records checked against LLVM. Metadata only.",
+      "modules": [
+        "Features/PDB"
+      ]
+    },
+    {
+      "area": "Objects and symbols",
+      "label": "Itanium C++ names",
+      "passed": 128,
+      "total": 128,
+      "note": "64 decoded names per target. Unknown names are kept verbatim.",
+      "modules": [
+        "Features/GnuDemangler"
+      ]
+    },
+    {
+      "area": "Objects and symbols",
+      "label": "JVM class models",
+      "passed": 13,
+      "total": 13,
+      "note": "Synthetic classes checked against javap and raw Code offsets.",
+      "modules": [
+        "Processors/JVM"
+      ]
+    },
+    {
+      "area": "Objects and symbols",
+      "label": "Archive formats",
+      "passed": 3,
+      "total": 3,
+      "note": "GNU, BSD and Darwin ar member order, symbols and exported bytes checked against LLVM.",
+      "modules": [
+        "Features/FileFormats"
+      ]
     }
   ],
   "benchmarks": [
@@ -367,14 +519,14 @@
     }
   ],
   "remaining": [
-    "Close 293 native C text differences and 68 skipped expectations. Emit the seven remaining eligible programs and expand the supported language pairs.",
-    "Recover disconnected functions on held-out inputs without adding false starts.",
-    "Support database page allocation, shared projects, editable types and transactions across programs.",
-    "Port the wider desktop, extension system, full scripting API and native trace and debugger workflows."
+    "Resolve 114 native C differences and 43 skipped expectations. Account for the 5 refused eligible programs and the 17 programs outside the selected language pairs.",
+    "Find disconnected functions on held-out inputs without adding false starts.",
+    "Expand GZF editing beyond the current tables. Support shared projects, general type archives and transactions across programs.",
+    "Port the desktop and extension framework, wider scripting API and debugger. Trace reading covers stored snapshots and threads only."
   ],
-  "binary_bytes": 4315513,
-  "binary_sha256": "32c6cc6d383dcacfe9029368fd47cc04ec88193fa001e60f18014323310e768a",
-  "compiler": "2be9cb629007127ce459b0fe6cb4359863f5cc9d",
+  "binary_bytes": 5128009,
+  "binary_sha256": "dbfaee66f2c78f62881ff2301f2fe561bf1f4812a3550d8ffbe480a3941c1b14",
+  "compiler": "aeb7ecb59844eafce33d6de8811efe05df57135f",
   "archive_benchmarks": [
     {
       "task": "32 database reports",
@@ -443,5 +595,8 @@
       "before_ms": 9.1899375,
       "after_ms": 9.1805625
     }
-  ]
+  ],
+  "native_reference": 528,
+  "workflow_sha256": "32c6cc6d383dcacfe9029368fd47cc04ec88193fa001e60f18014323310e768a",
+  "timing_sha256": "32c6cc6d383dcacfe9029368fd47cc04ec88193fa001e60f18014323310e768a"
 }

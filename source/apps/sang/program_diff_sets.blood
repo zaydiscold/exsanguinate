@@ -1,0 +1,166 @@
+namespace sang
+
+const PD_REFERENCE: u64 = 10
+const PD_EQUATE: u64 = 11
+const PD_DEFINED_DATA: u64 = 12
+const PD_FUNCTION: u64 = 13
+
+priv fn pd_unsigned(text: str) -> u64 fails { ProgramDiffError } {
+    try { number(text)? } catch { _ => fail ProgramDiffError.InvalidProject }
+}
+
+// XML may spell signed scalars as hexadecimal bit patterns.
+priv fn pd_bits(node: std.json.DocNode) -> u64 fails { ProgramDiffError } {
+    if node.as_str() is .Some(text) {
+        if !text.starts_with("-") { return pd_unsigned(text)? }
+        let magnitude = pd_unsigned(text[1..text.len])?
+        if magnitude > 0x8000000000000000 { fail ProgramDiffError.InvalidProject }
+        return magnitude.wrapping_neg()
+    }
+    if node.as_i64() is .Some(value) { return value.to_u64() }
+    node.as_u64() ?? fail ProgramDiffError.InvalidProject
+}
+
+priv fn pd_operand(row: std.json.DocNode) -> i64 fails { ProgramDiffError } {
+    let packed: Option<i64> = if row.get("operand") is .Some(n) { .Some(pd_bits(n)?.to_i64()) } else { .None }
+    let xml: Option<i64> = if row.get("operand_index") is .Some(n) { .Some(pd_bits(n)?.to_i64()) } else { .None }
+    if packed.is_some() && xml.is_some() && packed != xml { fail ProgramDiffError.AmbiguousRecord }
+    let operand = packed ?? (xml ?? -1)
+    if operand < -1 || operand > 0x7fffffff { fail ProgramDiffError.InvalidProject }
+    operand
+}
+
+priv fn pd_equates(root: std.json.DocNode, mut input: ProgramDiffInput) fails { ProgramDiffError } {
+    let rows = pd_array(root, "markup")? ?? return
+    let it = rows.elems()
+    while it.next(rows) is .Some(row) {
+        if pd_text(row, "kind")? != "equate_reference" { continue }
+        pd_object(row)?
+        let name = pd_text(row, "name")?
+        if name == "" { fail ProgramDiffError.InvalidProject }
+        let operand = pd_operand(row)?
+        let value = if row.get("value") is .Some(n) { ix_hex(pd_bits(n)?) } else { "" }
+        pd_record(mut input, PD_EQUATE, pd_address(row, "address")?, "$operand:$name", value)?
+    }
+}
+
+priv fn pd_data_settings(row: std.json.DocNode) -> str fails { ProgramDiffError } {
+    let settings: Map<str, str> = Map.new()
+    let names = ["format", "signed", "zero_pad", "endian", "show_terminator"]
+    if pd_array(row, "children")? is .Some(parts) {
+        let rows = parts.elems()
+        while rows.next(parts) is .Some(part) {
+            pd_object(part)?
+            let kind = pd_text(part, "kind")?
+            if kind != "display_settings" && kind != "display_setting" { continue }
+            for key in names {
+                if part.get(key) is .Some(field) {
+                    if field.is_object() || field.is_array() { fail ProgramDiffError.InvalidProject }
+                    let value = field.encode()
+                    if settings.get_view(key) is .Some(previous) {
+                        if previous != value { fail ProgramDiffError.AmbiguousRecord }
+                    } else { settings.insert(key.clone(), move value) }
+                }
+            }
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    for key in names {
+        out.push_str(settings.get_view(key) ?? "null")
+        out.push_byte(',')
+    }
+    out.to_str() ?? fail ProgramDiffError.InvalidProject
+}
+
+priv fn pd_defined_data(root: std.json.DocNode, mut input: ProgramDiffInput) fails { ProgramDiffError } {
+    let rows = pd_array(root, "defined_data")? ?? return
+    let it = rows.elems()
+    while it.next(rows) is .Some(row) {
+        pd_object(row)?
+        let address = pd_address(row, "address")?
+        let typ = pd_text(row, "datatype")?
+        if typ == "" { fail ProgramDiffError.InvalidProject }
+        let path = pd_text(row, "datatype_namespace")?
+        let path = if path == "" { "/" } else { path }
+        let size_text = row.get("size")
+        let size = if size_text is .Some(n) {
+            if n.as_str() is .Some(text) { pd_unsigned(text)? }
+            else { n.as_u64() ?? fail ProgramDiffError.InvalidProject }
+        } else { 1u64 }
+        if size == 0 { fail ProgramDiffError.InvalidProject }
+        let out = std.bytes.Bytes.new()
+        bw.push_json(mut out, typ)
+        bw.push_json(mut out, path)
+        out.push_str(pd_data_settings(row)?)
+        if size_text.is_none() { out.push_byte('?') }
+        pd_record(mut input, PD_DEFINED_DATA, address, "", out.to_str() ?? "", size)?
+    }
+}
+
+priv fn pd_function_body(row: std.json.DocNode, at: u64, limit: u64) -> str fails { ProgramDiffError } {
+    let spans: Vec<ProgramDiffSpan> = []
+    if pd_array(row, "ranges")? is .Some(parts) {
+        let it = parts.elems()
+        while it.next(parts) is .Some(part) {
+            pd_object(part)?
+            let start = pd_address(part, "start")?
+            let end = pd_address(part, "end")?
+            if end <= start || end > limit { fail ProgramDiffError.IncompatibleAddressSpace }
+            spans.push(ProgramDiffSpan { start, end })
+        }
+    }
+    let reported = if row.get("end").is_some() { pd_address(row, "end")? } else { 0u64 }
+    if reported > limit || (row.get("end").is_some() && reported < at) { fail ProgramDiffError.IncompatibleAddressSpace }
+    if spans.len() == 0 {
+        if reported <= at { return "" }
+        return "$at:$reported;"
+    }
+    spans.sort_by(|a: ProgramDiffSpan, b: ProgramDiffSpan| -> Ordering { a.start.cmp(b.start) })
+    let out = std.bytes.Bytes.new()
+    let start = spans[0].start
+    let end = spans[0].end
+    let contains = false
+    for span in spans {
+        if at >= span.start && at < span.end { contains = true }
+        if span.start <= end {
+            end = std.num.max(end, span.end)
+        } else {
+            out.push_str("$start:$end;")
+            start = span.start
+            end = span.end
+        }
+    }
+    if !contains || (row.get("end").is_some() && reported != end) { fail ProgramDiffError.AmbiguousRecord }
+    out.push_str("$start:$end;")
+    out.to_str() ?? fail ProgramDiffError.InvalidProject
+}
+
+priv fn pd_function_set(row: std.json.DocNode, mut input: ProgramDiffInput) fails { ProgramDiffError } {
+    let at = pd_address(row, "address")?
+    let out = std.bytes.Bytes.new()
+    bw.push_json(mut out, pd_text(row, "name")?)
+    bw.push_json(mut out, pd_function_body(row, at, pd_address_limit(input.model))?)
+    for key in ["prototype", "library_function", "return_type", "stack_frame", "register_vars",
+        "returns_to_caller", "arguments", "result"] {
+        out.push_byte(',')
+        if row.get(key) is .Some(node) {
+            pd_annotation_keys(node, 0)?
+            let value = try { version_annotation(node, at, 1)? } catch { _ => fail ProgramDiffError.InvalidProject }
+            out.push_str(value)
+        } else { out.push_str("null") }
+    }
+    pd_record(mut input, PD_FUNCTION, at, "", out.to_str() ?? "")?
+}
+
+priv fn pd_saved_sets(root: std.json.DocNode, mut input: ProgramDiffInput) fails { ProgramDiffError } {
+    let seen: Map<str, bool> = Map.new()
+    pd_references(root, mut input, mut seen)?
+    let functions = pd_array(root, "functions")? ?? fail ProgramDiffError.InvalidProject
+    let it = functions.elems()
+    while it.next(functions) is .Some(row) {
+        pd_references(row, mut input, mut seen)?
+        if pd_flag(row, "import")? != .Some(true) { pd_function_set(row, mut input)? }
+    }
+    pd_equates(root, mut input)?
+    pd_defined_data(root, mut input)?
+}

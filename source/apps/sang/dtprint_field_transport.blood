@@ -1,0 +1,76 @@
+// Map the one-eightbyte INTEGER subset of System V aggregate prototypes.
+// No hidden pointer, split-register, vector or floating aggregates.
+namespace sang
+
+priv fn field_transport(f: FieldScope, fn_id: u64) -> Option<DtProto> {
+    let fn_type = f.types.items[fn_id]
+    let rt = f.types.items[fn_type.base]
+    let aggregate = rt.kind == "struct" || rt.kind == "union"
+    if rt.kind != "builtin" && !aggregate || aggregate && rt.size != 8 { return .None }
+    if rt.size != 0 && !field_integer_class(f.types,fn_type.base,0) { return .None }
+    if fn_type.params.len() > bw.arg_count(.X64) { return .None }
+    let proto = DtProto { name: fn_type.name.clone(), ret: rt.size, widths: [], names: [] }
+    for param in fn_type.params {
+        let t = f.types.items[param.ty]
+        if !field_integer_class(f.types,param.ty,0) { return .None }
+        if t.kind == "struct" || t.kind == "union" {
+            if t.size != 8 { return .None }
+            aggregate = true
+        } else if t.kind != "builtin" && t.kind != "pointer" { return .None }
+        proto.names.push(param.name.clone())
+        proto.widths.push(t.size)
+    }
+    if !aggregate { return .None }
+    .Some(move proto)
+}
+
+fn dt_composite_transport(mut calls: Vec<DtCallProto>, image: DtImage, script: DtScript, index: u64, arch: bw.Arch) {
+    if arch != .X64 { return }
+    let f = field_scope(script,index,"",0,[]) ?? return
+    let symbols: Vec<bw.Sym> = []
+    for sym in image.symbols {
+        if sym.address.space == "ram" { symbols.push(bw.Sym { addr: sym.address.offset, name: sym.name.clone() }) }
+    }
+    let seen = 0u64
+    for line in script.commands {
+        let words = std.text.split_whitespace(line)
+        if words.len() == 0 { continue }
+        if words[0] == "quit" { return }
+        if words.len() == 2 && words[0] == "print" && words[1] == "C" {
+            if seen == index { break }
+            seen += 1
+        }
+        if (words.len() == 4 || words.len() == 5 && words[4] == "nocode") && words[0] == "map"
+            && (words[1] == "fun" || words[1] == "function") {
+            let addr = dt_native_address(words[2]) ?? continue
+            symbols.push(bw.Sym { addr, name: words[3].clone() })
+        }
+    }
+    for (name,id) in f.functions.entries() {
+        let proto = field_transport(f,id) ?? continue
+        let _ = dtproto_declaration(script,index,name) ?? continue
+        let addr = dt_call_symbol(symbols,name) ?? continue
+        let prior = for j in 0u64..calls.len() {
+            if calls[j].addr == addr || calls[j].proto.name == name { break j }
+        } else { calls.len() }
+        if prior < calls.len() {
+            if calls[prior].complete || calls[prior].addr != addr || calls[prior].proto.name != name { continue }
+            calls[prior].proto = move proto
+            calls[prior].complete = true
+        } else { calls.push(DtCallProto { addr, proto: move proto, complete: true }) }
+    }
+}
+
+test "integer-class one-register records exclude homogeneous float and split records" {
+    let script = DtScript { commands: ["parse line struct record { int4 x; float4 y; };",
+        "parse line struct vector { float4 x; float4 y; };", "parse line struct wide { int8 x; int8 y; };",
+        "parse line extern record read(int4 key);", "parse line extern void show(record arg);",
+        "parse line extern void floats(vector item);", "parse line extern void pairarg(wide item);",
+        "print C"], checks: [] }
+    let .Some(f) = field_scope(script,0,"",0,[]) else { assert false; return }
+    let .Some(read) = field_transport(f,f.functions.get("read")?) else { assert false; return }
+    let .Some(show) = field_transport(f,f.functions.get("show")?) else { assert false; return }
+    assert read.ret == 8 && read.widths == [4] && show.widths == [8]
+    assert field_transport(f,f.functions.get("floats")?) is .None
+    assert field_transport(f,f.functions.get("pairarg")?) is .None
+}

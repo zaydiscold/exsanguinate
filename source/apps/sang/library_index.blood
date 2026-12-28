@@ -1,0 +1,104 @@
+namespace sang
+
+priv const LIBRARY_MAX_SYMBOLS: u64 = 250000
+priv const LIBRARY_MAX_SYMBOL_NAME: u64 = 4096
+priv const LIBRARY_MAX_SYMBOL_BYTES: u64 = 16777216
+
+priv fn library_bsd_index(name: str) -> bool {
+    name == "__.SYMDEF" || name == "__.SYMDEF SORTED" ||
+        name == "__.SYMDEF_64" || name == "__.SYMDEF_64 SORTED"
+}
+
+priv fn library_index_word(bytes: [u8], at: u64, width: u64, little: bool) -> u64 {
+    if width == 8 {
+        if little { std.bytes.load_u64_le(bytes, at) } else { std.bytes.load_u64_be(bytes, at) }
+    } else {
+        if little { std.bytes.load_u32_le(bytes, at).to_u64() } else { std.bytes.load_u32_be(bytes, at).to_u64() }
+    }
+}
+
+priv fn library_symbol_end(names: [u8], at: u64) -> u64 fails { LibraryError } {
+    if at >= names.len { fail LibraryError.InvalidIndex }
+    let limit = std.num.min<u64>(names.len, at + LIBRARY_MAX_SYMBOL_NAME + 1)
+    let end = std.bytes.find_byte(names, at, limit, 0)
+    if end == limit || end == at { fail LibraryError.InvalidIndex }
+    end
+}
+
+priv fn library_add_symbol(mut symbols: Vec<LibrarySymbol>, name_bytes: [u8], offset: u64,
+    ids: Map<u64, u64>, mut name_budget: u64) fails { LibraryError } {
+    let member_id = ids.get(offset) ?? fail LibraryError.InvalidIndex
+    let name = std.text.from_utf8_lossy(name_bytes)
+    if name.len > name_budget { fail LibraryError.SizeLimit }
+    name_budget -= name.len
+    symbols.push(LibrarySymbol { name: move name, member_id, header_offset: offset })
+}
+
+priv fn library_zero_padding(padding: [u8]) fails { LibraryError } {
+    for byte in padding {
+        if byte != 0 { fail LibraryError.InvalidIndex }
+    }
+}
+
+priv fn library_gnu_symbols(bytes: [u8], width: u64, ids: Map<u64, u64>)
+    -> Vec<LibrarySymbol> fails { LibraryError } {
+    if bytes.len < width { fail LibraryError.InvalidIndex }
+    let count = library_index_word(bytes, 0, width, false)
+    if count > (bytes.len - width) / width { fail LibraryError.InvalidIndex }
+    if count > LIBRARY_MAX_SYMBOLS { fail LibraryError.SizeLimit }
+    let names = bytes[width + count * width..bytes.len]
+    if count > names.len / 2 { fail LibraryError.InvalidIndex }
+    let symbols: Vec<LibrarySymbol> = Vec.with_capacity<LibrarySymbol>(count)
+    let at: u64 = 0
+    let budget = LIBRARY_MAX_SYMBOL_BYTES
+    for i in 0u64..count {
+        let end = library_symbol_end(names, at)?
+        let offset = library_index_word(bytes, width * (i + 1), width, false)
+        library_add_symbol(mut symbols, names[at..end], offset, ids, mut budget)?
+        at = end + 1
+    }
+    library_zero_padding(names[at..names.len])?
+    move symbols
+}
+
+priv fn library_bsd_symbols(bytes: [u8], width: u64, little: bool, ids: Map<u64, u64>)
+    -> Vec<LibrarySymbol> fails { LibraryError } {
+    if bytes.len < width * 2 { fail LibraryError.InvalidIndex }
+    let entries_size = library_index_word(bytes, 0, width, little)
+    let stride = width * 2
+    if entries_size % stride != 0 || entries_size > bytes.len - width * 2 { fail LibraryError.InvalidIndex }
+    let count = entries_size / stride
+    let sizes_at = width + entries_size
+    let names_at = sizes_at + width
+    let names_size = library_index_word(bytes, sizes_at, width, little)
+    if names_size > bytes.len - names_at { fail LibraryError.InvalidIndex }
+    if count > LIBRARY_MAX_SYMBOLS { fail LibraryError.SizeLimit }
+    let names_end = names_at + names_size
+    let names = bytes[names_at..names_end]
+    library_zero_padding(bytes[names_end..bytes.len])?
+    let symbols: Vec<LibrarySymbol> = Vec.with_capacity<LibrarySymbol>(count)
+    let budget = LIBRARY_MAX_SYMBOL_BYTES
+    for i in 0u64..count {
+        let entry = width + i * stride
+        let at = library_index_word(bytes, entry, width, little)
+        let offset = library_index_word(bytes, entry + width, width, little)
+        let end = library_symbol_end(names, at)?
+        library_add_symbol(mut symbols, names[at..end], offset, ids, mut budget)?
+    }
+    move symbols
+}
+
+priv fn library_symbols(raw: [u8], table: LibraryMember, ids: Map<u64, u64>)
+    -> Vec<LibrarySymbol> fails { LibraryError } {
+    let bytes = raw[table.data_offset..table.data_offset + table.size]
+    if table.name == "/" { return library_gnu_symbols(bytes, 4, ids)? }
+    if table.name == "/SYM64/" { return library_gnu_symbols(bytes, 8, ids)? }
+    let width: u64 = if table.name.starts_with("__.SYMDEF_64") { 8 } else { 4 }
+    try { library_bsd_symbols(bytes, width, true, ids)? } catch {
+        LibraryError.InvalidIndex => library_bsd_symbols(bytes, width, false, ids)?,
+        LibraryError.SizeLimit => (try { library_bsd_symbols(bytes, width, false, ids)? } catch {
+            _ => fail LibraryError.SizeLimit,
+        }),
+        err => fail err,
+    }
+}

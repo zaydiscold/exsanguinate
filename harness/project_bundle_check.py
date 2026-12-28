@@ -157,7 +157,7 @@ def invalid_inputs(binary, root, bundle, collection):
         raw[:-1],
         raw[:-1] + bytes([raw[-1] ^ 1]),
         b'PK\x03\x04',
-        signed(header(4, 1) + good_row),
+        signed(header(5, 1) + good_row),
         signed(header(1, 257)),
         signed(header(1, 2) + good_row),
         signed(header(1, 1) + good_row + b'\0'),

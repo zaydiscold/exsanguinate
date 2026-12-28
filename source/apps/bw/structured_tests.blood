@@ -1,0 +1,54 @@
+namespace bw
+
+test "nested equality arms with no intervening statements use else if" {
+    let (text, bad) = decompiled(.X64, "83ff057507b80b000000eb1183ff097507b813000000eb05b821000000c3")
+    assert bad == ""
+    assert text.contains("if (a1 == 5)") && text.contains("else if (a1 == 9)")
+}
+
+test "only a single-use induction update moves into the for clause" {
+    let (sum, first) = decompiled(.X64, "31c031c9eb0401c8ffc139f97cf8c3")
+    assert first == ""
+    assert sum.contains("for (iVar1 = 0; iVar1 < a1; iVar1 = iVar1 + 1)")
+    let (observed, second) = decompiled(.X64, "31c031c9eb06ffc1890e01c839f97cf6c3")
+    assert second == ""
+    assert observed.contains("while (") && !observed.contains("for (")
+}
+
+test "split conditional needs the exact fallthrough address" {
+    let bytes = from_hex("83ff05753bb807000000c3b809000000c3")
+    let im = Image { kind: "datatest", arch: .X64, entry: .Some(0x4000), base: 0x4000,
+        syms: [], starts: [], listed: true, regions: [
+            Region { name: "ram", addr: 0x4000, off: 0, len: 5, exec: true, write: false },
+            Region { name: "ram", addr: 0x4005, off: 5, len: 6, exec: false, write: false },
+            Region { name: "ram", addr: 0x4040, off: 11, len: 6, exec: false, write: false },
+        ] }
+    let p = Program.new(im, bytes.view_of())
+    let (text, bad) = decompile(p, bytes.view_of(), signatures(p, bytes.view_of()), 0)
+    assert bad == ""
+    assert text.contains("if (") && text.contains("return 7;") && text.contains("return 9;")
+    p.im.regions[1].addr += 1
+    assert build_flow(p, bytes.view_of(), p.funcs[0], []).missed > 0
+}
+
+test "instruction comments require a decoded instruction start including a nop" {
+    let bytes = from_hex("90b807000000c3")
+    let im = Image { kind: "datatest", arch: .X64, entry: .Some(0x4000), base: 0x4000,
+        syms: [], starts: [], listed: true, regions: [
+            Region { name: "ram", addr: 0x4000, off: 0, len: bytes.len(), exec: true, write: false },
+        ] }
+    let p = Program.new(im, bytes.view_of())
+    p.flow_comments = [(0x4000, "entry"), (0x4002, "operand")]
+    let (text, bad) = decompile(p, bytes.view_of(), signatures(p, bytes.view_of()), 0)
+    assert bad == ""
+    assert text.contains("/* entry */") && !text.contains("operand")
+}
+
+test "wide quotient uses scalar division only for matching extension" {
+    let (direct, ok) = decompiled(.X64, "89f899b90d000000f7f9c3")
+    assert ok == "" && direct.contains(" / 13")
+    let (wide, reason) = decompiled(.X64, "89f8ba01000000b90d000000f7f9c3")
+    assert reason == "" && wide.contains("div_wide_s32(")
+    let (minus, error) = decompiled(.X64, "89f899b9fffffffff7f9c3")
+    assert error == "" && minus.contains("div_wide_s32(")
+}

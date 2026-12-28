@@ -75,7 +75,7 @@ fn ix_schema(tag: str) -> str {
         "PARAMETER" => "ORDINAL DATATYPE DATATYPE_NAMESPACE? NAME? SIZE?",
         "RETURN_TYPE" => "DATATYPE DATATYPE_NAMESPACE? SIZE?",
         "STACK_FRAME" => "LOCAL_VAR_SIZE? PARAM_OFFSET? REGISTER_SAVE_SIZE? RETURN_ADDR_SIZE? BYTES_PURGED?",
-        "STACK_VAR" => "STACK_PTR_OFFSET FRAME_PTR_OFFSET? NAME? DATATYPE DATATYPE_NAMESPACE? SIZE?",
+        "STACK_VAR" => "STACK_PTR_OFFSET? OFFSET? FRAME_PTR_OFFSET? NAME? DATATYPE DATATYPE_NAMESPACE? SIZE?",
         "REGISTER_VAR" => "NAME REGISTER DATATYPE? DATATYPE_NAMESPACE? SIZE?",
         "REGISTER_VALUE_RANGE" => "REGISTER VALUE START_ADDRESS LENGTH",
         "CODE_BLOCK" | "ADDRESS_RANGE" => "START END",
@@ -100,6 +100,16 @@ fn ix_schema(tag: str) -> str {
 fn ix_attr_name(rule: str) -> str {
     if rule.ends_with("?") { return rule[0..rule.len - 1].clone() }
     rule.clone()
+}
+
+fn ix_value_required(rule: str, tag: str, key: str) -> bool {
+    !rule.ends_with("?") || key == "SIZE" ||
+        (tag == "STACK_VAR" && (key == "STACK_PTR_OFFSET" || key == "OFFSET"))
+}
+
+fn ix_check_stack_offset(modern: str, legacy: str, size: str) fails { DocError } {
+    // Ghidra's legacy reader needs the explicit size when OFFSET is present.
+    if (modern == "") == (legacy == "") || (legacy != "" && size == "") { fail DocError.InvalidRecord }
 }
 
 fn ix_offset_field(key: str) -> bool {
