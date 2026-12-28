@@ -6,7 +6,7 @@
       "label": "Native C text expectations",
       "passed": 373,
       "total": 530,
-      "note": "114 mismatches and 43 skipped. Kept all 169 prior matches and gained 204. The reference matched 528.",
+      "note": "114 mismatches and 43 skipped. Kept all 169 prior matches and gained 204. The reference matched 528. Developed against these same expectations.",
       "modules": [
         "Features/Decompiler"
       ]

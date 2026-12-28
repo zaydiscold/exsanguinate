@@ -1,0 +1,814 @@
+{
+ "functions": 157,
+ "untraced": [
+  [
+   "skipnext2.xml",
+   "skipinst"
+  ]
+ ],
+ "steps": 29719,
+ "listed": 219,
+ "firing": 144,
+ "passes": [
+  {
+   "name": "earlyremoval",
+   "steps": 10796,
+   "functions": 156
+  },
+  {
+   "name": "propagatecopy",
+   "steps": 7439,
+   "functions": 156
+  },
+  {
+   "name": "addmultcollapse",
+   "steps": 1257,
+   "functions": 103
+  },
+  {
+   "name": "andmask",
+   "steps": 839,
+   "functions": 103
+  },
+  {
+   "name": "collapseconstants",
+   "steps": 683,
+   "functions": 128
+  },
+  {
+   "name": "piece2zext",
+   "steps": 683,
+   "functions": 97
+  },
+  {
+   "name": "sub2add",
+   "steps": 657,
+   "functions": 126
+  },
+  {
+   "name": "subzext",
+   "steps": 651,
+   "functions": 97
+  },
+  {
+   "name": "loadvarnode",
+   "steps": 589,
+   "functions": 112
+  },
+  {
+   "name": "storevarnode",
+   "steps": 587,
+   "functions": 113
+  },
+  {
+   "name": "identityel",
+   "steps": 543,
+   "functions": 103
+  },
+  {
+   "name": "subvar_zext",
+   "steps": 473,
+   "functions": 84
+  },
+  {
+   "name": "ptrarith",
+   "steps": 386,
+   "functions": 79
+  },
+  {
+   "name": "deadcode",
+   "steps": 320,
+   "functions": 156
+  },
+  {
+   "name": "heritage",
+   "steps": 288,
+   "functions": 156
+  },
+  {
+   "name": "collect_terms",
+   "steps": 260,
+   "functions": 68
+  },
+  {
+   "name": "termorder",
+   "steps": 222,
+   "functions": 62
+  },
+  {
+   "name": "boolnegate",
+   "steps": 205,
+   "functions": 69
+  },
+  {
+   "name": "dumptyhump",
+   "steps": 186,
+   "functions": 46
+  },
+  {
+   "name": "subextcomm",
+   "steps": 173,
+   "functions": 43
+  },
+  {
+   "name": "prototypetypes",
+   "steps": 160,
+   "functions": 153
+  },
+  {
+   "name": "indirectcollapse",
+   "steps": 160,
+   "functions": 29
+  },
+  {
+   "name": "constbase",
+   "steps": 152,
+   "functions": 145
+  },
+  {
+   "name": "equal2zero",
+   "steps": 111,
+   "functions": 48
+  },
+  {
+   "name": "divopt",
+   "steps": 100,
+   "functions": 9
+  },
+  {
+   "name": "selectcse",
+   "steps": 95,
+   "functions": 27
+  },
+  {
+   "name": "funclink",
+   "steps": 82,
+   "functions": 76
+  },
+  {
+   "name": "subnormal",
+   "steps": 80,
+   "functions": 11
+  },
+  {
+   "name": "condnegate",
+   "steps": 78,
+   "functions": 49
+  },
+  {
+   "name": "intlessequal",
+   "steps": 73,
+   "functions": 21
+  },
+  {
+   "name": "extrapopsetup",
+   "steps": 73,
+   "functions": 68
+  },
+  {
+   "name": "subcancel",
+   "steps": 72,
+   "functions": 16
+  },
+  {
+   "name": "activeparam",
+   "steps": 70,
+   "functions": 45
+  },
+  {
+   "name": "modopt",
+   "steps": 64,
+   "functions": 5
+  },
+  {
+   "name": "returnrecovery",
+   "steps": 62,
+   "functions": 58
+  },
+  {
+   "name": "subcommute",
+   "steps": 55,
+   "functions": 20
+  },
+  {
+   "name": "multicollapse",
+   "steps": 52,
+   "functions": 14
+  },
+  {
+   "name": "shift2mult",
+   "steps": 50,
+   "functions": 16
+  },
+  {
+   "name": "shiftbitops",
+   "steps": 45,
+   "functions": 11
+  },
+  {
+   "name": "sborrow",
+   "steps": 41,
+   "functions": 24
+  },
+  {
+   "name": "varnodeprops",
+   "steps": 40,
+   "functions": 34
+  },
+  {
+   "name": "doubleshift",
+   "steps": 40,
+   "functions": 3
+  },
+  {
+   "name": "trivialarith",
+   "steps": 35,
+   "functions": 19
+  },
+  {
+   "name": "splitcopy",
+   "steps": 33,
+   "functions": 9
+  },
+  {
+   "name": "divtermadd2",
+   "steps": 32,
+   "functions": 2
+  },
+  {
+   "name": "setcasts",
+   "steps": 30,
+   "functions": 30
+  },
+  {
+   "name": "subvar_subpiece",
+   "steps": 26,
+   "functions": 20
+  },
+  {
+   "name": "mergerequired",
+   "steps": 22,
+   "functions": 21
+  },
+  {
+   "name": "prefercomplement",
+   "steps": 22,
+   "functions": 20
+  },
+  {
+   "name": "lessequal",
+   "steps": 21,
+   "functions": 12
+  },
+  {
+   "name": "divtermadd",
+   "steps": 21,
+   "functions": 3
+  },
+  {
+   "name": "zextshiftzext",
+   "steps": 19,
+   "functions": 9
+  },
+  {
+   "name": "pushptr",
+   "steps": 18,
+   "functions": 12
+  },
+  {
+   "name": "redundbranch",
+   "steps": 17,
+   "functions": 12
+  },
+  {
+   "name": "structoffset0",
+   "steps": 17,
+   "functions": 12
+  },
+  {
+   "name": "rangemeld",
+   "steps": 16,
+   "functions": 10
+  },
+  {
+   "name": "splitstore",
+   "steps": 16,
+   "functions": 8
+  },
+  {
+   "name": "donothing",
+   "steps": 15,
+   "functions": 10
+  },
+  {
+   "name": "notdistribute",
+   "steps": 14,
+   "functions": 7
+  },
+  {
+   "name": "shiftpiece",
+   "steps": 12,
+   "functions": 6
+  },
+  {
+   "name": "piecestructure",
+   "steps": 12,
+   "functions": 9
+  },
+  {
+   "name": "logic2bool",
+   "steps": 12,
+   "functions": 6
+  },
+  {
+   "name": "stringcopy",
+   "steps": 12,
+   "functions": 7
+  },
+  {
+   "name": "condconst",
+   "steps": 10,
+   "functions": 10
+  },
+  {
+   "name": "doublesub",
+   "steps": 10,
+   "functions": 4
+  },
+  {
+   "name": "signform",
+   "steps": 10,
+   "functions": 6
+  },
+  {
+   "name": "xorcollapse",
+   "steps": 10,
+   "functions": 10
+  },
+  {
+   "name": "humptydumpty",
+   "steps": 9,
+   "functions": 8
+  },
+  {
+   "name": "start",
+   "steps": 9,
+   "functions": 8
+  },
+  {
+   "name": "concatzero",
+   "steps": 9,
+   "functions": 5
+  },
+  {
+   "name": "signshift",
+   "steps": 8,
+   "functions": 6
+  },
+  {
+   "name": "addunsigned",
+   "steps": 8,
+   "functions": 6
+  },
+  {
+   "name": "andpiece",
+   "steps": 7,
+   "functions": 6
+  },
+  {
+   "name": "lanedivide",
+   "steps": 7,
+   "functions": 7
+  },
+  {
+   "name": "pullsub_multi",
+   "steps": 7,
+   "functions": 6
+  },
+  {
+   "name": "deindirect",
+   "steps": 7,
+   "functions": 6
+  },
+  {
+   "name": "stringstore",
+   "steps": 7,
+   "functions": 5
+  },
+  {
+   "name": "switchnorm",
+   "steps": 7,
+   "functions": 5
+  },
+  {
+   "name": "constantptr",
+   "steps": 7,
+   "functions": 7
+  },
+  {
+   "name": "dominantcopy",
+   "steps": 6,
+   "functions": 6
+  },
+  {
+   "name": "booleannegate",
+   "steps": 6,
+   "functions": 4
+  },
+  {
+   "name": "spacebase",
+   "steps": 6,
+   "functions": 6
+  },
+  {
+   "name": "shiftcompare",
+   "steps": 6,
+   "functions": 3
+  },
+  {
+   "name": "conditionalmove",
+   "steps": 5,
+   "functions": 3
+  },
+  {
+   "name": "ptraddundo",
+   "steps": 5,
+   "functions": 3
+  },
+  {
+   "name": "subfloat_convert",
+   "steps": 5,
+   "functions": 5
+  },
+  {
+   "name": "orconsume",
+   "steps": 4,
+   "functions": 3
+  },
+  {
+   "name": "booleandedup",
+   "steps": 4,
+   "functions": 4
+  },
+  {
+   "name": "dumptyhumplate",
+   "steps": 4,
+   "functions": 1
+  },
+  {
+   "name": "divchain",
+   "steps": 4,
+   "functions": 3
+  },
+  {
+   "name": "shiftsub",
+   "steps": 4,
+   "functions": 4
+  },
+  {
+   "name": "ptrsubundo",
+   "steps": 4,
+   "functions": 3
+  },
+  {
+   "name": "floatrange",
+   "steps": 4,
+   "functions": 4
+  },
+  {
+   "name": "ignorenan",
+   "steps": 4,
+   "functions": 4
+  },
+  {
+   "name": "concatzext",
+   "steps": 4,
+   "functions": 4
+  },
+  {
+   "name": "determinedbranch",
+   "steps": 4,
+   "functions": 4
+  },
+  {
+   "name": "trivialbool",
+   "steps": 4,
+   "functions": 3
+  },
+  {
+   "name": "subvar_compzero",
+   "steps": 4,
+   "functions": 3
+  },
+  {
+   "name": "signmod2nopt",
+   "steps": 4,
+   "functions": 1
+  },
+  {
+   "name": "orcompare",
+   "steps": 4,
+   "functions": 3
+  },
+  {
+   "name": "andzext",
+   "steps": 4,
+   "functions": 1
+  },
+  {
+   "name": "activereturn",
+   "steps": 3,
+   "functions": 3
+  },
+  {
+   "name": "expandload",
+   "steps": 3,
+   "functions": 3
+  },
+  {
+   "name": "doublearithshift",
+   "steps": 3,
+   "functions": 3
+  },
+  {
+   "name": "pullsub_indirect",
+   "steps": 3,
+   "functions": 2
+  },
+  {
+   "name": "piece2sext",
+   "steps": 3,
+   "functions": 2
+  },
+  {
+   "name": "zexteliminate",
+   "steps": 2,
+   "functions": 2
+  },
+  {
+   "name": "conditionalexe",
+   "steps": 2,
+   "functions": 2
+  },
+  {
+   "name": "doubleout",
+   "steps": 2,
+   "functions": 2
+  },
+  {
+   "name": "doublein",
+   "steps": 2,
+   "functions": 2
+  },
+  {
+   "name": "unsigned2float",
+   "steps": 2,
+   "functions": 2
+  },
+  {
+   "name": "int2floatcollapse",
+   "steps": 2,
+   "functions": 2
+  },
+  {
+   "name": "structuretransform",
+   "steps": 2,
+   "functions": 2
+  },
+  {
+   "name": "2comp2mult",
+   "steps": 2,
+   "functions": 1
+  },
+  {
+   "name": "funcptrencoding",
+   "steps": 2,
+   "functions": 1
+  },
+  {
+   "name": "doubleload",
+   "steps": 2,
+   "functions": 1
+  },
+  {
+   "name": "multnegone",
+   "steps": 2,
+   "functions": 2
+  },
+  {
+   "name": "2comp2sub",
+   "steps": 2,
+   "functions": 2
+  },
+  {
+   "name": "signmod2opt",
+   "steps": 2,
+   "functions": 1
+  },
+  {
+   "name": "subvar_and",
+   "steps": 2,
+   "functions": 2
+  },
+  {
+   "name": "signmod2nopt2",
+   "steps": 2,
+   "functions": 2
+  },
+  {
+   "name": "signform2",
+   "steps": 2,
+   "functions": 2
+  },
+  {
+   "name": "andcompare",
+   "steps": 2,
+   "functions": 2
+  },
+  {
+   "name": "splitload",
+   "steps": 2,
+   "functions": 2
+  },
+  {
+   "name": "stackptrflow",
+   "steps": 2,
+   "functions": 2
+  },
+  {
+   "name": "ormask",
+   "steps": 2,
+   "functions": 1
+  },
+  {
+   "name": "returnsplit",
+   "steps": 2,
+   "functions": 1
+  },
+  {
+   "name": "equal2constant",
+   "steps": 1,
+   "functions": 1
+  },
+  {
+   "name": "testsign",
+   "steps": 1,
+   "functions": 1
+  },
+  {
+   "name": "sless2zero",
+   "steps": 1,
+   "functions": 1
+  },
+  {
+   "name": "booleanundistribute",
+   "steps": 1,
+   "functions": 1
+  },
+  {
+   "name": "splitflow",
+   "steps": 1,
+   "functions": 1
+  },
+  {
+   "name": "floatsign",
+   "steps": 1,
+   "functions": 1
+  },
+  {
+   "name": "finalstructure",
+   "steps": 1,
+   "functions": 1
+  },
+  {
+   "name": "zextcommute",
+   "steps": 1,
+   "functions": 1
+  },
+  {
+   "name": "signdiv2",
+   "steps": 1,
+   "functions": 1
+  },
+  {
+   "name": "subvar_shift",
+   "steps": 1,
+   "functions": 1
+  },
+  {
+   "name": "bitundistribute",
+   "steps": 1,
+   "functions": 1
+  },
+  {
+   "name": "lzcountshiftbool",
+   "steps": 1,
+   "functions": 1
+  },
+  {
+   "name": "unjustparams",
+   "steps": 1,
+   "functions": 1
+  },
+  {
+   "name": "lessnotequal",
+   "steps": 1,
+   "functions": 1
+  },
+  {
+   "name": "push_multi",
+   "steps": 1,
+   "functions": 1
+  },
+  {
+   "name": "anddistribute",
+   "steps": 1,
+   "functions": 1
+  },
+  {
+   "name": "concatcommute",
+   "steps": 1,
+   "functions": 1
+  }
+ ],
+ "never_fire": [
+  "andcommute",
+  "andorlump",
+  "assignhigh",
+  "blockstructure",
+  "boolzext",
+  "bxor2notequal",
+  "carryelim",
+  "concatleftshift",
+  "concatshift",
+  "copymarker",
+  "defaultparams",
+  "directwrite",
+  "doublestore",
+  "dynamicmapping",
+  "dynamicsymbols",
+  "extensionpush",
+  "floatcast",
+  "floatsigncleanup",
+  "forcegoto",
+  "hideshadow",
+  "highorderand",
+  "humptyor",
+  "infertypes",
+  "inputprototype",
+  "internalstorage",
+  "leftright",
+  "less2zero",
+  "lessequal2zero",
+  "lessone",
+  "likelytrash",
+  "mapglobals",
+  "mapped_local_sync",
+  "markexplicit",
+  "markimplied",
+  "markindirectonly",
+  "mergeadjacent",
+  "mergecopy",
+  "mergemultientry",
+  "mergetype",
+  "multicse",
+  "namevars",
+  "negateidentity",
+  "negatenegate",
+  "nodejoin",
+  "nonzeromask",
+  "orcollapse",
+  "orpredicate",
+  "outputprototype",
+  "paramdouble",
+  "piecepathology",
+  "popcountboolxor",
+  "positivediv",
+  "prototypewarnings",
+  "ptrflow",
+  "ptrsubcharconstant",
+  "restrictlocal",
+  "restructure_varnode",
+  "rightshiftand",
+  "scarry",
+  "segment",
+  "segmentize",
+  "shadowvar",
+  "shiftand",
+  "signnearmult",
+  "slesstoless",
+  "startcleanup",
+  "starttypes",
+  "stop",
+  "subright",
+  "subvar_sext",
+  "switchsingle",
+  "threewaycomp",
+  "transformcpool",
+  "trivialshift",
+  "universal",
+  "unreachable",
+  "xorswap",
+  "zextsless"
+ ]
+}

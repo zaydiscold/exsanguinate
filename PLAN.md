@@ -8,6 +8,10 @@ The [scorecard](docs/progress.md) links 48 measurements to 24 of 98 installed mo
 
 The native C printer [retained 169 checks and gained 204](docs/run/native-changes.json). It emits 57 of 62 eligible programs. The next pass must preserve all 373 matches, resolve 114 mismatches and bring the 43 skipped checks back into scope. Five refusals involve unsupported instructions, an indirect return or a fixture outside the current model. Review all 17 programs outside these language pairs separately. Preserve observable behavior when the reference's C spelling depends on the platform's character width.
 
+## The decompiler engine
+
+The current printer was developed against the fixtures that score it, so more text matches there would not mean more of Ghidra ported. Work has moved to a [port of the engine itself](docs/decompiler-port.md). Ghidra's C++ build lists 219 named passes and groups. In its own fixtures 144 of them change a function, in 29,719 traced steps. The fixtures hold 157 functions, one of which produces no trace. A pass counts once the function state after it is identical to the C++ on every fixture that reaches it.
+
 ## What the next build has to demonstrate
 
 | Area | Working now | Next acceptance test |

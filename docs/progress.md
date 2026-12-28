@@ -33,7 +33,7 @@ The rate belongs to that row’s input set. Some inputs are repeated across conf
 
 | Check | Matched | Rate | Scope |
 |---|---:|---:|---|
-| Native C text expectations | 373 / 530 | 70.4% | 114 mismatches and 43 skipped. Kept all 169 prior matches and gained 204. The reference matched 528. |
+| Native C text expectations | 373 / 530 | 70.4% | 114 mismatches and 43 skipped. Kept all 169 prior matches and gained 204. The reference matched 528. Developed against these same expectations. |
 | Eligible programs emitting native C | 57 / 62 | 91.9% | 5 refused. Another 17 programs are outside the eligible language pairs. |
 
 ### Analysis

@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -45,10 +46,16 @@ def run(fixture, function, commands):
     if not fixture.exists():
         fixture = FIXTURES / fixture
     script = [f'load test file {fixture}', *setup(fixture, function), *commands, 'quit']
-    result = subprocess.run([JUDGE], input='\n'.join(script) + '\n', text=True, capture_output=True,
-                            timeout=60, env=dict(os.environ, SLEIGHHOME=GHIDRA))
+    # Files, not pipes: pipes deadlock when several threads start the judge at once.
+    with tempfile.TemporaryFile('w+') as commands_in, tempfile.TemporaryFile('w+', errors='replace') as out:
+        commands_in.write('\n'.join(script) + '\n')
+        commands_in.seek(0)
+        subprocess.run([JUDGE], stdin=commands_in, stdout=out, stderr=subprocess.DEVNULL,
+                       timeout=30, env=dict(os.environ, SLEIGHHOME=GHIDRA))
+        out.seek(0)
+        text = out.read()
     parts, name = [], None
-    for line in result.stdout.splitlines():
+    for line in text.splitlines():
         if line.startswith('[decomp]> '):
             name = line[10:]
             parts.append((name, []))
