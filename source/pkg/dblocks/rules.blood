@@ -1,0 +1,390 @@
+/// block.cc and blockaction.cc. Contraction and CollapseStructure local rules.
+namespace dblocks
+
+pub trait Conditions {
+    fn is_complex(h: Self, original: u32) -> bool
+    fn negate_condition(mut h: Self, original: u32) -> bool
+    fn flip_in_place_test(mut h: Self, original: u32, mut ops: Vec<u32>) -> u32
+    fn flip_in_place_execute(mut h: Self, original: u32)
+    fn apply_flips(mut h: Self, ops: Vec<u32>)
+    fn final_transform(mut h: Self, g: BlockGraph, block: u32)
+}
+
+@derive(Copy)
+pub struct PlainConditions {}
+impl Conditions for PlainConditions {
+    fn is_complex(_h: PlainConditions, _id: u32) -> bool { true }
+    fn negate_condition(mut _h: PlainConditions, _id: u32) -> bool { false }
+    fn flip_in_place_test(mut _h: PlainConditions, _id: u32, mut _ops: Vec<u32>) -> u32 { 2 }
+    fn flip_in_place_execute(mut _h: PlainConditions, _id: u32) {}
+    fn apply_flips(mut _h: PlainConditions, _ops: Vec<u32>) {}
+    fn final_transform(mut _h: PlainConditions, _g: BlockGraph, _id: u32) {}
+}
+
+fn BlockGraph.is_complex<H: Conditions>(g: BlockGraph, h: H, id: u32) -> bool {
+    let a = id
+    while g.blocks[a.to_u64()].kind == .Condition { a = g.blocks[a.to_u64()].children[0] }
+    g.blocks[a.to_u64()].kind != .Copy || h.is_complex(g.blocks[a.to_u64()].original)
+}
+
+fn BlockGraph.complement_opcode(mut g: BlockGraph, a: u32) {
+    let and_op = g.blocks[a.to_u64()].opcode == "BOOL_AND"
+    g.blocks[a.to_u64()].opcode = if and_op { "BOOL_OR" } else { "BOOL_AND" }
+}
+
+fn BlockGraph.negate<H: Conditions>(mut g: BlockGraph, mut h: H, a: u32, outer: bool) -> bool {
+    let changed = false
+    if g.blocks[a.to_u64()].kind == .Copy {
+        changed = h.negate_condition(g.blocks[a.to_u64()].original)
+    } else if g.blocks[a.to_u64()].kind == .List {
+        let last = g.blocks[a.to_u64()].children.len() - 1
+        let leaf = g.blocks[a.to_u64()].children[last]
+        changed = g.negate(mut h, leaf, false)
+    } else if g.blocks[a.to_u64()].kind == .Condition {
+        for i in 0..2 {
+            let child = g.blocks[a.to_u64()].children[i]
+            if g.negate(mut h, child, false) { changed = true }
+        }
+        g.complement_opcode(a)
+    }
+    if outer { g.swap_edges(a) }
+    changed
+}
+
+fn BlockGraph.dedup(mut g: BlockGraph, a: u32) {
+    let i = 0u64
+    while i < g.nin(a) {
+        let e = g.blocks[a.to_u64()].incoming[i]
+        let first = g.in_index(a, e.point) ?? i
+        if first == i { i += 1 }
+        else {
+            g.blocks[a.to_u64()].incoming[first].label |= e.label
+            g.remove_out(e.point, e.rev)
+        }
+    }
+    i = 0
+    while i < g.nout(a) {
+        let e = g.blocks[a.to_u64()].outgoing[i]
+        let first = g.out_index(a, e.point) ?? i
+        if first == i { i += 1 }
+        else {
+            g.blocks[a.to_u64()].outgoing[first].label |= e.label
+            g.remove_out(a, i)
+        }
+    }
+}
+
+fn BlockGraph.force_output_num(mut g: BlockGraph, a: u32, n: u64) {
+    while g.nout(a) < n { g.add_edge(a, a, BACK | LOOP) }
+}
+
+/// Redirect boundary edges in the opposite endpoint's slot order. Internal edges
+/// stay between children. Duplicate labels are merged on the new parent's side.
+fn BlockGraph.identify(mut g: BlockGraph, kind: Kind, move nodes: Vec<u32>, count: u64, zero: u32) -> u32 fails { Error } {
+    let a = g.blocks.len().to_u32()
+    let index = NIL
+    let flags = 0u32
+    for b in nodes {
+        if g.blocks[b.to_u64()].parent != NIL { fail Error.BadTree }
+        g.blocks[b.to_u64()].parent = a
+        flags |= g.blocks[b.to_u64()].flags & (GOTO_OUT | GOTO_IN)
+        if g.blocks[b.to_u64()].index < index { index = g.blocks[b.to_u64()].index }
+    }
+    g.blocks.push(FlowBlock { kind: kind, index: index, flags: flags })
+    let retained: Vec<u32> = []
+    for b in g.order { if g.blocks[b.to_u64()].parent != a { retained.push(b) } }
+    if retained.is_empty() || index < g.index { g.index = index }
+    retained.push(a)
+    g.order = retained
+    for b in nodes {
+        let i = 0u64
+        while i < g.nin(b) {
+            let other = g.pred(b, i)
+            if g.blocks[other.to_u64()].parent == a { i += 1 }
+            else {
+                for j in 0..g.nout(other) {
+                    if g.succ(other, j) == b { g.replace_out(other, j, a) }
+                }
+            }
+        }
+        i = 0
+        while i < g.nout(b) {
+            let other = g.succ(b, i)
+            if g.blocks[other.to_u64()].parent == a { i += 1 }
+            else {
+                for j in 0..g.nin(other) {
+                    if g.pred(other, j) == b { g.replace_in(other, j, a) }
+                }
+                if g.has(b, SWITCH_OUT) { g.blocks[a.to_u64()].flags |= SWITCH_OUT }
+            }
+        }
+    }
+    g.blocks[a.to_u64()].children = nodes
+    g.dedup(a)
+    g.force_output_num(a, count)
+    if zero != NIL {
+        let expected = if g.blocks[zero.to_u64()].parent == a { a } else { zero }
+        if g.nout(a) != 2 { fail Error.BadCondition }
+        if g.succ(a, 0) != expected { g.swap_edges(a) }
+        if g.succ(a, 0) != expected { fail Error.BadCondition }
+    }
+    if kind == .Switch { g.blocks[a.to_u64()].flags &= ~SWITCH_OUT }
+    a
+}
+
+fn BlockGraph.binary(g: BlockGraph, a: u32) -> bool {
+    g.nout(a) == 2 && !g.has(a, SWITCH_OUT) && !g.out_flag(a, 0, UNSTRUCT) && !g.out_flag(a, 1, UNSTRUCT)
+}
+
+fn BlockGraph.rule_block_cat(mut g: BlockGraph, a: u32) -> bool fails { Error } {
+    if g.nout(a) != 1 || g.has(a, SWITCH_OUT) { return false }
+    if g.nin(a) == 1 && g.nout(g.pred(a, 0)) == 1 { return false }
+    let nodes: Vec<u32> = [a]
+    let last = a
+    while g.nout(last) == 1 && !g.out_flag(last, 0, NONDECISION) {
+        let b = g.succ(last, 0)
+        if b == a || g.nin(b) != 1 || g.has(b, SWITCH_OUT) { break }
+        nodes.push(b)
+        last = b
+    }
+    if nodes.len() == 1 { return false }
+    let n = g.nout(last)
+    let zero = if n == 2 { g.succ(last, 0) } else { NIL }
+    let _ = g.identify(.List, move nodes, n, zero)?
+    true
+}
+
+fn BlockGraph.rule_block_or<H: Conditions>(mut g: BlockGraph, mut h: H, a: u32) -> bool fails { Error } {
+    if !g.binary(a) { return false }
+    for i in 0..2 {
+        let b = g.succ(a, i)
+        if b == a || g.nin(b) != 1 || g.nout(b) != 2 || g.has(b, GOTO_IN | SWITCH_OUT) { continue }
+        if g.out_flag(a, i, BACK) || g.is_complex(h, b) { continue }
+        let c = g.succ(a, 1 - i)
+        if c == a || c == b { continue }
+        let .Some(j) = g.out_index(b, c) else { continue }
+        if g.succ(b, 1 - j) == a { continue }
+        if i == 1 { g.invert(mut h, a) }
+        if j == 0 { g.invert(mut h, b) }
+        let zero = g.succ(b, 0)
+        let is_or = g.succ(a, 0) == b
+        let id = g.identify(.Condition, [a, b], 2, zero)?
+        g.blocks[id.to_u64()].opcode = if is_or { "INT_OR" } else { "INT_AND" }
+        return true
+    }
+    false
+}
+
+fn BlockGraph.invert<H: Conditions>(mut g: BlockGraph, mut h: H, a: u32) {
+    if g.negate(mut h, a, true) { g.changes += 1 }
+}
+
+fn BlockGraph.rule_block_goto<H: Conditions>(mut g: BlockGraph, mut h: H, a: u32) -> bool fails { Error } {
+    let n = g.nout(a)
+    for i in 0..n {
+        if !g.out_flag(a, i, UNSTRUCT) { continue }
+        let target = g.succ(a, i)
+        if g.has(a, SWITCH_OUT) {
+            let default_edge = g.out_flag(a, i, DEFAULT)
+            let fresh = g.blocks[a.to_u64()].kind != .MultiGoto
+            let id = if fresh { g.identify(.MultiGoto, [a], 0, NIL)? } else { a }
+            g.blocks[id.to_u64()].targets.push(target)
+            if default_edge { g.blocks[id.to_u64()].default_goto = true }
+            if !fresh || target != a {
+                if fresh && g.nout(id) != n { g.add_edge(id, id, BACK | LOOP) }
+                let slot = g.out_index(id, target) ?? fail Error.BadEdge
+                g.remove_out(id, slot)
+            }
+            return true
+        }
+        if n == 2 {
+            if !g.out_flag(a, 1, UNSTRUCT) { g.invert(mut h, a) }
+            let zero = g.succ(a, 0)
+            let one = g.succ(a, 1)
+            let id = g.identify(.IfGoto, [a], 2, zero)?
+            g.blocks[id.to_u64()].targets.push(one)
+            let slot = g.out_index(id, g.succ(id, 1)) ?? fail Error.BadEdge
+            g.remove_out(id, slot)
+            return true
+        }
+        if n == 1 {
+            let id = g.identify(.Goto, [a], 1, NIL)?
+            g.blocks[id.to_u64()].targets.push(target)
+            g.remove_out(id, 0)
+            return true
+        }
+    }
+    false
+}
+
+/// Proper-if and if-no-exit differ only in the required tail of the clause.
+fn BlockGraph.rule_if_clause<H: Conditions>(mut g: BlockGraph, mut h: H, a: u32, no_exit: bool) -> bool fails { Error } {
+    if !g.binary(a) || g.succ(a, 0) == a || g.succ(a, 1) == a { return false }
+    for i in 0..2 {
+        let b = g.succ(a, i)
+        if g.nin(b) != 1 || g.has(b, SWITCH_OUT) || g.out_flag(a, i, NONDECISION) { continue }
+        if no_exit {
+            if g.nout(b) != 0 { continue }
+        } else if g.nout(b) != 1 || g.out_flag(b, 0, UNSTRUCT) || g.succ(b, 0) != g.succ(a, 1 - i) { continue }
+        if i == 0 { g.invert(mut h, a) }
+        let _ = g.identify(.ProperIf, [a, b], 1, NIL)?
+        return true
+    }
+    false
+}
+
+fn BlockGraph.rule_block_proper_if<H: Conditions>(mut g: BlockGraph, mut h: H, a: u32) -> bool fails { Error } {
+    g.rule_if_clause(mut h, a, false)?
+}
+fn BlockGraph.rule_block_if_no_exit<H: Conditions>(mut g: BlockGraph, mut h: H, a: u32) -> bool fails { Error } {
+    g.rule_if_clause(mut h, a, true)?
+}
+fn BlockGraph.rule_block_if_else(mut g: BlockGraph, a: u32) -> bool fails { Error } {
+    if !g.binary(a) { return false }
+    for i in 0..2 {
+        let b = g.succ(a, i)
+        if g.out_flag(a, i, NONDECISION) || g.nin(b) != 1 || g.nout(b) != 1 { return false }
+        if g.has(b, SWITCH_OUT) || g.out_flag(b, 0, UNSTRUCT) { return false }
+    }
+    let t = g.succ(a, 1)
+    let f = g.succ(a, 0)
+    if g.succ(t, 0) == a || g.succ(t, 0) != g.succ(f, 0) { return false }
+    let _ = g.identify(.IfElse, [a, t, f], 1, NIL)?
+    true
+}
+
+fn BlockGraph.rule_block_while_do<H: Conditions>(mut g: BlockGraph, mut h: H, a: u32) -> bool fails { Error } {
+    if !g.binary(a) || g.has(a, GOTO_IN) || g.succ(a, 0) == a || g.succ(a, 1) == a { return false }
+    for i in 0..2 {
+        let b = g.succ(a, i)
+        if g.nin(b) != 1 || g.nout(b) != 1 || g.has(b, SWITCH_OUT) || g.succ(b, 0) != a { continue }
+        let overflow = g.is_complex(h, a)
+        if (i == 0) != overflow { g.invert(mut h, a) }
+        let id = g.identify(.WhileDo, [a, b], 1, NIL)?
+        if overflow { g.blocks[id.to_u64()].flags |= OVERFLOW }
+        return true
+    }
+    false
+}
+fn BlockGraph.rule_block_do_while<H: Conditions>(mut g: BlockGraph, mut h: H, a: u32) -> bool fails { Error } {
+    if !g.binary(a) { return false }
+    for i in 0..2 {
+        if g.succ(a, i) != a { continue }
+        if i == 0 { g.invert(mut h, a) }
+        let _ = g.identify(.DoWhile, [a], 1, NIL)?
+        return true
+    }
+    false
+}
+fn BlockGraph.rule_block_inf_loop(mut g: BlockGraph, a: u32) -> bool fails { Error } {
+    if g.nout(a) != 1 || g.out_flag(a, 0, UNSTRUCT) || g.succ(a, 0) != a { return false }
+    let _ = g.identify(.InfLoop, [a], 0, NIL)?
+    true
+}
+
+fn BlockGraph.check_switch_skips(mut g: BlockGraph, a: u32, exit: u32) -> bool {
+    if exit == NIL { return true }
+    let other = g.blocks[a.to_u64()].default_goto
+    for i in 0..g.nout(a) {
+        if g.succ(a, i) != exit && g.out_flag(a, i, DEFAULT) { other = true }
+    }
+    if !other { return true }
+    let clean = true
+    for i in 0..g.nout(a) {
+        if g.succ(a, i) == exit && !g.out_flag(a, i, DEFAULT) {
+            g.set_goto_branch(a, i)
+            clean = false
+        }
+    }
+    clean
+}
+fn BlockGraph.rule_block_switch(mut g: BlockGraph, a: u32) -> bool fails { Error } {
+    if !g.has(a, SWITCH_OUT) { return false }
+    let exit = NIL
+    for e in g.blocks[a.to_u64()].outgoing {
+        if e.point == a || g.nout(e.point) > 1 || g.nin(e.point) > 1 {
+            exit = e.point
+            break
+        }
+    }
+    let fixed = exit != NIL
+    if fixed {
+        for e in g.blocks[exit.to_u64()].incoming { if (e.label & UNSTRUCT) != 0 { return false } }
+        for e in g.blocks[exit.to_u64()].outgoing { if (e.label & UNSTRUCT) != 0 { return false } }
+    }
+    for e in g.blocks[a.to_u64()].outgoing {
+        let b = e.point
+        if fixed && b == exit { continue }
+        if g.nin(b) > 1 || g.in_flag(b, 0, UNSTRUCT) || g.nout(b) > 1 || g.has(b, SWITCH_OUT) { return false }
+        if g.nout(b) == 1 {
+            if g.out_flag(b, 0, UNSTRUCT) || (exit != NIL && g.succ(b, 0) != exit) { return false }
+            exit = g.succ(b, 0)
+        }
+    }
+    if !g.check_switch_skips(a, exit) { return true }
+    let cases: Vec<u32> = [a]
+    for e in g.blocks[a.to_u64()].outgoing { if e.point != exit { cases.push(e.point) } }
+    let count = if exit == NIL { 0u64 } else { 1u64 }
+    let metadata = g.grab_case_basic(a, cases)?
+    let id = g.identify(.Switch, move cases, count, NIL)?
+    g.blocks[id.to_u64()].cases = metadata
+    true
+}
+fn BlockGraph.rule_case_fallthru(mut g: BlockGraph, a: u32) -> bool {
+    if !g.has(a, SWITCH_OUT) { return false }
+    let non = 0u64
+    let fall: Vec<u32> = []
+    for e in g.blocks[a.to_u64()].outgoing {
+        let b = e.point
+        if b == a { return false }
+        if g.nin(b) > 2 || g.nout(b) > 1 { non += 1 }
+        else if g.nout(b) == 1 {
+            let t = g.succ(b, 0)
+            if g.nin(t) == 2 && g.nout(t) <= 1 && g.pred(t, 1 - g.blocks[b.to_u64()].outgoing[0].rev) == a { fall.push(b) }
+        }
+        if non > 1 { return false }
+    }
+    for b in fall { g.set_goto_branch(b, 0) }
+    !fall.is_empty()
+}
+
+fn BlockGraph.collapse_conditions<H: Conditions>(mut g: BlockGraph, mut h: H) fails { Error } {
+    let changed = true
+    while changed {
+        changed = false
+        let i = 0u64
+        while i < g.order.len() {
+            let a = g.order[i]
+            if g.rule_block_or(mut h, a)? { changed = true }
+            i += 1
+        }
+    }
+}
+
+fn BlockGraph.collapse_internal<H: Conditions>(mut g: BlockGraph, mut h: H, target: u32) -> u64 fails { Error } {
+    let first = target
+    loop {
+        let changed = first != NIL
+        let i = 0u64
+        let isolated = 0u64
+        while i < g.order.len() {
+            let a = if first != NIL { first } else { g.order[i] }
+            i = if first != NIL { g.order.len() } else { i + 1 }
+            first = NIL
+            if g.nin(a) == 0 && g.nout(a) == 0 { isolated += 1 }
+            else if g.rule_block_goto(mut h, a)? || g.rule_block_cat(a)? ||
+                    g.rule_block_proper_if(mut h, a)? || g.rule_block_if_else(a)? ||
+                    g.rule_block_while_do(mut h, a)? || g.rule_block_do_while(mut h, a)? ||
+                    g.rule_block_inf_loop(a)? || g.rule_block_switch(a)? { changed = true }
+        }
+        if changed { continue }
+        for j in 0..g.order.len() {
+            let a = g.order[j]
+            if g.rule_block_if_no_exit(mut h, a)? || g.rule_case_fallthru(a) {
+                changed = true
+                break
+            }
+        }
+        if !changed { return isolated }
+    }
+}

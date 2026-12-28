@@ -1,0 +1,333 @@
+/// blockaction.cc. LoopBody and CollapseStructure.
+namespace dblocks
+
+pub struct LoopBody {
+    pub head: u32
+    pub tails: Vec<u32> = []
+    pub depth: u32 = 0
+    pub container: u32 = NIL
+    pub exit: u32 = NIL
+    pub exits: Vec<FloatingEdge> = []
+}
+
+pub struct CollapseStructure {
+    pub loops: Vec<LoopBody> = []
+    pub order: Vec<u32> = []
+    cursor: u64 = 0
+    likely: Vec<FloatingEdge> = []
+    pos: u64 = 0
+    full: bool = false
+    final_trace: bool = false
+}
+
+fn BlockGraph.mark_once(mut g: BlockGraph, a: u32, mut body: Vec<u32>) {
+    if !g.blocks[a.to_u64()].mark {
+        g.blocks[a.to_u64()].mark = true
+        body.push(a)
+    }
+}
+fn BlockGraph.clear_marks(mut g: BlockGraph, body: Vec<u32>) {
+    for a in body { g.blocks[a.to_u64()].mark = false }
+}
+fn BlockGraph.include_inputs(mut g: BlockGraph, a: u32, mut body: Vec<u32>) {
+    for i in 0..g.nin(a) {
+        if !g.in_flag(a, i, UNSTRUCT) {
+            let b = g.pred(a, i)
+            g.mark_once(b, mut body)
+        }
+    }
+}
+fn LoopBody.find_base(l: LoopBody, mut g: BlockGraph, inner: u32) -> (Vec<u32>, u64) {
+    let body: Vec<u32> = []
+    g.mark_once(l.head, mut body)
+    let i = body.len()
+    for a in l.tails { g.mark_once(a, mut body) }
+    let unique = body.len()
+    if inner != NIL && inner != l.head { g.include_inputs(inner, mut body) }
+    while i < body.len() {
+        let a = body[i]
+        i += 1
+        g.include_inputs(a, mut body)
+    }
+    (body, unique)
+}
+fn BlockGraph.extend_body(mut g: BlockGraph, mut body: Vec<u32>, exit: u32, clip: bool) {
+    let trial: Vec<u32> = []
+    let i = 0u64
+    while i < body.len() {
+        let a = body[i]
+        i += 1
+        for j in 0..g.nout(a) {
+            if !clip && g.out_flag(a, j, UNSTRUCT) { continue }
+            let b = g.succ(a, j)
+            if g.blocks[b.to_u64()].mark || b == exit { continue }
+            if g.blocks[b.to_u64()].visits == 0 { trial.push(b) }
+            g.blocks[b.to_u64()].visits += 1
+            if g.blocks[b.to_u64()].visits == g.nin(b) { g.mark_once(b, mut body) }
+        }
+    }
+    for b in trial { g.blocks[b.to_u64()].visits = 0 }
+}
+fn CollapseStructure.find_exit(c: CollapseStructure, mut g: BlockGraph, k: u64, body: Vec<u32>, unique: u64) -> u32 {
+    let trial: Vec<u32> = []
+    let n = c.loops[k].tails.len()
+    for i in 0..(n + body.len()) {
+        if i > n && i < n + unique { continue }
+        let a = if i < n { c.loops[k].tails[i] } else { body[i - n] }
+        for e in g.blocks[a.to_u64()].outgoing {
+            if (e.label & UNSTRUCT) == 0 && !g.blocks[e.point.to_u64()].mark { trial.push(e.point) }
+        }
+    }
+    if trial.is_empty() { return NIL }
+    let parent = c.loops[k].container
+    if parent == NIL { return trial[0] }
+    let (extension, _) = c.loops[parent.to_u64()].find_base(mut g, c.loops[k].head)
+    let exit = NIL
+    for a in trial {
+        if g.blocks[a.to_u64()].mark {
+            exit = a
+            break
+        }
+    }
+    g.clear_marks(extension)
+    exit
+}
+fn LoopBody.order_tails(mut l: LoopBody, g: BlockGraph) {
+    if l.exit == NIL { return }
+    for i in 0..l.tails.len() {
+        if g.out_index(l.tails[i], l.exit).is_some() {
+            exchange(mut l.tails, 0, i)
+            break
+        }
+    }
+}
+fn LoopBody.label_exit_edges(mut l: LoopBody, g: BlockGraph, body: Vec<u32>, unique: u64) {
+    let sources: Vec<u32> = []
+    for j in unique..body.len() { sources.push(body[j]) }
+    sources.push(l.head)
+    for i in 0..l.tails.len() {
+        let tail = l.tails[l.tails.len() - 1 - i]
+        if tail != l.head { sources.push(tail) }
+    }
+    let official: Vec<u32> = []
+    for a in sources {
+        for e in g.blocks[a.to_u64()].outgoing {
+            if (e.label & UNSTRUCT) != 0 { continue }
+            if e.point == l.exit { official.push(a) }
+            else if !g.blocks[e.point.to_u64()].mark {
+                l.exits.push(FloatingEdge { top: a, bottom: e.point })
+            }
+        }
+    }
+    for a in official { l.exits.push(FloatingEdge { top: a, bottom: l.exit }) }
+}
+
+pub fn CollapseStructure.order_loop_bodies(mut g: BlockGraph) -> CollapseStructure {
+    let c = CollapseStructure {}
+    let heads = Vec.filled<u32>(g.blocks.len(), NIL)
+    for a in g.order {
+        let tails: Vec<u32> = []
+        for e in g.blocks[a.to_u64()].incoming {
+            if (e.label & BACK) == 0 { continue }
+            let i = tails.len()
+            tails.push(e.point)
+            while i > 0 && g.blocks[tails[i - 1].to_u64()].index > g.blocks[e.point.to_u64()].index {
+                exchange(mut tails, i, i - 1)
+                i -= 1
+            }
+        }
+        if !tails.is_empty() {
+            heads[a.to_u64()] = c.loops.len().to_u32()
+            c.loops.push(LoopBody { head: a, tails: tails })
+        }
+    }
+    for k in 0..c.loops.len() {
+        let (body, _) = c.loops[k].find_base(mut g, NIL)
+        let nested: Vec<u32> = []
+        for b in body {
+            let sub = heads[b.to_u64()]
+            if sub != NIL && sub.to_u64() != k {
+                nested.push(sub)
+                c.loops[sub.to_u64()].depth += 1
+            }
+        }
+        for sub in nested {
+            let old = c.loops[sub.to_u64()].container
+            if old == NIL || c.loops[old.to_u64()].depth < c.loops[k].depth { c.loops[sub.to_u64()].container = k.to_u32() }
+        }
+        g.clear_marks(body)
+    }
+    for k in 0..c.loops.len() {
+        let i = c.order.len()
+        c.order.push(k.to_u32())
+        while i > 0 && c.loops[c.order[i - 1].to_u64()].depth < c.loops[k].depth {
+            exchange(mut c.order, i, i - 1)
+            i -= 1
+        }
+    }
+    for id in c.order {
+        let k = id.to_u64()
+        let (body, unique) = c.loops[k].find_base(mut g, NIL)
+        let exit = c.find_exit(mut g, k, body, unique)
+        c.loops[k].exit = exit
+        c.loops[k].order_tails(g)
+        g.extend_body(mut body, exit, false)
+        c.loops[k].label_exit_edges(g, body, unique)
+        g.clear_marks(body)
+    }
+    c
+}
+
+fn LoopBody.update(mut l: LoopBody, g: BlockGraph) -> u32 {
+    l.head = g.top(l.head)
+    for i in 0..l.tails.len() {
+        let b = g.top(l.tails[i])
+        l.tails[i] = b
+        if b != l.head { return b }
+    }
+    if g.out_index(l.head, l.head).is_some() { l.head } else { NIL }
+}
+fn LoopBody.mark_exits(l: LoopBody, mut g: BlockGraph, on: bool) {
+    for e in l.exits {
+        if e.current(g) is .Some(pair) {
+            let (a, slot) = pair
+            if on { g.edge_flags(a, slot, LOOP_EXIT, 0) }
+            else { g.edge_flags(a, slot, 0, LOOP_EXIT) }
+        }
+    }
+}
+fn LoopBody.emit_likely_edges(mut l: LoopBody, g: BlockGraph, mut likely: Vec<FloatingEdge>) {
+    if l.exit != NIL { l.exit = g.top(l.exit) }
+    for i in 0..l.tails.len() {
+        let b = g.top(l.tails[i])
+        l.tails[i] = b
+        if b == l.exit { l.exit = NIL }
+    }
+    let hold = NIL
+    for i in 0..l.exits.len() {
+        let .Some(pair) = l.exits[i].current(g) else { continue }
+        let (a, slot) = pair
+        let b = g.succ(a, slot)
+        if i + 1 == l.exits.len() && b == l.exit { hold = a }
+        else { likely.push(FloatingEdge { top: a, bottom: b }) }
+    }
+    for j in 0..l.tails.len() {
+        let i = l.tails.len() - 1 - j
+        if i == 0 && hold != NIL { likely.push(FloatingEdge { top: hold, bottom: l.exit }) }
+        let a = l.tails[i]
+        for e in g.blocks[a.to_u64()].outgoing {
+            if e.point == l.head { likely.push(FloatingEdge { top: a, bottom: l.head }) }
+        }
+    }
+}
+fn BlockGraph.clip_extra_roots(mut g: BlockGraph) -> bool {
+    for i in 1..g.order.len() {
+        let root = g.order[i]
+        if g.nin(root) != 0 { continue }
+        let body: Vec<u32> = []
+        g.mark_once(root, mut body)
+        g.extend_body(mut body, NIL, true)
+        let change = false
+        for a in body {
+            for j in 0..g.nout(a) {
+                let b = g.succ(a, j)
+                if !g.blocks[b.to_u64()].mark {
+                    g.set_goto_branch(a, j)
+                    change = true
+                }
+            }
+        }
+        g.clear_marks(body)
+        if change { return true }
+    }
+    false
+}
+fn CollapseStructure.update_loop_body(mut c: CollapseStructure, mut g: BlockGraph) -> bool fails { Error } {
+    if c.final_trace { return false }
+    let bottom = NIL
+    let head = NIL
+    while c.cursor < c.order.len() {
+        let k = c.order[c.cursor].to_u64()
+        bottom = c.loops[k].update(g)
+        if bottom != NIL {
+            head = c.loops[k].head
+            if bottom == head {
+                c.likely = [FloatingEdge { top: head, bottom: head }]
+                c.pos = 0
+                c.full = true
+                return true
+            }
+            if !c.full || c.pos < c.likely.len() { break }
+        }
+        c.cursor += 1
+        c.full = false
+        bottom = NIL
+    }
+    if c.full && c.pos < c.likely.len() { return true }
+    c.pos = 0
+    c.full = true
+    if bottom != NIL {
+        let k = c.order[c.cursor].to_u64()
+        c.loops[k].mark_exits(mut g, true)
+        errdefer { c.loops[k].mark_exits(mut g, false) }
+        c.likely = TraceDAG.push_branches(g, [head], bottom)?
+        c.loops[k].emit_likely_edges(g, mut c.likely)
+        c.loops[k].mark_exits(mut g, false)
+    } else {
+        let starts: Vec<u32> = []
+        for a in g.order { if g.nin(a) == 0 { starts.push(a) } }
+        c.likely = TraceDAG.push_branches(g, starts, NIL)?
+        if c.likely.is_empty() {
+            c.final_trace = true
+            return false
+        }
+    }
+    true
+}
+fn CollapseStructure.select_goto(mut c: CollapseStructure, mut g: BlockGraph) -> u32 fails { Error } {
+    while c.update_loop_body(mut g)? {
+        while c.pos < c.likely.len() {
+            let e = c.likely[c.pos]
+            c.pos += 1
+            if e.current(g) is .Some(pair) {
+                let (a, i) = pair
+                g.set_goto_branch(a, i)
+                return a
+            }
+        }
+    }
+    if !g.clip_extra_roots() { fail Error.NoCollapse }
+    NIL
+}
+pub fn BlockGraph.collapse_all<H: Conditions>(mut g: BlockGraph, mut h: H) fails { Error } {
+    g.changes = 0
+    let c = CollapseStructure.order_loop_bodies(mut g)
+    g.collapse_conditions(mut h)?
+    let isolated = g.collapse_internal(mut h, NIL)?
+    while isolated < g.order.len() {
+        let a = c.select_goto(mut g)?
+        isolated = g.collapse_internal(mut h, a)?
+    }
+}
+pub fn BlockGraph.structure(src: BlockGraph) -> BlockGraph fails { Error } {
+    let g = src.build_copy()
+    g.structure_loops()?
+    g.calc_forward_dominator()?
+    let h = PlainConditions {}
+    g.collapse_all(mut h)?
+    g
+}
+test "nested loops collapse with every copy retained" {
+    let g = BlockGraph.new()
+    for i in 0u32..5 { let _ = g.add_block(i) }
+    g.add_edge(0, 1, 0)
+    g.add_edge(0, 4, 0)
+    g.add_edge(1, 2, 0)
+    g.add_edge(1, 3, 0)
+    g.add_edge(2, 1, 0)
+    g.add_edge(3, 0, 0)
+    let tree = g.structure()?
+    tree.check_edges()?
+    assert tree.order.len() == 1
+    assert tree.blocks[tree.order[0].to_u64()].kind == .List
+}

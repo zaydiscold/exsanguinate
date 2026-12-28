@@ -1,0 +1,273 @@
+/// block.cc and blockaction.cc. Switch cases, complements and final control flow.
+namespace dblocks
+
+@derive(Copy)
+pub struct CaseOrder {
+    pub block: u32
+    pub basic: u32
+    pub slot: u64
+    pub is_exit: bool
+    pub is_default: bool
+    pub goto_type: u32
+    pub chain: u32 = NIL
+    pub label: u64 = 0
+    pub depth: i64 = 0
+}
+pub fn BlockGraph.exit_leaf(g: BlockGraph, id: u32) -> u32 {
+    let a = id
+    loop {
+        match g.blocks[a.to_u64()].kind {
+            .Copy | .Plain => return a,
+            .Goto | .MultiGoto | .IfGoto => a = g.blocks[a.to_u64()].children[0],
+            .List => a = g.blocks[a.to_u64()].children[g.blocks[a.to_u64()].children.len() - 1],
+            _ => return NIL,
+        }
+    }
+}
+
+fn BlockGraph.grab_case_basic(g: BlockGraph, a: u32, cases: Vec<u32>) -> Vec<CaseOrder> fails { Error } {
+    let dispatch = g.exit_leaf(a)
+    if dispatch == NIL || g.blocks[dispatch.to_u64()].kind != .Copy { fail Error.BadTree }
+    let result: Vec<CaseOrder> = []
+    let n = cases.len() - 1
+    for i in 0..(n + g.blocks[a.to_u64()].targets.len()) {
+        let b = if i < n { cases[i + 1] } else { g.blocks[a.to_u64()].targets[i - n] }
+        let leaf = g.front_leaf(b)
+        let slot = 0u64
+        while slot < g.blocks[dispatch.to_u64()].dispatch.len() && g.blocks[dispatch.to_u64()].dispatch[slot].point != leaf {
+            slot += 1
+        }
+        if slot == g.blocks[dispatch.to_u64()].dispatch.len() { fail Error.BadEdge }
+        let default_edge = (g.blocks[dispatch.to_u64()].dispatch[slot].label & DEFAULT) != 0
+        let gt = if i < n { 0u32 } else { 1u32 }
+        result.push(CaseOrder { block: b, basic: leaf, slot: slot, is_exit: gt == 0 && g.nout(b) == 1,
+                                is_default: default_edge, goto_type: gt })
+    }
+    for i in 0..n {
+        let b = result[i].block
+        if g.blocks[b.to_u64()].kind != .Goto { continue }
+        let target = g.front_leaf(g.blocks[b.to_u64()].targets[0])
+        for j in 0..n {
+            if result[j].basic == target {
+                result[i].chain = j.to_u32()
+                break
+            }
+        }
+    }
+    result
+}
+
+/// The caller looks up the first label for each case by original block index.
+pub fn BlockGraph.order_cases(mut g: BlockGraph, a: u32, labels: Map<u32, u64>) {
+    let n = g.blocks[a.to_u64()].cases.len()
+    for i in 0..n {
+        let j = g.blocks[a.to_u64()].cases[i].chain
+        while j != NIL && g.blocks[a.to_u64()].cases[j.to_u64()].depth == 0 {
+            g.blocks[a.to_u64()].cases[j.to_u64()].depth = -1
+            j = g.blocks[a.to_u64()].cases[j.to_u64()].chain
+        }
+    }
+    for i in 0..n {
+        let c = g.blocks[a.to_u64()].cases[i]
+        if c.depth != 0 { continue }
+        let .Some(label) = labels.lookup(g.blocks[c.basic.to_u64()].original) else { continue }
+        g.blocks[a.to_u64()].cases[i].label = label
+        let j = c.chain
+        let depth = 1i64
+        while j != NIL && g.blocks[a.to_u64()].cases[j.to_u64()].depth <= 0 {
+            g.blocks[a.to_u64()].cases[j.to_u64()].label = label
+            g.blocks[a.to_u64()].cases[j.to_u64()].depth = depth
+            depth += 1
+            j = g.blocks[a.to_u64()].cases[j.to_u64()].chain
+        }
+    }
+    for i in 1..n {
+        let c = g.blocks[a.to_u64()].cases[i]
+        let j = i
+        while j > 0 {
+            let prev = g.blocks[a.to_u64()].cases[j - 1]
+            if prev.label < c.label || (prev.label == c.label && prev.depth <= c.depth) { break }
+            g.blocks[a.to_u64()].cases[j] = prev
+            j -= 1
+        }
+        g.blocks[a.to_u64()].cases[j] = c
+    }
+}
+
+fn BlockGraph.scope_node(mut g: BlockGraph, a: u32, exit: u32, outer: u32) {
+    let kind = g.blocks[a.to_u64()].kind
+    let n = g.blocks[a.to_u64()].children.len()
+    if n == 0 { return }
+    let first = g.blocks[a.to_u64()].children[0]
+    if kind == .Goto || kind == .IfGoto {
+        let target = g.blocks[a.to_u64()].targets[0]
+        let idx = g.blocks[target.to_u64()].index
+        if idx == outer { g.blocks[a.to_u64()].goto_type = 2 }
+        g.scope_node(first, if kind == .Goto { idx } else { NIL }, outer)
+    } else if kind == .Switch {
+        g.scope_node(first, NIL, exit)
+        for i in 0..g.blocks[a.to_u64()].cases.len() {
+            let c = g.blocks[a.to_u64()].cases[i]
+            if c.goto_type == 0 { g.scope_node(c.block, exit, exit) }
+            else if g.blocks[c.block.to_u64()].index == exit { g.blocks[a.to_u64()].cases[i].goto_type = 2 }
+        }
+    } else {
+        for i in 0..n {
+            let b = g.blocks[a.to_u64()].children[i]
+            let after = if i + 1 == n { exit } else { g.blocks[g.blocks[a.to_u64()].children[i + 1].to_u64()].index }
+            let head = g.blocks[first.to_u64()].index
+            match kind {
+                .MultiGoto | .Condition => g.scope_node(b, NIL, outer),
+                .ProperIf | .IfElse => g.scope_node(b, if i == 0 { NIL } else { exit }, outer),
+                .WhileDo => g.scope_node(b, if i == 0 { NIL } else { head }, exit),
+                .DoWhile => g.scope_node(b, NIL, exit),
+                .InfLoop => g.scope_node(b, head, exit),
+                _ => g.scope_node(b, after, outer),
+            }
+        }
+    }
+}
+pub fn BlockGraph.scope_break(mut g: BlockGraph, exit: u32, loop_exit: u32) {
+    for i in 0..g.order.len() {
+        let a = g.order[i]
+        let after = if i + 1 == g.order.len() { exit } else { g.blocks[g.order[i + 1].to_u64()].index }
+        g.scope_node(a, after, loop_exit)
+    }
+}
+
+fn BlockGraph.following(g: BlockGraph, list: Vec<u32>, a: u32) -> u32 {
+    for i in 1..list.len() {
+        if list[i - 1] == a { return g.front_leaf(list[i]) }
+    }
+    NIL
+}
+pub fn BlockGraph.next_flow_after(g: BlockGraph, id: u32) -> u32 {
+    let a = id
+    loop {
+        let p = g.blocks[a.to_u64()].parent
+        if p == NIL { return g.following(g.order, a) }
+        let first = g.blocks[p.to_u64()].children[0]
+        match g.blocks[p.to_u64()].kind {
+            .Goto => return g.front_leaf(g.blocks[p.to_u64()].targets[0]),
+            .Condition | .MultiGoto | .DoWhile => return NIL,
+            .IfElse | .ProperIf | .IfGoto => { if first == a { return NIL } },
+            .WhileDo => return if first == a { NIL } else { g.front_leaf(first) },
+            .InfLoop => return g.front_leaf(first),
+            .Switch => {
+                if first == a || g.blocks[a.to_u64()].kind != .Goto { return NIL }
+                for i in 1..g.blocks[p.to_u64()].cases.len() {
+                    if g.blocks[p.to_u64()].cases[i - 1].block == a { return g.front_leaf(g.blocks[p.to_u64()].cases[i].block) }
+                }
+            },
+            _ => {
+                let next = g.following(g.blocks[p.to_u64()].children, a)
+                if next != NIL { return next }
+            },
+        }
+        a = p
+    }
+}
+pub fn BlockGraph.mark_unstructured(mut g: BlockGraph) {
+    for a in 0u32..g.blocks.len().to_u32() {
+        let kind = g.blocks[a.to_u64()].kind
+        if (kind == .Goto || kind == .IfGoto) && g.blocks[a.to_u64()].goto_type == 1 {
+            let t = g.front_leaf(g.blocks[a.to_u64()].targets[0])
+            if kind == .IfGoto || t != g.next_flow_after(a) { g.blocks[t.to_u64()].flags |= UNSTRUCTURED_TARGET }
+        } else if kind == .Switch {
+            for i in 0..g.blocks[a.to_u64()].cases.len() {
+                let c = g.blocks[a.to_u64()].cases[i]
+                if c.goto_type == 1 { g.blocks[c.basic.to_u64()].flags |= UNSTRUCTURED_TARGET }
+            }
+        }
+    }
+}
+fn BlockGraph.bump(mut g: BlockGraph, a: u32, on: bool) {
+    let k = g.blocks[a.to_u64()].kind
+    let inherit = on || k == .WhileDo || k == .DoWhile || k == .InfLoop
+    if on { g.blocks[a.to_u64()].flags |= LABEL_BUMP }
+    else if inherit { g.blocks[a.to_u64()].flags &= ~LABEL_BUMP }
+    for i in 0..g.blocks[a.to_u64()].children.len() {
+        let b = g.blocks[a.to_u64()].children[i]
+        g.bump(b, i == 0 && inherit)
+    }
+}
+pub fn BlockGraph.mark_label_bump_up(mut g: BlockGraph) {
+    for i in 0..g.order.len() {
+        let a = g.order[i]
+        g.bump(a, false)
+    }
+}
+fn BlockGraph.transform_node<H: Conditions>(g: BlockGraph, mut h: H, a: u32) {
+    for b in g.blocks[a.to_u64()].children { g.transform_node(mut h, b) }
+    if g.blocks[a.to_u64()].kind == .WhileDo && !g.has(a, OVERFLOW) { h.final_transform(g, a) }
+}
+pub fn BlockGraph.final_transform<H: Conditions>(g: BlockGraph, mut h: H) {
+    for a in g.order { g.transform_node(mut h, a) }
+}
+fn BlockGraph.flip_test<H: Conditions>(g: BlockGraph, mut h: H, a: u32, mut ops: Vec<u32>) -> u32 {
+    match g.blocks[a.to_u64()].kind {
+        .Copy => h.flip_in_place_test(g.blocks[a.to_u64()].original, mut ops),
+        .List => g.flip_test(mut h, g.blocks[a.to_u64()].children[g.blocks[a.to_u64()].children.len() - 1], mut ops),
+        .Condition => {
+            let left = g.flip_test(mut h, g.blocks[a.to_u64()].children[0], mut ops)
+            if left == 2 || g.flip_test(mut h, g.blocks[a.to_u64()].children[1], mut ops) == 2 { return 2 }
+            left
+        },
+        _ => 2,
+    }
+}
+fn BlockGraph.flip_execute<H: Conditions>(mut g: BlockGraph, mut h: H, a: u32) {
+    match g.blocks[a.to_u64()].kind {
+        .Copy => h.flip_in_place_execute(g.blocks[a.to_u64()].original),
+        .List => {
+            let b = g.blocks[a.to_u64()].children[g.blocks[a.to_u64()].children.len() - 1]
+            g.flip_execute(mut h, b)
+        },
+        .Condition => {
+            g.complement_opcode(a)
+            for i in 0..2 {
+                let b = g.blocks[a.to_u64()].children[i]
+                g.flip_execute(mut h, b)
+            }
+        },
+        _ => {},
+    }
+}
+pub fn BlockGraph.prefer_complement<H: Conditions>(mut g: BlockGraph, mut h: H) -> u32 {
+    let queue = g.order.slice(0, g.order.len())
+    let i = 0u64
+    let changes = 0u32
+    while i < queue.len() {
+        let a = queue[i]
+        i += 1
+        for b in g.blocks[a.to_u64()].children { queue.push(b) }
+        if g.blocks[a.to_u64()].kind != .IfElse { continue }
+        let cond = g.blocks[a.to_u64()].children[0]
+        let ops: Vec<u32> = []
+        if g.flip_test(mut h, cond, mut ops) != 0 { continue }
+        g.flip_execute(mut h, cond)
+        h.apply_flips(ops)
+        exchange(mut g.blocks[a.to_u64()].children, 1, 2)
+        changes += 1
+    }
+    changes
+}
+
+/// ActionNormalizeBranches runs on the basic graph, before build_copy.
+/// The callback edits the operation and dblocks edits its two outgoing slots.
+pub fn BlockGraph.normalize_branches<H: Conditions>(mut g: BlockGraph, mut h: H) -> u32 {
+    let changed = 0u32
+    let ops: Vec<u32> = []
+    for i in 0..g.order.len() {
+        let a = g.order[i]
+        if g.nout(a) != 2 || g.blocks[a.to_u64()].kind != .Plain { continue }
+        let index = g.blocks[a.to_u64()].index
+        ops.clear()
+        if h.flip_in_place_test(index, mut ops) != 0 { continue }
+        h.apply_flips(ops)
+        h.flip_in_place_execute(index)
+        g.swap_edges(a)
+        changed += 1
+    }
+    changed
+}

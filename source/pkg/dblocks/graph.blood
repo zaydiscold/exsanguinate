@@ -1,0 +1,229 @@
+/// block.cc and block.hh. Stable handles survive reordering and contraction.
+namespace dblocks
+
+pub const NIL: u32 = 0xffff_ffff
+pub const GOTO: u32 = 1
+pub const LOOP: u32 = 2
+pub const DEFAULT: u32 = 4
+pub const IRREDUCIBLE: u32 = 8
+pub const TREE: u32 = 16
+pub const FORWARD: u32 = 32
+pub const CROSS: u32 = 64
+pub const BACK: u32 = 128
+pub const LOOP_EXIT: u32 = 256
+const UNSTRUCT: u32 = IRREDUCIBLE | GOTO
+const NONDECISION: u32 = UNSTRUCT | BACK
+const NONDAG: u32 = NONDECISION | LOOP_EXIT
+
+pub const SWITCH_OUT: u32 = 0x10
+pub const UNSTRUCTURED_TARGET: u32 = 0x20
+pub const ENTRY: u32 = 0x200
+pub const GOTO_OUT: u32 = 0x400
+pub const GOTO_IN: u32 = 0x800
+pub const LABEL_BUMP: u32 = 0x1000
+pub const DO_NOTHING: u32 = 0x2000
+pub const DEAD: u32 = 0x4000
+pub const OVERFLOW: u32 = 0x8000
+pub const FLIP: u32 = 0x10000
+pub const JOINED: u32 = 0x20000
+pub const DUPLICATE: u32 = 0x40000
+
+@derive(Copy, Eq, Show)
+pub enum Error { BadXml, BadEdge, BadIndex, BadTree, BadCondition, NoCollapse, TraceStalled }
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    Plain, Graph, Copy, Goto, MultiGoto, List, Condition, IfGoto, ProperIf,
+    IfElse, WhileDo, DoWhile, InfLoop, Switch,
+}
+
+@derive(Copy)
+pub struct BlockEdge { pub point: u32, pub rev: u64, pub label: u32 = 0 }
+
+pub struct FlowBlock {
+    pub index: u32
+    pub original: u32 = NIL
+    pub kind: Kind = .Plain
+    pub parent: u32 = NIL
+    pub flags: u32 = 0
+    pub incoming: Vec<BlockEdge> = []
+    pub outgoing: Vec<BlockEdge> = []
+    pub children: Vec<u32> = []
+    pub targets: Vec<u32> = []
+    pub cases: Vec<CaseOrder> = []
+    pub dispatch: Vec<BlockEdge> = []
+    pub goto_type: u32 = 1
+    pub default_goto: bool = false
+    pub opcode: str = ""
+    pub idom: u32 = NIL
+    pub numdesc: u32 = 0
+    pre: u32 = NIL
+    representative: u32 = NIL
+    mark: bool = false
+    visits: u64 = 0
+}
+
+pub struct BlockGraph {
+    pub blocks: Vec<FlowBlock> = []
+    pub order: Vec<u32> = []
+    pub roots: Vec<u32> = []
+    pub changes: u32 = 0
+    pub index: u32 = 0
+}
+
+pub fn BlockGraph.new() -> BlockGraph { BlockGraph {} }
+
+pub fn BlockGraph.add_block(mut g: BlockGraph, index: u32) -> u32 {
+    let id = g.blocks.len().to_u32()
+    if g.order.is_empty() || index < g.index { g.index = index }
+    g.blocks.push(FlowBlock { index: index })
+    g.order.push(id)
+    id
+}
+
+pub fn BlockGraph.build_copy(src: BlockGraph) -> BlockGraph {
+    let g = BlockGraph.new()
+    let ids = Vec.filled<u32>(src.blocks.len(), NIL)
+    for a in src.order {
+        let id = g.add_block(src.blocks[a.to_u64()].index)
+        ids[a.to_u64()] = id
+        g.blocks[id.to_u64()].original = src.blocks[a.to_u64()].index
+        g.blocks[id.to_u64()].kind = .Copy
+        g.blocks[id.to_u64()].flags = src.blocks[a.to_u64()].flags
+        if src.nout(a) > 2 { g.blocks[id.to_u64()].flags |= SWITCH_OUT }
+        g.blocks[id.to_u64()].numdesc = src.blocks[a.to_u64()].numdesc
+    }
+    for a in src.order {
+        let id = ids[a.to_u64()]
+        for e in src.blocks[a.to_u64()].incoming {
+            g.blocks[id.to_u64()].incoming.push(BlockEdge { point: ids[e.point.to_u64()], rev: e.rev, label: e.label })
+        }
+        for e in src.blocks[a.to_u64()].outgoing {
+            g.blocks[id.to_u64()].outgoing.push(BlockEdge { point: ids[e.point.to_u64()], rev: e.rev, label: e.label })
+        }
+        let dom = src.blocks[a.to_u64()].idom
+        if dom != NIL { g.blocks[id.to_u64()].idom = ids[dom.to_u64()] }
+        if g.has(id, SWITCH_OUT) {
+            g.blocks[id.to_u64()].dispatch = g.blocks[id.to_u64()].outgoing.slice(0, g.nout(id))
+        }
+    }
+    for root in src.roots { g.roots.push(ids[root.to_u64()]) }
+    g
+}
+
+pub fn BlockGraph.nin(g: BlockGraph, a: u32) -> u64 { g.blocks[a.to_u64()].incoming.len() }
+pub fn BlockGraph.nout(g: BlockGraph, a: u32) -> u64 { g.blocks[a.to_u64()].outgoing.len() }
+pub fn BlockGraph.pred(g: BlockGraph, a: u32, i: u64) -> u32 { g.blocks[a.to_u64()].incoming[i].point }
+pub fn BlockGraph.succ(g: BlockGraph, a: u32, i: u64) -> u32 { g.blocks[a.to_u64()].outgoing[i].point }
+pub fn BlockGraph.has(g: BlockGraph, a: u32, mask: u32) -> bool { (g.blocks[a.to_u64()].flags & mask) != 0 }
+pub fn BlockGraph.out_flag(g: BlockGraph, a: u32, i: u64, mask: u32) -> bool {
+    (g.blocks[a.to_u64()].outgoing[i].label & mask) != 0
+}
+pub fn BlockGraph.in_flag(g: BlockGraph, a: u32, i: u64, mask: u32) -> bool {
+    (g.blocks[a.to_u64()].incoming[i].label & mask) != 0
+}
+pub fn BlockGraph.out_index(g: BlockGraph, a: u32, b: u32) -> Option<u64> {
+    for i in 0..g.nout(a) { if g.succ(a, i) == b { return .Some(i) } }
+    .None
+}
+pub fn BlockGraph.in_index(g: BlockGraph, a: u32, b: u32) -> Option<u64> {
+    for i in 0..g.nin(a) { if g.pred(a, i) == b { return .Some(i) } }
+    .None
+}
+pub fn BlockGraph.add_edge(mut g: BlockGraph, a: u32, b: u32, label: u32) {
+    let i = g.nout(a)
+    let j = g.nin(b)
+    g.blocks[a.to_u64()].outgoing.push(BlockEdge { point: b, rev: j, label: label })
+    g.blocks[b.to_u64()].incoming.push(BlockEdge { point: a, rev: i, label: label })
+}
+pub fn BlockGraph.edge_flags(mut g: BlockGraph, a: u32, i: u64, set: u32, clear: u32) {
+    let e = g.blocks[a.to_u64()].outgoing[i]
+    let b = e.point
+    g.blocks[a.to_u64()].outgoing[i].label = (e.label & ~clear) | set
+    let prior = g.blocks[b.to_u64()].incoming[e.rev].label
+    g.blocks[b.to_u64()].incoming[e.rev].label = (prior & ~clear) | set
+}
+pub fn BlockGraph.set_goto_branch(mut g: BlockGraph, a: u32, i: u64) {
+    let b = g.succ(a, i)
+    g.edge_flags(a, i, GOTO, 0)
+    g.blocks[a.to_u64()].flags |= GOTO_OUT
+    g.blocks[b.to_u64()].flags |= GOTO_IN
+}
+pub fn BlockGraph.swap_edges(mut g: BlockGraph, a: u32) {
+    let e = g.blocks[a.to_u64()].outgoing[0]
+    let f = g.blocks[a.to_u64()].outgoing[1]
+    g.blocks[a.to_u64()].outgoing[0] = f
+    g.blocks[a.to_u64()].outgoing[1] = e
+    g.blocks[e.point.to_u64()].incoming[e.rev].rev = 1
+    g.blocks[f.point.to_u64()].incoming[f.rev].rev = 0
+    g.blocks[a.to_u64()].flags ^= FLIP
+}
+fn BlockGraph.cut_in(mut g: BlockGraph, a: u32, i: u64) {
+    let _ = g.blocks[a.to_u64()].incoming.remove(i) ?? return
+    for j in i..g.nin(a) {
+        let e = g.blocks[a.to_u64()].incoming[j]
+        g.blocks[e.point.to_u64()].outgoing[e.rev].rev = j
+    }
+}
+fn BlockGraph.cut_out(mut g: BlockGraph, a: u32, i: u64) {
+    let _ = g.blocks[a.to_u64()].outgoing.remove(i) ?? return
+    for j in i..g.nout(a) {
+        let e = g.blocks[a.to_u64()].outgoing[j]
+        g.blocks[e.point.to_u64()].incoming[e.rev].rev = j
+    }
+}
+pub fn BlockGraph.remove_out(mut g: BlockGraph, a: u32, i: u64) {
+    let e = g.blocks[a.to_u64()].outgoing[i]
+    g.cut_out(a, i)
+    g.cut_in(e.point, e.rev)
+}
+pub fn BlockGraph.replace_out(mut g: BlockGraph, a: u32, i: u64, to: u32) {
+    let e = g.blocks[a.to_u64()].outgoing[i]
+    g.cut_in(e.point, e.rev)
+    let rev = g.nin(to)
+    g.blocks[a.to_u64()].outgoing[i] = BlockEdge { point: to, rev: rev, label: e.label }
+    g.blocks[to.to_u64()].incoming.push(BlockEdge { point: a, rev: i, label: e.label })
+}
+pub fn BlockGraph.replace_in(mut g: BlockGraph, a: u32, i: u64, from: u32) {
+    let e = g.blocks[a.to_u64()].incoming[i]
+    g.cut_out(e.point, e.rev)
+    let rev = g.nout(from)
+    g.blocks[a.to_u64()].incoming[i] = BlockEdge { point: from, rev: rev, label: e.label }
+    g.blocks[from.to_u64()].outgoing.push(BlockEdge { point: a, rev: i, label: e.label })
+}
+pub fn BlockGraph.front_leaf(g: BlockGraph, id: u32) -> u32 {
+    let a = id
+    while !g.blocks[a.to_u64()].children.is_empty() { a = g.blocks[a.to_u64()].children[0] }
+    a
+}
+pub fn BlockGraph.top(g: BlockGraph, id: u32) -> u32 {
+    let a = id
+    while g.blocks[a.to_u64()].parent != NIL { a = g.blocks[a.to_u64()].parent }
+    a
+}
+pub fn BlockGraph.calc_depth(g: BlockGraph, ancestor: u32, leaf: u32) -> u32 {
+    let a = leaf
+    let d = 0u32
+    while a != ancestor {
+        if a == NIL { return NIL }
+        d += 1
+        a = g.blocks[a.to_u64()].parent
+    }
+    d
+}
+pub fn BlockGraph.check_edges(g: BlockGraph) fails { Error } {
+    for a in 0..g.blocks.len() {
+        for i in 0..g.blocks[a].outgoing.len() {
+            let e = g.blocks[a].outgoing[i]
+            if e.point.to_u64() >= g.blocks.len() || e.rev >= g.nin(e.point) { fail Error.BadEdge }
+            let r = g.blocks[e.point.to_u64()].incoming[e.rev]
+            if r.point.to_u64() != a || r.rev != i { fail Error.BadEdge }
+        }
+        for i in 0..g.blocks[a].incoming.len() {
+            let e = g.blocks[a].incoming[i]
+            if e.point.to_u64() >= g.blocks.len() || e.rev >= g.nout(e.point) { fail Error.BadEdge }
+            let r = g.blocks[e.point.to_u64()].outgoing[e.rev]
+            if r.point.to_u64() != a || r.rev != i { fail Error.BadEdge }
+        }
+    }
+}

@@ -1,0 +1,233 @@
+/// block.cc. BlockMap, FlowBlock and BlockGraph XML.
+namespace dblocks
+
+fn kind_name(k: Kind) -> str {
+    match k {
+        .Plain => "plain",
+        .Copy => "copy",
+        .Graph => "graph",
+        .List => "list",
+        .Condition => "condition",
+        .IfGoto => "ifgoto",
+        .Goto => "goto",
+        .MultiGoto => "multigoto",
+        .ProperIf => "properif",
+        .IfElse => "ifelse",
+        .WhileDo => "whiledo",
+        .DoWhile => "dowhile",
+        .InfLoop => "infloop",
+        .Switch => "switch",
+    }
+}
+fn read_kind(s: str) -> Kind fails { Error } {
+    match s {
+        "plain" => .Plain,
+        "copy" => .Copy,
+        "graph" => .Graph,
+        "list" => .List,
+        "condition" => .Condition,
+        "ifgoto" => .IfGoto,
+        "goto" => .Goto,
+        "multigoto" => .MultiGoto,
+        "properif" => .ProperIf,
+        "ifelse" => .IfElse,
+        "whiledo" => .WhileDo,
+        "dowhile" => .DoWhile,
+        "infloop" => .InfLoop,
+        "switch" => .Switch,
+        "basic" => .Plain,
+        _ => fail Error.BadXml,
+    }
+}
+fn BlockGraph.write_block(g: BlockGraph, a: u32, kids: Vec<u32>, mut out: str) {
+    let index = if a == NIL { g.index } else { g.blocks[a.to_u64()].index }
+    out.push("<block index=\"$index\"")
+    if a != NIL {
+        if g.blocks[a.to_u64()].kind == .Copy { out.push(" altindex=\"${g.blocks[a.to_u64()].original}\"") }
+        if g.blocks[a.to_u64()].kind == .Condition { out.push(" opcode=\"${g.blocks[a.to_u64()].opcode}\"") }
+    }
+    if kids.is_empty() && (a == NIL || (g.nin(a) == 0 && g.blocks[a.to_u64()].targets.is_empty())) {
+        out.push("/>")
+        return
+    }
+    out.push(">")
+    for b in kids { out.push("<bhead index=\"${g.blocks[b.to_u64()].index}\" type=\"${kind_name(g.blocks[b.to_u64()].kind)}\"/>") }
+    for b in kids { g.write_block(b, g.blocks[b.to_u64()].children, mut out) }
+    if a != NIL {
+        for target in g.blocks[a.to_u64()].targets {
+            let leaf = g.front_leaf(target)
+            let depth = g.calc_depth(target, leaf)
+            out.push("<target index=\"${g.blocks[leaf.to_u64()].index}\" depth=\"$depth\"")
+            if g.blocks[a.to_u64()].kind != .MultiGoto { out.push(" type=\"0x${g.blocks[a.to_u64()].goto_type}\"") }
+            out.push("/>")
+        }
+        for e in g.blocks[a.to_u64()].incoming {
+            let src = e.point
+            out.push("<edge end=\"${g.blocks[src.to_u64()].index}\" rev=\"${e.rev}\"/>")
+        }
+    }
+    out.push("</block>")
+}
+pub fn BlockGraph.encode(g: BlockGraph) -> str {
+    let out = ""
+    g.write_block(NIL, g.order, mut out)
+    out
+}
+@derive(Copy)
+struct TargetRef { owner: u32, index: u32, depth: u32 }
+struct Decoder {
+    scan: xml.Scanner
+    targets: Vec<TargetRef> = []
+    leaves: Map<u32, u32>
+    remaining: u64
+}
+fn attr(t: xml.Token, src: [u8], key: str) -> str fails { Error } {
+    let .Some(a) = t.attr(src, key) else { fail Error.BadXml }
+    a.value(src)
+}
+fn number(t: xml.Token, src: [u8], key: str) -> u32 fails { Error } {
+    let s = attr(t, src, key)?
+    let n = std.num.parse_u64(s) ?? fail Error.BadIndex
+    if n >= NIL.to_u64() { fail Error.BadIndex }
+    n.to_u32()
+}
+fn Decoder.next(mut d: Decoder, src: [u8]) -> Option<xml.Token> fails { Error } {
+    loop {
+        let step = d.scan.next() ?? fail Error.BadXml
+        match step {
+            .NeedMore => fail Error.BadXml,
+            .Eof => return .None,
+            .Token { token } => {
+                if token.kind == .Comment || token.kind == .Pi { continue }
+                if token.kind == .Text && xml.decode(token.content(src)).trim() == "" { continue }
+                return .Some(token)
+            },
+        }
+    }
+}
+fn Decoder.finish_tag(mut d: Decoder, src: [u8], t: xml.Token, tag: str) fails { Error } {
+    if t.kind == .EmptyTag { return }
+    let .Some(end) = d.next(src)? else { fail Error.BadXml }
+    if end.kind != .EndTag || !end.named(src, tag) { fail Error.BadXml }
+}
+fn Decoder.read_edge(mut d: Decoder, src: [u8], t: xml.Token, mut g: BlockGraph, a: u32, level: Map<u32, u32>) fails { Error } {
+    let b = level.get(number(t, src, "end")?) ?? fail Error.BadEdge
+    let rev = number(t, src, "rev")?.to_u64()
+    while g.nout(b) <= rev {
+        if d.remaining == 0 { fail Error.BadEdge }
+        d.remaining -= 1
+        g.blocks[b.to_u64()].outgoing.push(BlockEdge { point: NIL, rev: 0 })
+    }
+    if g.blocks[b.to_u64()].outgoing[rev].point != NIL { fail Error.BadEdge }
+    let slot = g.nin(a)
+    g.blocks[b.to_u64()].outgoing[rev] = BlockEdge { point: a, rev: slot }
+    g.blocks[a.to_u64()].incoming.push(BlockEdge { point: b, rev: rev })
+    d.finish_tag(src, t, "edge")?
+}
+fn Decoder.read_target(mut d: Decoder, src: [u8], t: xml.Token, mut g: BlockGraph, a: u32) fails { Error } {
+    let index = number(t, src, "index")?
+    let depth = number(t, src, "depth")?
+    d.targets.push(TargetRef { owner: a, index: index, depth: depth })
+    if g.blocks[a.to_u64()].kind != .MultiGoto {
+        g.blocks[a.to_u64()].goto_type = match attr(t, src, "type")? {
+            "0x1" | "1" => 1, "0x2" | "2" => 2, "0x4" | "4" => 4,
+            _ => fail Error.BadXml,
+        }
+    }
+    d.finish_tag(src, t, "target")?
+}
+fn Decoder.read_block(mut d: Decoder, src: [u8], start: xml.Token, mut g: BlockGraph, a: u32, level: Map<u32, u32>, depth: u64) fails { Error } {
+    if depth > 2048 || !start.named(src, "block") || (start.kind != .StartTag && start.kind != .EmptyTag) { fail Error.BadXml }
+    let index = number(start, src, "index")?
+    if a == NIL { g.index = index }
+    else {
+        if index != g.blocks[a.to_u64()].index { fail Error.BadIndex }
+        if g.blocks[a.to_u64()].kind == .Copy { g.blocks[a.to_u64()].original = number(start, src, "altindex")? }
+        if g.blocks[a.to_u64()].kind == .Condition {
+            let op = attr(start, src, "opcode")?
+            if op != "INT_OR" && op != "INT_AND" && op != "BOOL_AND" && op != "BOOL_OR" { fail Error.BadCondition }
+            g.blocks[a.to_u64()].opcode = op
+        }
+    }
+    let local: Map<u32, u32> = Map.new()
+    let kids: Vec<u32> = []
+    let pos = 0u64
+    if start.kind == .StartTag {
+        loop {
+            let .Some(t) = d.next(src)? else { fail Error.BadXml }
+            if t.kind == .EndTag {
+                if !t.named(src, "block") { fail Error.BadXml }
+                break
+            }
+            if t.kind != .StartTag && t.kind != .EmptyTag { fail Error.BadXml }
+            if t.named(src, "bhead") && pos == 0 {
+                let idx = number(t, src, "index")?
+                if local.contains(idx) { fail Error.BadIndex }
+                let kind = read_kind(attr(t, src, "type")?)?
+                let id = g.blocks.len().to_u32()
+                g.blocks.push(FlowBlock { index: idx, kind: kind, parent: a })
+                kids.push(id)
+                local.insert(idx, id)
+                d.finish_tag(src, t, "bhead")?
+            } else if t.named(src, "block") && pos < kids.len() {
+                d.read_block(src, t, mut g, kids[pos], local, depth + 1)?
+                pos += 1
+            } else if a != NIL && pos == kids.len() && t.named(src, "edge") {
+                d.read_edge(src, t, mut g, a, level)?
+            } else if a != NIL && pos == kids.len() && t.named(src, "target") {
+                d.read_target(src, t, mut g, a)?
+            } else { fail Error.BadXml }
+        }
+    }
+    if pos != kids.len() { fail Error.BadTree }
+    if a == NIL { g.order = kids }
+    else {
+        let n = kids.len()
+        let valid = match g.blocks[a.to_u64()].kind {
+            .Copy | .Plain => n == 0,
+            .Graph => true,
+            .Goto | .MultiGoto | .IfGoto | .InfLoop | .DoWhile => n == 1,
+            .WhileDo | .Condition | .ProperIf => n == 2,
+            .IfElse => n == 3,
+            .Switch | .List => n > 0,
+        }
+        if !valid { fail Error.BadTree }
+        if kids.is_empty() { d.leaves.insert(index, a) }
+        g.blocks[a.to_u64()].children = kids
+    }
+}
+pub fn decode(src: [u8]) -> BlockGraph fails { Error } {
+    let scan = xml.Scanner.new()
+    scan.push(src)
+    scan.finish()
+    let d = Decoder { scan: move scan, leaves: Map.new(), remaining: src.len() / 5 }
+    let g = BlockGraph.new()
+    let .Some(start) = d.next(src)? else { fail Error.BadXml }
+    let level: Map<u32, u32> = Map.new()
+    d.read_block(src, start, mut g, NIL, level, 0)?
+    if d.next(src)?.is_some() { fail Error.BadXml }
+    for target in d.targets {
+        let a = d.leaves.get(target.index) ?? fail Error.BadIndex
+        for _ in 0u32..target.depth {
+            a = g.blocks[a.to_u64()].parent
+            if a == NIL { fail Error.BadTree }
+        }
+        g.blocks[target.owner.to_u64()].targets.push(a)
+    }
+    for block in g.blocks {
+        let n = block.targets.len()
+        if block.kind == .Goto || block.kind == .IfGoto {
+            if n != 1 { fail Error.BadTree }
+        } else if block.kind != .MultiGoto && n > 0 { fail Error.BadTree }
+    }
+    g.check_edges()?
+    g
+}
+test "serialized forest keeps targets and reverse slots" {
+    let src = r#"<block index="0"><bhead index="0" type="plain"/><bhead index="1" type="plain"/><bhead index="2" type="plain"/><block index="0"/><block index="1"><edge end="0" rev="0"/><edge end="2" rev="0"/></block><block index="2"><edge end="0" rev="1"/><edge end="1" rev="0"/></block></block>"#
+    let g = decode(src)?
+    assert g.encode() == src
+    let s = g.structure()?.encode()
+    assert s.contains("ifgoto")
+    assert decode(s)?.encode() == s
+}

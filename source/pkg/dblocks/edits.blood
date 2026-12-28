@@ -1,0 +1,154 @@
+/// block.cc. Flat graph import and edits for function owners.
+namespace dblocks
+
+/// For repeated endpoints, pair the nth outgoing occurrence with the nth incoming one.
+pub fn from_adjacency(pred: Vec<Vec<u32>>, succ: Vec<Vec<u32>>) -> BlockGraph fails { Error } {
+    if pred.len() != succ.len() || pred.len() >= NIL.to_u64() { fail Error.BadIndex }
+    let g = BlockGraph.new()
+    for i in 0..pred.len() {
+        let _ = g.add_block(i.to_u32())
+        for a in pred[i] {
+            if a.to_u64() >= pred.len() { fail Error.BadEdge }
+            g.blocks[i].incoming.push(BlockEdge { point: a, rev: std.u64.MAX })
+        }
+    }
+    for i in 0..succ.len() {
+        let a = i.to_u32()
+        for b in succ[i] {
+            if b.to_u64() >= pred.len() { fail Error.BadEdge }
+            let slot = 0u64
+            while slot < g.nin(b) {
+                let e = g.blocks[b.to_u64()].incoming[slot]
+                if e.point == a && e.rev == std.u64.MAX { break }
+                slot += 1
+            }
+            if slot == g.nin(b) { fail Error.BadEdge }
+            let rev = g.nout(a)
+            g.blocks[b.to_u64()].incoming[slot].rev = rev
+            g.blocks[a.to_u64()].outgoing.push(BlockEdge { point: b, rev: slot })
+        }
+    }
+    g.check_edges()?
+    g
+}
+pub fn BlockGraph.set_default_switch(mut g: BlockGraph, a: u32, pos: u64) fails { Error } {
+    if pos >= g.nout(a) { fail Error.BadEdge }
+    for i in 0..g.nout(a) {
+        if g.out_flag(a, i, DEFAULT) { g.edge_flags(a, i, 0, DEFAULT) }
+    }
+    g.edge_flags(a, pos, DEFAULT, 0)
+}
+pub fn BlockGraph.set_start_block(mut g: BlockGraph, a: u32) fails { Error } {
+    let i = 0u64
+    while i < g.order.len() && g.order[i] != a { i += 1 }
+    if i == g.order.len() { fail Error.BadIndex }
+    let old = g.order[0]
+    g.blocks[old.to_u64()].flags &= ~ENTRY
+    while i > 0 {
+        exchange(mut g.order, i, i - 1)
+        i -= 1
+    }
+    g.blocks[a.to_u64()].flags |= ENTRY
+}
+pub fn BlockGraph.get_start_block(g: BlockGraph) -> u32 fails { Error } {
+    if g.order.is_empty() || !g.has(g.order[0], ENTRY) { fail Error.BadTree }
+    g.order[0]
+}
+pub fn BlockGraph.remove_edge(mut g: BlockGraph, a: u32, b: u32) fails { Error } {
+    let i = g.in_index(b, a) ?? fail Error.BadEdge
+    let rev = g.blocks[b.to_u64()].incoming[i].rev
+    g.remove_out(a, rev)
+}
+pub fn BlockGraph.move_out_edge(mut g: BlockGraph, a: u32, i: u64, b: u32) {
+    let e = g.blocks[a.to_u64()].outgoing[i]
+    g.replace_in(e.point, e.rev, b)
+}
+pub fn BlockGraph.remove_block(mut g: BlockGraph, a: u32) fails { Error } {
+    if !g.order.contains(a) { fail Error.BadIndex }
+    while g.nin(a) > 0 {
+        let e = g.blocks[a.to_u64()].incoming[0]
+        g.remove_out(e.point, e.rev)
+    }
+    while g.nout(a) > 0 { g.remove_out(a, 0) }
+    for i in 0..g.order.len() {
+        if g.order[i] == a {
+            let _ = g.order.remove(i) ?? fail Error.BadTree
+            break
+        }
+    }
+    g.blocks[a.to_u64()].flags |= DEAD
+    g.roots.clear()
+}
+pub fn BlockGraph.remove_from_flow(mut g: BlockGraph, a: u32) fails { Error } {
+    if g.nin(a) != 0 && g.nout(a) > 1 { fail Error.BadTree }
+    while g.nout(a) > 0 {
+        let last = g.nout(a) - 1
+        let b = g.succ(a, last)
+        if b == a { fail Error.BadTree }
+        g.remove_out(a, last)
+        while g.nin(a) > 0 {
+            let e = g.blocks[a.to_u64()].incoming[0]
+            g.replace_out(e.point, e.rev, b)
+        }
+    }
+}
+fn BlockGraph.replace_thru(mut g: BlockGraph, a: u32, i: u64, j: u64) {
+    let before = g.blocks[a.to_u64()].incoming[i]
+    let after = g.blocks[a.to_u64()].outgoing[j]
+    let x = before.point
+    let y = after.point
+    g.blocks[x.to_u64()].outgoing[before.rev].point = y
+    g.blocks[x.to_u64()].outgoing[before.rev].rev = after.rev
+    g.blocks[y.to_u64()].incoming[after.rev].point = x
+    g.blocks[y.to_u64()].incoming[after.rev].rev = before.rev
+    g.cut_in(a, i)
+    g.cut_out(a, j)
+}
+pub fn BlockGraph.remove_from_flow_split(mut g: BlockGraph, a: u32, flip: bool) fails { Error } {
+    if g.nin(a) != 2 || g.nout(a) != 2 || g.out_index(a, a).is_some() { fail Error.BadTree }
+    g.replace_thru(a, if flip { 0 } else { 1 }, 1)
+    g.replace_thru(a, 0, 0)
+}
+pub fn BlockGraph.splice_block(mut g: BlockGraph, a: u32) fails { Error } {
+    if g.nout(a) != 1 { fail Error.BadTree }
+    let b = g.succ(a, 0)
+    if a == b || g.nin(b) != 1 { fail Error.BadTree }
+    let flags = (g.blocks[a.to_u64()].flags & (UNSTRUCTURED_TARGET | ENTRY)) | (g.blocks[b.to_u64()].flags & SWITCH_OUT)
+    g.remove_out(a, 0)
+    while g.nout(b) > 0 { g.move_out_edge(b, 0, a) }
+    g.remove_block(b)?
+    g.blocks[a.to_u64()].flags = flags
+}
+pub fn BlockGraph.collect_reachable(g: BlockGraph, a: u32, unreachable: bool) -> Vec<u32> {
+    let result: Vec<u32> = [a]
+    let seen = Vec.filled<bool>(g.blocks.len(), false)
+    seen[a.to_u64()] = true
+    let i = 0u64
+    while i < result.len() {
+        let b = result[i]
+        i += 1
+        for e in g.blocks[b.to_u64()].outgoing {
+            if !seen[e.point.to_u64()] {
+                seen[e.point.to_u64()] = true
+                result.push(e.point)
+            }
+        }
+    }
+    if unreachable {
+        result.clear()
+        for b in g.order { if !seen[b.to_u64()] { result.push(b) } }
+    }
+    result
+}
+pub fn BlockGraph.restricted_by_conditional(g: BlockGraph, a: u32, cond: u32) -> bool {
+    if g.nin(a) == 1 { return true }
+    if g.blocks[a.to_u64()].idom != cond { return false }
+    let seen = false
+    for e in g.blocks[a.to_u64()].incoming {
+        if e.point == cond {
+            if seen { return false }
+            seen = true
+        } else if !g.dominates(a, e.point) { return false }
+    }
+    true
+}

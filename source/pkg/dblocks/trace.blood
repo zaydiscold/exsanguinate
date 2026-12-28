@@ -1,0 +1,233 @@
+/// blockaction.cc. TraceDAG branch lifetimes and unstructured edge selection.
+namespace dblocks
+
+@derive(Copy)
+pub struct FloatingEdge { pub top: u32, pub bottom: u32 }
+
+fn FloatingEdge.current(e: FloatingEdge, g: BlockGraph) -> Option<(u32, u64)> {
+    let a = g.top(e.top)
+    let .Some(i) = g.out_index(a, g.top(e.bottom)) else { return .None }
+    .Some((a, i))
+}
+
+priv struct BranchPoint {
+    parent: u32 = NIL
+    via: u32 = NIL
+    top: u32 = NIL
+    depth: u32 = 0
+    paths: Vec<u32> = []
+}
+
+@derive(Copy)
+priv struct BlockTrace {
+    bp: u32
+    bottom: u32
+    dest: u32
+    lump: u64 = 1
+    active: bool = true
+}
+
+pub struct TraceDAG {
+    finish: u32
+    points: Vec<BranchPoint> = []
+    traces: Vec<BlockTrace> = []
+    active: Vec<u32> = []
+    skipped: Vec<u64>
+}
+
+fn TraceDAG.add(mut d: TraceDAG, p: u32, dest: u32) {
+    let id = d.traces.len().to_u32()
+    let b = d.points[p.to_u64()].top
+    d.traces.push(BlockTrace { bp: p, bottom: b, dest: dest })
+    d.points[p.to_u64()].paths.push(id)
+    d.active.push(id)
+}
+
+fn TraceDAG.distance(d: TraceDAG, first: u32, second: u32) -> u32 {
+    let a = first
+    let b = second
+    let total = d.points[a.to_u64()].depth + d.points[b.to_u64()].depth
+    while a != b {
+        if d.points[a.to_u64()].depth > d.points[b.to_u64()].depth { a = d.points[a.to_u64()].parent }
+        else { b = d.points[b.to_u64()].parent }
+    }
+    total - 2 * d.points[a.to_u64()].depth
+}
+
+@derive(Copy)
+priv struct BadEdgeScore {
+    id: u32
+    siblings: u64 = 0
+    terminal: bool
+    distance: u32 = 0
+    depth: u32
+    dest: u32
+    origin: u64
+    path: u64
+}
+
+/// Distance zero represents C++ -1. A common branch point thus scores one.
+fn BadEdgeScore.better(a: BadEdgeScore, b: BadEdgeScore) -> bool {
+    if a.siblings != b.siblings { return a.siblings < b.siblings }
+    if a.terminal != b.terminal { return a.terminal }
+    if a.distance != b.distance { return a.distance > b.distance }
+    if a.depth != b.depth { return a.depth > b.depth }
+    if a.dest != b.dest { return a.dest < b.dest }
+    if a.origin != b.origin { return a.origin < b.origin }
+    a.path < b.path
+}
+
+fn TraceDAG.select_bad_edge(d: TraceDAG, g: BlockGraph) -> u32 fails { Error } {
+    let best = BadEdgeScore { id: NIL, terminal: false, depth: 0, dest: 0, origin: 0, path: 0 }
+    for id in d.active {
+        let t = d.traces[id.to_u64()]
+        if t.dest == NIL || t.bottom == NIL { continue }
+        let p = t.bp
+        let src = d.points[p.to_u64()].top
+        let dst = t.dest
+        let origin = if src == NIL { 0u64 } else { g.blocks[src.to_u64()].index.to_u64() + 1 }
+        let slot = 0u64
+        while d.points[p.to_u64()].paths[slot] != id { slot += 1 }
+        let score = BadEdgeScore { id: id, terminal: g.nout(dst) == 0, depth: d.points[p.to_u64()].depth,
+                                   dest: g.blocks[dst.to_u64()].index, origin: origin, path: slot }
+        for other in d.active {
+            let q = d.traces[other.to_u64()]
+            if other == id || q.dest != dst || q.bottom == NIL { continue }
+            if q.bp == p { score.siblings += 1 }
+            let dist = 1 + d.distance(p, q.bp)
+            if score.distance == 0 || score.distance > dist { score.distance = dist }
+        }
+        if best.id == NIL || score.better(best) { best = score }
+    }
+    if best.id == NIL { fail Error.TraceStalled }
+    best.id
+}
+
+fn TraceDAG.remove_active(mut d: TraceDAG, id: u32) fails { Error } {
+    d.traces[id.to_u64()].active = false
+    for i in 0..d.active.len() {
+        if d.active[i] == id {
+            let _ = d.active.remove(i) ?? fail Error.BadTree
+            return
+        }
+    }
+    fail Error.BadTree
+}
+
+fn TraceDAG.remove_trace(mut d: TraceDAG, id: u32, mut likely: Vec<FloatingEdge>) fails { Error } {
+    let t = d.traces[id.to_u64()]
+    let p = t.bp
+    likely.push(FloatingEdge { top: t.bottom, bottom: t.dest })
+    d.skipped[t.dest.to_u64()] += t.lump
+    if t.bottom != d.points[p.to_u64()].top {
+        d.traces[id.to_u64()] = BlockTrace { bp: p, bottom: NIL, dest: NIL, lump: 0 }
+        return
+    }
+    d.remove_active(id)?
+    for j in 0..d.points[p.to_u64()].paths.len() {
+        if d.points[p.to_u64()].paths[j] == id {
+            let _ = d.points[p.to_u64()].paths.remove(j) ?? fail Error.BadTree
+            return
+        }
+    }
+    fail Error.BadTree
+}
+
+fn TraceDAG.check_open(d: TraceDAG, g: BlockGraph, id: u32) -> bool {
+    let t = d.traces[id.to_u64()]
+    let a = t.dest
+    if a == NIL { return false }
+    if t.bp == 0 && t.bottom == NIL { return true }
+    if t.bp != 0 && a == d.finish { return false }
+    let ignore = t.lump + d.skipped[a.to_u64()]
+    let count = 0u64
+    for e in g.blocks[a.to_u64()].incoming {
+        if (e.label & NONDAG) == 0 { count += 1 }
+        if count > ignore { return false }
+    }
+    true
+}
+
+fn TraceDAG.open_branch(mut d: TraceDAG, g: BlockGraph, slot: u64) -> u64 fails { Error } {
+    let id = d.active[slot]
+    let t = d.traces[id.to_u64()]
+    let a = t.dest
+    let p = d.points.len().to_u32()
+    let depth = d.points[t.bp.to_u64()].depth + 1
+    let first = d.active.len()
+    for e in g.blocks[a.to_u64()].outgoing {
+        if (e.label & NONDAG) != 0 { continue }
+        if first == d.active.len() {
+            d.points.push(BranchPoint { parent: t.bp, via: id, top: a, depth: depth })
+        }
+        d.add(p, e.point)
+    }
+    if d.active.len() == first {
+        d.traces[id.to_u64()] = BlockTrace { bp: t.bp, bottom: NIL, dest: NIL, lump: 0 }
+        return slot
+    }
+    d.remove_active(id)?
+    first - 1
+}
+
+fn TraceDAG.retirement(d: TraceDAG, id: u32) -> Option<u32> {
+    let p = d.traces[id.to_u64()].bp
+    if d.points[p.to_u64()].paths[0] != id { return .None }
+    let exit = NIL
+    for j in d.points[p.to_u64()].paths {
+        let t = d.traces[j.to_u64()]
+        if !t.active { return .None }
+        if t.dest == NIL { continue }
+        if p == 0 || (exit != NIL && exit != t.dest) { return .None }
+        exit = t.dest
+    }
+    .Some(exit)
+}
+
+fn TraceDAG.retire(mut d: TraceDAG, p: u32, exit: u32) -> u64 fails { Error } {
+    let bottom = NIL
+    let lump = 0u64
+    for i in 0..d.points[p.to_u64()].paths.len() {
+        let id = d.points[p.to_u64()].paths[i]
+        if d.traces[id.to_u64()].dest != NIL {
+            lump += d.traces[id.to_u64()].lump
+            if bottom == NIL { bottom = d.traces[id.to_u64()].bottom }
+        }
+        d.remove_active(id)?
+    }
+    if p == 0 { return 0 }
+    let id = d.points[p.to_u64()].via
+    let parent = d.points[p.to_u64()].parent
+    d.traces[id.to_u64()] = BlockTrace { bp: parent, bottom: bottom, dest: exit, lump: lump }
+    d.active.push(id)
+    d.active.len() - 1
+}
+
+pub fn TraceDAG.push_branches(g: BlockGraph, roots: Vec<u32>, finish: u32) -> Vec<FloatingEdge> fails { Error } {
+    let d = TraceDAG { finish: finish, skipped: Vec.filled<u64>(g.blocks.len(), 0) }
+    d.points.push(BranchPoint {})
+    for a in roots { d.add(0, a) }
+    let likely: Vec<FloatingEdge> = []
+    let missed = 0u64
+    let pos = 0u64
+    while !d.active.is_empty() {
+        if pos == d.active.len() { pos = 0 }
+        let id = d.active[pos]
+        if missed >= d.active.len() {
+            let bad = d.select_bad_edge(g)?
+            d.remove_trace(bad, mut likely)?
+            pos = 0
+        } else if d.retirement(id) is .Some(exit) {
+            let p = d.traces[id.to_u64()].bp
+            pos = d.retire(p, exit)?
+        } else if d.check_open(g, id) {
+            pos = d.open_branch(g, pos)?
+        } else {
+            missed += 1
+            pos += 1
+            continue
+        }
+        missed = 0
+    }
+    likely
+}

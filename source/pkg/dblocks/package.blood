@@ -1,0 +1,7 @@
+/// Ghidra block.cc and blockaction.cc
+Package {
+    name: "dblocks"
+    src: "."
+    deps: [Dep { name: "xml" }]
+    caps: [.Stdio]
+}

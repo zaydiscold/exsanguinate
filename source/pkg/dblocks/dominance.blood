@@ -1,0 +1,303 @@
+/// block.cc. Spanning forest, reducibility and dominance.
+namespace dblocks
+
+fn exchange(mut v: Vec<u32>, i: u64, j: u64) {
+    let a = v[i]
+    v[i] = v[j]
+    v[j] = a
+}
+
+fn BlockGraph.discover(mut g: BlockGraph, a: u32, mut pre: Vec<u32>) {
+    g.blocks[a.to_u64()].pre = pre.len().to_u32()
+    g.blocks[a.to_u64()].numdesc = 1
+    pre.push(a)
+}
+
+fn BlockGraph.find_spanning_tree(mut g: BlockGraph) -> Vec<u32> fails { Error } {
+    let roots: Vec<u32> = []
+    let n = g.order.len()
+    for a in g.order { if g.nin(a) == 0 { roots.push(a) } }
+    if roots.is_empty() { roots.push(g.order[0]) }
+    let original = roots.len() - 1
+    exchange(mut roots, 0, original)
+    let pre: Vec<u32> = []
+    let post = Vec.filled<u32>(n, NIL)
+    let stack: Vec<u32> = []
+    let next = Vec.filled<u64>(g.blocks.len(), 0)
+    for pass in 0..2 {
+        pre.clear()
+        for a in g.order {
+            g.blocks[a.to_u64()].index = NIL
+            g.blocks[a.to_u64()].pre = NIL
+            g.blocks[a.to_u64()].representative = a
+            next[a.to_u64()] = 0
+            for j in 0..g.nout(a) { g.blocks[a.to_u64()].outgoing[j].label = 0 }
+            for j in 0..g.nin(a) { g.blocks[a.to_u64()].incoming[j].label = 0 }
+        }
+        let extra = false
+        let pos = 0u64
+        let left = n
+        let scan = 0u64
+        while pre.len() < n {
+            while pos < roots.len() && g.blocks[roots[pos].to_u64()].pre != NIL {
+                let _ = roots.remove(pos) ?? fail Error.BadTree
+            }
+            if pos == roots.len() {
+                while g.blocks[g.order[scan].to_u64()].pre != NIL { scan += 1 }
+                roots.push(g.order[scan])
+                extra = true
+            }
+            let start = roots[pos]
+            pos += 1
+            stack.push(start)
+            g.discover(start, mut pre)
+            while !stack.is_empty() {
+                let a = stack[stack.len() - 1]
+                let i = next[a.to_u64()]
+                if i == g.nout(a) {
+                    let _ = stack.pop() ?? fail Error.BadTree
+                    left -= 1
+                    g.blocks[a.to_u64()].index = left.to_u32()
+                    post[left] = a
+                    if !stack.is_empty() {
+                        let p = stack[stack.len() - 1]
+                        let count = g.blocks[a.to_u64()].numdesc
+                        g.blocks[p.to_u64()].numdesc += count
+                    }
+                    continue
+                }
+                next[a.to_u64()] += 1
+                let b = g.succ(a, i)
+                if g.blocks[b.to_u64()].pre == NIL {
+                    g.edge_flags(a, i, TREE, 0)
+                    stack.push(b)
+                    g.discover(b, mut pre)
+                } else if g.blocks[b.to_u64()].index == NIL {
+                    g.edge_flags(a, i, BACK | LOOP, 0)
+                } else if g.blocks[a.to_u64()].pre < g.blocks[b.to_u64()].pre {
+                    g.edge_flags(a, i, FORWARD, 0)
+                } else {
+                    g.edge_flags(a, i, CROSS, 0)
+                }
+            }
+        }
+        if !extra { break }
+        if pass == 1 { fail Error.BadTree }
+        let last = roots.len() - 1
+        exchange(mut roots, last, original)
+    }
+    let end = roots.len() - 1
+    exchange(mut roots, end, 0)
+    g.roots = roots
+    g.order = post
+    pre
+}
+
+fn BlockGraph.find_irreducible(mut g: BlockGraph, pre: Vec<u32>) -> (bool, bool) {
+    let rebuild = false
+    let found = false
+    let reach: Vec<u32> = []
+    for k in 0..pre.len() {
+        let x = pre[pre.len() - k - 1]
+        reach.clear()
+        for i in 0..g.nin(x) {
+            if !g.in_flag(x, i, BACK) { continue }
+            let y = g.pred(x, i)
+            if y == x { continue }
+            let a = g.blocks[y.to_u64()].representative
+            g.blocks[a.to_u64()].mark = true
+            reach.push(a)
+        }
+        let q = 0u64
+        while q < reach.len() {
+            let t = reach[q]
+            q += 1
+            for i in 0..g.nin(t) {
+                let e = g.blocks[t.to_u64()].incoming[i]
+                if (e.label & IRREDUCIBLE) != 0 { continue }
+                let y = g.blocks[e.point.to_u64()].representative
+                if g.blocks[y.to_u64()].pre < g.blocks[x.to_u64()].pre || g.blocks[y.to_u64()].pre >= g.blocks[x.to_u64()].pre + g.blocks[x.to_u64()].numdesc {
+                    found = true
+                    if (e.label & TREE) != 0 { rebuild = true }
+                    g.edge_flags(e.point, e.rev, IRREDUCIBLE, CROSS | FORWARD)
+                } else if y != x && !g.blocks[y.to_u64()].mark {
+                    reach.push(y)
+                    g.blocks[y.to_u64()].mark = true
+                }
+            }
+        }
+        for a in reach {
+            g.blocks[a.to_u64()].mark = false
+            g.blocks[a.to_u64()].representative = x
+        }
+    }
+    (rebuild, found)
+}
+
+pub fn BlockGraph.calc_loop(mut g: BlockGraph) {
+    if g.order.is_empty() { return }
+    let path: Vec<u32> = [g.order[0]]
+    let state = Vec.filled<u8>(g.blocks.len(), 0)
+    let next = Vec.filled<u64>(g.blocks.len(), 0)
+    state[g.order[0].to_u64()] = 1
+    while !path.is_empty() {
+        let a = path[path.len() - 1]
+        let i = next[a.to_u64()]
+        if i >= g.nout(a) {
+            state[a.to_u64()] = 2
+            let _ = path.pop() ?? return
+            continue
+        }
+        next[a.to_u64()] += 1
+        if g.out_flag(a, i, LOOP) { continue }
+        let b = g.succ(a, i)
+        if state[b.to_u64()] == 1 {
+            g.edge_flags(a, i, LOOP, 0)
+        } else if state[b.to_u64()] == 0 {
+            state[b.to_u64()] = 1
+            path.push(b)
+        }
+    }
+}
+
+pub fn BlockGraph.structure_loops(mut g: BlockGraph) fails { Error } {
+    if g.order.is_empty() { return }
+    let has_irreducible = false
+    for _ in 0..=g.order.len() {
+        let pre = g.find_spanning_tree()?
+        let (again, found) = g.find_irreducible(pre)
+        has_irreducible = has_irreducible || found
+        if !again {
+            if has_irreducible { g.calc_loop() }
+            return
+        }
+    }
+    fail Error.BadTree
+}
+
+pub fn BlockGraph.common_dominator(g: BlockGraph, first: u32, second: u32) -> u32 {
+    let a = first
+    let b = second
+    while a != b {
+        if a == NIL || b == NIL { return NIL }
+        if g.blocks[a.to_u64()].index > g.blocks[b.to_u64()].index { a = g.blocks[a.to_u64()].idom }
+        else { b = g.blocks[b.to_u64()].idom }
+    }
+    a
+}
+
+/// The virtual root is the sentinel. Known distinguishes its children from unvisited nodes.
+pub fn BlockGraph.calc_forward_dominator(mut g: BlockGraph) fails { Error } {
+    if g.order.is_empty() { return }
+    if g.roots.is_empty() { fail Error.BadTree }
+    let known = Vec.filled<bool>(g.blocks.len(), false)
+    for a in g.order { g.blocks[a.to_u64()].idom = NIL }
+    for a in g.roots { known[a.to_u64()] = true }
+    let changed = true
+    while changed {
+        changed = false
+        for k in 0..g.order.len() {
+            let a = g.order[k]
+            if known[a.to_u64()] && g.blocks[a.to_u64()].idom == NIL { continue }
+            let d = NIL
+            let any = false
+            for e in g.blocks[a.to_u64()].incoming {
+                if !known[e.point.to_u64()] { continue }
+                d = if any { g.common_dominator(d, e.point) } else { e.point }
+                any = true
+            }
+            if !any { fail Error.BadTree }
+            if !known[a.to_u64()] || g.blocks[a.to_u64()].idom != d {
+                g.blocks[a.to_u64()].idom = d
+                known[a.to_u64()] = true
+                changed = true
+            }
+        }
+    }
+}
+pub fn BlockGraph.dominates(g: BlockGraph, ancestor: u32, node: u32) -> bool {
+    let a = node
+    while a != NIL && g.blocks[a.to_u64()].index >= g.blocks[ancestor.to_u64()].index {
+        if a == ancestor { return true }
+        a = g.blocks[a.to_u64()].idom
+    }
+    false
+}
+fn buckets(n: u64) -> Vec<Vec<u32>> {
+    let rows: Vec<Vec<u32>> = []
+    for _ in 0..n { rows.push([]) }
+    rows
+}
+pub fn BlockGraph.build_dom_tree(g: BlockGraph) -> Vec<Vec<u32>> {
+    let child = buckets(g.order.len() + 1)
+    for a in g.order {
+        let d = g.blocks[a.to_u64()].idom
+        let pos = if d == NIL { g.order.len() } else { g.blocks[d.to_u64()].index.to_u64() }
+        child[pos].push(a)
+    }
+    child
+}
+pub fn BlockGraph.build_dom_depth(g: BlockGraph) -> (Vec<u32>, u32) {
+    let depth = Vec.filled<u32>(g.order.len() + 1, 0)
+    let high = 0u32
+    for a in g.order {
+        let d = g.blocks[a.to_u64()].idom
+        let h = if d == NIL { 1u32 } else { depth[g.blocks[d.to_u64()].index.to_u64()] + 1 }
+        depth[g.blocks[a.to_u64()].index.to_u64()] = h
+        if h > high { high = h }
+    }
+    (depth, high)
+}
+pub fn BlockGraph.build_dom_sub_tree(g: BlockGraph, root: u32) -> Vec<u32> {
+    let result: Vec<u32> = [root]
+    let base = g.blocks[root.to_u64()].index
+    for i in (base.to_u64() + 1)..g.order.len() {
+        let a = g.order[i]
+        let d = g.blocks[a.to_u64()].idom
+        if d == NIL || g.blocks[d.to_u64()].index > base { break }
+        result.push(a)
+    }
+    result
+}
+pub fn BlockGraph.dominance_frontier(g: BlockGraph) -> Vec<Vec<u32>> {
+    let result = buckets(g.order.len())
+    for join in g.order {
+        let stop = g.blocks[join.to_u64()].idom
+        if g.nin(join) < 2 && stop != NIL { continue }
+        for edge in g.blocks[join.to_u64()].incoming {
+            let p = edge.point
+            while p != stop && p != NIL {
+                let i = g.blocks[p.to_u64()].index.to_u64()
+                let n = result[i].len()
+                if n > 0 && result[i][n - 1] == join { break }
+                result[i].push(join)
+                p = g.blocks[p.to_u64()].idom
+            }
+        }
+    }
+    result
+}
+test "diamond join, natural loop and ordered reverse edges" {
+    let g = BlockGraph.new()
+    for i in 0u32..5 { let _ = g.add_block(i) }
+    g.add_edge(0, 1, 0)
+    g.add_edge(0, 2, 0)
+    g.add_edge(1, 3, 0)
+    g.add_edge(2, 3, 0)
+    g.add_edge(3, 0, 0)
+    g.add_edge(3, 4, 0)
+    g.structure_loops()?
+    g.calc_forward_dominator()?
+    assert g.out_flag(3, 0, BACK | LOOP)
+    assert g.blocks[3].idom == 0
+    assert g.dominates(3, 4)
+    let df = g.dominance_frontier()
+    assert df[g.blocks[1].index.to_u64()].contains(3)
+    assert df[0].contains(0)
+    let (depth, high) = g.build_dom_depth()
+    assert depth[4] == 3 && high == 3
+    assert g.build_dom_tree()[0].len() == 3
+    g.swap_edges(0)
+    g.remove_out(0, 0)
+    g.check_edges()?
+}
