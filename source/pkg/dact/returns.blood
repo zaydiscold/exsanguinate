@@ -1,0 +1,130 @@
+/// ActionReturnSplit in blockaction.cc and CloneBlockOps in funcdata_block.cc.
+namespace dact
+
+/// Collect goto destinations on the path from each basic copy to the root.
+pub fn State.collect_gotos(mut state: State, tree: dblocks.BlockGraph, blocks: u64) fails { dblocks.Error } {
+    state.gotos.clear()
+    for _ in 0..blocks { state.gotos.push([]) }
+    for id in 0..tree.blocks.len() {
+        if tree.blocks[id].kind != .Copy { continue }
+        let b = tree.blocks[id].original.to_u64()
+        if b >= blocks { fail dblocks.Error.BadIndex }
+        let a = tree.blocks[id].parent
+        while a != NIL {
+            let i = a.to_u64()
+            let kind = tree.blocks[i].kind
+            if (kind == .IfGoto || kind == .Goto) && !tree.blocks[i].targets.is_empty() {
+                let target = tree.front_leaf(tree.blocks[i].targets[0])
+                if kind == .IfGoto || (tree.blocks[i].parent != NIL && tree.next_flow_after(a) != target) {
+                    state.gotos[b].push(tree.blocks[target.to_u64()].original)
+                }
+            }
+            a = tree.blocks[i].parent
+        }
+    }
+}
+
+fn splittable(f: dcore.Funcdata, b: u32) -> bool {
+    let op = f.blocks[b.to_u64()].first
+    while op != NIL {
+        let p = f.ops[op.to_u64()]
+        if p.code != dcore.CPUI_MULTIEQUAL {
+            if p.code != dcore.CPUI_COPY && p.code != dcore.CPUI_RETURN { return false }
+            for i in 0u32..p.n_ins {
+                let v = f.vars[f.input(op, i).to_u64()]
+                if v.is_free() && !v.is_constant() && (v.flags & dcore.VN_ANNOTATION) == 0 { return false }
+            }
+        }
+        op = p.next
+    }
+    true
+}
+
+const CLONE_FLAGS: u32 = dcore.OP_STARTBASIC | dcore.OP_NOCOLLAPSE | dcore.OP_STARTMARK | dcore.OP_NONPRINTING |
+    dcore.OP_HALT | dcore.OP_BADINSTRUCTION | dcore.OP_UNIMPLEMENTED | dcore.OP_NORETURN | dcore.OP_MISSING |
+    dcore.OP_INDIRECT_CREATION | dcore.OP_INDIRECT_STORE | dcore.OP_CALCULATED_BOOL | dcore.OP_PTRFLOW
+const CLONE_VAR: u32 = dcore.VN_EXTERNREF | dcore.VN_VOLATIL | dcore.VN_INCIDENTAL_COPY | dcore.VN_READONLY |
+    dcore.VN_PERSIST | dcore.VN_ADDRTIED | dcore.VN_ADDRFORCE | dcore.VN_NOLOCALALIAS | dcore.VN_SPACEBASE |
+    dcore.VN_INDIRECT_CREATION | dcore.VN_RETURN_ADDRESS | dcore.VN_PRECISLO | dcore.VN_PRECISHI
+
+fn clone_return(mut f: dcore.Funcdata, b: u32, target: u32, slot: u32) {
+    let copies = std.Vec.filled(f.ops.len(), NIL)
+    let op = f.blocks[b.to_u64()].first
+    while op != NIL {
+        let p = f.ops[op.to_u64()]
+        let phi = p.code == dcore.CPUI_MULTIEQUAL
+        let dup = f.new_op(if phi { 1 } else { p.n_ins }, p.seq.pc)
+        copies[op.to_u64()] = dup
+        f.op_set_opcode(dup, if phi { dcore.CPUI_COPY } else { p.code })
+        f.ops[dup.to_u64()].flags |= p.flags & CLONE_FLAGS
+        f.ops[dup.to_u64()].addl |= p.addl & (dcore.OA_SPECIAL_PROP | dcore.OA_SPECIAL_PRINT | dcore.OA_INCIDENTAL_COPY |
+            dcore.OA_IS_CPOOL_TRANSFORMED | dcore.OA_STOP_TYPE_PROPAGATION | dcore.OA_STORE_UNMAPPED | dcore.OA_NO_INDIRECT_COLLAPSE)
+        if p.out != NIL {
+            let v = f.vars[p.out.to_u64()]
+            let out = f.new_varnode_out(v.size, v.space, v.offset, dup)
+            f.vars[out.to_u64()].flags |= v.flags & CLONE_VAR
+            f.vars[out.to_u64()].addl |= v.addl & (dcore.VA_WRITEMASK | dcore.VA_PTRFLOW | dcore.VA_STACK_STORE)
+        }
+        f.op_insert_end(dup, target)
+        op = p.next
+    }
+    op = f.blocks[b.to_u64()].first
+    while op != NIL {
+        let p = f.ops[op.to_u64()]
+        let dup = copies[op.to_u64()]
+        if p.code == dcore.CPUI_MULTIEQUAL {
+            let arg = f.input(op, slot)
+            f.op_set_input(dup, arg, 0)
+            f.op_remove_input(op, slot)
+            zero_multi(mut f, op)
+        } else {
+            for i in 0u32..p.n_ins {
+                let arg = f.input(op, i)
+                let v = f.vars[arg.to_u64()]
+                if (v.flags & dcore.VN_ANNOTATION) != 0 {
+                    arg = f.new_varnode(v.size, v.space, v.offset)
+                    f.vars[arg.to_u64()].flags |= dcore.VN_ANNOTATION
+                } else if v.def != NIL && copies[v.def.to_u64()] != NIL {
+                    arg = f.ops[copies[v.def.to_u64()].to_u64()].out
+                }
+                f.op_set_input(dup, arg, i)
+            }
+        }
+        op = p.next
+    }
+}
+
+pub fn action_return_split(mut f: dcore.Funcdata, mut state: State) -> u32 fails { dblocks.Error } {
+    if state.gotos.is_empty() { return 0 }
+    let g = flat(f, state)?
+    let splits: Vec<(u32, u64)> = []
+    let op = f.by_code[dcore.CPUI_RETURN.to_u64()].first
+    while op != NIL {
+        let p = f.ops[op.to_u64()]
+        op = p.code_next
+        let b = p.parent
+        if b == NIL || g.nin(b) <= 1 || !splittable(f, b) { continue }
+        let start = splits.len()
+        for j in 0..g.nin(b) {
+            let i = g.nin(b) - 1 - j
+            let from = g.pred(b, i).to_u64()
+            if from >= state.gotos.len() { fail dblocks.Error.BadIndex }
+            if state.gotos[from].contains(b) { splits.push((b, i)) }
+        }
+        if splits.len() - start == g.nin(b) { splits.truncate(splits.len() - 1) }
+    }
+    for (b, i) in splits {
+        if g.nout(b) != 0 || g.nin(b) < 2 { fail dblocks.Error.BadTree }
+        let start = f.blocks[b.to_u64()].start
+        let stop = f.blocks[b.to_u64()].stop
+        let target = f.new_block(start, stop)
+        let _ = g.add_block(target)
+        g.blocks[target.to_u64()].flags |= dblocks.DUPLICATE
+        let e = g.blocks[b.to_u64()].incoming[i]
+        g.replace_out(e.point, e.rev, target)
+        clone_return(mut f, b, target, i.to_u32())
+        reset(mut g)?
+    }
+    if !splits.is_empty() { publish(mut f, g, mut state) }
+    splits.len().to_u32()
+}

@@ -36,7 +36,6 @@ struct SubvariableFlow {
     ops: Vec<ReplaceOp>
     work: Vec<u32>
     patches: Vec<Patch>
-    error: Option<drules.Unsupported> = .None
 }
 
 fn SubvariableFlow.add(mut s: SubvariableFlow, r: Replacement) -> u32 {
@@ -65,10 +64,7 @@ fn SubvariableFlow.link(mut s: SubvariableFlow, f: dcore.Funcdata, id: u32, m: u
         if s.bits >= 8 && !s.aggressive && (v.consume & ~m) != 0 { return NIL }
         if v.is_input() && (s.bits < 8 || (m & 1) == 0) { return NIL }
     }
-    if (s.sext || s.bits >= 8) && (v.flags & dcore.VN_TYPELOCK) != 0 && v.size != s.size {
-        s.error = .Some(.Types)
-        return NIL
-    }
+    if (s.sext || s.bits >= 8) && (v.flags & dcore.VN_TYPELOCK) != 0 && !v.partial_struct && v.size != s.size { return NIL }
     let r = s.add(Replacement { vn: id, mask: m })
     s.index[id.to_u64()] = r
     if v.size == s.size && (m == dcore.calc_mask(s.size) ||
@@ -111,8 +107,15 @@ fn SubvariableFlow.div_ok(s: SubvariableFlow, f: dcore.Funcdata, op: u32, m: u64
     (m & 1) != 0 && (s.bits & 7) == 0 && zero_extended(f, arg(f, op, 0), s.size) && zero_extended(f, arg(f, op, 1), s.size)
 }
 
-fn SubvariableFlow.call(mut s: SubvariableFlow, f: dcore.Funcdata, op: u32) -> bool {
-    for spec in f.calls { if spec.op == op { s.error = .Some(.Prototype); break } }
+fn SubvariableFlow.call(mut s: SubvariableFlow, f: dcore.Funcdata, op: u32, id: u32) -> bool {
+    let v = s.vars[id.to_u64()]
+    if (v.mask & 1) == 0 || s.bits < 8 || (!s.aggressive && (f.vars[v.vn.to_u64()].consume & ~v.mask) != 0) { return false }
+    for spec in f.calls {
+        if spec.op != op { continue }
+        if spec.output_locked || spec.output_active { return false }
+        s.patch(.Push, op, id, 0, false)
+        return true
+    }
     false
 }
 
@@ -193,7 +196,7 @@ fn SubvariableFlow.backward(mut s: SubvariableFlow, f: dcore.Funcdata, id: u32) 
             c = 1
             n = 1
         },
-        7 | 8 => { return s.call(f, op) },
+        7 | 8 => { return s.call(f, op, id) },
         11 | 12 | 13 | 14 | 15 | 16 | 21 | 22 | 23 | 37 | 38 | 39 | 40 | 41 | 42 | 44 | 46 => {
             if (m & 1) != 0 { return false }
             zero = true

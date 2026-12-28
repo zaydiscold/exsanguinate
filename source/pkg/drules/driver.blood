@@ -1,10 +1,11 @@
 /// Input and canonical raw state for the single-rule action.cc judge.
 namespace drules
 
-fn print_node(f: dcore.Funcdata, id: u32, mut out: std.bytes.Bytes) {
+fn print_node(f: dcore.Funcdata, id: u32, detailed: bool, mut out: std.bytes.Bytes) {
     if id == NIL { out.push_str("-"); return }
     let v = f.vars[id.to_u64()]
     if v.space == dcore.IOP_SPACE { out.push_str("j"); out.push_u64(f.ops[v.offset].seq.time.to_u64()); return }
+    if detailed { out.push_u64(v.space.to_u64()); out.push_str(".") }
     out.push_str(if v.is_constant() { "c" } else if v.is_input() { "i" } else if v.is_written() { "u" } else { "f" })
     out.push_u64(v.size.to_u64())
     out.push_str(":")
@@ -21,6 +22,10 @@ fn collapsible(f: dcore.Funcdata, id: u32) -> bool {
 }
 
 pub fn dump(f: dcore.Funcdata, mut out: std.bytes.Bytes) {
+    dump_state(f, false, mut out)
+}
+
+pub fn dump_state(f: dcore.Funcdata, detailed: bool, mut out: std.bytes.Bytes) {
     for b in 0u64..f.blocks.len() {
         out.push_str(" B")
         out.push_u64(b)
@@ -38,10 +43,10 @@ pub fn dump(f: dcore.Funcdata, mut out: std.bytes.Bytes) {
             if (p.flags & dcore.OP_BOOLEAN_FLIP) != 0 { out.push_str("~") }
             if collapsible(f, id) { out.push_str("*") }
             out.push_str(" ")
-            print_node(f, p.out, mut out)
+            print_node(f, p.out, detailed, mut out)
             for j in 0u32..p.n_ins {
                 out.push_str(",")
-                print_node(f, f.input(id, j), mut out)
+                print_node(f, f.input(id, j), detailed, mut out)
             }
             id = p.next
         }

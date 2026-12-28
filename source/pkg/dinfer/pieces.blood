@@ -1,0 +1,193 @@
+/// Ghidra ruleaction.cc and op.cc. RulePiecePathology and RulePieceStructure.
+namespace dinfer
+
+fn Types.pathology(t: Types, f: dcore.Funcdata, root: u32) -> bool {
+    let queue: Vec<u32> = [root]
+    let seen = Vec.filled(f.ops.len(), false)
+    let at: u64 = 0
+    while at < queue.len() {
+        let v = f.vars[queue[at].to_u64()]
+        at += 1
+        if v.is_input() && (v.flags & dcore.VN_PERSIST) == 0 { return true }
+        let op = v.def
+        while code(f, op) == 1 { op = arg(f, op, 0).def }
+        if code(f, op) == 60 && !seen[op.to_u64()] {
+            seen[op.to_u64()] = true
+            for i in 0u32..f.ops[op.to_u64()].n_ins { queue.push(f.input(op, i)) }
+        } else {
+            if code(f, op) == 61 && arg(f, op, 1).space == dcore.IOP_SPACE { op = arg(f, op, 1).offset.to_u32() }
+            if (code(f, op) == 7 || code(f, op) == 8) && t.calls.contains(op) &&
+                !(t.output_active.lookup(op) ?? false) { return true }
+        }
+    }
+    false
+}
+
+fn Types.piece_pathology(t: Types, mut f: dcore.Funcdata, op: u32) -> u32 {
+    let hi = arg(f, op, 0)
+    let lo = arg(f, op, 1)
+    if code(f, hi.def) == 63 {
+        if arg(f, hi.def, 1).offset == 0 || !t.pathology(f, f.input(hi.def, 0)) { return 0 }
+    } else if code(f, hi.def) == 61 && (f.ops[hi.def.to_u64()].flags & dcore.OP_INDIRECT_CREATION) != 0 {
+        if lo.def == NIL || hi.space != lo.space { return 0 }
+        if (f.ops[lo.def.to_u64()].flags & (dcore.OP_BINARY | dcore.OP_UNARY)) == 0 {
+            let .Some(proto) = t.calls.get_view(lo.def) else { return 0 }
+            if proto.output == NIL { return 0 }
+        }
+        if t.factory.organization.big_endian {
+            if hi.offset + hi.size.to_u64() != lo.offset { return 0 }
+        } else if lo.offset + lo.size.to_u64() != hi.offset { return 0 }
+    } else { return 0 }
+    let seen = Vec.filled(f.ops.len(), false)
+    seen[op.to_u64()] = true
+    let queue: Vec<u32> = [op]
+    let at: u64 = 0
+    let count: u32 = 0
+    while at < queue.len() {
+        let out = output(f, queue[at])
+        at += 1
+        for use_op in f.descendants(out) {
+            match code(f, use_op) {
+                1 | 60 | 61 => {
+                    if !seen[use_op.to_u64()] { queue.push(use_op); seen[use_op.to_u64()] = true }
+                },
+                7 | 8 => {
+                    if !t.calls.contains(use_op) || (t.input_active.lookup(use_op) ?? false) ||
+                        (t.input_locked.lookup(use_op) ?? false) { continue }
+                    for i in 1u32..f.ops[use_op.to_u64()].n_ins {
+                        if f.input(use_op, i) != out { continue }
+                        let j: u64 = 0
+                        while j < f.input_bytes_consumed.len() {
+                            let (site, slot, old) = f.input_bytes_consumed[j]
+                            if site == use_op && slot == i {
+                                if old == 0 || old > lo.size { f.input_bytes_consumed[j] = (site, slot, lo.size); count += 1 }
+                                break
+                            }
+                            j += 1
+                        }
+                        if j == f.input_bytes_consumed.len() { f.input_bytes_consumed.push((use_op, i, lo.size)); count += 1 }
+                    }
+                },
+                10 => {
+                    if !t.return_locked && (f.return_bytes_consumed == 0 || f.return_bytes_consumed > lo.size) {
+                        f.return_bytes_consumed = lo.size
+                        count += 1
+                    }
+                },
+                _ => (),
+            }
+        }
+    }
+    count
+}
+
+@derive(Copy)
+struct Piece { op: u32, slot: u32, offset: i32, leaf: bool }
+
+fn Types.gather(t: Types, f: dcore.Funcdata, root: u32, op: u32, start_off: i32, origin: i32, mut parts: Vec<Piece>) {
+    for i in 0u32..2 {
+        let id = f.input(op, i)
+        let v = arg(f, op, i)
+        let off = start_off + byte_offset(f, op, i.to_i32(), t.factory.organization.big_endian).to_i32()
+        let r = f.vars[root.to_u64()]
+        let leaf = code(f, v.def) != 62 || f.lone_descend(id) == NIL ||
+            ((v.flags & dcore.VN_MAPPED) != 0 && t.symbols.lookup(root) != t.symbols.lookup(id)) ||
+            ((v.flags & dcore.VN_ADDRTIED) != 0 && (v.space != r.space || r.offset + (off - origin).to_u64() != v.offset))
+        parts.push(Piece { op: op, slot: i, offset: off, leaf: leaf })
+        if !leaf { t.gather(f, root, v.def, off, origin, mut parts) }
+    }
+}
+
+fn Types.spanning(mut t: Types, ct: u32, off: i32, size: i32) -> bool fails { dtypes.TypeError } {
+    if off + size > t.factory.get(ct).size { return false }
+    let part = dtypes.Component { type_id: ct, offset: off.to_i64() }
+    loop {
+        part = t.factory.get_sub_type(part.type_id, part.offset)?
+        if part.type_id == NIL || part.offset + size.to_i64() > t.factory.get(part.type_id).size.to_i64() { return true }
+        if t.factory.get(part.type_id).meta.order() > 7 { return false }
+    }
+}
+
+fn Types.convert_zext(mut t: Types, mut f: dcore.Funcdata, op: u32, ct: u32, offset: i32) -> u32 fails { dtypes.TypeError } {
+    let v = arg(f, op, 0)
+    let size = f.vars[output(f, op).to_u64()].size - v.size
+    if v.is_constant() || size > 8 { return 0 }
+    let off = if t.factory.organization.big_endian { offset } else { offset + v.size.to_i32() }
+    let part = dtypes.Component { type_id: ct, offset: off.to_i64() }
+    while part.type_id != NIL && t.factory.get(part.type_id).size > size.to_i32() {
+        part = t.factory.get_sub_type(part.type_id, part.offset)?
+    }
+    let c = f.new_constant(size, 0)
+    t.sync(f)?
+    if part.type_id != NIL && t.factory.get(part.type_id).size == size.to_i32() { t.current[c.to_u64()] = part.type_id }
+    f.op_set_opcode(op, 62)
+    f.op_insert_input(op, c, 0)
+    if t.resolutions.lookup(flow_key(op, 0)) is .Some(res) { t.resolutions.insert(flow_key(op, 1), res) }
+    1
+}
+
+@overflow(wrap)
+fn Types.piece_structure(mut t: Types, mut f: dcore.Funcdata, op: u32) -> u32 fails { dtypes.TypeError } {
+    if (f.ops[op.to_u64()].addl & dcore.OA_CONCAT_ROOT) != 0 { return 0 }
+    let root = output(f, op)
+    let r = f.vars[root.to_u64()]
+    let (ct, off) = t.symbols.lookup(root) ?? (t.current[root.to_u64()], 0i32)
+    if t.factory.get(ct).meta.order() > 7 { return 0 }
+    if t.factory.get(ct).size != r.size.to_i32() {
+        let piece = t.exact_piece(ct, off, r.size.to_i32())?
+        if piece != NIL && t.factory.get(piece).meta.order() > 7 { return 0 }
+    }
+    let next = f.lone_descend(root)
+    if code(f, op) == 17 || code(f, next) == 17 {
+        let z = if code(f, op) == 17 { op } else { next }
+        let ty = t.current[output(f, z).to_u64()]
+        return t.convert_zext(mut f, z, ty, 0)?
+    }
+    if code(f, next) == 62 { return 0 }
+    let parts: Vec<Piece> = []
+    loop {
+        parts.clear()
+        t.gather(f, root, op, off, off, mut parts)
+        let changed = false
+        for p in parts {
+            let v = arg(f, p.op, p.slot)
+            if p.leaf && code(f, v.def) == 17 && t.spanning(ct, p.offset, v.size.to_i32())? {
+                if t.convert_zext(mut f, v.def, ct, p.offset)? != 0 { changed = true }
+            }
+        }
+        if !changed { break }
+    }
+    f.ops[op.to_u64()].addl |= dcore.OA_CONCAT_ROOT
+    let tied = (r.flags & dcore.VN_ADDRTIED) != 0
+    for p in parts {
+        let id = f.input(p.op, p.slot)
+        let v = arg(f, p.op, p.slot)
+        let addr = r.offset + (p.offset - off).to_u64()
+        let ty = t.current[id.to_u64()]
+        let separate = t.symbols.lookup(root) != t.symbols.lookup(id) ||
+            ((r.flags & dcore.VN_ADDRTIED) == 0 && (!v.is_written() || (v.flags & dcore.VN_PROTO_PARTIAL) != 0 ||
+            (f.ops[v.def.to_u64()].flags & dcore.OP_MARKER) != 0 || (code(f, v.def) == 62 && t.meta(id).order() <= 7)))
+        if v.space == r.space && addr == v.offset && (!p.leaf || !separate) {
+            if (v.flags & dcore.VN_ADDRTIED) != 0 { tied = true } else { f.vars[id.to_u64()].flags |= dcore.VN_PROTO_PARTIAL }
+            continue
+        }
+        let def = v.def
+        if p.leaf {
+            let pc = f.ops[p.op.to_u64()].seq.pc
+            def = f.new_op(1, pc)
+            let exact = t.exact_piece(ct, p.offset, v.size.to_i32())?
+            if exact != NIL { ty = exact }
+            f.op_set_opcode(def, 1)
+            f.op_set_input(def, id, 0)
+            f.op_insert_before(def, p.op)
+        }
+        let result = f.new_varnode_out(v.size, r.space, addr, def)
+        f.op_set_input(p.op, result, p.slot)
+        if !p.leaf { f.vars[id.to_u64()].gone = true }
+        t.sync(f)?
+        t.current[result.to_u64()] = ty
+        f.vars[result.to_u64()].flags |= dcore.VN_PROTO_PARTIAL
+    }
+    if !tied { t.partial_roots.push(root) }
+    1
+}

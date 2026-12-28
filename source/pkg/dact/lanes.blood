@@ -1,0 +1,324 @@
+/// ActionLaneDivide from coreaction.cc and LaneDivide from subflow.cc.
+namespace dact
+
+@derive(Copy)
+pub struct Lane { pub space: u32, pub offset: u64, pub size: u32, pub mask: u32 }
+
+/// Trace both directions before changing the graph. A failed candidate leaves all arenas intact.
+struct Division {
+    width: u32
+    whole: u32
+    downcast: bool
+    starts: Vec<u32>
+    pieces: Vec<Vec<u32>> = []
+    work: Vec<u32> = []
+    groups: Vec<u32> = []
+    edits: Vec<Edit> = []
+}
+
+@derive(Copy)
+struct Edit { old: u32, op: u32, lane: u32, pointer: u32 = NIL }
+
+fn Division.include(mut d: Division, f: dcore.Funcdata, state: State, vn: u32, start: u32) -> bool {
+    let id = vn.to_u64()
+    let v = f.vars[id]
+    if d.starts[id] != NIL { return true }
+    if v.size == 0 || start % d.width != 0 || v.size % d.width != 0 || start + v.size > d.whole { return false }
+    if !v.is_constant() && (v.flags & dcore.VN_TYPELOCK) != 0 && (id >= state.locked.len() || state.locked[id]) { return false }
+    d.starts[id] = start
+    if !v.is_free() { d.work.push(vn) }
+    true
+}
+
+fn memory_ok(f: dcore.Funcdata, op: u32) -> bool {
+    let ptr = f.vars[f.input(op, 1).to_u64()]
+    !ptr.is_free() || ptr.is_constant()
+}
+
+fn Division.backward(mut d: Division, f: dcore.Funcdata, state: State, vn: u32) -> bool {
+    let v = f.vars[vn.to_u64()]
+    let op = v.def
+    if op == NIL { return true }
+    let p = f.ops[op.to_u64()]
+    let start = d.starts[vn.to_u64()]
+    let x = f.input(op, 0)
+    let y = f.input(op, 1)
+    match p.code {
+        1 | 25 | 26 | 27 | 28 | 60 | 61 => {
+            let n = if p.code == dcore.CPUI_INDIRECT { 1u32 } else { p.n_ins }
+            for i in 0u32..n {
+                if !d.include(f, state, f.input(op, i), start) { return false }
+            }
+        },
+        2 => { if !memory_ok(f, op) { return false } },
+        17 | 62 => {
+            let low = if p.code == dcore.CPUI_PIECE { y } else { x }
+            let size = f.vars[low.to_u64()].size
+            if size % d.width != 0 { return false }
+            if p.code == dcore.CPUI_PIECE && v.size - size != d.width && !d.include(f, state, x, start + size) { return false }
+            if size != d.width && !d.include(f, state, low, start) { return false }
+        },
+        29 | 30 => {
+            let k = f.vars[y.to_u64()]
+            if !k.is_constant() || k.offset % (8 * d.width.to_u64()) != 0 || k.offset > v.size.to_u64() * 8 { return false }
+            if !d.include(f, state, x, start) { return false }
+        },
+        63 => {
+            let delta = f.vars[y.to_u64()].offset
+            if delta > start.to_u64() || !d.include(f, state, x, start - delta.to_u32()) { return false }
+        },
+        _ => return false,
+    }
+    d.groups.push(op)
+    true
+}
+
+fn Division.forward(mut d: Division, f: dcore.Funcdata, state: State, vn: u32) -> bool {
+    let start = d.starts[vn.to_u64()]
+    for op in f.descendants(vn) {
+        let p = f.ops[op.to_u64()]
+        if p.out != NIL && d.starts[p.out.to_u64()] != NIL { continue }
+        match p.code {
+            63 => {
+                let pos = f.vars[f.input(op, 1).to_u64()].offset
+                let size = f.vars[p.out.to_u64()].size
+                if pos >= f.vars[vn.to_u64()].size.to_u64() || pos % d.width.to_u64() != 0 { return false }
+                if size == d.width || (d.downcast && size < d.width) { d.groups.push(op) }
+                else if !d.include(f, state, p.out, start + pos.to_u32()) { return false }
+            },
+            62 => {
+                let delta = if f.input(op, 0) == vn { f.vars[f.input(op, 1).to_u64()].size } else { 0u32 }
+                if delta > start || !d.include(f, state, p.out, start - delta) { return false }
+            },
+            1 | 25 | 26 | 27 | 28 | 60 | 61 | 30 => {
+                if p.code == dcore.CPUI_INT_RIGHT && !f.vars[f.input(op, 1).to_u64()].is_constant() { return false }
+                if !d.include(f, state, p.out, start) { return false }
+            },
+            3 => {
+                if f.input(op, 2) != vn || !memory_ok(f, op) { return false }
+                d.groups.push(op)
+            },
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn Division.trace(mut d: Division, f: dcore.Funcdata, state: State, root: u32) -> bool {
+    if !d.include(f, state, root, 0) || d.work.is_empty() { return false }
+    while !d.work.is_empty() {
+        let i = d.work.len() - 1
+        let v = d.work[i]
+        d.work.truncate(i)
+        if !d.backward(f, state, v) || !d.forward(f, state, v) { return false }
+    }
+    true
+}
+
+fn Division.piece(d: Division, mut f: dcore.Funcdata, vn: u32, i: u32) -> u32 {
+    let v = f.vars[vn.to_u64()]
+    let width = d.width
+    if v.is_constant() {
+        let shift = 8 * (i * width).to_u64()
+        let value = if shift >= 64 { 0u64 } else { (v.offset >> shift) & dcore.calc_mask(width) }
+        return f.new_constant(width, value)
+    }
+    if v.space == f.unique_space { return f.new_unique(width) }
+    let pos = if f.big { v.size - (i + 1) * width } else { i * width }
+    let id = f.new_varnode(width, v.space, v.offset + pos.to_u64())
+    f.vars[id.to_u64()].flags |= v.flags & (dcore.VN_DIRECTWRITE | dcore.VN_ADDRFORCE | dcore.VN_ADDRTIED | dcore.VN_PERSIST)
+    if pos < 8 {
+        let shift = 8 * pos.to_u64()
+        f.vars[id.to_u64()].consume = ~(~v.consume >> shift) & dcore.calc_mask(width)
+    }
+    id
+}
+
+fn Division.allocate(mut d: Division, mut f: dcore.Funcdata) {
+    for i in 0..d.starts.len() {
+        let n = if d.starts[i] == NIL { 0u64 } else { (f.vars[i].size / d.width).to_u64() }
+        d.pieces.push(std.Vec.filled(n, NIL))
+    }
+    for old in d.groups {
+        let p = f.ops[old.to_u64()]
+        if p.code == dcore.CPUI_SUBPIECE && d.starts[p.out.to_u64()] == NIL {
+            let pos = f.vars[f.input(old, 1).to_u64()].offset.to_u32()
+            d.edits.push(Edit { old: old, op: old, lane: pos / d.width })
+            continue
+        }
+        let mem = p.code == dcore.CPUI_LOAD || p.code == dcore.CPUI_STORE
+        let v = if p.out == NIL { f.input(old, 2) } else { p.out }
+        let lanes = f.vars[v.to_u64()].size / d.width
+        let c = match p.code { 17 | 29 | 30 | 62 | 63 => dcore.CPUI_COPY, _ => p.code }
+        let n = if c == dcore.CPUI_COPY { 1u32 } else { p.n_ins }
+        for i in 0u32..lanes {
+            let lane = i
+            if mem && f.big { lane = lanes - 1 - i }
+            if p.code == dcore.CPUI_PIECE {
+                let low = f.vars[f.input(old, 1).to_u64()].size / d.width
+                lane = (i + low) % lanes
+            }
+            let op = f.new_op(n, p.seq.pc)
+            f.op_set_opcode(op, c)
+            if p.out != NIL {
+                let out = d.piece(mut f, p.out, lane)
+                f.op_set_output(op, out)
+                d.pieces[p.out.to_u64()][lane.to_u64()] = out
+            }
+            if c == dcore.CPUI_MULTIEQUAL { f.op_insert_begin(op, p.parent) } else { f.op_insert_before(op, old) }
+            let ptr = NIL
+            if mem {
+                ptr = f.input(old, 1)
+                if i != 0 {
+                    let size = f.vars[ptr.to_u64()].size
+                    let add = f.new_op(2, p.seq.pc)
+                    f.op_set_opcode(add, dcore.CPUI_INT_ADD)
+                    let offset = f.new_constant(size, (i * d.width).to_u64())
+                    f.op_set_input(add, ptr, 0)
+                    f.op_set_input(add, offset, 1)
+                    ptr = f.new_unique_out(size, add)
+                    f.op_insert_before(add, op)
+                }
+            }
+            d.edits.push(Edit { old: old, op: op, lane: lane, pointer: ptr })
+        }
+    }
+    for i in 0..d.pieces.len() {
+        let v = f.vars[i]
+        for j in 0..d.pieces[i].len() {
+            if d.pieces[i][j] != NIL { continue }
+            let id = d.piece(mut f, i.to_u32(), j.to_u32())
+            if v.is_input() && v.space != f.unique_space {
+                f.vars[i].gone = true
+                d.pieces[i][j] = f.set_input_varnode(id)
+            } else { d.pieces[i][j] = id }
+        }
+    }
+}
+
+fn Division.get(d: Division, v: u32, lane: u32) -> u32 {
+    if d.starts[v.to_u64()] == NIL { v } else { d.pieces[v.to_u64()][lane.to_u64()] }
+}
+
+fn Division.connect(d: Division, mut f: dcore.Funcdata, edit: Edit) {
+    let old = edit.old
+    let op = edit.op
+    let i = edit.lane
+    let x = f.input(old, 0)
+    let y = f.input(old, 1)
+    let p = f.ops[old.to_u64()]
+    if old == op {
+        let part = d.get(x, i)
+        if f.vars[p.out.to_u64()].size == d.width {
+            f.op_set_opcode(op, dcore.CPUI_COPY)
+            f.op_remove_input(op, 1)
+        } else {
+            let zero = f.new_constant(4, 0)
+            f.op_set_input(op, zero, 1)
+        }
+        f.op_set_input(op, part, 0)
+        return
+    }
+    match p.code {
+        2 | 3 => {
+            let space = f.vars[x.to_u64()]
+            let copy = f.new_constant(space.size, space.offset)
+            f.op_set_input(op, copy, 0)
+            f.op_set_input(op, edit.pointer, 1)
+            if p.code == dcore.CPUI_STORE {
+                let part = d.get(f.input(old, 2), i)
+                f.op_set_input(op, part, 2)
+            }
+        },
+        17 | 29 | 30 | 62 | 63 => {
+            let from = i
+            let input = x
+            let zero = false
+            if p.code == dcore.CPUI_PIECE {
+                let low = f.vars[y.to_u64()].size / d.width
+                if i < low { input = y } else { from -= low }
+            } else if p.code == dcore.CPUI_SUBPIECE { from += f.vars[y.to_u64()].offset.to_u32() / d.width }
+            else if p.code == dcore.CPUI_INT_LEFT {
+                let shift = f.vars[y.to_u64()].offset.to_u32() / (8 * d.width)
+                if shift > i { zero = true } else { from -= shift }
+            } else if p.code == dcore.CPUI_INT_RIGHT { from += f.vars[y.to_u64()].offset.to_u32() / (8 * d.width) }
+            let part = if zero || from >= f.vars[input.to_u64()].size / d.width {
+                f.new_constant(d.width, 0)
+            } else { d.get(input, from) }
+            f.op_set_input(op, part, 0)
+        },
+        61 => {
+            let ref = f.vars[y.to_u64()]
+            let iop = f.new_varnode(ref.size, ref.space, ref.offset)
+            f.op_set_input(op, d.get(x, i), 0)
+            f.op_set_input(op, iop, 1)
+            f.ops[op.to_u64()].flags |= p.flags & dcore.OP_INDIRECT_CREATION
+        },
+        _ => {
+            for slot in 0u32..p.n_ins {
+                let part = d.get(f.input(old, slot), i)
+                f.op_set_input(op, part, slot)
+            }
+        },
+    }
+}
+
+fn Division.apply(mut d: Division, mut f: dcore.Funcdata) {
+    d.allocate(mut f)
+    for edit in d.edits { d.connect(mut f, edit) }
+    for edit in d.edits {
+        if edit.old != edit.op && (f.ops[edit.old.to_u64()].flags & dcore.OP_DEAD) == 0 { f.op_destroy(edit.old) }
+    }
+}
+
+fn lane_sizes(f: dcore.Funcdata, v: u32, allowed: u32) -> u32 {
+    let sizes = 0u32
+    for op in f.descendants(v) {
+        let p = f.ops[op.to_u64()]
+        if p.code == dcore.CPUI_SUBPIECE {
+            let width = f.vars[p.out.to_u64()].size
+            if width < 32 { sizes |= 1u32 << width }
+        }
+    }
+    let def = f.vars[v.to_u64()].def
+    if code(f, def) == dcore.CPUI_PIECE {
+        let width = std.num.min(f.vars[f.input(def, 0).to_u64()].size, f.vars[f.input(def, 1).to_u64()].size)
+        if width < 32 { sizes |= 1u32 << width }
+    }
+    sizes & allowed
+}
+
+fn divide(mut f: dcore.Funcdata, state: State, lane: Lane, v: u32, mode: u32) -> bool {
+    let sizes = if mode < 2 { lane_sizes(f, v, lane.mask) } else if state.pointer_size == 4 { 16u32 } else { 256u32 }
+    for width in 1u32..32 {
+        if (sizes & (1u32 << width)) == 0 || width >= lane.size || lane.size % width != 0 { continue }
+        let d = Division { whole: lane.size, width: width, downcast: mode != 0, starts: std.Vec.filled(f.vars.len(), NIL) }
+        if d.trace(f, state, v) { d.apply(mut f); return true }
+    }
+    false
+}
+
+pub fn action_lane_divide(mut f: dcore.Funcdata, mut state: State) -> u32 {
+    let count = 0u32
+    for mode in 0u32..3 {
+        let done = true
+        for lane in state.lanes {
+            loop {
+                let changed = false
+                let all = true
+                for id in f.location_order() {
+                    let v = f.vars[id.to_u64()]
+                    if v.space != lane.space || v.offset != lane.offset || v.size != lane.size || v.has_no_descend() { continue }
+                    if divide(mut f, state, lane, id, mode) { changed = true; count += 1; break }
+                    all = false
+                }
+                if changed { continue }
+                if !all { done = false }
+                break
+            }
+        }
+        if done { break }
+    }
+    state.lanes.clear()
+    count
+}

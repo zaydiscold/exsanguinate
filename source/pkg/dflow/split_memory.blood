@@ -1,0 +1,204 @@
+/// SplitDatatype::RootPointer, splitStore and splitLoad from subflow.cc.
+namespace dflow
+
+@derive(Copy)
+struct RootPointer { first: u32, ptr: u32, base: u32, offset: u64 = 0 }
+
+fn RootPointer.backup(mut root: RootPointer, f: dcore.Funcdata, t: FlowTypes, implied: u32) -> bool {
+    let op = def(f, root.ptr)
+    let c = code(f, op)
+    let off = 0u64
+    if c == 66 || c == 65 || c == 19 {
+        let k = arg(f, op, 1)
+        if !k.is_constant() { return false }
+        off = k.offset
+        if c == 65 { off = off.wrapping_mul(arg(f, op, 2).offset) }
+    } else if c != 1 { return false }
+    let ptr = f.input(op, 0)
+    let target = t.target(ptr)
+    if target == NIL { return false }
+    let m = t.meta(target)
+    if m != .Struct && m != .Array && ((c != 65 && c != 1) || target != implied) { return false }
+    root.offset = root.offset.wrapping_add(off.wrapping_mul(t.types.get(t.get(ptr)).word_size.to_u64()))
+    root.ptr = ptr
+    root.base = target
+    true
+}
+
+fn root_pointer(t: FlowTypes, f: dcore.Funcdata, op: u32, ty: u32) -> Option<RootPointer> {
+    let base = ty
+    let implied = NIL
+    if t.meta(base) == .PartialStruct { base = t.types.get(base).parent }
+    if t.meta(base) == .Array { base = t.types.get(base).component; implied = base }
+    let ptr = f.input(op, 1)
+    let root = RootPointer { first: ptr, ptr: ptr, base: t.target(ptr) }
+    if root.base == NIL { return .None }
+    if root.base != base && (implied != NIL || !root.backup(f, t, implied) || root.base != base) { return .None }
+    for _ in 0u32..3 {
+        if (f.vars[root.ptr.to_u64()].flags & dcore.VN_ADDRTIED) != 0 || f.lone_descend(root.ptr) == NIL || !root.backup(f, t, implied) { break }
+    }
+    .Some(root)
+}
+
+fn RootPointer.cleanup(root: RootPointer, mut f: dcore.Funcdata) {
+    let id = root.first
+    while id != root.ptr {
+        let x = f.vars[id.to_u64()]
+        if !x.is_written() || !x.has_no_descend() || (x.flags & dcore.VN_ADDRTIED) != 0 { break }
+        id = f.input(x.def, 0)
+        f.op_destroy(x.def)
+    }
+}
+
+fn FlowTypes.pointers(mut t: FlowTypes, mut f: dcore.Funcdata, root: RootPointer, follow: u32, fields: Vec<Field>, load: bool) -> Vec<u32> fails { dtypes.TypeError } {
+    let pc = f.ops[follow.to_u64()].seq.pc
+    let size = f.vars[root.ptr.to_u64()].size
+    let word = t.types.get(t.get(root.ptr)).word_size
+    let start = root.ptr
+    if !load && (f.vars[start.to_u64()].flags & dcore.VN_ADDRTIED) != 0 {
+        let c = f.new_op(1, pc)
+        f.op_set_opcode(c, 1)
+        f.op_set_input(c, start, 0)
+        start = f.new_unique_out(size, c)
+        f.op_insert_before(c, follow)
+        let ty = t.get(root.ptr)
+        t.bind(start, ty)
+    }
+    let ptrs: Vec<u32> = []
+    for field in fields {
+        let ptr = start
+        let ty = root.base
+        let off = root.offset.wrapping_add(field.off.to_u64()).to_i64()
+        loop {
+            let width = t.size(ty).to_i64()
+            let next = ty
+            let remain = 0i64
+            if off < 0 || off >= width {
+                remain = off % width
+                if remain < 0 { remain += width }
+            } else {
+                let sub = t.types.get_sub_type(ty, off)?
+                next = sub.type_id
+                remain = sub.offset
+                if next == NIL { next = if load { field.src } else { field.dst }; remain = 0 }
+            }
+            let array = next == ty || t.meta(ty) == .Array
+            let unit = t.size(next)
+            let diff = off - remain
+            let index = if array { diff / unit.to_i64() } else { diff / word.to_i64() }
+            let op = f.new_op(if array { 3 } else { 2 }, pc)
+            f.op_set_opcode(op, if array { 65 } else { 66 })
+            f.op_set_input(op, ptr, 0)
+            let k = f.new_constant(size, index.to_u64() & dcore.calc_mask(size))
+            f.op_set_input(op, k, 1)
+            if array {
+                let scale = f.new_constant(size, (unit / word).to_u64())
+                f.op_set_input(op, scale, 2)
+                let int_ty = t.types.get_base(size.to_i32(), .Int)?
+                t.bind(k, int_ty)
+            }
+            ptr = f.new_unique_out(size, op)
+            let pt = t.types.get_type_pointer_strip_array(size.to_i32(), next, word)?
+            t.bind(ptr, pt)
+            f.op_insert_before(op, follow)
+            ty = next
+            off = remain
+            if unit <= field.size { break }
+        }
+        ptrs.push(ptr)
+    }
+    move ptrs
+}
+
+fn FlowTypes.loads(mut t: FlowTypes, mut f: dcore.Funcdata, load: u32, pos: u32, ptrs: Vec<u32>, fields: Vec<Field>, outputs: Vec<u32>) -> Vec<u32> {
+    let pc = f.ops[pos.to_u64()].seq.pc
+    let space = arg(f, load, 0).offset
+    let values: Vec<u32> = []
+    for i in 0u64..ptrs.len() {
+        let op = f.new_op(2, pc)
+        let sp = f.new_constant(8, space)
+        f.op_set_opcode(op, 2)
+        f.op_set_input(op, sp, 0)
+        f.op_set_input(op, ptrs[i], 1)
+        if outputs.is_empty() {
+            let vn = f.new_unique_out(fields[i].size, op)
+            t.bind(vn, fields[i].src)
+            values.push(vn)
+        } else { f.op_set_output(op, outputs[i]) }
+        f.op_insert_before(op, pos)
+    }
+    move values
+}
+
+pub fn FlowTypes.split_load(mut t: FlowTypes, mut f: dcore.Funcdata, op: u32) -> bool fails { dtypes.TypeError } {
+    let size = output(f, op).size
+    let src = t.value_type(f, op, size)?
+    if src == NIL || t.category(src) > 1 { return false }
+    let pos = op
+    if (output(f, op).flags & dcore.VN_ADDRTIED) == 0 {
+        let d = f.lone_descend(out_id(f, op))
+        if code(f, d) == 3 { return false }
+        if code(f, d) == 1 { pos = d }
+    }
+    let vn = out_id(f, pos)
+    let dst = t.get(vn)
+    let fields = t.layout(src, dst, size, SplitOptions { memory: true })?
+    if fields.is_empty() || math_use(f, vn) { return false }
+    let root = root_pointer(t, f, op, src) ?? return false
+    let ptrs = t.pointers(mut f, root, op, fields, true)?
+    let outputs = t.outputs(mut f, vn, pos, fields)
+    let _ = t.loads(mut f, op, pos, ptrs, fields, outputs)
+    if pos != op { f.op_destroy(pos) }
+    f.op_destroy(op)
+    root.cleanup(mut f)
+    true
+}
+
+pub fn FlowTypes.split_store(mut t: FlowTypes, mut f: dcore.Funcdata, op: u32) -> bool fails { dtypes.TypeError } {
+    let vn = f.input(op, 2)
+    let v = f.vars[vn.to_u64()]
+    let dst = t.value_type(f, op, v.size)?
+    if dst == NIL || t.category(dst) > 1 || int_math(code(f, v.def)) { return false }
+    let src = NIL
+    let load = NIL
+    if code(f, v.def) == 2 && f.lone_descend(vn) == op {
+        src = t.value_type(f, v.def, v.size)?
+        if src != NIL { load = v.def }
+    }
+    if src == NIL { src = t.get(vn) }
+    let fields = t.layout(src, dst, v.size, SplitOptions { constant: v.is_constant(), memory: true })?
+    if fields.is_empty() && load != NIL {
+        load = NIL
+        src = t.get(vn)
+        fields = t.layout(src, dst, v.size, SplitOptions { memory: true })?
+    }
+    if fields.is_empty() { return false }
+    let root = root_pointer(t, f, op, dst) ?? return false
+    let values: Vec<u32> = []
+    let source = root
+    if load != NIL {
+        source = root_pointer(t, f, load, src) ?? return false
+        let ptrs = t.pointers(mut f, source, load, fields, true)?
+        values = t.loads(mut f, load, load, ptrs, fields, [])
+    } else { values = t.inputs(mut f, vn, op, fields) }
+    let ptrs = t.pointers(mut f, root, op, fields, false)?
+    let pc = f.ops[op.to_u64()].seq.pc
+    let space = arg(f, op, 0).offset
+    let prev = op
+    for i in 0u64..ptrs.len() {
+        let store = op
+        if i != 0 {
+            store = f.new_op(3, pc)
+            f.op_set_opcode(store, 3)
+            let sp = f.new_constant(8, space)
+            f.op_set_input(store, sp, 0)
+            f.op_insert_after(store, prev)
+            prev = store
+        }
+        f.op_set_input(store, ptrs[i], 1)
+        f.op_set_input(store, values[i], 2)
+    }
+    if load != NIL { f.op_destroy(load); source.cleanup(mut f) }
+    root.cleanup(mut f)
+    true
+}

@@ -26,6 +26,14 @@ fn Funcdata.effect(f: Funcdata, loc: sleigh.Var) -> Effect {
     Effect.Unknown
 }
 
+fn Funcdata.call_effect(f: Funcdata, site: CallSpec, loc: sleigh.Var) -> Effect {
+    if site.effects_index == NIL { return f.effect(loc) }
+    for e in f.call_effects[site.effects_index.to_u64()] {
+        if contains(e.loc, loc) || (e.loc.space == loc.space && e.loc.size == 0) { return e.kind }
+    }
+    Effect.Unknown
+}
+
 fn Funcdata.candidate(f: Funcdata, r: Region, kind: Effect) -> Option<sleigh.Var> {
     let best = sleigh.Var { space: NIL, size: 0, offset: 0 }
     for e in f.effects {
@@ -116,7 +124,7 @@ fn Funcdata.guard_calls(mut f: Funcdata, r: Region, calls: Vec<u32>, mut writes:
                 if f.guard_stack_result(site, r, off, mut writes) { continue }
             } else { can_register = false }
         }
-        let effect = f.effect(translated.loc)
+        let effect = f.call_effect(site, translated.loc)
         let open = site.symbol == NIL || !f.symbols[site.symbol.to_u64()].locked
         let possible = false
         let handled = false
@@ -129,6 +137,16 @@ fn Funcdata.guard_calls(mut f: Funcdata, r: Region, calls: Vec<u32>, mut writes:
                     writes.push(dst)
                     handled = true
                 } else { possible = true }
+            }
+        }
+        if can_register && site.input_active && r.loc.space == STACK_SPACE {
+            if site.stack_input is .Some(area) {
+                if contains(area, translated.loc) {
+                    let align = site.stack_align.to_u64()
+                    let delta = translated.loc.offset - area.offset
+                    let off = if r.big { delta + r.loc.size.to_u64() } else { delta }
+                    if align == 0 || off % align == 0 { f.add_trial(r, site.op, r.loc) }
+                }
             }
         }
         if can_register && (open || f.symbols[site.symbol.to_u64()].varargs) {
@@ -146,7 +164,7 @@ fn Funcdata.guard_calls(mut f: Funcdata, r: Region, calls: Vec<u32>, mut writes:
         if flags == 0 { f.activate(src, r) }
         if possible { f.vars[src.to_u64()].flags &= ~VN_INDIRECT_CREATION }
         if effect == Effect.ReturnAddress { f.vars[dst.to_u64()].flags |= VN_RETURN_ADDRESS }
-        if r.loc.space == f.code_space { f.vars[dst.to_u64()].flags |= VN_ADDRFORCE }
+        if flags == 0 && (f.vars[dst.to_u64()].flags & VN_ADDRTIED) != 0 { f.vars[dst.to_u64()].flags |= VN_ADDRFORCE }
         f.activate(dst, r)
         writes.push(dst)
     }
@@ -171,7 +189,7 @@ fn Funcdata.guard_returns(mut f: Funcdata, r: Region) {
     let sym = f.find_symbol(f.entry)
     let open = sym == NIL || !f.symbols[sym.to_u64()].locked
     let trial: Option<sleigh.Var> = if open { f.candidate(r, Effect.Output) } else { .None }
-    let global = r.loc.space == f.code_space
+    let global = (f.storage_flags(r.loc) & VN_PERSIST) != 0
     if !global && trial is .None { return }
     let id = f.by_code[CPUI_RETURN.to_u64()].first
     while id != NIL {
@@ -207,6 +225,7 @@ fn Funcdata.guard_memory(mut f: Funcdata, r: Region, mut writes: Vec<u32>) {
     if r.loc.space == STACK_SPACE {
         for j in 0u64..f.load_guards.len() {
             let guard = f.load_guards[j]
+            if guard.op == NIL { continue }
             let p = f.ops[guard.op.to_u64()]
             if p.parent == NIL || p.code != CPUI_LOAD || !guard.guarded(r.loc) { continue }
             let sink = f.guard_copy(r, guard.op, 0)

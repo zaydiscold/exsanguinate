@@ -17,7 +17,7 @@ fn Reader.small(mut r: Reader) -> u32 fails { drules.Unsupported } {
 }
 
 fn Reader.graph(mut r: Reader, mode: u32) -> (dcore.Funcdata, Vec<u32>) fails { drules.Unsupported } {
-    let f = dcore.Funcdata.new(0, 1, 2)
+    let f = dcore.Funcdata.new(0, 3, 2)
     if (mode & 4) == 0 { f.heritage_pass = 1 }
     let n = r.small()?
     let edges = r.small()?
@@ -81,6 +81,8 @@ fn Reader.datatype(mut r: Reader, mut dt: dtypes.TypeFactory) -> u32 fails { dru
     let meta = r.small()?
     let size = r.small()?.to_i32()
     match meta {
+        16 => dt.get_type_spacebase(1, "ram", .None)?,
+        20 => dt.get_type_char("char")?,
         9 => {
             let word = r.small()?
             let inner = r.datatype(mut dt)?
@@ -119,27 +121,32 @@ fn print_type(dt: dtypes.TypeFactory, id: u32, mut out: std.bytes.Bytes) {
     if id == NIL { out.push_str("-"); return }
     let ty = dt.get(id)
     out.push_str("${ty.meta.order()}.${ty.size}")
+    if (ty.meta == .Struct || ty.meta == .Union || ty.meta == .Spacebase || ty.kind == .Enum) && ty.name.starts_with("T") {
+        out.push_str("#${ty.name}")
+    }
+    if ty.meta == .Spacebase && ty.space_name.starts_with("T") { out.push_str("#${ty.space_name}") }
     if ty.meta == .Ptr { out.push_str(".${ty.word_size}") }
     if ty.meta == .Ptr || ty.meta == .Array { out.push_str("."); print_type(dt, ty.component, mut out) }
-    if ty.kind == .PointerRel { out.push_str("@${ty.offset}."); print_type(dt, ty.parent, mut out) }
+    if ty.kind == .PointerRel || ty.kind == .PartialStruct || ty.kind == .PartialUnion || ty.kind == .PartialEnum { out.push_str("@${ty.offset}."); print_type(dt, ty.parent, mut out) }
 }
 
 fn state(f: dcore.Funcdata, t: Types, mut out: std.bytes.Bytes) {
-    drules.dump(f, mut out)
+    drules.dump_state(f, true, mut out)
     out.push_str("|")
     for b in f.blocks {
         let op = b.first
         while op != NIL {
             let p = f.ops[op.to_u64()]
             let flags = ((p.addl & dcore.OA_STOP_TYPE_PROPAGATION) >> 6) | (p.addl & dcore.OA_SPECIAL_PRINT) |
-                ((p.flags & dcore.OP_PTRFLOW) >> 28)
+                ((p.flags & dcore.OP_PTRFLOW) >> 28) | ((p.addl & dcore.OA_CONCAT_ROOT) >> 5)
             out.push_u64(flags.to_u64())
             for j in 0u32..(p.n_ins + 1) {
                 let id = if j == 0 { p.out } else { f.input(op, j - 1) }
                 if id == NIL { continue }
                 let v = f.vars[id.to_u64()]
                 let bits = ((v.addl & dcore.VA_STACK_STORE) >> 8) | ((v.addl & dcore.VA_PTRFLOW) >> 4) |
-                    ((v.flags & dcore.VN_TYPELOCK) >> 6)
+                    ((v.flags & dcore.VN_TYPELOCK) >> 6) | ((v.flags & dcore.VN_PROTO_PARTIAL) >> 28) |
+                    ((v.flags & dcore.VN_IMPLIED) >> 2) | ((v.addl & (dcore.VA_UNSIGNEDPRINT | dcore.VA_LONGPRINT)) >> 1)
                 out.push_str(",$bits/")
                 print_type(t.factory, t.current[id.to_u64()], mut out)
             }
@@ -149,12 +156,18 @@ fn state(f: dcore.Funcdata, t: Types, mut out: std.bytes.Bytes) {
     }
 }
 
+fn real_mode(segment: u64, offset: u64) -> u64 { (segment << 4) + offset }
+
 fn typed_case(line: str, mut out: std.bytes.Bytes) fails { drules.Unsupported, dtypes.TypeError } {
     let r = Reader { fields: line.split(" ") }
     let index = r.small()?
     let mode = r.small()?
     let (f, vars) = r.graph(mode)?
-    let t = Types.new(dtypes.TypeFactory.new(dtypes.DataOrganization {}))
+    let t = Types.new(dtypes.TypeFactory.new(dtypes.DataOrganization { max_base_size: 10 }))
+    f.funcptr_align = 2
+    t.segments.insert(3, Segment { far: true, execute: real_mode })
+    let string_address = r.number()?
+    t.readonly_strings.insert((1, string_address), true)
     t.sync(f)?
     while r.at < r.fields.len() {
         let n = r.number()?
@@ -173,10 +186,25 @@ fn typed_case(line: str, mut out: std.bytes.Bytes) fails { drules.Unsupported, d
         out.push_str("\n")
         return
     }
-    let result = t.apply_rule(mut f, r.fields[0], index)?
+    if r.fields[0] == "TypeOp" {
+        for j in 0u32..(f.ops[index.to_u64()].n_ins + 1) {
+            let slot = j.to_i32() - 1
+            if slot == -1 && output(f, index) == NIL { continue }
+            let local = t.local(f, index, slot)?
+            let cast = if slot < 0 { t.output_token(f, index)? } else { t.input_cast(f, index, slot.to_u32())? }
+            print_type(t.factory, local, mut out)
+            out.push_str(",")
+            print_type(t.factory, cast, mut out)
+            out.push_str("|")
+        }
+        out.push_str("\n")
+        return
+    }
+    let result = if r.fields[0] == "ActionSetCasts" { t.set_casts(mut f)? } else { t.apply_rule(mut f, r.fields[0], index)? }
     t.sync(f)?
     out.push_str("A$index:$result")
     state(f, t, mut out)
+    out.push_str("R${f.return_bytes_consumed}")
     out.push_str("\n")
 }
 
@@ -187,6 +215,7 @@ fn typed_judge() -> u8 needs { std.sys.Stdio } {
         for line in input.lines() {
             if line.is_empty() { continue }
             if line.starts_with("T ") { typed_case(line[2..line.len()].clone(), mut out)? }
+            else if line.starts_with("F ") { replay(line, mut out) }
             else { drules.judge_case(line, lookup, mut out)? }
             if out.len() > 65536 { std.sys.Stdio.write_out(out)?; out.clear() }
         }

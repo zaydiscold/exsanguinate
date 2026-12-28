@@ -1,0 +1,107 @@
+/// Branches of subflow.cc and constseq.cc needing architecture and prototype facts.
+namespace dflow
+
+priv fn input_at(mut f: dcore.Funcdata, size: u32, off: u64) -> u32 {
+    let vn = f.new_varnode(size, 2, off)
+    f.set_input_varnode(vn)
+}
+
+priv fn add_op(mut f: dcore.Funcdata, c: u8, args: Vec<u32>, width: u32) -> u32 {
+    let pc = f.ops.len()
+    let op = f.new_op(args.len().to_u32(), pc)
+    f.op_set_opcode(op, c)
+    for i in 0u64..args.len() { f.op_set_input(op, args[i], i.to_u32()) }
+    if width != 0 { let _ = f.new_unique_out(width, op) }
+    f.op_insert_end(op, 0)
+    op
+}
+
+priv fn valid_graph(f: dcore.Funcdata) -> bool {
+    let failure: Option<dcore.Unsupported> = try { f.verify()?; Option<dcore.Unsupported>.None } catch { err => .Some(err) }
+    failure is .None
+}
+
+test "a call pulls each repeated argument only after input recovery and when the prototype permits it" {
+    for mode in 0u32..4 {
+        let f = dcore.Funcdata.new(0, 3, 2)
+        let _ = f.new_block(0, 16)
+        let a = input_at(mut f, 4, 0)
+        f.vars[a.to_u64()].consume = 0xffff_ffff
+        let extend = add_op(mut f, 17, [a], 8)
+        let x = out_id(f, extend)
+        f.vars[x.to_u64()].consume = 0xffff_ffff
+        let dest = input_at(mut f, 8, 16)
+        let call = add_op(mut f, 8, [dest, x, x], 0)
+        f.symbols.push(dcore.FunctionSymbol { addr: 0, name: "", inputs: [], locked: mode >= 2, varargs: mode == 3 })
+        f.calls.push(dcore.CallSpec { op: call, entry: 0, symbol: 0, input_recovered: mode != 0 })
+        let result = subvar(mut f, extend)
+        let width = if mode == 1 || mode == 3 { 4u32 } else { 8u32 }
+        assert result is .Ok
+        assert arg(f, call, 1).size == width
+        assert f.input(call, 1) == f.input(call, 2)
+        assert valid_graph(f)
+    }
+}
+
+test "active and locked call results stop a backward trace before any replacement" {
+    for mode in 0u32..3 {
+        let f = dcore.Funcdata.new(0, 3, 2)
+        let _ = f.new_block(0, 16)
+        let dest = input_at(mut f, 8, 16)
+        let call = add_op(mut f, 8, [dest], 8)
+        f.calls.push(dcore.CallSpec { op: call, entry: 0, symbol: NIL, output_locked: mode == 1, output_active: mode == 2 })
+        let x = out_id(f, call)
+        f.vars[x.to_u64()].consume = 0xffff_ffff
+        let k = f.new_constant(4, 0)
+        let sub = add_op(mut f, 63, [x, k], 4)
+        let y = out_id(f, sub)
+        let _ = add_op(mut f, 1, [y], 4)
+        let result = subvar(mut f, sub)
+        assert result is .Ok
+        assert output(f, call).size == (if mode == 0 { 4u32 } else { 8u32 })
+        assert code(f, sub) == (if mode == 0 { 1u8 } else { 63u8 })
+        assert valid_graph(f)
+    }
+}
+
+test "big endian double loads start at the high address operand and skip truncated bytes" {
+    let f = dcore.Funcdata.new(0, 3, 2)
+    f.big = true
+    let _ = f.new_block(0, 16)
+    let p = input_at(mut f, 8, 0)
+    let delta = f.new_constant(8, 4)
+    let add = add_op(mut f, 19, [p, delta], 8)
+    let q = out_id(f, add)
+    let sp = f.new_constant(8, 3)
+    let hi = add_op(mut f, 2, [sp, p], 4)
+    let sp2 = f.new_constant(8, 3)
+    let lo = add_op(mut f, 2, [sp2, q], 4)
+    let h = out_id(f, hi)
+    let zero = f.new_constant(4, 0)
+    let sub = add_op(mut f, 63, [h, zero], 2)
+    let a = out_id(f, sub)
+    let b = out_id(f, lo)
+    let piece = add_op(mut f, 62, [a, b], 6)
+    assert double_load(mut f, piece) is .Ok
+    assert code(f, piece) == 1
+    let load = arg(f, piece, 0).def
+    let adjusted = arg(f, load, 1).def
+    assert output(f, load).size == 6 && code(f, adjusted) == 19
+    assert f.input(adjusted, 0) == p && arg(f, adjusted, 1).offset == 2
+    assert valid_graph(f)
+}
+
+test "internal strings validate Unicode and retain the original byte order" {
+    assert valid_string([0xf0, 0x9f, 0x92, 0xa1], 1)
+    assert !valid_string([0x80, 0x80], 1)
+    assert !valid_string([0xe1, 0x80], 1)
+    assert valid_string([0xd83d, 0xdca1, 0], 2)
+    assert !valid_string([0xd800, 0], 2)
+    assert !valid_string([0x110000], 4)
+    let s = Sequence { root: 0, heap: false, unit: 2, values: [0x1234, 0x5678] }
+    let little = s.string_data(false, 7)
+    let big = s.string_data(true, 7)
+    assert little.key != big.key
+    assert little.bytes[0] == 0x34 && big.bytes[0] == 0x12
+    assert little.bytes[3] == 0x56 && big.bytes[3] == 0x78
+}

@@ -1,23 +1,28 @@
 /// SubvariableFlow::doTrace and doReplacement from subflow.cc.
 namespace dflow
 
-pub fn trace_subvariable(mut f: dcore.Funcdata, root: u32, mask: u64, aggressive: bool, sext: bool, big: bool) -> Result<u32, drules.Unsupported> {
+@derive(Copy)
+pub struct TraceOptions {
+    pub aggressive: bool = false
+    pub sext: bool = false
+    pub allow_wide: bool = false
+}
+
+pub fn trace_subvariable(mut f: dcore.Funcdata, root: u32, mask: u64, options: TraceOptions) -> Result<u32, drules.Unsupported> {
     if mask == 0 { return .Ok(0) }
     let bits = 64 - mask.leading_zeros() - mask.trailing_zeros()
-    if bits > 32 && !big { return .Ok(0) }
+    if bits > 32 && !options.allow_wide { return .Ok(0) }
     let size = if bits > 32 { 8u32 } else { ((bits + 7) / 8).to_u32() }
-    let s = SubvariableFlow { size: size, bits: bits, aggressive: aggressive, sext: sext,
+    let s = SubvariableFlow { size: size, bits: bits, aggressive: options.aggressive, sext: options.sext,
         index: [], vars: [], ops: [], work: [], patches: [] }
     for _ in 0u64..f.vars.len() { s.index.push(NIL) }
     let _ = s.link(f, root, mask)
     while !s.work.is_empty() {
         let id = s.work.pop() ?? NIL
         if !s.backward(f, id) || !s.forward(f, id) {
-            if s.error is .Some(e) { return .Err(e) }
             return .Ok(0)
         }
     }
-    if s.error is .Some(e) { return .Err(e) }
     if s.pulls == 0 { return .Ok(0) }
     for op in s.ops { for x in op.inputs { if x == NIL { return .Err(.Record) } } }
     s.replace(mut f)
@@ -44,7 +49,9 @@ fn SubvariableFlow.materialize(mut s: SubvariableFlow, mut f: dcore.Funcdata, id
             s.vars[id.to_u64()].vn = input
         }
         if same || v.is_input() {
-            dest = f.new_varnode(s.size, v.space, v.offset + r.mask.trailing_zeros() / 8)
+            let shift = r.mask.trailing_zeros() / 8
+            let delta = if f.big { v.size.to_u64() - s.size.to_u64() - shift } else { shift }
+            dest = f.new_varnode(s.size, v.space, v.offset.wrapping_add(delta))
         } else { dest = f.new_unique(s.size) }
         if v.is_input() { dest = f.set_input_varnode(dest) }
     }

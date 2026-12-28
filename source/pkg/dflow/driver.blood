@@ -17,8 +17,8 @@ fn Reader.small(mut r: Reader) -> u32 fails { drules.Unsupported } {
     n.to_u32()
 }
 
-fn Reader.graph(mut r: Reader, mode: u32) -> dcore.Funcdata fails { drules.Unsupported } {
-    let f = dcore.Funcdata.new(0, 1, 2)
+fn Reader.graph(mut r: Reader, mode: u32, mut t: FlowTypes) -> dcore.Funcdata fails { drules.Unsupported } {
+    let f = dcore.Funcdata.new(0, 3, 2)
     if (mode & 4) == 0 { f.heritage_pass = 1 }
     let n = r.small()?
     let edges = r.small()?
@@ -37,6 +37,22 @@ fn Reader.graph(mut r: Reader, mode: u32) -> dcore.Funcdata fails { drules.Unsup
         let tag = r.at
         r.at += 1
         match r.fields[tag] {
+            "Y" => {
+                let addr = r.number()?
+                let count = r.small()?
+                let unit = r.small()?
+                let el = match try t.describe(6, unit, 1) { .Ok(id) => id, .Err(_) => fail drules.Unsupported.Types }
+                t.regions.push(StringRegion { space: 3, base: addr, count: count, element: el })
+            },
+            "D" => {
+                let index = r.number()?
+                let kind = r.small()?
+                let size = r.small()?
+                let count = r.small()?
+                if index >= vars.len() || size == 0 || count == 0 { fail drules.Unsupported.Record }
+                let ty = match try t.describe(kind, size, count) { .Ok(id) => id, .Err(_) => fail drules.Unsupported.Types }
+                t.bind(vars[index], ty)
+            },
             "J" => {
                 let index = r.number()?
                 if index >= f.ops.len() { fail drules.Unsupported.Record }
@@ -45,7 +61,7 @@ fn Reader.graph(mut r: Reader, mode: u32) -> dcore.Funcdata fails { drules.Unsup
             "C" | "I" | "F" | "R" => {
                 let size = r.small()?
                 let offset = r.number()?
-                let v = if r.fields[tag] == "C" { f.new_constant(size, offset) } else { f.new_varnode(size, if r.fields[tag] == "R" { 1 } else { 2 }, offset) }
+                let v = if r.fields[tag] == "C" { f.new_constant(size, offset) } else { f.new_varnode(size, if r.fields[tag] == "R" { 3 } else { 2 }, offset) }
                 if r.fields[tag] == "I" || r.fields[tag] == "R" { v = f.set_input_varnode(v) }
                 vars.push(v)
             },
@@ -67,7 +83,7 @@ fn Reader.graph(mut r: Reader, mode: u32) -> dcore.Funcdata fails { drules.Unsup
                     f.op_set_input(op, vars[index], j)
                 }
                 if size > 0 {
-                    let v = if (hold & 32) != 0 { f.new_varnode_out(size, 1, (hold >> 7).to_u64(), op) } else { f.new_unique_out(size, op) }
+                    let v = if (hold & 32) != 0 { f.new_varnode_out(size, 3, (hold >> 7).to_u64(), op) } else { f.new_unique_out(size, op) }
                     if (hold & 32) != 0 { f.vars[v.to_u64()].flags |= dcore.VN_ADDRTIED | dcore.VN_PERSIST }
                     if (hold & 64) != 0 { f.vars[v.to_u64()].flags |= dcore.VN_ADDRFORCE }
                     if (hold & 1) != 0 { f.vars[v.to_u64()].flags |= dcore.VN_AUTOLIVE_HOLD }
@@ -94,10 +110,33 @@ fn Reader.graph(mut r: Reader, mode: u32) -> dcore.Funcdata fails { drules.Unsup
 
 pub fn judge_case(line: str, find: fn(str) -> Option<drules.Rule>, mut out: std.bytes.Bytes) fails { drules.Unsupported } {
     let r = Reader { fields: line.split(" ") }
-    let rule = find(r.fields[0]) ?? fail drules.Unsupported.UnknownRule
     let mode = r.small()?
     let brk = r.small()?
-    let f = r.graph(mode)?
+    let t = FlowTypes.new()
+    t.types.organization.wchar_size = 4
+    let f = r.graph(mode, mut t)?
+    if r.fields[0] == "ActionConditionalExe" {
+        dcore.action_unreachable(mut f)
+        let a = drules.Action.new(.Leaf, 0)
+        a.run = .Some(conditional_exe)
+        let ctl = drules.Control {}
+        let n = a.perform(mut f, mut ctl)?
+        if n != 0 {
+            out.push_str("A0:$n")
+            drules.dump(f, mut out)
+            out.push_str("|")
+        }
+        out.push_str("Z$n")
+        drules.dump(f, mut out)
+        out.push_str("\n")
+        return
+    }
+    let target = typed_code(r.fields[0])
+    if target != 0 {
+        typed_pool(mut f, mut t, r.fields[0], target, mut out)?
+        return
+    }
+    let rule = find(r.fields[0]) ?? fail drules.Unsupported.UnknownRule
     let a = drules.Action.new(.Pool, drules.REPEAT)
     rule.stats.breaks = brk & 12
     a.stats.breaks = brk >> 4
@@ -122,7 +161,7 @@ pub fn judge_main(find: fn(str) -> Option<drules.Rule>) -> u8 needs { std.sys.St
         let out = std.bytes.Bytes.new()
         for line in input.lines() {
             if line.is_empty() { continue }
-            if line.starts_with("RuleDouble") || line.starts_with("ActionConditionalExe") {
+            if line.starts_with("RuleDouble") || line.starts_with("RuleSplitC") || line.starts_with("RuleSplitL") || line.starts_with("RuleSplitS") || line.starts_with("RuleExpandLoad") || line.starts_with("RuleString") || line.starts_with("ActionConditionalExe") {
                 judge_case(line, find, mut out)?
             } else { drules.judge_case(line, find, mut out)? }
             if out.len() > 65536 { std.sys.Stdio.write_out(out)?; out.clear() }
@@ -134,4 +173,88 @@ pub fn judge_main(find: fn(str) -> Option<drules.Rule>) -> u8 needs { std.sys.St
         std.Malformed { .. } => 2,
         err => { std.sys.Stdio.eprintln("${err}"); 1 },
     }
+}
+
+fn FlowTypes.describe(mut t: FlowTypes, kind: u32, unit: u32, count: u32) -> u32 fails { dtypes.TypeError } {
+    let size = unit.to_i32()
+    let ty = if kind == 6 || kind == 7 {
+        if unit == 1 { t.types.get_type_char("char")? } else { t.types.get_type_unicode("wchar$unit", size, .Uint)? }
+    } else { t.types.get_base(size, .Uint)? }
+    if kind == 2 { ty = t.types.get_type_array(count.to_i32(), ty)? }
+    if kind == 3 || kind == 5 {
+        let name = "Record_${unit}_$count"
+        let id = t.types.find_by_name(name)
+        if id == NIL {
+            id = t.types.get_type_struct(name)?
+            let fields: Vec<dtypes.TypeField> = []
+            for i in 0u32..count {
+                let off = (i * unit).to_i32()
+                fields.push(dtypes.TypeField { name: "f$i", type_id: ty, offset: off, ident: off })
+            }
+            t.types.set_fields(id, move fields, (count * unit).to_i32(), size, 0)?
+        }
+        ty = id
+    }
+    if kind == 4 || kind == 5 || kind == 7 { return t.types.get_type_pointer(8, ty, 1)? }
+    ty
+}
+
+pub fn typed_code(name: str) -> u8 {
+    match name {
+        "RuleSplitCopy" | "RuleStringCopy" => 1,
+        "RuleSplitLoad" | "RuleExpandLoad" => 2,
+        "RuleSplitStore" | "RuleStringStore" => 3,
+        _ => 0,
+    }
+}
+
+pub fn FlowTypes.apply(mut t: FlowTypes, mut f: dcore.Funcdata, name: str, op: u32) -> bool fails { dtypes.TypeError } {
+    match name {
+        "RuleStringCopy" => t.string_sequence(mut f, op, false)?,
+        "RuleStringStore" => t.string_sequence(mut f, op, true)?,
+        "RuleSplitCopy" => t.split_copy(mut f, op)?,
+        "RuleSplitLoad" => t.split_load(mut f, op)?,
+        "RuleSplitStore" => t.split_store(mut f, op)?,
+        "RuleExpandLoad" => t.expand_load(mut f, op)?,
+        _ => fail dtypes.TypeError.InvalidType,
+    }
+}
+
+// The shared rule function receives only Funcdata. Carry the type factory alongside
+// the same (pc,time) cursor until dcore can store a type ID on each varnode.
+fn typed_pool(mut f: dcore.Funcdata, mut t: FlowTypes, name: str, target: u8, mut out: std.bytes.Bytes) fails { drules.Unsupported } {
+    let tests = 0u32
+    let count = 0u32
+    let sweeps = 0u32
+    loop {
+        let prior = count
+        let pc = 0u64
+        let time = 0u32
+        loop {
+            let id = NIL
+            for i in 0u64..f.ops.len() {
+                let p = f.ops[i]
+                if p.code != target || (p.flags & dcore.OP_DEAD) != 0 || p.seq.pc < pc || (p.seq.pc == pc && p.seq.time < time) { continue }
+                if id == NIL || p.seq.pc < f.ops[id.to_u64()].seq.pc { id = i.to_u32() }
+            }
+            if id == NIL { break }
+            let seq = f.ops[id.to_u64()].seq
+            pc = seq.pc
+            time = seq.time + 1
+            tests += 1
+            let hit = match try t.apply(mut f, name, id) { .Ok(v) => v, .Err(_) => fail drules.Unsupported.Types }
+            if hit {
+                count += 1
+                if count > 4096 { fail drules.Unsupported.NonConvergent }
+                out.push_str("A${seq.time}:1")
+                drules.dump(f, mut out)
+                out.push_str("|")
+            }
+        }
+        if prior == count { break }
+        sweeps += 1
+    }
+    out.push_str("Z$count:$tests:$count:1:$sweeps")
+    drules.dump(f, mut out)
+    out.push_str("\n")
 }

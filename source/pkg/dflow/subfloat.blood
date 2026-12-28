@@ -44,7 +44,7 @@ fn TransformManager.floating(mut t: TransformManager, f: dcore.Funcdata, vn: u32
         let src = drange.FloatFormat.new(v.size.to_i64()) ?? return NIL
         return t.constant(size, fmt.convert_encoding(v.offset, src))
     }
-    if v.is_free() || (v.size != size && (v.is_input() || (v.flags & (dcore.VN_TYPELOCK | dcore.VN_ADDRFORCE)) != 0)) { return NIL }
+    if v.is_free() || (v.size != size && (v.is_input() || (v.flags & dcore.VN_ADDRFORCE) != 0 || ((v.flags & dcore.VN_TYPELOCK) != 0 && !v.partial_struct))) { return NIL }
     let id = t.add(TransformVar { old: vn, size: size, result: if v.size == size { vn } else { NIL } })
     t.index[vn.to_u64()] = id
     if v.size != size { t.work.push(id) }

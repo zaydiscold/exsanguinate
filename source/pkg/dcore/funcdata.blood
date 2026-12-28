@@ -91,6 +91,8 @@ pub struct Funcdata {
     pub alive: OpList
     pub dead: OpList
     pub by_code: Vec<OpList>
+    pub storage_properties: Vec<(sleigh.Var, u32)>
+    pub call_effects: Vec<Vec<CallEffect>>
     pub effects: Vec<CallEffect>
     pub kill_outputs: bool = false
     pub output_locked: bool = false
@@ -119,7 +121,7 @@ pub fn Funcdata.new(entry: u64, code_space: u32, unique_space: u32) -> Funcdata 
         entry: entry, code_space: code_space, unique_space: unique_space,
         input_bytes_consumed: [], input_starts: [], heritage_ranges: [], seen_dead: [], load_guards: [], store_guards: [], load_copies: [], deadcode_delays: [],
         vars: [], ops: [], uses: [], inputs: [], blocks: [], alive: OpList {}, dead: OpList {},
-        calls: [], effects: [], tables: [], readonly: [], fixups: [], joins: [], tracked: [], symbols: [], call_returns: [],
+        calls: [], storage_properties: [], call_effects: [], effects: [], tables: [], readonly: [], fixups: [], joins: [], tracked: [], symbols: [], call_returns: [],
         stack_pointer: sleigh.Var { space: NIL, size: 0, offset: 0 },
         by_code: std.Vec.filled(CPUI_MAX.to_u64(), OpList {}),
     }

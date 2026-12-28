@@ -1,0 +1,99 @@
+/// Invariants for coreaction.cc, blockaction.cc and subflow.cc.
+namespace dact
+
+test "an empty self loop is marked and retained" {
+    let f = dcore.Funcdata.new(0, 1, 2)
+    let entry = f.new_block(0, 1)
+    let spin = f.new_block(2, 3)
+    f.add_edge(entry, spin)
+    f.add_edge(spin, spin)
+    let state = State {}
+    assert action_do_nothing(mut f, mut state)? == 0
+    assert action_do_nothing(mut f, mut state)? == 0
+    assert (state.flags[1] & dblocks.DO_NOTHING) != 0
+    assert f.blocks[1].pred == [entry, spin]
+    assert f.blocks[1].succ == [spin]
+    f.verify()?
+}
+
+test "a single exit switch keeps its target" {
+    let f = dcore.Funcdata.new(0, 1, 2)
+    let a = f.new_block(0, 1)
+    let b = f.new_block(2, 3)
+    f.add_edge(a, b)
+    let state = State { flags: [dblocks.ENTRY | dblocks.SWITCH_OUT, 0] }
+    assert action_redund_branch(mut f, mut state)? == 0
+    assert f.blocks.len() == 2
+    assert !state.invalidate_structure
+}
+
+test "stop reclaims only the dead operations and remains complete on a second call" {
+    let f = dcore.Funcdata.new(0, 1, 2)
+    let a = f.new_block(0, 1)
+    let live = f.new_op(0, 0)
+    let dead = f.new_op(0, 1)
+    f.op_set_opcode(live, dcore.CPUI_RETURN)
+    f.op_set_opcode(dead, dcore.CPUI_RETURN)
+    f.op_insert_end(live, a)
+    let state = State {}
+    action_stop(mut f, mut state)
+    action_stop(mut f, mut state)
+    assert state.complete && f.dead.first == NIL
+    assert f.ops[dead.to_u64()].gone && !f.ops[live.to_u64()].gone
+    f.verify()?
+}
+
+test "a rejected lane candidate leaves earlier subpieces intact" {
+    let f = dcore.Funcdata.new(0, 1, 2)
+    let b = f.new_block(0, 1)
+    let raw = f.new_varnode(16, 3, 0)
+    let v = f.set_input_varnode(raw)
+    let take = f.new_op(2, 0)
+    f.op_set_opcode(take, dcore.CPUI_SUBPIECE)
+    let k = f.new_constant(4, 4)
+    f.op_set_input(take, v, 0)
+    f.op_set_input(take, k, 1)
+    let _ = f.new_unique_out(4, take)
+    f.op_insert_end(take, b)
+    let ret = f.new_op(2, 1)
+    f.op_set_opcode(ret, dcore.CPUI_RETURN)
+    let dest = f.new_constant(4, 0)
+    f.op_set_input(ret, dest, 0)
+    f.op_set_input(ret, v, 1)
+    f.op_insert_end(ret, b)
+    let state = State { lanes: [Lane { space: 3, offset: 0, size: 16, mask: 16 }] }
+    assert action_lane_divide(mut f, mut state) == 0
+    assert state.lanes.is_empty()
+    assert f.ops.len() == 2 && f.vars.len() == 4
+    assert f.input(take, 0) == v && f.input(take, 1) == k
+    f.verify()?
+}
+
+test "the merger of two independent roots has Ghidra's index zero dominator" {
+    let g = dblocks.from_adjacency([[], [], [0, 1]], [[2], [2], []])?
+    reset(mut g)?
+    assert g.roots.len() == 2
+    assert g.blocks[0].idom == NIL && g.blocks[1].idom == NIL
+    assert g.blocks[2].idom == g.order[0]
+}
+
+test "only the ancestors of a printed goto contribute split targets" {
+    let tree = dblocks.BlockGraph.new()
+    let first = tree.add_block(0)
+    let second = tree.add_block(1)
+    let ret = tree.add_block(2)
+    for id in 0u64..3 {
+        tree.blocks[id].kind = .Copy
+        tree.blocks[id].original = id.to_u32()
+    }
+    let jump = tree.add_block(0)
+    tree.blocks[jump.to_u64()].kind = .IfGoto
+    tree.blocks[jump.to_u64()].targets.push(ret)
+    tree.blocks[jump.to_u64()].children.push(first)
+    tree.blocks[first.to_u64()].parent = jump
+    let state = State {}
+    state.collect_gotos(tree, 3)?
+    assert state.gotos[first.to_u64()] == [ret]
+    assert state.gotos[second.to_u64()].is_empty()
+    assert state.gotos[ret.to_u64()].is_empty()
+}

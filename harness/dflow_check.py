@@ -1,15 +1,17 @@
-"""Check subflow.cc, double.cc and condexe.cc against Ghidra's ActionPool."""
+"""Check whole-value rules and ActionConditionalExe against Ghidra. Run with --build."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import random
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rule_check as rc
 from rule_check import ROOT, HOME, CPP, Graph, edge, mask
 
+RAM = 3
 WORK = ROOT / 'build/lanes/dflow'
 JUDGE = WORK / 'judge'
 BLOOD = WORK / 'run'
@@ -24,13 +26,16 @@ def build_judge():
     if JUDGE.exists() and all(p.stat().st_mtime_ns < JUDGE.stat().st_mtime_ns for p in [src, extra, Path(__file__), *objects]):
         return
     body = src.read_text()
-    assert body.count('#undef ADD') == 1
-    includes = ''.join(f'#include "{h}.hh"\n' for h in ('subflow', 'double', 'condexe', 'constseq'))
-    body = body.replace('using namespace ghidra;', includes + 'using namespace ghidra;')
-    body = body.replace('#undef ADD', extra.read_text() + '\n#undef ADD')
-    # The C++ space operand is a process pointer. Serialize the default RAM space as 1.
+    # The C++ space operand is a process pointer. Use the shared judge’s x86 RAM index.
     changes = [
-        ("} else if (kind == 'J') {", """} else if (kind == 'D') {
+        ('graph.read(in, fd, mode);', 'graph.read(in, fd, mode);\n' + extra.read_text()),
+        ("} else if (kind == 'J') {", """} else if (kind == 'Y') {
+        unsigned addr, count, unit;
+        in >> addr >> count >> unit;
+        auto types = fd.getArch()->types;
+        auto dt = types->getTypeArray(count,types->getTypeChar(unit));
+        fd.getArch()->symboltab->getGlobalScope()->addSymbol("buffer_"+to_string(addr),dt,Address(space,addr),Address());
+      } else if (kind == 'D') {
         unsigned id, kind, unit, count;
         in >> id >> kind >> unit >> count;
         auto types = fd.getArch()->types;
@@ -61,13 +66,9 @@ def build_judge():
           if (hold & 8) v->setPrecisLo();
           if (hold & 16) v->setPrecisHi();"""),
         ("fd.opSetInput(p, vars.at(arg), i);", """if (i == 0 && (code == CPUI_LOAD || code == CPUI_STORE)) {
-            if (vars.at(arg)->getOffset() != 1) throw runtime_error("unknown memory space");
+            if (vars.at(arg)->getOffset() != spaceId(space)) throw runtime_error("unknown memory space");
             fd.opSetInput(p,fd.newVarnodeSpace(space),i);
           } else fd.opSetInput(p, vars.at(arg), i);"""),
-        ("node(s, p->getIn(j));", """if (j == 0 && (p->code() == CPUI_LOAD || p->code() == CPUI_STORE)) {
-            if (p->getIn(0)->getSpaceFromConst() != b->getStart().getSpace()) throw runtime_error("space mismatch");
-            s << 'c' << p->getIn(0)->getSize() << ":1";
-          } else node(s, p->getIn(j));"""),
     ]
     for before, after in changes:
         assert body.count(before) == 1, before
@@ -254,16 +255,16 @@ def memory(name, i, rng):
     for j, k in enumerate(rng.choice([(0, 1), (1, 0)])):
         if j:
             if i % 13 == 1:
-                g.op(3, 0, g.const(8, 1), p, g.inp(1))
+                g.op(3, 0, g.const(8, RAM), p, g.inp(1))
             elif i % 13 == 2:
                 g.op(7, 0, g.const(8, 0))
             else:
                 g.op(1, 8, p)
         ptr = (a, b)[k]
         if load:
-            reads[k] = g.op(2, h + int(trim) if k else n, g.const(8, 1), ptr)
+            reads[k] = g.op(2, h + int(trim) if k else n, g.const(8, RAM), ptr)
         else:
-            g.op(3, 0, g.const(8, 1), ptr, pieces[k])
+            g.op(3, 0, g.const(8, RAM), ptr, pieces[k])
     if load:
         if trim:
             reads[1] = g.op(63, h, reads[1], g.const(4, 0))
@@ -370,6 +371,202 @@ def double_in(name, i, rng):
 GENERATORS['RuleDoubleIn'] = double_in
 RULES.append('RuleDoubleIn')
 
+def predicate(name, i, rng):
+    w = rng.choice([1, 2, 4, 8, 16])
+    double = i % 3 == 2
+    edges = [(0, 1), (0, 2), (1, 3), (2, 3)]
+    if double:
+        edges.extend([(3, 4), (3, 5), (4, 6), (5, 6)])
+    g = Graph(7 if double else 4, edges)
+    x, y = g.inp(w, i * 64 + 1024), g.inp(w)
+    miss = i % 8 == 0
+    eq = rng.choice([11, 12])
+    flag = g.op(eq, 1, x, g.const(w, 0))
+    flip = rng.choice([True, False])
+    g.op(5, 0, g.const(8, 0), flag, flip=flip)
+    slot = int((eq == 12) != flip)
+    if i % 3 == 0:
+        slot ^= miss
+    def phi(b, zero, val):
+        args = [g.op(1, w, g.const(w, 0), b=b + 1 + zero), val]
+        return g.op(60, w, *args[::1 - 2 * zero], b=b + 3)
+    a = phi(0, slot, y)
+    if double:
+        neg = rng.choice([False, True])
+        if neg:
+            flag = g.op(37, 1, flag, b=3)
+        g.op(5, 0, g.const(8, 0), flag, b=3)
+        b = phi(3, 1 ^ slot ^ flip ^ neg ^ miss, x)
+    elif i % 3 == 1:
+        b = phi(0, 1 ^ slot ^ miss, x)
+    else:
+        b = x
+    args = [a, b]
+    rng.shuffle(args)
+    g.op(rng.choice([26, 28]), w, *args, b=6 if double else 3)
+    return g
+
+
+GENERATORS['RuleOrPredicate'] = predicate
+RULES.append('RuleOrPredicate')
+
+def describe(g, v, kind, unit, count=1):
+    g.parts.append(f'D {v} {kind} {unit} {count}')
+    return v
+
+
+def typed(name, i, rng):
+    g = Graph()
+    pos = i * 128 + 4096
+    inp = lambda w: g.inp(w, pos + 32 * g.count)
+    miss = i % 7 == 0
+    unit, count = rng.choice([(1, 2), (1, 4), (1, 8), (2, 2), (2, 3), (2, 4), (4, 2)])
+    w = unit * count
+    if name == 'RuleExpandLoad':
+        w = rng.choice([2, 4, 8])
+        n = rng.choice([1, w // 2])
+        ptr = describe(g, inp(8), 4, w)
+        off = w if miss else (0 if i % 3 else rng.randint(0, w - n))
+        if off or i % 2:
+            ptr = g.op(19, 8, ptr, g.const(8, off))
+        x = g.op(2, n, g.const(8, RAM), ptr)
+        if i % 3 == 1:
+            g.op(1, n, x)
+        else:
+            for j in range(1 + i % 4):
+                y = g.op(27, n, x, g.const(n, edge(rng, n, i + j)))
+                g.op(rng.choice([11, 12]), 1, y, g.const(n, edge(rng, n, i + j + 1)))
+    elif name == 'RuleSplitCopy':
+        if miss:
+            x = inp(w)
+        elif i % 3 == 1:
+            x = g.op(1, w, inp(w))
+        elif i % 3 == 2:
+            x = g.op(62, w, g.const(w // 2, edge(rng, w // 2, i)), g.const(w // 2, edge(rng, w // 2, i + 1)))
+        else:
+            x = g.const(w, rng.getrandbits(8 * w))
+        y = describe(g, g.op(1, w, x, pc=i), rng.choice([2, 3]), unit, count)
+        if i % 4:
+            g.op(26, w, y, g.const(w, pos))
+    elif name == 'RuleSplitStore':
+        ptr = describe(g, inp(8), 4 if i % 2 else 5, unit, count)
+        x = g.const(w, edge(rng, w, i)) if i % 2 or i % 4 == 0 else inp(w)
+        if miss:
+            x = g.op(19, w, inp(w), g.const(w, 1))
+        g.op(3, 0, g.const(8, RAM), ptr, x)
+    else:
+        ptr = describe(g, inp(8), 5, unit, count)
+        y = g.op(2, w, g.const(8, RAM), ptr)
+        if i % 2:
+            y = g.op(1, w, y)
+        if miss or i % 5:
+            g.op(19 if miss else 26, w, y, g.const(w, edge(rng, w, i)))
+    return g
+
+
+for rule in ('RuleSplitCopy', 'RuleSplitStore', 'RuleExpandLoad', 'RuleSplitLoad'):
+    GENERATORS[rule] = typed
+    RULES.append(rule)
+
+
+def conditional(name, i, rng):
+    merge = i % 4 == 0
+    edges = [(0, 1), (0, 2), (1, 3), (2, 3), (3, 4), (3, 5)]
+    if i % 5 == 0:
+        edges[2], edges[3] = edges[3], edges[2]
+    if merge:
+        edges.extend([(4, 6), (5, 6)])
+    g = Graph(7 if merge else 6, edges)
+    pos = i * 256 + 4096
+    inp = lambda w: g.inp(w, pos + g.count * 32)
+    w = rng.choice([2, 4, 8])
+    a, b = inp(w), inp(w)
+    test = g.op(11, 1, a, g.const(w, 0)) if i % 2 else inp(1)
+    g.op(5, 0, g.const(8, 512), test, flip=bool(i % 3))
+    x = g.op(60, w, a, b, b=3)
+    form = i % 6
+    if form == 1:
+        x = g.op(1, w, x, b=3)
+    if form == 2:
+        w //= 2
+        x = g.op(63, w, x, g.const(4, rng.choice([0, w])), b=3)
+    if form == 3:
+        x = g.op(19, w, a, g.const(w, edge(rng, w, i)), b=3)
+    if form == 4:
+        x = g.op(1, w, b, b=3)
+    if i % 9 == 0:
+        test = inp(1)
+    elif i % 2:
+        test = g.op(12, 1, a, g.const(w, 0), b=3)
+    elif i % 3:
+        test = g.op(37, 1, test, b=3)
+    g.op(5, 0, g.const(8, 1280), test, b=3, flip=bool(i % 7))
+    for block in [4, 5]:
+        if not merge and i % 7 == 0:
+            g.op(10, 0, g.const(8, 0), x, b=block)
+        else:
+            g.op(26, w, x, g.const(w, edge(rng, w, i + block)), b=block)
+    if merge:
+        if i % 8 == 0:
+            g.op(60, w, x, inp(w), b=6)
+        g.op(1, w, x, b=6)
+    return g
+
+
+GENERATORS['ActionConditionalExe'] = conditional
+RULES.append('ActionConditionalExe')
+
+
+
+def strings(name, i, rng):
+    g = Graph()
+    heap = name == 'RuleStringStore'
+    unit = rng.choice([1, 2, 4])
+    size = rng.randint(4, 13)
+    base = 0x10000 + i * 128
+    start = rng.choice([0, 0, 1, 3])
+    if heap:
+        ptr = describe(g, g.inp(8, base), 7, unit)
+    else:
+        g.parts.append(f'Y {base} {size + start + 2} {unit}')
+    order = list(range(size))
+    if i % 4 == 1:
+        rng.shuffle(order)
+    chars = {}
+    term = g.inp(8, base + 32) if heap and i % 11 == 4 else None
+    for k in order:
+        x = rng.randint(32, 126)
+        if i % 13 == 7 and k == 1:
+            x = {1: 0x80, 2: 0xdfff, 4: 0x110000}[unit]
+        if i % 13 == 6 and k < 2:
+            x = {1: (0xc2, 0xa5), 2: (0xd83d, 0xdca1), 4: (0x1f4a1, 0x77)}[unit][k]
+        if k == 3 and i % 17 == 3:
+            g.op(2, 1, g.const(8, RAM), g.inp(8, base + 64))
+        if (i % 3 and k == size - 1) or (i % 8 == 0 and k == 2):
+            x = 0
+        off = k + start
+        if heap:
+            p = ptr
+            if off or term is not None:
+                idx = g.const(8, off)
+                if term is not None:
+                    idx = g.op(19, 8, term, idx)
+                p = describe(g, g.op(65, 8, ptr, idx, g.const(8, unit)), 7, unit)
+            g.op(3, 0, g.const(8, RAM), p, g.const(unit, x))
+        else:
+            chars[k] = describe(g, g.op(1, unit, g.const(unit, x), hold=32 | ((base + off * unit) << 7)), 6, unit)
+    if not heap and i % 5 == 2:
+        g.op(26, unit, chars[2], g.const(unit, 1))
+        pair = g.op(62, 2 * unit, chars[1], chars[0])
+        g.op(19, 2 * unit, pair, g.const(2 * unit, 1))
+    return g
+
+
+for rule in ('RuleStringCopy', 'RuleStringStore'):
+    GENERATORS[rule] = strings
+    RULES.append(rule)
+
+
 def corruption_check():
     g = Graph(mode=2)
     x = g.op(17, 4, g.inp(1))
@@ -398,6 +595,7 @@ def main():
     if args.build:
         subprocess.run([sys.executable, '-I', 'harness/lane.py', 'dflow', 'run', 'dflow.main', BLOOD],
                        cwd=ROOT, check=True)
+    start = time.monotonic()
     corruption_check()
 
     def check(name):
@@ -406,10 +604,14 @@ def main():
         assert len(set(lines)) == len(lines)
         score = rc.check(name, lines, BLOOD)
         print(score, flush=True)
-        return score.differences == 0 and 2000 <= score.firing < score.cases
+        return score
 
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        return 0 if all(list(pool.map(check, args.rules or RULES))) else 1
+        scores = list(pool.map(check, args.rules or RULES))
+    print(f'{len(scores)} targets, {sum(s.cases for s in scores)} graphs, '
+          f'{sum(s.firing for s in scores)} firing, {sum(s.applications for s in scores)} applications, '
+          f'{sum(s.differences for s in scores)} differences in {time.monotonic() - start:.2f}s')
+    return int(any(s.differences or not 2000 <= s.firing < s.cases for s in scores))
 
 
 if __name__ == '__main__':

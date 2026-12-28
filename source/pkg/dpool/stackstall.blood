@@ -1,0 +1,62 @@
+/// Members of the stackstall action group in coreaction.cc.
+namespace dpool
+
+pub struct State {
+    pub control_flow: dact.State
+    pub flow: dcall.StackFlow
+    pub calls: Vec<dcall.StackCall>
+    pub lanes_done: bool = false
+    pub arch: dproto.Architecture = dproto.Architecture {}
+    pub specs: Vec<dcall.FuncCallSpecs> = []
+    pub targets: Vec<dcall.CallTarget> = []
+    pub overrides: Vec<dcall.CallOverride> = []
+    pub max_implied_ref: u32 = 0
+    pub defaults: Vec<(u32, u32)> = []
+}
+
+pub fn State.new() -> State {
+    let ptr = sleigh.Var { space: dcore.NIL, offset: 0, size: 0 }
+    let flow = dcall.StackFlow { stack_space: dcore.NIL, pointer: ptr, called_extra_pop: 0 }
+    State { control_flow: dact.State {}, flow: flow, calls: [] }
+}
+
+fn after_pool(index: u32) -> str {
+    match index {
+        0 => "lanedivide",
+        1 => "multicse",
+        2 => "shadowvar",
+        3 => "deindirect",
+        4 => "stackptrflow",
+        _ => "unknown",
+    }
+}
+
+pub fn State.apply(mut state: State, mut f: dcore.Funcdata, name: str) -> u32 fails { drules.Unsupported } {
+    match name {
+        "lanedivide" => {
+            if state.lanes_done { return 0 }
+            state.lanes_done = true
+            dact.action_lane_divide(mut f, mut state.control_flow)
+        },
+        "multicse" => dcall.action_multi_cse(mut f),
+        "shadowvar" => dcall.action_shadow_var(mut f),
+        "deindirect" => {
+            let align = f.funcptr_align
+            let changes = try {
+                dcall.action_deindirect(mut f, mut state.specs, state.arch, state.targets, [], align, false,
+                    mut state.overrides)?
+            } catch { _ => fail drules.Unsupported.Prototype }
+            for i in 0u64..state.specs.len() {
+                let call = state.specs[i]
+                state.calls[i].extra_pop = call.extra_pop
+                f.calls[i].entry = call.entry ?? f.calls[i].entry
+                f.calls[i].input_recovered = !call.input_active
+                f.calls[i].output_active = call.output_active
+                f.calls[i].output_locked = call.prototype.output.locked
+            }
+            changes
+        },
+        "stackptrflow" => dcall.action_stack_ptr_flow(mut f, mut state.flow, mut state.calls),
+        _ => fail drules.Unsupported.UnknownRule,
+    }
+}

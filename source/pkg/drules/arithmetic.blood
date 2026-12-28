@@ -35,12 +35,11 @@ fn sum_equal(f: dcore.Funcdata, a: u32, b: u32, add: bool, root: u32) -> bool {
     let n = x.terms.len()
     if x.value != y.value || n != y.terms.len() || n == 0 || n > 2 { return false }
     for j in 0u64..n {
-        let ok = true
-        for i in 0u64..n {
+        let ok = for i in 0u64..n {
             let l = x.terms[i]
             let r = y.terms[i ^ j]
-            if l.1 != r.1 || !equivalent(f, l.0, r.0) { ok = false; break }
-        }
+            if l.1 != r.1 || !equivalent(f, l.0, r.0) { break false }
+        } else { true }
         if ok { return true }
     }
     false

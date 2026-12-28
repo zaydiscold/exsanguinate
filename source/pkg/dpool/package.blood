@@ -1,0 +1,18 @@
+/// First operation pool in Ghidra coreaction.cc.
+Package {
+    name: "dpool"
+    src: "."
+    deps: [
+        Dep { name: "dproto", caps: [.Fs, .Env, .Stdio] },
+        Dep { name: "dblocks", caps: [.Stdio] },
+        Dep { name: "dcall", caps: [.Fs, .Env, .Stdio] },
+        Dep { name: "dact", caps: [.Fs, .Env, .Stdio] },
+        Dep { name: "dcore", caps: [.Fs, .Env, .Stdio] },
+        Dep { name: "drules", caps: [.Fs, .Env, .Stdio] },
+        Dep { name: "drulesb", caps: [.Fs, .Env, .Stdio] },
+        Dep { name: "dflow", caps: [.Fs, .Env, .Stdio] },
+        Dep { name: "dinfer", caps: [.Fs, .Env, .Stdio] },
+        Dep { name: "sleigh", caps: [] },
+    ]
+    caps: [.Fs, .Env, .Stdio]
+}

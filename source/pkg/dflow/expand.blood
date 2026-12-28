@@ -1,0 +1,67 @@
+/// RuleExpandLoad from ruleaction.cc.
+namespace dflow
+
+fn and_comparison(f: dcore.Funcdata, uses: Vec<u32>) -> bool {
+    for op in uses {
+        if code(f, op) != 27 || !arg(f, op, 1).is_constant() { return false }
+        let cmp = f.lone_descend(out_id(f, op))
+        let c = code(f, cmp)
+        if (c != 11 && c != 12) || !arg(f, cmp, 1).is_constant() { return false }
+    }
+    true
+}
+
+pub fn FlowTypes.expand_load(mut t: FlowTypes, mut f: dcore.Funcdata, op: u32) -> bool fails { dtypes.TypeError } {
+    let old = out_id(f, op)
+    let size = output(f, op).size
+    let ptr = f.input(op, 1)
+    let add = def(f, ptr)
+    let off = 0u64
+    if code(f, add) == 19 && arg(f, add, 1).is_constant() {
+        off = arg(f, add, 1).offset
+        if off > 16 || f.lone_descend(ptr) == NIL { return false }
+        ptr = f.input(add, 0)
+    } else { add = NIL }
+    let base = t.target(ptr)
+    let m = t.meta(base)
+    if m == .Unknown { return false }
+    let width = t.size(base)
+    if width <= size || width.to_u64() < size.to_u64() + off { return false }
+    let uses = f.descendants(old)
+    let and_form = and_comparison(f, uses)
+    if t.big { off = (width - size).to_u64() - off }
+    if !and_form {
+        let out = t.meta(t.get(old))
+        if (m != .Int && m != .Uint) || off != 0 || (out != .Int && out != .Uint && out != .Unknown && out != .Bool) { return false }
+    }
+    let wide = f.new_unique(width)
+    t.bind(wide, base)
+    f.op_set_output(op, wide)
+    if add != NIL {
+        f.op_set_input(op, ptr, 1)
+        f.op_destroy(add)
+    }
+    if and_form {
+        if m != .Int && m != .Uint { base = t.types.get_base(width.to_i32(), .Uint)? }
+        for use in uses {
+            let cmp = f.lone_descend(out_id(f, use))
+            f.op_set_input(use, wide, 0)
+            for id in [use, cmp] {
+                let value = shl(arg(f, id, 1).offset, off * 8)
+                let k = f.new_constant(width, value)
+                t.bind(k, base)
+                f.op_set_input(id, k, 1)
+            }
+        }
+    } else {
+        let pc = f.ops[op.to_u64()].seq.pc
+        let sub = f.new_op(2, pc)
+        let k = f.new_constant(4, 0)
+        f.op_set_opcode(sub, 63)
+        f.op_set_input(sub, wide, 0)
+        f.op_set_input(sub, k, 1)
+        f.op_set_output(sub, old)
+        f.op_insert_after(sub, op)
+    }
+    true
+}

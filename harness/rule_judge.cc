@@ -1,5 +1,7 @@
 // Single-rule oracle from Ghidra action.cc, ruleaction.cc and coreaction.cc.
 #include "libdecomp.hh"
+#include "testfunction.hh"
+#include "ifacedecomp.hh"
 #include "architecture.hh"
 #include "funcdata.hh"
 #include "coreaction.hh"
@@ -8,6 +10,7 @@
 #include "condexe.hh"
 #include "double.hh"
 #include "subflow.hh"
+#include "transform.hh"
 #include <memory>
 #include <sstream>
 #include <stdexcept>
@@ -63,19 +66,49 @@ Rule *makeRule(const string &name, Architecture &arch) {
   throw runtime_error("unknown rule " + name);
 }
 
-void node(ostream &s, Varnode *v) {
+uint4 spaceId(AddrSpace *sp) {
+  if (!sp) return 0xffffffff;
+  switch (sp->getType()) {
+    case IPTR_IOP: return 0xfffffffe;
+    case IPTR_FSPEC: return 0xfffffffd;
+    case IPTR_SPACEBASE: return 0xfffffffc;
+    case IPTR_JOIN: return 0xfffffffb;
+    default: return sp->getIndex();
+  }
+}
+
+uintb nodeOffset(Varnode *v) {
+  if (v->getSpace()->getType() == IPTR_IOP) return PcodeOp::getOpFromConst(v->getAddr())->getTime();
+  if (v->getSpace()->getType() == IPTR_FSPEC) {
+    auto spec = FuncCallSpecs::getFspecFromConst(v->getAddr());
+    auto fd = spec->getOp()->getParent()->getFuncdata();
+    for (int4 i = 0; i < fd->numCalls(); ++i)
+      if (fd->getCallSpecs(i) == spec) return i;
+    throw runtime_error("orphaned call spec");
+  }
+  if (v->isConstant() && !v->hasNoDescend()) {
+    auto p = *v->beginDescend();
+    if ((p->code() == CPUI_LOAD || p->code() == CPUI_STORE || p->code() == CPUI_SEGMENTOP) && p->getIn(0) == v)
+      return spaceId(v->getSpaceFromConst());
+  }
+  return v->getOffset();
+}
+
+void node(ostream &s, Varnode *v, bool detailed) {
   if (!v) { s << '-'; return; }
   if (v->getSpace()->getType() == IPTR_IOP) {
     s << 'j' << PcodeOp::getOpFromConst(v->getAddr())->getTime();
     return;
   }
+  if (detailed) s << spaceId(v->getSpace()) << '.';
   s << (v->isConstant() ? 'c' : v->isInput() ? 'i' : v->isWritten() ? 'u' : 'f')
-    << v->getSize() << ':' << v->getOffset();
+    << v->getSize() << ':' << nodeOffset(v);
   if (v->isWritten()) s << '/' << v->getDef()->getTime();
   if (v->isAutoLive()) s << '!';
 }
 
 struct Graph {
+  bool fixture = false;
   vector<BlockBasic *> blocks;
   vector<Varnode *> vars;
   vector<PcodeOp *> ops;
@@ -92,8 +125,8 @@ struct Graph {
         if (p->isBooleanFlip()) s << '~';
         if (p->isCollapsible()) s << '*';
         s << ' ';
-        node(s, p->getOut());
-        for (int j = 0; j < p->numInput(); ++j) { s << ','; node(s, p->getIn(j)); }
+        node(s, p->getOut(), fixture);
+        for (int j = 0; j < p->numInput(); ++j) { s << ','; node(s, p->getIn(j), fixture); }
       }
     }
   }
@@ -211,8 +244,9 @@ struct Graph {
 class Observed : public Rule {
   unique_ptr<Rule> target;
   const Graph &graph;
+  string label;
 public:
-  Observed(Rule *r, const Graph &g) : Rule("analysis", 0, r->getName()), target(r), graph(g) {}
+  Observed(Rule *r, const Graph &g, const string &name = "") : Rule("analysis", 0, r->getName()), target(r), graph(g), label(name) {}
   Rule *clone(const ActionGroupList &) const override { throw runtime_error("unexpected clone"); }
   void reset(Funcdata &fd) override { Rule::reset(fd); target->reset(fd); }
   void getOpList(vector<uint4> &codes) const override { target->getOpList(codes); }
@@ -221,13 +255,318 @@ public:
     int res = target->applyOp(op, fd);
     if (res > 0) {
       if (getNumApply() >= 4096) throw runtime_error("rule did not converge");
-      cout << "A" << id << ':' << res;
+      cout << "A";
+      if (!label.empty()) cout << label << '@';
+      cout << id << ':' << res;
       graph.dump(cout);
       cout << '|';
     }
     return res;
   }
 };
+
+struct Fixture {
+  ostringstream log;
+  ConsoleCommands console;
+  FunctionTestCollection test;
+  Funcdata *fd;
+  Action *pool;
+
+  Fixture(const string &path, vector<string> &commands)
+      : console(log, commands), test(&console) {
+    test.loadTest(path);
+    while (!console.isStreamFinished())
+      if (!console.runCommand()) throw runtime_error("fixture setup: " + log.str());
+    auto data = static_cast<IfaceDecompData *>(console.getData("decompile"));
+    fd = data->fd;
+    if (!fd) throw runtime_error("no function: " + log.str());
+    auto root = data->conf->allacts.getCurrent();
+    pool = root->getSubAction("oppool1");
+    if (!pool || !root->setBreakPoint(Action::tmpbreak_start, "oppool1"))
+      throw runtime_error("missing oppool1");
+    root->reset(*fd);
+    if (root->perform(*fd) != -1 || pool->getStatus() != Action::status_breakstarthit)
+      throw runtime_error("did not reach oppool1");
+  }
+};
+
+uint4 opFlags(PcodeOp *p) {
+  uint4 bits = p->getHaltType();
+  if (p->isBooleanFlip()) bits |= PcodeOp::boolean_flip;
+  if (p->isFallthruTrue()) bits |= PcodeOp::fallthru_true;
+  if (p->isIndirectSource()) bits |= PcodeOp::indirect_source;
+  if (p->isIndirectCreation()) bits |= PcodeOp::indirect_creation;
+  if (p->isIndirectStore()) bits |= PcodeOp::indirect_store;
+  if (p->isPtrFlow()) bits |= PcodeOp::ptrflow;
+  if (p->usesSpacebasePtr()) bits |= PcodeOp::spacebase_ptr;
+  if (p->isCalculatedBool() && !p->isBoolOutput()) bits |= PcodeOp::calculated_bool;
+  if (p->getOut() && p->getOut()->getSize() <= 8 && !p->isCollapsible()) {
+    int slot = 0;
+    while (slot < p->numInput() && p->getIn(slot)->isConstant()) ++slot;
+    if (slot == p->numInput()) bits |= PcodeOp::nocollapse;
+  }
+  return bits;
+}
+
+void storage(const Address &addr, int4 size) {
+  cout << ' ' << (addr.isInvalid() ? ~uint4(0) : uint4(addr.getSpace()->getIndex()))
+       << ' ' << (addr.isInvalid() ? 0 : addr.getOffset()) << ' ' << size;
+}
+
+void parameter(const ProtoParameter *p) {
+  auto type = p->getType();
+  storage(p->getAddress(), type->getMetatype() == TYPE_VOID ? 0 : p->getSize());
+  cout << ' ' << int(type->getMetatype()) << ' ' << type->getId()
+       << ' ' << p->isTypeLocked() << ' ' << p->isSizeTypeLocked()
+       << ' ' << p->isHiddenReturn() << ' ' << p->isThisPointer();
+}
+
+void prototype(const FuncProto &proto) {
+  cout << ' ' << (proto.hasModel() ? proto.getModelName() : "-") << ' ' << uint4(proto.getExtraPop())
+       << ' ' << proto.isModelLocked() << ' ' << proto.isInputLocked() << ' ' << proto.isDotdotdot()
+       << ' ' << proto.isInline() << ' ' << proto.isNoReturn() << ' ' << proto.isOverride()
+       << ' ' << uint4(proto.getInjectId());
+  parameter(proto.getOutput());
+  cout << ' ' << proto.numParams();
+  for (int i = 0; i < proto.numParams(); ++i) parameter(proto.getParam(i));
+}
+
+void callContext(Funcdata &fd) {
+  auto arch = fd.getArch();
+  auto stack = arch->getStackSpace();
+  cout << ' ' << arch->getDefaultDataSpace()->getIndex() << ' '
+       << (stack ? uint4(stack->getIndex()) : ~uint4(0)) << ' ' << arch->numSpaces();
+  for (int4 i = 0; i < arch->numSpaces(); ++i) {
+    auto sp = arch->getSpace(i);
+    if (!sp) { cout << " - 0 1 0 0"; continue; }
+    cout << ' ' << sp->getName() << ' ' << sp->getAddrSize() << ' ' << sp->getWordSize()
+         << ' ' << sp->getHighest() << ' ' << uint4(sp->getDelay());
+  }
+  bool indirect = false;
+  for (int i = 0; i < fd.numCalls(); ++i) {
+    auto fc = fd.getCallSpecs(i);
+    if (fc->getOp()->code() == CPUI_CALLIND) indirect = true;
+    auto input = fc->getActiveInput();
+    cout << ' ' << !fc->getEntryAddress().isInvalid() << ' ' << uint4(fc->getStackPlaceholderSlot())
+         << ' ' << uint4(input->getNumPasses()) << ' ' << input->getNumTrials();
+    for (int j = 0; j < input->getNumTrials(); ++j) {
+      const auto &trial = input->getTrial(j);
+      storage(trial.getAddress(), trial.getSize());
+      uint4 flags = uint4(trial.isChecked()) | (uint4(trial.isUsed()) << 1)
+                  | (uint4(trial.isDefinitelyNotUsed()) << 2) | (uint4(trial.isActive()) << 3)
+                  | (uint4(trial.isUnref()) << 4) | (uint4(trial.isKilledByCall()) << 5)
+                  | (uint4(trial.isRemFormed()) << 6) | (uint4(trial.isIndCreateFormed()) << 7)
+                  | (uint4(trial.hasCondExeEffect()) << 8) | (uint4(trial.hasAncestorRealistic()) << 9)
+                  | (uint4(trial.hasAncestorSolid()) << 10);
+      cout << ' ' << uint4(trial.getSlot()) << ' ' << flags;
+    }
+    prototype(*fc);
+  }
+  vector<pair<Funcdata *, Address>> targets;
+  if (indirect) {
+    auto scope = arch->symboltab->getGlobalScope();
+    for (auto it = scope->begin(); it != scope->end(); ++it) {
+      auto symbol = (*it)->getSymbol();
+      if (auto fn = dynamic_cast<FunctionSymbol *>(symbol))
+        targets.emplace_back(fn->getFunction(), Address());
+      else if (dynamic_cast<ExternRefSymbol *>(symbol)) {
+        auto addr = (*it)->getAddr();
+        if (auto fn = scope->queryExternalRefFunction(addr)) targets.emplace_back(fn, addr);
+      }
+    }
+  }
+  cout << ' ' << targets.size();
+  for (auto &item : targets) {
+    auto target = item.first;
+    auto name = target->getName();
+    if (name.empty() || name.find_first_of(" \t\r\n") != string::npos) throw runtime_error("invalid symbol name");
+    cout << ' ' << target->getAddress().getOffset() << ' ' << name << ' ' << !item.second.isInvalid();
+    if (!item.second.isInvalid()) cout << ' ' << item.second.getOffset();
+    prototype(target->getFuncProto());
+  }
+}
+
+void exportGraph(Funcdata &fd, Graph &graph, uintm nextTime, uintb nextUnique) {
+  auto arch = fd.getArch();
+  auto &cfg = fd.getBasicBlocks();
+  for (int i = 0; i < cfg.getSize(); ++i)
+    graph.blocks.push_back(static_cast<BlockBasic *>(cfg.getBlock(i)));
+  map<uintm, PcodeOp *> live;
+  set<Varnode *> nodes;
+  for (auto it = fd.beginOpAll(); it != fd.endOpAll(); ++it) {
+    auto p = it->second;
+    if (p->isDead()) continue;
+    if (!live.emplace(p->getTime(), p).second) throw runtime_error("duplicate sequence time");
+    if (p->getOut()) nodes.insert(p->getOut());
+    for (int slot = 0; slot < p->numInput(); ++slot) nodes.insert(p->getIn(slot));
+  }
+  for (auto it = fd.beginDef(Varnode::input); it != fd.endDef(Varnode::input); ++it) nodes.insert(*it);
+  graph.vars.assign(nodes.begin(), nodes.end());
+  sort(graph.vars.begin(), graph.vars.end(), [](Varnode *a, Varnode *b) {
+    return a->getCreateIndex() < b->getCreateIndex();
+  });
+  cout << "G " << fd.getAddress().getOffset() << ' ' << spaceId(arch->getDefaultCodeSpace())
+       << ' ' << spaceId(arch->getUniqueSpace()) << ' ' << nextUnique << ' ' << nextTime
+       << ' ' << arch->translate->isBigEndian() << ' ' << fd.getHeritagePass()
+       << ' ' << arch->funcptr_align << ' ' << graph.blocks.size();
+  for (auto b : graph.blocks) {
+    cout << ' ' << b->getStart().getOffset() << ' ' << b->getStop().getOffset()
+         << ' ' << (b->getImmedDom() ? uint4(b->getImmedDom()->getIndex()) : ~uint4(0));
+    cout << ' ' << b->sizeIn();
+    for (int i = 0; i < b->sizeIn(); ++i) cout << ' ' << b->getIn(i)->getIndex();
+    cout << ' ' << b->sizeOut();
+    for (int i = 0; i < b->sizeOut(); ++i) cout << ' ' << b->getOut(i)->getIndex();
+  }
+  cout << ' ' << live.size();
+  for (auto item : live) {
+    auto p = item.second;
+    uint4 extra = (p->isIncidentalCopy() ? PcodeOp::incidental_copy : 0)
+                | (p->isCpoolTransformed() ? PcodeOp::is_cpool_transformed : 0)
+                | (p->holdOutput() ? PcodeOp::hold_output : 0)
+                | (p->noIndirectCollapse() ? PcodeOp::no_indirect_collapse : 0);
+    cout << ' ' << item.first << ' ' << p->getAddr().getOffset() << ' ' << int(p->code())
+         << ' ' << p->numInput() << ' ' << opFlags(p) << ' ' << extra;
+  }
+  cout << ' ' << graph.vars.size();
+  map<pair<uint4, uintb>, uint4> heritage;
+  map<uint4, bool> allowed;
+  for (auto v : graph.vars) {
+    auto space = spaceId(v->getSpace());
+    auto off = nodeOffset(v);
+    uint4 extra = (v->isPtrFlow() ? Varnode::ptrflow : 0)
+                | (v->isSpacebasePlaceholder() ? Varnode::spacebase_placeholder : 0)
+                | (v->isStackStore() ? Varnode::stack_store : 0)
+                | (v->isWriteMask() ? Varnode::writemask : 0);
+    if (space && !v->isAnnotation()) {
+      if (fd.isHeritaged(v)) heritage[{space, off}] = v->getSize();
+      allowed[space] = !v->getSpace()->doesDeadcode() || fd.deadRemovalAllowed(v->getSpace());
+    }
+    cout << ' ' << v->getSize() << ' ' << space << ' ' << off << ' ' << v->getFlags()
+         << ' ' << extra << ' ' << v->getType()->isPrimitiveWhole()
+         << ' ' << (v->getType()->getMetatype() == TYPE_PARTIALSTRUCT)
+         << ' ' << (v->isTypeLock() && v->getType()->getMetatype() != TYPE_ARRAY) << ' ' << v->getNZMask() << ' ' << v->getConsume()
+         << ' ' << (v->getDef() ? uint4(v->getDef()->getTime()) : ~uint4(0));
+    vector<pair<uintm, int>> uses;
+    map<PcodeOp *, int> next;
+    for (auto it = v->beginDescend(); it != v->endDescend(); ++it) {
+      auto p = *it;
+      if (p->isDead()) continue;
+      auto &slot = next[p];
+      while (slot < p->numInput() && p->getIn(slot) != v) ++slot;
+      if (slot == p->numInput()) throw runtime_error("invalid use");
+      uses.emplace_back(p->getTime(), slot++);
+    }
+    cout << ' ' << uses.size();
+    for (auto use : uses) cout << ' ' << use.first << ' ' << use.second;
+  }
+  for (auto b : graph.blocks) {
+    cout << ' ' << distance(b->beginOp(), b->endOp());
+    for (auto it = b->beginOp(); it != b->endOp(); ++it) cout << ' ' << (*it)->getTime();
+  }
+  cout << ' ' << heritage.size();
+  for (auto rec : heritage) cout << ' ' << rec.first.first << ' ' << rec.first.second << ' ' << rec.second;
+  cout << ' ' << allowed.size();
+  for (auto rec : allowed) cout << ' ' << rec.first << ' ' << rec.second;
+  cout << ' ' << fd.numJumpTables();
+  for (int i = 0; i < fd.numJumpTables(); ++i) {
+    auto table = fd.getJumpTable(i);
+    cout << ' ' << table->getIndirectOp()->getTime() << ' ' << table->isLabelled() << ' ' << table->numEntries();
+    for (int j = 0; j < table->numEntries(); ++j) cout << ' ' << table->getAddressByIndex(j).getOffset();
+  }
+  cout << ' ' << fd.getFuncProto().getReturnBytesConsumed()
+       << ' ' << fd.getFuncProto().isOutputLocked() << ' ' << (fd.getActiveOutput() == nullptr)
+       << ' ' << fd.numCalls();
+  for (int i = 0; i < fd.numCalls(); ++i) {
+    auto call = fd.getCallSpecs(i);
+    auto p = call->getOp();
+    cout << ' ' << p->getTime() << ' ' << call->isInputLocked() << ' ' << !call->isInputActive()
+         << ' ' << call->isDotdotdot() << ' ' << call->isOutputLocked() << ' ' << call->isOutputActive()
+         << ' ' << call->getSpacebaseOffset() << ' ' << uint4(call->getExtraPop())
+         << ' ' << uint4(call->getEffectiveExtraPop())
+         << ' ' << (call->getEntryAddress().isInvalid() ? 0 : call->getEntryAddress().getOffset())
+         << ' ' << p->numInput();
+    for (int j = 0; j < p->numInput(); ++j) cout << ' ' << call->getInputBytesConsumed(j);
+  }
+  cout << ' ' << arch->types->getSizeOfPointer() << ' ' << distance(fd.beginLaneAccess(), fd.endLaneAccess());
+  for (auto it = fd.beginLaneAccess(); it != fd.endLaneAccess(); ++it)
+    cout << ' ' << spaceId(it->first.space) << ' ' << it->first.offset << ' ' << it->first.size
+         << ' ' << it->second->getSizeBitMask();
+  auto stack = arch->getStackSpace();
+  auto sp = stack && stack->numSpacebase() ? &stack->getSpacebase(0) : nullptr;
+  auto model = arch->evalfp_called ? arch->evalfp_called : arch->defaultfp;
+  cout << ' ' << spaceId(stack) << ' ' << (sp ? spaceId(sp->space) : ~uint4(0)) << ' '
+       << (sp ? sp->offset : 0) << ' ' << (sp ? sp->size : 0) << ' ' << uint4(model->getExtraPop());
+  callContext(fd);
+  cout << '\n';
+}
+
+void fixture(const string &path, int through) {
+  string line;
+  getline(cin, line);
+  istringstream names(line);
+  vector<string> commands;
+  while (getline(cin, line)) if (!line.empty()) commands.push_back(line);
+  // Allocation counters are private. Probe an independent copy so the
+  // observed function keeps its original sequence times and unique offsets.
+  uintm nextTime;
+  uintb nextUnique;
+  {
+    Fixture probe(path, commands);
+    nextTime = probe.fd->newOp(0, probe.fd->getAddress())->getTime();
+    nextUnique = probe.fd->newUnique(1)->getOffset();
+  }
+  Fixture original(path, commands);
+  auto &fd = *original.fd;
+  auto arch = fd.getArch();
+  Graph graph;
+  graph.fixture = true;
+  ActionPool pool(Action::rule_repeatapply, "oppool1");
+  vector<Rule *> rules;
+  cout << "R";
+  string name;
+  while (names >> name) {
+    unique_ptr<Rule> target(makeRule(name, *arch));
+    auto active = original.pool->getSubRule(target->getName());
+    if (!active || active->isDisabled()) continue;
+    auto r = new Observed(target.release(), graph, name);
+    rules.push_back(r);
+    pool.addRule(r);
+    cout << ' ' << name;
+  }
+  ostringstream listed;
+  if (original.pool->print(listed, 0, 0) != int(rules.size()+1))
+    throw runtime_error("unaccounted rule in oppool1: " + listed.str());
+  cout << '\n';
+  exportGraph(fd, graph, nextTime, nextUnique);
+  cout << "I";
+  graph.dump(cout);
+  cout << '|';
+  pool.reset(fd);
+  int result = pool.perform(fd);
+  cout << "Z" << result << ':' << pool.getNumTests() << ':' << pool.getNumApply();
+  graph.dump(cout);
+  cout << "|N";
+  for (auto r : rules) cout << ' ' << r->getNumTests() << ':' << r->getNumApply();
+  const char *namesAfter[] = {"lanedivide", "multicse", "shadowvar", "deindirect", "stackptrflow"};
+  if (through > 5) throw runtime_error("bad stopping action");
+  for (int i = 0; i < through; ++i) {
+    auto action = arch->allacts.getCurrent()->getSubAction(namesAfter[i]);
+    if (!action) throw runtime_error(string("absent action ") + namesAfter[i]);
+    int change = action->perform(fd);
+    cout << "|L" << namesAfter[i] << ':' << change;
+    graph.dump(cout);
+    if (i >= 3) {
+      cout << " R" << fd.hasRestartPending();
+      for (int j = 0; j < fd.numCalls(); ++j) {
+        auto spec = fd.getCallSpecs(j);
+        cout << ' ' << spec->getOp()->getTime() << ':'
+             << (spec->getEntryAddress().isInvalid() ? 0 : spec->getEntryAddress().getOffset()) << ':'
+             << uint4(spec->getEffectiveExtraPop());
+      }
+    }
+  }
+  cout << '\n';
+}
 
 void run(istream &in, Funcdata &fd) {
   string name;
@@ -257,6 +596,10 @@ int main(int argc, char **argv) {
   int line = 0;
   try {
     startDecompilerLibrary(argv[1]);
+    if (argc >= 4 && string(argv[2]) == "--fixture") {
+      fixture(argv[3], argc > 4 ? stoi(argv[4]) : 0);
+      return 0;
+    }
     DocumentStorage store;
     istringstream image(R"(<binaryimage arch="x86:LE:64:default:gcc"><bytechunk space="ram" offset="0">c3</bytechunk></binaryimage>)");
     store.registerTag(store.parseDocument(image)->getRoot());
@@ -288,6 +631,7 @@ int main(int argc, char **argv) {
     }
     return 0;
   } catch (const LowlevelError &e) { cerr << line << ": " << e.explain << '\n'; }
+    catch (const IfaceError &e) { cerr << line << ": " << e.explain << '\n'; }
     catch (const DecoderError &e) { cerr << line << ": " << e.explain << '\n'; }
     catch (const exception &e) { cerr << line << ": " << e.what() << '\n'; }
   return 1;

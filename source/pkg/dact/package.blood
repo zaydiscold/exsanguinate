@@ -1,0 +1,8 @@
+/// coreaction.cc and blockaction.cc
+Package {
+    name: "dact"
+    src: "."
+    caps: [.Fs, .Env, .Stdio]
+    deps: [Dep { name: "dcore", caps: [.Fs, .Env, .Stdio] },
+           Dep { name: "dblocks", caps: [.Stdio] }, Dep { name: "sleigh", caps: [] }]
+}

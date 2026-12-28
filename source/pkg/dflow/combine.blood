@@ -5,6 +5,12 @@ fn arithmetic(c: u8) -> bool {
     (c >= 19 && c <= 24) || (c >= 32 && c <= 36) || (c >= 41 && c <= 59) || c == 65 || c == 66
 }
 
+fn contiguous(f: dcore.Funcdata, low: dcore.Varnode, high: dcore.Varnode) -> bool {
+    if low.space != high.space { return false }
+    if f.big { high.offset < low.offset && high.offset.wrapping_add(high.size.to_u64()) == low.offset }
+    else { low.offset < high.offset && low.offset.wrapping_add(low.size.to_u64()) == high.offset }
+}
+
 fn combine_inputs(mut f: dcore.Funcdata, hi: u32, lo: u32) {
     let a = f.vars[hi.to_u64()]
     let b = f.vars[lo.to_u64()]
@@ -33,7 +39,7 @@ fn combine_inputs(mut f: dcore.Funcdata, hi: u32, lo: u32) {
         }
         f.vars[x.to_u64()].gone = true
     }
-    let joined = f.new_varnode(a.size + b.size, b.space, b.offset)
+    let joined = f.new_varnode(a.size + b.size, b.space, if f.big { a.offset } else { b.offset })
     let wide = f.set_input_varnode(joined)
     for op in pieces {
         f.op_set_input(op, wide, 0)
@@ -50,7 +56,10 @@ fn double_out(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported>
     let lo = f.input(op, 1)
     if (a.flags & dcore.VN_PRECISHI) == 0 || (b.flags & dcore.VN_PRECISLO) == 0 {
         if a.size != b.size { return .Ok(0) }
-        if (output(f, op).flags & dcore.VN_TYPELOCK) != 0 { return .Err(.Types) }
+        if (output(f, op).flags & dcore.VN_TYPELOCK) != 0 {
+            let primitive = output(f, op).primitive_whole ?? return .Err(.Types)
+            if !primitive { return .Ok(0) }
+        }
         let uses = f.descendants(f.ops[op.to_u64()].out)
         for use in uses {
             if arithmetic(code(f, use)) {
@@ -61,8 +70,7 @@ fn double_out(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported>
         }
         return .Ok(0)
     }
-    if (a.flags & b.flags & dcore.VN_ADDRTIED) == 0 || a.space != b.space || b.offset >= a.offset ||
-        b.offset.wrapping_add(b.size.to_u64()) != a.offset { return .Ok(0) }
+    if (a.flags & b.flags & dcore.VN_ADDRTIED) == 0 || !contiguous(f, b, a) { return .Ok(0) }
     combine_inputs(mut f, hi, lo)
     .Ok(1)
 }

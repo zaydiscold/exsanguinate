@@ -35,7 +35,7 @@ fn Types.check_spacebase(t: Types, f: dcore.Funcdata, op: u32) -> (u32, u64) {
 }
 
 @overflow(wrap)
-pub fn Types.memory(t: Types, mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+pub fn Types.memory(mut t: Types, mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
     let (space, units) = t.check_spacebase(f, op)
     if space == NIL { return .Ok(0) }
     let info = t.spaces.lookup(space) ?? Space {}
@@ -43,17 +43,41 @@ pub fn Types.memory(t: Types, mut f: dcore.Funcdata, op: u32) -> Result<u32, dru
     if code(f, op) == dcore.CPUI_LOAD {
         let out = output(f, op)
         let v = f.vars[out.to_u64()]
+        let clear = false
         if (v.addl & dcore.VA_SPACEBASE_PLACEHOLDER) != 0 {
-            let use_op = f.lone_descend(out)
-            if code(f, use_op) == dcore.CPUI_CALL || code(f, use_op) == dcore.CPUI_CALLIND { return .Err(.Prototype) }
+            let call = f.lone_descend(out)
+            for k in 0..f.calls.len() {
+                let site = f.calls[k]
+                if site.op != call { continue }
+                let slot = f.get_slot(call, out)
+                if slot == site.placeholder {
+                    f.calls[k].placeholder = NIL
+                    f.calls[k].stack_offset = .Some(off)
+                    f.op_remove_input(call, slot)
+                    clear = v.space == f.unique_space
+                } else {
+                    if site.symbol == NIL || slot == 0 { return .Err(.Prototype) }
+                    let sym = f.symbols[site.symbol.to_u64()]
+                    if !sym.locked || slot.to_u64() > sym.inputs.len() { return .Err(.Prototype) }
+                    let param = sym.inputs[slot.to_u64() - 1].loc
+                    if param.space != space && space == dcore.STACK_SPACE { return .Err(.Prototype) }
+                    f.calls[k].stack_offset = .Some((off - param.offset) & dcore.calc_mask(info.address_size))
+                }
+                break
+            }
             f.vars[out.to_u64()].addl &= ~dcore.VA_SPACEBASE_PLACEHOLDER
         }
         let src = f.new_varnode(v.size, space, off)
         f.op_set_input(op, src, 0)
         f.op_remove_input(op, 1)
+        if clear {
+            f.op_set_opcode(op, dcore.CPUI_COPY)
+            f.op_destroy(op)
+            return .Ok(1)
+        }
     } else {
-        if (f.ops[op.to_u64()].addl & dcore.OA_STORE_UNMAPPED) != 0 { return .Err(.AddressSpace) }
         let width = arg(f, op, 2).size
+        if (f.ops[op.to_u64()].addl & dcore.OA_STORE_UNMAPPED) != 0 { t.unmapped.push((space, off, width)) }
         let out = f.new_varnode_out(width, space, off, op)
         f.vars[out.to_u64()].addl |= dcore.VA_STACK_STORE
         f.op_remove_input(op, 1)

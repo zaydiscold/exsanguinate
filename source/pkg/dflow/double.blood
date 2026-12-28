@@ -186,8 +186,11 @@ fn double_in(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> 
     let uses = f.descendants(whole)
     if (out.flags & dcore.VN_PRECISLO) == 0 {
         if precise(out) || arg(f, op, 1).offset != out.size.to_u64() || out.size * 2 != v.size { return .Ok(0) }
-        if (v.flags & dcore.VN_TYPELOCK) != 0 { return .Err(.Types) }
-        if !arithmetic(code(f, v.def)) { return .Ok(0) }
+        if !v.is_input() && !arithmetic(code(f, v.def)) { return .Ok(0) }
+        if (v.flags & dcore.VN_TYPELOCK) != 0 {
+            let primitive = v.primitive_whole ?? return .Err(.Types)
+            if !primitive { return .Ok(0) }
+        } else if v.is_input() { return .Ok(0) }
         for other_op in uses {
             if code(f, other_op) == 63 && arg(f, other_op, 1).offset == 0 && output(f, other_op).size == out.size {
                 let lo = out_id(f, other_op)
@@ -218,7 +221,7 @@ fn double_in(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> 
             for h in highs {
                 if code(f, h) != 1 || parent(f, l) != parent(f, h) { continue }
                 let high = output(f, h)
-                if low.space != high.space || low.offset + low.size.to_u64() != high.offset { continue }
+                if !contiguous(f, low, high) { continue }
                 let copy = SplitVarnode { whole: whole, lo: out_id(f, l), hi: out_id(f, h), size: v.size }
                 if copy.apply(mut f) { return .Ok(1) }
             }

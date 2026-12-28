@@ -17,6 +17,8 @@ pub struct Types {
     pub temp: Vec<u32> = []
     pub spaces: Map<u32, Space> = Map.new()
     pub bases: Map<u32, u32> = Map.new()
+    pub pointer_lower: u64 = 4096
+    pub pointer_upper: u64 = std.u64.MAX
     pub started: bool = true
     pub passes: u32 = 0
     pub exceeded: bool = false
@@ -28,11 +30,15 @@ pub struct Types {
     pub calls: Map<u32, dtypes.Prototype> = Map.new()
     pub resolutions: Map<u64, u32> = Map.new()
     pub strategy: dtypes.CastStrategy = .C
-    pub funcptr_align: u32 = 0
+    pub segments: Map<u32, Segment> = Map.new()
+    pub partial_roots: Vec<u32> = []
+    pub unmapped: Vec<(u32, u64, u32)> = []
+    pub pointer_warnings: Vec<(u32, bool)> = []
+    pub input_active: Map<u32, bool> = Map.new()
+    pub output_active: Map<u32, bool> = Map.new()
+    pub input_locked: Map<u32, bool> = Map.new()
     pub locked_equates: Map<u32, bool> = Map.new()
     pub readonly_strings: Map<(u32, u64), bool> = Map.new()
-    pub consumed: Map<u64, u32> = Map.new()
-    pub return_consumed: u32 = 0
 }
 
 pub fn Types.new(move factory: dtypes.TypeFactory) -> Types {

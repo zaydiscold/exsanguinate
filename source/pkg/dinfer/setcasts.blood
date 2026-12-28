@@ -1,0 +1,251 @@
+/// Ghidra coreaction.cc ActionSetCasts and cast.cc constant token flags.
+namespace dinfer
+
+fn inherits(opc: u8) -> bool {
+    (opc >= 11 && opc <= 16) || opc == 19 || opc == 20 || (opc >= 24 && opc <= 36)
+}
+
+fn unsigned_meta(m: dtypes.Meta) -> bool { m == .Uint || m == .Unknown || m == .PartialStruct || m == .PartialUnion }
+
+fn Types.mark_constant(t: Types, mut f: dcore.Funcdata, op: u32, slot: u32) -> u32 {
+    let v = arg(f, op, slot)
+    let opc = code(f, op)
+    if !v.is_constant() || !inherits(opc) { return 0 }
+    let shift = opc >= 29 && opc <= 31
+    let first = shift || opc == 35 || opc == 36
+    if first && slot == 1 { return 0 }
+    let id = f.input(op, slot)
+    let dt = t.factory.get(t.facing(f, op, slot.to_i32()))
+    let bits: u32 = 0
+    let promote = t.factory.organization.int_size
+    if shift && slot == 0 && v.size.to_i32() > promote && (unsigned_meta(dt.meta) || dt.meta == .Int) {
+        let neg = dt.meta == .Int && signed(v.offset, v.size) < 0
+        let value = if neg { ~v.offset & dcore.calc_mask(v.size) } else { v.offset }
+        let max = dcore.calc_mask(promote.to_u32()) >> (if neg { 1u64 } else { 0u64 })
+        if value <= max { bits |= dcore.VA_LONGPRINT }
+    }
+    if unsigned_meta(dt.meta) && !dt.is_char_print() && !dt.has(dtypes.ENUM) {
+        let other = !first && f.ops[op.to_u64()].n_ins == 2 && unsigned_meta(t.factory.get(t.facing(f, op, 1 - slot.to_i32())).meta)
+        let out = output(f, op)
+        if !other && out != NIL && (f.vars[out.to_u64()].flags & dcore.VN_EXPLICT) == 0 {
+            let lone = f.lone_descend(out)
+            if lone == NIL || inherits(code(f, lone)) { bits |= dcore.VA_UNSIGNEDPRINT }
+        }
+    }
+    f.vars[id.to_u64()].addl |= bits
+    if bits != 0 { 1 } else { 0 }
+}
+
+fn Types.test_struct_zero(t: Types, req: u32, cur: u32) -> bool {
+    if t.factory.get(req).meta != .Ptr || t.factory.get(cur).meta != .Ptr { return false }
+    let target = t.factory.get(t.factory.get(cur).component)
+    let a = t.factory.get(req).component
+    let b = NIL
+    if target.meta == .Struct {
+        if target.fields.is_empty() || target.fields[0].offset != 0 { return false }
+        b = target.fields[0].type_id
+        if t.factory.get(a).meta == .Array { a = t.factory.get(a).component }
+        if t.factory.get(b).meta == .Array { b = t.factory.get(b).component }
+    } else if target.meta == .Array { b = target.component }
+    else { return false }
+    t.factory.get(a).meta != .Void && t.standard(a, b, dtypes.CastOptions { care_signedness: true, care_ptr_uint: true }) == NIL
+}
+
+fn Types.identical(t: Types, a: u32, b: u32) -> bool {
+    let x = a
+    let y = b
+    while t.factory.get(x).meta == .Ptr && t.factory.get(y).meta == .Ptr {
+        x = t.factory.get(x).component
+        y = t.factory.get(y).component
+    }
+    underlying(t.factory, x) == underlying(t.factory, y)
+}
+
+fn Types.insert_cast(mut t: Types, mut f: dcore.Funcdata, op: u32, slot: u32, src: u32, ty: u32,
+    sub: bool) -> u32 fails { dtypes.TypeError } {
+    let pc = f.ops[op.to_u64()].seq.pc
+    let width = f.vars[src.to_u64()].size
+    let cast = f.new_op(if sub { 2 } else { 1 }, pc)
+    let out = f.new_unique_out(width, cast)
+    f.vars[out.to_u64()].flags |= dcore.VN_IMPLIED
+    f.op_set_opcode(cast, if sub { 66 } else { 64 })
+    f.op_set_input(cast, src, 0)
+    if sub {
+        let zero = f.new_constant(4, 0)
+        f.op_set_input(cast, zero, 1)
+    }
+    f.op_set_input(op, out, slot)
+    f.op_insert_before(cast, op)
+    t.sync(f)?
+    t.current[out.to_u64()] = ty
+    if t.resolutions.lookup(flow_key(op, slot.to_i32())) is .Some(res) { t.resolutions.insert(flow_key(cast, 0), res) }
+    if t.factory.get(ty).has(dtypes.NEEDS_RESOLUTION) { t.resolutions.insert(flow_key(cast, -1), ty) }
+    cast
+}
+
+fn Types.resolve_union(mut t: Types, mut f: dcore.Funcdata, op: u32, slot: u32) -> u32 fails { dtypes.TypeError } {
+    let id = f.input(op, slot)
+    let v = arg(f, op, slot)
+    let dt = t.high_type(id)
+    if (v.flags & dcore.VN_ANNOTATION) != 0 || !t.factory.get(dt).has(dtypes.NEEDS_RESOLUTION) { return 0 }
+    let key = flow_key(op, slot.to_i32())
+    if dt != t.current[id.to_u64()] {
+        let result = t.resolve(f, op, slot.to_i32(), dt)?
+        t.resolutions.insert(key, result)
+    }
+    let .Some(ty) = t.resolutions.lookup(key) else { return 0 }
+    if ty == dt { return 0 }
+    if t.factory.get(dt).meta == .Ptr {
+        let req = if t.current[id.to_u64()] == dt { ty } else { t.current[id.to_u64()] }
+        if t.standard(req, ty, dtypes.CastOptions { care_signedness: true, care_ptr_uint: true }) != NIL { return 0 }
+        let cast = t.insert_cast(mut f, op, slot, id, req, true)?
+        t.resolutions.insert(flow_key(cast, -1), ty)
+    } else if (v.flags & dcore.VN_IMPLIED) != 0 {
+        if v.def != NIL && (t.resolutions.lookup(flow_key(v.def, -1)) ?? NIL) == ty { return 0 }
+        f.vars[id.to_u64()].addl |= dcore.VA_HAS_IMPLIED_FIELD
+    }
+    1
+}
+
+fn Types.adjust(mut t: Types, f: dcore.Funcdata, op: u32, slot: u32) -> bool {
+    let out = output(f, op)
+    if out == NIL { return false }
+    let a = t.high_type(f.input(op, slot))
+    let b = t.high_type(out)
+    if !t.factory.get(a).has(dtypes.NEEDS_RESOLUTION) && !t.factory.get(b).has(dtypes.NEEDS_RESOLUTION) { return false }
+    let left = NIL
+    let right = NIL
+    for i in 0u64..t.factory.num_depend(a) {
+        let member = t.factory.get_depend(a, i)
+        if member == b { left = member; break }
+        for j in 0u64..t.factory.num_depend(b) {
+            if t.factory.get_depend(b, j) == member { left = member; right = member; break }
+        }
+    }
+    if t.factory.get(a).has(dtypes.NEEDS_RESOLUTION) && left == NIL { return false }
+    if t.factory.get(b).has(dtypes.NEEDS_RESOLUTION) && right == NIL {
+        for j in 0u64..t.factory.num_depend(b) { if t.factory.get_depend(b, j) == a { right = a; break } }
+        if right == NIL { return false }
+    }
+    if left != NIL { t.resolutions.insert(flow_key(op, slot.to_i32()), left) }
+    if right != NIL { t.resolutions.insert(flow_key(op, -1), right) }
+    true
+}
+
+fn Types.cast_input(mut t: Types, mut f: dcore.Funcdata, op: u32, slot: u32) -> u32 fails { dtypes.TypeError } {
+    let ct = t.input_cast(f, op, slot)?
+    if ct == NIL { return t.mark_constant(mut f, op, slot) }
+    let id = f.input(op, slot)
+    let src = id
+    let v = arg(f, op, slot)
+    let sub = false
+    if code(f, v.def) == 64 {
+        if (v.flags & dcore.VN_IMPLIED) != 0 {
+            if f.lone_descend(id) == op {
+                if !locked(v) { t.current[id.to_u64()] = ct }
+                if t.current[id.to_u64()] == ct { return 1 }
+            }
+            src = f.input(v.def, 0)
+            if ct == t.current[src.to_u64()] { f.op_set_input(op, src, slot); return 1 }
+        }
+    } else if v.is_constant() {
+        if !locked(v) { t.current[id.to_u64()] = ct }
+        if t.current[id.to_u64()] == ct { return 1 }
+    } else {
+        sub = t.test_struct_zero(ct, t.facing(f, op, slot.to_i32()))
+        if !sub && t.adjust(f, op, slot) { return 1 }
+    }
+    let _ = t.insert_cast(mut f, op, slot, src, ct, sub)?
+    1
+}
+
+fn Types.cast_output(mut t: Types, mut f: dcore.Funcdata, op: u32) -> u32 fails { dtypes.TypeError } {
+    let token = t.output_token(f, op)?
+    let id = output(f, op)
+    let v = f.vars[id.to_u64()]
+    let high = t.high_type(id)
+    if token == high {
+        if t.factory.get(high).has(dtypes.NEEDS_RESOLUTION) { t.resolutions.insert(flow_key(op, -1), high) }
+        return 0
+    }
+    let ct = t.facing(f, op, -1)
+    let force = false
+    if (v.flags & dcore.VN_IMPLIED) != 0 {
+        if locked(v) {
+            force = code(f, f.lone_descend(id)) != 10 && !t.identical(ct, token)
+        } else {
+            let update = t.factory.get(ct).meta != .Ptr
+            if !update && t.factory.get(token).meta == .Ptr {
+                let m = t.factory.get(t.factory.get(ct).component).meta
+                update = m != .Array && m != .Struct && m != .Union
+            }
+            if update { t.current[id.to_u64()] = token; ct = t.facing(f, op, -1) }
+        }
+    }
+    let sub = !force && t.test_struct_zero(ct, token)
+    if !force && !sub && t.standard(ct, token, dtypes.CastOptions { care_signedness: false, care_ptr_uint: true }) == NIL { return 0 }
+    let temp = f.new_unique(v.size)
+    f.vars[temp.to_u64()].flags |= dcore.VN_IMPLIED
+    let pc = f.ops[op.to_u64()].seq.pc
+    let cast = f.new_op(if sub { 2 } else { 1 }, pc)
+    f.op_set_opcode(cast, if sub { 66 } else { 64 })
+    f.op_set_output(cast, id)
+    f.op_set_input(cast, temp, 0)
+    if sub {
+        let c = f.new_constant(4, 0)
+        f.op_set_input(cast, c, 1)
+    }
+    f.op_set_output(op, temp)
+    f.op_insert_after(cast, op)
+    t.sync(f)?
+    t.current[temp.to_u64()] = token
+    if t.factory.get(token).has(dtypes.NEEDS_RESOLUTION) { t.resolutions.insert(flow_key(cast, 0), token) }
+    if t.resolutions.lookup(flow_key(op, -1)) is .Some(res) { t.resolutions.insert(flow_key(cast, -1), res) }
+    1
+}
+
+fn Types.check_pointer(mut t: Types, f: dcore.Funcdata, op: u32) {
+    let ty = t.factory.get(t.facing(f, op, 1))
+    let id = if code(f, op) == 2 { output(f, op) } else { f.input(op, 2) }
+    if ty.meta != .Ptr || t.factory.get(ty.component).size != f.vars[id.to_u64()].size.to_i32() {
+        t.pointer_warnings.push((op, false))
+    }
+    if ty.meta == .Ptr && ty.space != NIL {
+        let space = arg(f, op, 0).offset.to_u32()
+        let info = t.spaces.lookup(ty.space) ?? Space {}
+        if ty.space != space && info.contained != space { t.pointer_warnings.push((op, true)) }
+    }
+}
+
+@overflow(wrap)
+pub fn Types.set_casts(mut t: Types, mut f: dcore.Funcdata) -> u32 fails { dtypes.TypeError } {
+    t.sync(f)?
+    let count: u32 = 0
+    for b in 0u64..f.blocks.len() {
+        let op = f.blocks[b].first
+        while op != NIL {
+            let p = f.ops[op.to_u64()]
+            if (p.flags & (dcore.OP_MARKER | dcore.OP_NONPRINTING | dcore.OP_NORETURN)) != 0 || p.code == 64 { op = p.next; continue }
+            if p.code == 65 {
+                let ct = t.factory.get(t.facing(f, op, 0))
+                if ct.meta != .Ptr || t.factory.get(ct.component).align_size != arg(f, op, 2).offset.to_i32() * ct.word_size.to_i32() {
+                    t.undo_add(mut f, op, true)?
+                }
+            } else if p.code == 66 {
+                let ct = t.current[f.input(op, 0).to_u64()]
+                let off = arg(f, op, 1).offset.to_i64()
+                if !t.matching_sub(ct, off, 0, 0)? {
+                    if off == 0 { make_copy(mut f, op) } else { f.op_set_opcode(op, 19) }
+                }
+            }
+            for i in 0u32..f.ops[op.to_u64()].n_ins {
+                count += t.resolve_union(mut f, op, i)?
+                count += t.cast_input(mut f, op, i)?
+            }
+            if p.code == 2 || p.code == 3 { t.check_pointer(f, op) }
+            if p.out != NIL { count += t.cast_output(mut f, op)? }
+            op = f.ops[op.to_u64()].next
+        }
+    }
+    count
+}

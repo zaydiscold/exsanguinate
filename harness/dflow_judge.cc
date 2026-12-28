@@ -1,8 +1,19 @@
-// Additional Rule registrations from subflow.hh, double.hh, condexe.hh and constseq.hh.
-// Included in makeRule by dflow_check.py, before the shared judge undefines ADD.
-ADD(RuleSubvarZext) ADD(RuleSubvarSext) ADD(RuleSubvarSubpiece)
-ADD(RuleSubvarShift) ADD(RuleSubvarCompZero) ADD(RuleSubvarAnd)
-ADD(RuleSplitFlow) ADD(RuleSubfloatConvert) ADD(RuleDumptyHumpLate)
-ADD(RuleDoubleIn) ADD(RuleDoubleOut) ADD(RuleDoubleLoad) ADD(RuleDoubleStore)
-ADD(RuleOrPredicate) ADD(RuleSplitCopy) ADD(RuleSplitLoad) ADD(RuleSplitStore)
-ADD(RuleStringCopy) ADD(RuleStringStore)
+// ActionConditionalExe from condexe.cc is a whole-function action, outside the rule pool.
+if (name == "ActionConditionalExe") {
+  ActionConditionalExe action("analysis");
+  action.reset(fd);
+  int changes = action.perform(fd);
+  graph.blocks.clear();
+  auto &cfg = fd.getBasicBlocks();
+  for (int i = 0; i < cfg.getSize(); ++i)
+    graph.blocks.push_back(static_cast<BlockBasic *>(cfg.getBlock(i)));
+  if (changes) {
+    cout << "A0:" << changes;
+    graph.dump(cout);
+    cout << '|';
+  }
+  cout << 'Z' << changes;
+  graph.dump(cout);
+  cout << '\n';
+  return;
+}

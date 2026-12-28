@@ -1,0 +1,172 @@
+/// Ghidra typeop.cc, cast.cc. Input casts and output token data-types.
+namespace dinfer
+
+fn Types.high_type(t: Types, id: u32) -> u32 { t.high.lookup(id) ?? t.current[id.to_u64()] }
+
+fn Types.facing(t: Types, f: dcore.Funcdata, op: u32, slot: i32) -> u32 {
+    let ct = t.high_type(node(f, op, slot))
+    let dt = t.factory.get(ct)
+    if !dt.has(dtypes.NEEDS_RESOLUTION) { return ct }
+    if t.resolutions.lookup(flow_key(op, slot)) is .Some(result) { return result }
+    if dt.meta == .Array || dt.meta == .Struct { return t.factory.get_depend(ct, 0) }
+    ct
+}
+
+fn Types.standard(t: Types, req: u32, cur: u32, options: dtypes.CastOptions) -> u32 {
+    t.strategy.cast_standard(t.factory, req, cur, options)
+}
+
+fn negative(v: dcore.Varnode) -> Option<bool> {
+    if v.is_constant() { .Some(signed(v.offset, v.size) < 0) } else { .None }
+}
+
+fn Types.facts(t: Types, f: dcore.Funcdata, op: u32, slot: u32, promote: bool) -> dtypes.CastFacts {
+    let v = arg(f, op, slot)
+    let ct = t.facing(f, op, slot.to_i32())
+    let facts = dtypes.CastFacts { type_id: ct, size: v.size.to_i32(), explicit: (v.flags & dcore.VN_EXPLICT) != 0,
+        constant_negative: negative(v) }
+    if v.def == NIL { return facts }
+    let def = f.ops[v.def.to_u64()]
+    facts.boolean_output = (def.flags & dcore.OP_BOOLOUTPUT) != 0
+    facts.definition = match def.code {
+        64 => .Cast, 2 => .Load, 7 | 8 | 9 => .Call, 27 => .And, 30 => .Right,
+        31 => .SignedRight, 26 => .Xor, 28 => .Or, 33 => .Divide, 35 => .Remainder,
+        34 => .SignedDivide, 36 => .SignedRemainder, 25 => .Negate, 24 => .Complement,
+        19 => .Add, 20 => .Subtract, 29 => .Left, 32 => .Multiply, _ => .Other,
+    }
+    if def.code == 27 { facts.and_constant_negative = negative(arg(f, v.def, 1)) }
+    if promote && def.n_ins > 0 && !facts.explicit {
+        facts.left_extension = t.strategy.local_extension_type(t.factory, t.facts(f, v.def, 0, false))
+        if def.n_ins > 1 { facts.right_extension = t.strategy.local_extension_type(t.factory, t.facts(f, v.def, 1, false)) }
+    }
+    facts
+}
+
+fn Types.memory_cast(mut t: Types, f: dcore.Funcdata, op: u32, slot: u32) -> u32 fails { dtypes.TypeError } {
+    if slot == 0 { return NIL }
+    let load = code(f, op) == 2
+    let v = arg(f, op, 1)
+    let cur = t.facing(f, op, 1)
+    let val = t.facing(f, op, if load { -1 } else { 2 })
+    let word = t.space(f, op).word
+    let implied = (v.flags & dcore.VN_IMPLIED) != 0 && code(f, v.def) == 64
+    let size = v.size.to_i32()
+    if t.factory.get(cur).meta != .Ptr {
+        if slot == 1 { return t.factory.get_type_pointer(size, val, word)? }
+        return NIL
+    }
+    let el = t.factory.get(cur).component
+    let same = t.factory.get(el).size == t.factory.get(val).size
+    if load {
+        let m = t.factory.get(el).meta
+        if same && el != val && m != .Struct && m != .Array && m != .Spacebase && m != .Union && !implied { return NIL }
+        if t.standard(val, el, dtypes.CastOptions { care_signedness: false, care_ptr_uint: true }) == NIL { return NIL }
+        return t.factory.get_type_pointer(size, val, word)?
+    }
+    if slot == 1 {
+        if !same || (implied && f.lone_descend(f.input(op, 1)) == op) {
+            let required = t.factory.get_type_pointer(size, val, word)?
+            if required != cur { return required }
+        }
+        return NIL
+    }
+    if same { t.standard(el, val, dtypes.CastOptions { care_signedness: false, care_ptr_uint: true }) } else { NIL }
+}
+
+fn underlying(dt: dtypes.TypeFactory, id: u32) -> u32 {
+    let ct = id
+    while dt.get(ct).typedef_imm != NIL { ct = dt.get(ct).typedef_imm }
+    ct
+}
+
+pub fn Types.input_cast(mut t: Types, f: dcore.Funcdata, op: u32, slot: u32) -> u32 fails { dtypes.TypeError } {
+    let opc = code(f, op)
+    let v = arg(f, op, slot)
+    if (v.flags & dcore.VN_ANNOTATION) != 0 || opc == 62 || opc == 63 || opc == 67 || opc == 68 || opc == 69 { return NIL }
+    if opc == 2 || opc == 3 { return t.memory_cast(f, op, slot)? }
+    let cur = t.facing(f, op, slot.to_i32())
+    if opc == 1 { return t.standard(t.facing(f, op, -1), cur, dtypes.CastOptions { care_signedness: false, care_ptr_uint: true }) }
+    if (opc == 65 || opc == 66) && slot == 0 {
+        let req = t.current[f.input(op, slot).to_u64()]
+        if opc == 66 && cur == req { return NIL }
+        if t.factory.get(cur).meta != .Ptr || t.factory.get(req).meta != .Ptr { return req }
+        let a = t.factory.get(req).component
+        let b = t.factory.get(cur).component
+        if opc == 65 { return if t.factory.get(a).align_size == t.factory.get(b).align_size { NIL } else { req } }
+        if t.factory.get(a).meta == .Array && t.factory.get(b).meta == .Array {
+            a = t.factory.get(a).component
+            b = t.factory.get(b).component
+        }
+        return if underlying(t.factory, a) == underlying(t.factory, b) { NIL } else { req }
+    }
+    let req = t.local(f, op, slot.to_i32())?
+    if opc >= 11 && opc <= 16 {
+        if opc <= 12 {
+            req = t.facing(f, op, 0)
+            let other = t.facing(f, op, 1)
+            if t.factory.compare(other, req, 10) < 0 { req = other }
+        }
+        let a = t.facts(f, op, slot, true)
+        let b = t.facts(f, op, 1 - slot, true)
+        if t.strategy.check_int_promotion_for_compare(t.factory, a, b) { return req }
+        return t.standard(req, cur, dtypes.CastOptions { care_signedness: opc >= 13, care_ptr_uint: opc == 13 || opc == 14 })
+    }
+    if opc == 17 || opc == 18 || ((opc == 30 || opc == 31) && slot == 0) || (opc >= 33 && opc <= 36) {
+        let ext = if opc == 17 || opc == 30 || opc == 33 || opc == 35 { dtypes.UNSIGNED_EXTENSION } else { dtypes.SIGNED_EXTENSION }
+        let promo = t.strategy.int_promotion_type(t.factory, t.facts(f, op, slot, true))
+        if promo != dtypes.NO_PROMOTION && (promo & ext) == 0 { return req }
+        return t.standard(req, cur, dtypes.CastOptions { care_signedness: true, care_ptr_uint: opc != 17 && opc != 18 })
+    }
+    if opc == 54 {
+        if code(f, v.def) == 17 && (v.flags & dcore.VN_IMPLIED) != 0 { return NIL }
+        return t.standard(req, cur, dtypes.CastOptions { care_signedness: v.size > 8 || signed(v.nzmask, v.size) < 0, care_ptr_uint: true })
+    }
+    t.standard(req, cur, dtypes.CastOptions { care_signedness: false, care_ptr_uint: true })
+}
+
+@overflow(wrap)
+pub fn Types.output_token(mut t: Types, f: dcore.Funcdata, op: u32) -> u32 fails { dtypes.TypeError } {
+    let p = f.ops[op.to_u64()]
+    if p.out == NIL { return NIL }
+    let size = f.vars[p.out.to_u64()].size.to_i32()
+    let out = t.facing(f, op, -1)
+    let m = t.factory.get(out).meta
+    match p.code {
+        1 | 65 => t.facing(f, op, 0),
+        2 => {
+            let ptr = t.factory.get(t.facing(f, op, 1))
+            if ptr.meta == .Ptr && t.factory.get(ptr.component).size == size { ptr.component } else { out }
+        },
+        19 | 20 | 24 | 25 | 26 | 27 | 28 | 32 => {
+            let inputs: Vec<u32> = []
+            for i in 0u32..p.n_ins { inputs.push(t.facing(f, op, i.to_i32())) }
+            t.strategy.arithmetic_output_standard(mut t.factory, inputs)?
+        },
+        29 | 30 | 31 => {
+            let input = t.facing(f, op, 0)
+            if t.factory.get(input).meta == .Bool { t.factory.get_base(size, .Int)? } else { input }
+        },
+        62 => if m == .Int || m == .Uint { out } else { t.factory.get_base(size, .Uint)? },
+        63 => {
+            let src = t.facing(f, op, 0)
+            let off = byte_offset(f, op, -1, t.factory.organization.big_endian)
+            if t.factory.get(src).meta == .Struct {
+                let part = t.factory.get_sub_type(src, off)?
+                if part.type_id != NIL && part.offset == 0 && t.factory.get(part.type_id).size == size { return part.type_id }
+            } else if t.resolutions.lookup(flow_key(op, 1)) is .Some(field) {
+                if t.factory.get(field).size == size { return field }
+            }
+            if m == .Unknown { t.factory.get_base(size, .Int)? } else { out }
+        },
+        66 => {
+            let ptr = t.facing(f, op, 0)
+            if t.factory.get(ptr).meta != .Ptr { return t.local(f, op, -1)? }
+            let word = t.factory.get(ptr).word_size
+            let off = arg(f, op, 1).offset.to_i64() * word.to_i64()
+            let dc = t.factory.down_chain(ptr, off, false)?
+            if dc.pointer != NIL && dc.offset == 0 { dc.pointer } else { t.unknown_ptr(size, word)? }
+        },
+        67 => t.facing(f, op, 2),
+        _ => t.local(f, op, -1)?,
+    }
+}

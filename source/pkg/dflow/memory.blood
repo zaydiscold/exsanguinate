@@ -63,16 +63,30 @@ fn double_load(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported
     }
     if code(f, hi) != 2 { return .Ok(0) }
     let indirects: Vec<u32> = []
-    let latest = no_conflict(f, lo, hi, b.size, mut indirects)
+    let first = if f.big { hi } else { lo }
+    let second = if f.big { lo } else { hi }
+    let width = output(f, first).size
+    let latest = no_conflict(f, first, second, width, mut indirects)
     if latest == NIL { return .Ok(0) }
     let pc = f.ops[latest.to_u64()].seq.pc
     let load = f.new_op(2, pc)
     let out = f.new_unique_out(a.size + b.size, load)
     let sp = arg(f, lo, 0).offset
     let space = f.new_constant(8, sp)
-    let ptr = f.input(lo, 1)
+    let ptr = f.input(first, 1)
     f.op_set_opcode(load, 2)
     f.op_set_input(load, space, 0)
+    if f.big && width > a.size {
+        let add = f.new_op(2, pc)
+        let size = f.vars[ptr.to_u64()].size
+        let delta = f.new_constant(size, (width - a.size).to_u64())
+        f.op_set_opcode(add, 19)
+        f.op_set_input(add, ptr, 0)
+        f.op_set_input(add, delta, 1)
+        ptr = f.new_unique_out(size, add)
+        f.op_insert_after(add, latest)
+        latest = add
+    }
     f.op_set_input(load, ptr, 1)
     f.op_insert_after(load, latest)
     unary(mut f, op, 1, out)
@@ -128,13 +142,15 @@ fn double_store(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupporte
         for other in uses {
             if code(f, other) != 3 || f.input(other, 2) != f.ops[sub.to_u64()].out { continue }
             let indirects: Vec<u32> = []
-            let last = no_conflict(f, op, other, lo.size, mut indirects)
+            let first = if f.big { other } else { op }
+            let second = if f.big { op } else { other }
+            let last = no_conflict(f, first, second, arg(f, first, 2).size, mut indirects)
             if last == NIL || !indirect_ok(f, if last == op { other } else { op }, last, indirects) { continue }
             let pc = f.ops[last.to_u64()].seq.pc
             let store = f.new_op(3, pc)
             let sp = arg(f, op, 0).offset
             let space = f.new_constant(8, sp)
-            let ptr = f.input(op, 1)
+            let ptr = f.input(first, 1)
             f.op_set_opcode(store, 3)
             f.op_set_input(store, space, 0)
             f.op_set_input(store, ptr, 1)

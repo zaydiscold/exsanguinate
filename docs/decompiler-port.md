@@ -24,17 +24,21 @@ Checked on 2026-12-28 by running both programs on the same input. Each command a
 | `drange` | 100,000 cases of 128-bit arithmetic | 12,504 | `harness/drange_check.py word --count 100000` |
 | `drules` | 53 simplification rules, 169,600 generated graphs | 0 | `harness/rule_check.py --build` |
 | `drulesb` | 62 more rules, 198,400 generated graphs | 0 | `harness/ruleb_check.py --build` |
-| `dflow` | 13 rules for partial registers, split floats and double-width values, 46,800 graphs | 0 | `harness/dflow_check.py --build` |
-| `dinfer` | 3 pointer rules, 7,800 graphs | 0 | `harness/dinfer_check.py --build` |
-| `dinfer` | Type inference, 20,800 snapshots | 0 | same |
+| `dflow` | 20 rules and conditional execution: partial registers, split floats, double-width values, string copies. 75,600 graphs | 0 | `harness/dflow_check.py --build` |
+| `dinfer` | 20 pointer and type rules, 52,000 graphs | 0 | `harness/dinfer_check.py --build` |
+| `dinfer` | Type inference and casts, 26,000 generated snapshots | 0 | same |
+| `dact` | 8 control flow actions, 19,200 generated graphs and 1,144 fixture applications | 0 | `harness/dact_check.py --build` |
+| `dpool` | **First rule pool, all 134 rules joined in Ghidra's order.** 158 of 158 fixture functions, every one of 21,652 applications | 0 | `harness/rule_check.py --pool --build` |
 | `dcall` | Stack pointer tracking, 5,200 generated cases and 158 of 158 fixture functions | 0 | `harness/dcall_check.py` |
 | `dmerge` | 12 variable merging actions on 158 of 158 fixture functions, and 20,000 generated pipelines | 0 | `harness/dmerge_check.py --fixtures --self-test` |
 | `dprint` | C text of 158 of 158 fixture functions, byte for byte, starting from Ghidra's own final state | 0 | `harness/dprint_check.py --fixtures` |
 | `demit` | 100,000 each of expressions, token streams and literals | 0 | `harness/demit_check.py expr --count 100000`, then `tokens`, `literal` |
 
-Each rule runs alone in these checks, on graphs built to make it fire, and most of the graphs do. `RuleSignForm2` changes an operand and still reports that it did nothing, in Ghidra as here, so its check compares the changed operands. `RuleTransformCpool` is only checked with an empty constant pool.
+The first joined run is `dpool`. It starts from the state after dead code removal and runs Ghidra's whole first pool of rules until nothing changes. After each of the 21,652 changes the full state is the same as Ghidra's, for all 158 functions. The later stages are being joined in order.
 
-Of the 144 passes that do something in the [trace](run/passes.json), 103 now match Ghidra on their own: 99 of these rules, two merging actions, SSA construction and dead code removal. They account for 28,894 of the 29,839 traced steps (97%). That is not yet a 97% match of the trace, because the passes have not been joined and run in Ghidra's order.
+The other rows test one pass at a time, on graphs built to make it fire, and most of the graphs do. `RuleSignForm2` changes an operand and still reports that it did nothing, in Ghidra as here, so its check compares the changed operands. `RuleTransformCpool` is only checked with an empty constant pool. No fixture makes `nodejoin` change anything, so only generated graphs test it.
+
+Of the 144 passes that do something in the [trace](run/passes.json), 126 now match Ghidra. They account for 29,125 of the 29,839 traced steps (97.6%).
 
 The 12,504 differences are one bug in Ghidra 12.0.3. Its `udiv128` writes one digit past the quotient when a four-digit number is divided by a one-digit number, which damages the numerator. The check computes each of those cases a third way, with the C compiler's own 128-bit division, and that agrees with the port every time. See [the package notes](../source/pkg/drange/API.md).
 

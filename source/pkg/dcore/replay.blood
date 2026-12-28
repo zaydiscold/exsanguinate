@@ -1,0 +1,313 @@
+/// Action::perform snapshots for heritage.cc and coreaction.cc.
+namespace dcore
+
+struct ReplayReader {
+    fields: Vec<str>
+    at: u64 = 1
+}
+
+fn ReplayReader.word(mut r: ReplayReader) -> u64 fails { Unsupported } {
+    if r.at >= r.fields.len() { fail Unsupported.InvalidSpec }
+    let n = number(r.fields[r.at])?
+    r.at += 1
+    n
+}
+
+fn ReplayReader.id(mut r: ReplayReader) -> u32 fails { Unsupported } {
+    let n = r.word()?
+    if n > std.u32.MAX.to_u64() { fail Unsupported.InvalidSpec }
+    n.to_u32()
+}
+
+fn ReplayReader.ids(mut r: ReplayReader) -> Vec<u32> fails { Unsupported } {
+    let n = r.word()?
+    let v: Vec<u32> = []
+    for _ in 0u64..n { v.push(r.id()?) }
+    v
+}
+
+fn ReplayReader.loc(mut r: ReplayReader) -> sleigh.Var fails { Unsupported } {
+    sleigh.Var { space: r.id()?, offset: r.word()?, size: r.id()? }
+}
+
+fn ReplayReader.guards(mut r: ReplayReader) -> Vec<LoadGuard> fails { Unsupported } {
+    let guards: Vec<LoadGuard> = []
+    let n = r.word()?
+    for _ in 0u64..n {
+        let g = LoadGuard { op: r.id()?, base: r.word()?, minimum: r.word()?, maximum: r.word()?, step: r.word()? }
+        let state = r.id()?
+        g.analyzed = state != 0
+        g.bounded = state == 2
+        guards.push(g)
+    }
+    guards
+}
+
+fn ReplayReader.effects(mut r: ReplayReader) -> Vec<CallEffect> fails { Unsupported } {
+    let n = r.word()?
+    let list: Vec<CallEffect> = []
+    for _ in 0u64..n {
+        let loc = r.loc()?
+        let kind = match r.id()? {
+            1 => Effect.Unaffected,
+            2 => Effect.Killed,
+            3 => Effect.ReturnAddress,
+            _ => Effect.Unknown,
+        }
+        list.push(CallEffect { loc: loc, kind: kind })
+    }
+    list
+}
+
+fn ReplayReader.metadata(mut r: ReplayReader, mut f: Funcdata) -> u64 fails { Unsupported } {
+    f.stack_pointer = r.loc()?
+    f.heritage_pass = r.id()?
+    f.restart_pending = r.id()? != 0
+    let next = r.word()?
+    f.unique_base = r.word()?
+    let ns = r.word()?
+    for _ in 0u64..ns {
+        let space = r.id()?
+        f.set_deadcode_delay(space, r.id()?)
+        if r.id()? != 0 { f.seen_dead.push(space) }
+    }
+    let nh = r.word()?
+    for _ in 0u64..nh { f.heritage_ranges.push(LocationPass { loc: r.loc()?, pass: r.id()? }) }
+    f.load_guards = r.guards()?
+    f.store_guards = r.guards()?
+    f.effects = r.effects()?
+    let np = r.word()?
+    for _ in 0u64..np { f.storage_properties.push((r.loc()?, r.id()?)) }
+    f.output_locked = r.id()? != 0
+    let active = r.id()? != 0
+    f.output_recovered = !f.output_locked && !active
+    f.return_bytes_consumed = r.id()?
+    let nc = r.word()?
+    for _ in 0u64..nc {
+        let idx = f.call_effects.len().to_u32()
+        f.call_effects.push(r.effects()?)
+        let area: Option<sleigh.Var> = .None
+        let align = 1u32
+        if r.id()? != 0 {
+            area = .Some(sleigh.Var { space: STACK_SPACE, offset: r.word()?, size: r.id()? })
+            align = r.id()?
+        }
+        let symbol = NIL
+        if r.id()? != 0 {
+            let result = sleigh.Var { space: STACK_SPACE, offset: r.word()?, size: r.id()? }
+            symbol = f.symbols.len().to_u32()
+            f.symbols.push(FunctionSymbol { addr: 0, name: "", inputs: [], output: .Some(result), locked: true })
+        }
+        let site = CallSpec { op: r.id()?, entry: 0, symbol: symbol, placeholder: r.id()?,
+            effects_index: idx, stack_input: area, stack_align: align }
+        let known = r.id()? != 0
+        let offset = r.word()?
+        if known { site.stack_offset = .Some(offset) }
+        let locked = r.id()? != 0
+        let input_active = r.id()? != 0
+        site.input_active = input_active
+        site.input_recovered = !locked && !input_active
+        site.output_locked = r.id()? != 0
+        site.output_active = r.id()? != 0
+        let size = r.id()?
+        for slot in 1u32..size {
+            let n = r.id()?
+            if n != 0 { f.input_bytes_consumed.push((site.op, slot, n)) }
+        }
+        f.calls.push(site)
+    }
+    let nt = r.word()?
+    for _ in 0u64..nt { f.tables.push(JumpTable { op: r.id()?, consume: r.word()?, addresses: [] }) }
+    next
+}
+
+fn Funcdata.pad_ops(mut f: Funcdata, next: u64) fails { Unsupported } {
+    if f.ops.len() > next { fail Unsupported.MalformedOp }
+    while f.ops.len() < next {
+        let id = f.new_op(0, 0)
+        f.op_dead_and_gone(id)
+    }
+}
+
+fn ReplayReader.graph(mut r: ReplayReader, mut f: Funcdata, next: u64) fails { Unsupported } {
+    let nb = r.word()?
+    for b in 0u64..nb {
+        let _ = f.new_block(r.word()?, r.word()?)
+        f.blocks[b].idom = r.id()?
+        f.blocks[b].pred = r.ids()?
+        f.blocks[b].succ = r.ids()?
+    }
+    let nv = r.word()?
+    for i in 0u64..nv {
+        let loc = r.loc()?
+        let _ = f.new_storage(loc)
+        f.vars[i].flags = r.id()?
+        f.vars[i].addl = r.id()?
+        f.vars[i].nzmask = r.word()?
+        f.vars[i].consume = r.word()?
+        let n = r.word()?
+        if n == 0 { continue }
+        f.vars[i].first_use = f.uses.len().to_u32()
+        for j in 0u64..n {
+            let edge = f.uses.len().to_u32()
+            f.uses.push(Use { op: r.id()?, next: if j + 1 == n { NIL } else { edge + 1 } })
+            f.vars[i].last_use = edge
+        }
+    }
+    let no = r.word()?
+    for _ in 0u64..no {
+        let time = r.word()?
+        f.pad_ops(time)?
+        let pc = r.word()?
+        let code = r.id()?
+        let flags = r.id()?
+        let addl = r.id()?
+        let output = r.id()?
+        let n = r.id()?
+        let op = f.new_op(n, pc)
+        f.op_set_opcode(op, code.to_u8())
+        f.ops[time].flags = flags | OP_DEAD
+        f.ops[time].addl = addl
+        f.ops[time].out = output
+        if output != NIL { f.vars[output.to_u64()].def = op }
+        let start = f.input_starts[time].to_u64()
+        for j in 0u64..n.to_u64() { f.inputs[start + j] = r.id()? }
+    }
+    f.pad_ops(next)?
+    for b in 0u64..nb {
+        let n = r.word()?
+        for _ in 0u64..n { f.insert_at(r.id()?, b.to_u32(), NIL) }
+    }
+    f.alive = OpList {}
+    for _ in 0u64..no { f.append_bank(r.id()?, true) }
+    f.verify()?
+}
+
+fn field(mut out: std.bytes.Bytes, value: u64) {
+    out.push_byte(32)
+    out.push_u64(value)
+}
+
+fn small_field(mut out: std.bytes.Bytes, value: u32) { field(mut out, value.to_u64()) }
+
+fn replay_node(f: Funcdata, id: u32, mut out: std.bytes.Bytes) {
+    if id == NIL { out.push_str(" -"); return }
+    let v = f.vars[id.to_u64()]
+    small_field(mut out, v.space)
+    field(mut out, v.offset)
+    small_field(mut out, v.size)
+    small_field(mut out, v.flags)
+    small_field(mut out, v.addl)
+    field(mut out, v.nzmask)
+    field(mut out, v.consume)
+}
+
+fn replay_guards(f: Funcdata, guards: Vec<LoadGuard>, mut out: std.bytes.Bytes) {
+    field(mut out, guards.len())
+    for g in guards {
+        small_field(mut out, if g.op == NIL || f.ops[g.op.to_u64()].parent == NIL { NIL } else { g.op })
+        field(mut out, g.base)
+        field(mut out, g.minimum)
+        field(mut out, g.maximum)
+        field(mut out, g.step)
+        field(mut out, if g.bounded { 2u64 } else if g.analyzed { 1u64 } else { 0u64 })
+    }
+}
+
+fn replay_state(f: Funcdata, mut out: std.bytes.Bytes) {
+    out.push_str("H")
+    small_field(mut out, f.heritage_pass)
+    field(mut out, if f.restart_pending { 1u64 } else { 0u64 })
+    field(mut out, f.ops.len())
+    field(mut out, f.unique_base)
+    field(mut out, f.deadcode_delays.len())
+    for (space, delay) in f.deadcode_delays {
+        small_field(mut out, space)
+        small_field(mut out, delay)
+        let seen = for key in f.seen_dead { if key == space { break true } } else { false }
+        field(mut out, if seen { 1u64 } else { 0u64 })
+    }
+    field(mut out, f.heritage_ranges.len())
+    for item in f.heritage_ranges {
+        small_field(mut out, item.loc.space)
+        field(mut out, item.loc.offset)
+        small_field(mut out, item.loc.size)
+        small_field(mut out, item.pass)
+    }
+    replay_guards(f, f.load_guards, mut out)
+    replay_guards(f, f.store_guards, mut out)
+    for site in f.calls {
+        out.push_str(" C")
+        small_field(mut out, site.op)
+        small_field(mut out, site.placeholder)
+    }
+    for b in 0u64..f.blocks.len() {
+        out.push_str(" B")
+        field(mut out, f.blocks[b].start)
+        field(mut out, f.blocks[b].stop)
+        small_field(mut out, f.blocks[b].idom)
+        field(mut out, f.blocks[b].pred.len())
+        for j in f.blocks[b].pred { small_field(mut out, j) }
+        field(mut out, f.blocks[b].succ.len())
+        for j in f.blocks[b].succ { small_field(mut out, j) }
+        let id = f.blocks[b].first
+        while id != NIL {
+            let p = f.ops[id.to_u64()]
+            out.push_str(" O")
+            small_field(mut out, p.seq.time)
+            field(mut out, p.seq.pc)
+            field(mut out, p.code.to_u64())
+            small_field(mut out, p.flags)
+            small_field(mut out, p.addl)
+            replay_node(f, p.out, mut out)
+            for j in 0u32..p.n_ins {
+                let vn = f.input(id, j)
+                let def = f.vars[vn.to_u64()].def
+                if def != NIL { out.push_str(" @"); out.push_u64(f.ops[def.to_u64()].seq.time.to_u64()) }
+                else { replay_node(f, vn, mut out) }
+            }
+            id = p.next
+        }
+    }
+    for id in f.location_order() {
+        let v = f.vars[id.to_u64()]
+        if v.is_input() && v.has_no_descend() { out.push_str(" I"); replay_node(f, id, mut out) }
+    }
+    out.push_str(" A")
+    let op = f.alive.first
+    while op != NIL {
+        small_field(mut out, op)
+        op = f.ops[op.to_u64()].bank_next
+    }
+}
+
+fn replay_line(line: str, l: sleigh.Language, mut out: std.bytes.Bytes) fails { Unsupported } {
+    let r = ReplayReader { fields: line.split(" ") }
+    let f = Funcdata.new(r.word()?, r.id()?, r.id()?)
+    f.big = l.big
+    let next = r.metadata(mut f)?
+    r.graph(mut f, next)?
+    if r.at != r.fields.len() { fail Unsupported.InvalidSpec }
+    match r.fields[0] {
+        "heritage" => action_heritage(mut f, l)?,
+        "deadcode" => action_dead_code(mut f, l),
+        _ => fail Unsupported.InvalidSpec,
+    }
+    f.verify()?
+    replay_state(f, mut out)
+}
+
+fn run_replay(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let file = std.sys.Fs.read(path) ?? return 2
+    let l = sleigh.Language.read(file.view_of()) ?? return 2
+    let bytes = std.sys.Stdio.read_all_bytes(std.u64.MAX) ?? return 1
+    let input = bytes.to_str() ?? return 1
+    let out = std.bytes.Bytes.new()
+    for line in input.lines() {
+        if line.len() == 0 { continue }
+        try { replay_line(line, l, mut out)? } catch { err => out.push_str("ERROR ${err}") }
+        out.push_byte(10)
+    }
+    std.sys.Stdio.write_out(out.view_of()) ?? return 1
+    0
+}

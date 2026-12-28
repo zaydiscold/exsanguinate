@@ -1,0 +1,192 @@
+/// ConditionalExecution and ActionConditionalExe from condexe.cc.
+namespace dflow
+
+fn removable(f: dcore.Funcdata, id: u32) -> bool {
+    let p = f.ops[id.to_u64()]
+    if p.out == NIL || (p.flags & (dcore.OP_BRANCH | dcore.OP_CALL | dcore.OP_RETURNS)) != 0 { return false }
+    if p.code == 2 || p.code == 3 || p.code == 61 { return false }
+    let v = f.vars[p.out.to_u64()]
+    if p.code != 60 && ((v.flags & dcore.VN_ADDRTIED) != 0 || (v.has_no_descend() && f.heritage_pass == 0)) { return false }
+    for use in f.descendants(p.out) {
+        let r = f.ops[use.to_u64()]
+        if p.code == 60 {
+            if r.parent == p.parent && r.code != 1 && r.code != 63 { return false }
+            if r.code == 10 && f.input(use, 1) != p.out { return false }
+        } else if r.parent != p.parent {
+            if p.code == 19 || p.code == 66 {
+                if !arg(f, id, 1).is_constant() { return false }
+            } else if p.code != 1 && p.code != 63 { return false }
+            let x = arg(f, id, 0)
+            if x.is_free() || (x.def != NIL && parent(f, x.def) == p.parent && code(f, x.def) != 60) { return false }
+        }
+    }
+    true
+}
+
+// Return the predecessor slot leading to the false successor.
+fn verify_split(f: dcore.Funcdata, b: u64) -> Option<u64> {
+    if f.blocks[b].succ.len() != 2 || f.blocks[b].pred.len() != 2 { return .None }
+    let branch = f.blocks[b].last
+    if code(f, branch) != 5 { return .None }
+    let init = NIL
+    let yes = false
+    for i in 0u64..2 {
+        let last = b.to_u32()
+        let pre = f.blocks[b].pred[i].to_u64()
+        while f.blocks[pre].succ.len() == 1 && f.blocks[pre].pred.len() == 1 {
+            last = pre.to_u32()
+            pre = f.blocks[pre].pred[0].to_u64()
+        }
+        if pre == b || f.blocks[pre].succ.len() != 2 { return .None }
+        if i == 0 {
+            init = pre.to_u32()
+            yes = f.blocks[pre].succ[1] == last
+        } else if pre.to_u32() != init { return .None }
+    }
+    let other_branch = f.blocks[init.to_u64()].last
+    if code(f, other_branch) != 5 { return .None }
+    let flip = condition_flip(f, branch, other_branch) ?? return .None
+    let op = f.ops[branch.to_u64()].prev
+    while op != NIL {
+        if !removable(f, op) { return .None }
+        op = f.ops[op.to_u64()].prev
+    }
+    if yes != flip { .Some(1) } else { .Some(0) }
+}
+
+struct BranchReplacement {
+    op: u32
+    block: u64
+    slot: u64
+    reads: Vec<u32>
+    pull: Vec<u32>
+}
+
+fn BranchReplacement.resolve(mut r: BranchReplacement, mut f: dcore.Funcdata, branch: u64) -> u32 {
+    if r.pull[branch] != NIL { return r.pull[branch] }
+    let p = f.ops[r.op.to_u64()]
+    if p.code == 60 { return f.input(r.op, branch.to_u32()) }
+    let x = f.input(r.op, 0)
+    let d = def(f, x)
+    let block = f.blocks[r.block].idom
+    if d != NIL && parent(f, d).to_u64() == r.block {
+        x = f.input(d, branch.to_u32())
+        block = f.blocks[r.block].pred[branch]
+    }
+    if p.code == 1 { return x }
+    let copy = f.new_op(p.n_ins, p.seq.pc)
+    let v = f.vars[p.out.to_u64()]
+    let out = f.new_varnode_out(v.size, v.space, v.offset, copy)
+    f.op_set_opcode(copy, p.code)
+    f.op_set_input(copy, x, 0)
+    for i in 1u32..p.n_ins {
+        let y = f.input(r.op, i)
+        f.op_set_input(copy, y, i)
+    }
+    f.op_insert_end(copy, block)
+    r.pull[branch] = out
+    out
+}
+
+fn BranchReplacement.read(mut r: BranchReplacement, mut f: dcore.Funcdata, id: u64) -> u32 fails { drules.Unsupported } {
+    let b = id
+    while f.blocks[b].idom.to_u64() != r.block {
+        if f.blocks[b].idom == NIL { fail drules.Unsupported.Record }
+        b = f.blocks[b].idom.to_u64()
+    }
+    if r.reads[b] != NIL { return r.reads[b] }
+    if f.blocks[b].pred.len() == 1 {
+        let i = if f.blocks[r.block].succ[0].to_u64() == b { r.slot } else { 1 - r.slot }
+        r.reads[b] = r.resolve(mut f, i)
+    } else {
+        let n = f.blocks[b].pred.len().to_u32()
+        let pc = f.blocks[b].start
+        let out = out_id(f, r.op)
+        let size = f.vars[out.to_u64()].size
+        let phi = f.new_op(n, pc)
+        r.reads[b] = f.new_unique_out(size, phi)
+        f.op_set_opcode(phi, 60)
+        for i in 0u32..n { f.op_set_input(phi, out, i) }
+        f.op_insert_begin(phi, b.to_u32())
+    }
+    r.reads[b]
+}
+
+fn BranchReplacement.apply(mut r: BranchReplacement, mut f: dcore.Funcdata) fails { drules.Unsupported } {
+    let id = out_id(f, r.op)
+    let v = f.vars[id.to_u64()]
+    while f.vars[id.to_u64()].first_use != NIL {
+        let use = f.uses[f.vars[id.to_u64()].first_use.to_u64()].op
+        let slot = f.get_slot(use, id)
+        let p = f.ops[use.to_u64()]
+        let b = p.parent.to_u64()
+        if b == r.block { f.op_unset_input(use, slot); continue }
+        if p.code == 60 {
+            let child = b
+            b = f.blocks[child].pred[slot.to_u64()].to_u64()
+            if b == r.block {
+                let i = if f.blocks[b].succ[0].to_u64() == child { r.slot } else { 1 - r.slot }
+                let x = r.resolve(mut f, i)
+                f.op_set_input(use, x, slot)
+                continue
+            }
+        } else if p.code == 10 {
+            let copy = f.new_op(1, p.seq.pc)
+            f.op_set_opcode(copy, 1)
+            let out = f.new_varnode_out(v.size, v.space, v.offset, copy)
+            f.op_set_input(use, out, 1)
+            f.op_insert_before(copy, use)
+            use = copy
+            slot = 0
+        }
+        let x = r.read(mut f, b)?
+        f.op_set_input(use, x, slot)
+    }
+}
+
+fn remove_split(mut f: dcore.Funcdata, b: u64, slot: u64) fails { drules.Unsupported } {
+    let op = f.blocks[b].last
+    while op != NIL {
+        let p = f.ops[op.to_u64()]
+        if p.code != 5 {
+            let r = BranchReplacement { op: op, block: b, slot: slot, reads: std.Vec.filled(f.blocks.len(), NIL), pull: [NIL, NIL] }
+            r.apply(mut f)?
+        }
+        f.op_destroy(op)
+        op = p.prev
+    }
+    for i in 0u64..2 {
+        let pre = f.blocks[b].pred[i ^ slot].to_u64()
+        let post = f.blocks[b].succ[i].to_u64()
+        for j in 0u64..f.blocks[pre].succ.len() {
+            if f.blocks[pre].succ[j].to_u64() == b { f.blocks[pre].succ[j] = post.to_u32(); break }
+        }
+        for j in 0u64..f.blocks[post].pred.len() {
+            if f.blocks[post].pred[j].to_u64() == b { f.blocks[post].pred[j] = pre.to_u32(); break }
+        }
+    }
+    f.blocks[b].pred.clear()
+    f.blocks[b].succ.clear()
+    dcore.action_unreachable(mut f)
+}
+
+pub fn conditional_exe(mut f: dcore.Funcdata, mut ctl: drules.Control) -> Result<u32, drules.Unsupported> {
+    for b in 0u64..f.blocks.len() {
+        if f.blocks[b].idom == NIL && b != f.entry_block.to_u64() { return .Ok(0) }
+    }
+    let hits = 0u32
+    let changed = true
+    while changed {
+        changed = false
+        let b = 0u64
+        while b < f.blocks.len() {
+            if verify_split(f, b) is .Some(slot) {
+                if (try remove_split(mut f, b, slot)) is .Err(err) { return .Err(err) }
+                hits += 1
+                changed = true
+            }
+            b += 1
+        }
+    }
+    .Ok(hits)
+}

@@ -1,0 +1,125 @@
+/// Initial FuncCallSpecs and callee prototype inputs for ActionDeindirect in coreaction.cc.
+namespace dpool
+
+fn Reader.word(mut r: Reader) -> str fails { drules.Unsupported } {
+    if r.at >= r.fields.len() { fail drules.Unsupported.Record }
+    let word = r.fields[r.at].clone()
+    r.at += 1
+    word
+}
+
+fn Reader.storage(mut r: Reader) -> dproto.StorageRange fails { drules.Unsupported } {
+    let space = r.small()?
+    let offset = r.number()?
+    let size = r.small()?
+    dproto.StorageRange { space: space, offset: offset, size: size.to_i32() }
+}
+
+fn Reader.parameter(mut r: Reader) -> dcall.ProtoParameter fails { drules.Unsupported } {
+    let loc = r.storage()?
+    let meta = match r.small()? {
+        17 => dproto.Metatype.Void,
+        16 => dproto.Metatype.Spacebase,
+        15 => dproto.Metatype.Unknown,
+        14 => dproto.Metatype.Int,
+        13 | 2 => dproto.Metatype.UInt,
+        12 => dproto.Metatype.Bool,
+        11 => dproto.Metatype.Code,
+        10 => dproto.Metatype.Float,
+        9 => dproto.Metatype.Pointer,
+        8 => dproto.Metatype.PointerRel,
+        7 => dproto.Metatype.Array,
+        6 => dproto.Metatype.EnumUInt,
+        5 => dproto.Metatype.EnumInt,
+        4 => dproto.Metatype.Struct,
+        3 => dproto.Metatype.Union,
+        1 => dproto.Metatype.PartialStruct,
+        0 => dproto.Metatype.PartialUnion,
+        _ => fail drules.Unsupported.Types,
+    }
+    let identity = r.number()?
+    let locked = r.small()? != 0
+    let size_locked = r.small()? != 0
+    let hidden = r.small()? != 0
+    let this_pointer = r.small()? != 0
+    dcall.ProtoParameter { range: loc, datatype: dcall.ParamType { meta: meta, identity: identity },
+        locked: locked, size_locked: size_locked, hidden_return: hidden, this_pointer: this_pointer }
+}
+
+fn Reader.prototype(mut r: Reader, mut arch: dproto.Architecture) -> dcall.FuncProto fails { drules.Unsupported } {
+    let model = r.word()?
+    let proto = dcall.FuncProto {}
+    if model != "-" {
+        let index = arch.model_index(model)
+        if index == dcore.NIL {
+            index = arch.models.len().to_u32()
+            arch.models.push(dproto.ProtoModel { name: model.clone() })
+        }
+        proto.model = index
+    }
+    proto.extra_pop = r.small()?.to_i32()
+    proto.model_locked = r.small()? != 0
+    let input_locked = r.small()? != 0
+    proto.varargs = r.small()? != 0
+    proto.inline_body = r.small()? != 0
+    proto.noreturn = r.small()? != 0
+    proto.override_site = r.small()? != 0
+    proto.inject_id = r.small()?
+    proto.output = r.parameter()?
+    let count = r.small()?
+    proto.void_input_locked = input_locked && count == 0
+    for _ in 0u32..count { proto.inputs.push(r.parameter()?) }
+    move proto
+}
+
+fn Reader.call_context(mut r: Reader, f: dcore.Funcdata, mut state: State) fails { drules.Unsupported } {
+    state.arch.code_space = f.code_space
+    state.arch.unique_space = f.unique_space
+    state.arch.big_endian = f.big
+    state.arch.data_space = r.small()?
+    state.arch.stack_space = r.small()?
+    let spaces = r.small()?
+    for i in 0u32..spaces {
+        let name = r.word()?
+        let size = r.small()?
+        let word = r.number()?
+        let highest = r.number()?
+        let delay = r.small()?
+        let sp = dproto.ProtoSpace { name: name.clone(), word_size: word, highest: highest,
+            big_endian: f.big, address_size: size.to_i32(), delay: delay }
+        if i == state.arch.stack_space {
+            sp.backing_space = state.arch.data_space
+            sp.base_register = dproto.StorageRange { space: f.stack_pointer.space,
+                offset: f.stack_pointer.offset, size: f.stack_pointer.size.to_i32() }
+        }
+        state.arch.spaces.push(move sp)
+    }
+    for i in 0u64..f.calls.len() {
+        let spec = f.calls[i]
+        let stack = state.calls[i]
+        let fc = dcall.FuncCallSpecs { op: spec.op, extra_pop: stack.extra_pop,
+            effective_extra_pop: stack.effective_extra_pop, input_active: !spec.input_recovered,
+            output_active: spec.output_active, stack_offset: spec.stack_offset ?? dcall.STACK_OFFSET_UNKNOWN }
+        if r.small()? != 0 { fc.entry = .Some(spec.entry) }
+        fc.placeholder_slot = r.small()?.to_i32()
+        fc.input.passes = r.small()?.to_i32()
+        let n = r.small()?
+        for _ in 0u32..n {
+            let range = r.storage()?
+            let slot = r.small()?.to_i32()
+            let flags = r.small()?
+            fc.input.trials.push(dproto.ParamTrial { range: range, slot: slot, flags: flags })
+        }
+        fc.prototype = r.prototype(mut state.arch)?
+        state.specs.push(move fc)
+    }
+    let targets = r.small()?
+    for _ in 0u32..targets {
+        let address = r.number()?
+        let name = r.word()?
+        let external: Option<u64> = if r.small()? != 0 { .Some(r.number()?) } else { .None }
+        let proto = r.prototype(mut state.arch)?
+        state.targets.push(dcall.CallTarget { address: address, name: name.clone(), external_ref: external,
+            prototype: move proto })
+    }
+}

@@ -1,0 +1,289 @@
+/// Ghidra unionresolve.cc. Score fields by walking uses and definitions breadth first.
+namespace dinfer
+
+@derive(Copy)
+struct Trial {
+    vn: u32
+    op: u32
+    slot: i32
+    ty: u32
+    index: u64
+    array: bool = false
+}
+
+struct ScoreUnionFields {
+    parent: u32
+    scores: Vec<i32> = []
+    fields: Vec<u32> = []
+    seen: Map<(u32, u64), bool> = Map.new()
+    trials: Vec<Trial> = []
+}
+
+fn aggregate(m: dtypes.Meta) -> bool {
+    m == .Struct || m == .Union || m == .Array || m == .Code
+}
+
+fn score_locked(dt: dtypes.TypeFactory, ty: u32, lock: u32) -> i32 {
+    let score = if ty == lock { 5i32 } else { 0i32 }
+    let a = ty
+    let b = lock
+    while dt.get(a).meta == .Ptr && dt.get(b).meta == .Ptr {
+        score += 5
+        a = dt.get(a).component
+        b = dt.get(b).component
+    }
+    let m = dt.get(a).meta
+    let n = dt.get(b).meta
+    if m == n { return score + if aggregate(m) { 10 } else { 3 } }
+    score -= if (m == .Uint && n == .Int) || (m == .Int && n == .Uint) { 1 } else { 5 }
+    if dt.get(a).size != dt.get(b).size { score -= 2 }
+    score
+}
+
+fn ScoreUnionFields.enqueue(mut s: ScoreUnionFields, t: Types, f: dcore.Funcdata, tr: Trial, skip: i32) {
+    let key = (tr.vn, tr.index)
+    if s.seen.contains(key) { return }
+    s.seen.insert(key, true)
+    let v = f.vars[tr.vn.to_u64()]
+    if locked(v) {
+        s.scores[tr.index] += score_locked(t.factory, tr.ty, t.current[tr.vn.to_u64()])
+        return
+    }
+    if skip >= 0 { s.trials.push(Trial { vn: tr.vn, op: v.def, slot: -1, ty: tr.ty, index: tr.index, array: tr.array }) }
+    for op in f.descendants(tr.vn) {
+        let slot = f.get_slot(op, tr.vn).to_i32()
+        if op == tr.op && slot == skip { continue }
+        s.trials.push(Trial { vn: tr.vn, op: op, slot: slot, ty: tr.ty, index: tr.index, array: tr.array })
+    }
+}
+
+fn ScoreUnionFields.truncate(mut s: ScoreUnionFields, mut t: Types, ty: u32, width: i32, offset: i64, index: u64) -> u32 fails { dtypes.TypeError } {
+    let ct = ty
+    let off = offset
+    if t.factory.get(ct).meta == .Union {
+        for field in t.factory.get(ct).fields {
+            if field.offset.to_i64() == off && t.factory.get(field.type_id).size == width {
+                s.scores[index] += if ct == s.parent { 15 } else { 10 }
+                return NIL
+            }
+        }
+        s.scores[index] -= 10
+        return NIL
+    }
+    while ct != NIL && (off != 0 || t.factory.get(ct).size != width) {
+        let m = t.factory.get(ct).meta
+        if (m == .Int || m == .Uint) && t.factory.get(ct).size.to_i64() >= off + width.to_i64() {
+            s.scores[index] += 1
+            return ct
+        }
+        let sub = t.factory.get_sub_type(ct, off)?
+        off = sub.offset
+        ct = sub.type_id
+    }
+    s.scores[index] += if ct == NIL { -10 } else { 10 }
+    ct
+}
+
+fn score_constant(t: Types, v: dcore.Varnode, m: dtypes.Meta) -> i32 {
+    let val = v.offset
+    if m == .Bool { return if v.size == 1 && val < 2 { 2 } else { -2 } }
+    if m == .Float {
+        let exp = match v.size { 4 => (val >> 23) & 255, 8 => (val >> 52) & 2047, _ => 7 }
+        return if exp < 7 { 2 } else { -1 }
+    }
+    if m != .Int && m != .Uint && m != .Ptr { return -2 }
+    if val == 0 { return 2 }
+    let different = (val ^ (val >> 1)) & (dcore.calc_mask(v.size) >> 1)
+    let count = 0u32
+    while different != 0 && count < 3 { different &= different - 1; count += 1 }
+    let ptr = val >= t.pointer_lower && val <= t.pointer_upper && count >= 3
+    if m == .Ptr { if ptr { 2 } else { -2 } } else if ptr { 1 } else { 2 }
+}
+
+fn arithmetic_score(opc: u8, slot: i32, m: dtypes.Meta, size: i32) -> i32 {
+    let bad = aggregate(m) || m == .Float
+    let ptr = m == .Ptr
+    let unsigned = m == .Uint || m == .Unknown
+    let signed_int = m == .Int
+    let boolean = m == .Bool
+    if slot < 0 {
+        if (opc >= 11 && opc <= 16) || (opc >= 21 && opc <= 23) || (opc >= 37 && opc <= 46) {
+            return if boolean { 10 } else if size == 1 { 1 } else { -10 }
+        }
+        if opc == 17 || opc == 18 { return -10 }
+        if opc == 54 { return if m == .Float { 10 } else { -10 } }
+        if opc == 56 { return if signed_int || m == .Uint { 2 } else { -2 } }
+        if opc == 62 { return if m == .Float || boolean { -5 } else if m == .Code || ptr { -2 } else { 0 } }
+    }
+    if opc >= 29 && opc <= 31 && slot > 0 { return if bad || ptr { -5 } else { 1 } }
+    match opc {
+        5 => if boolean { 10 } else { -10 },
+        6 => if bad || ptr { -5 } else { 1 },
+        10 => if aggregate(m) { -1 } else { 0 },
+        11 | 12 => if bad { -1 } else { 1 },
+        13 | 14 | 22 | 23 => if bad { -5 } else if ptr || unsigned || boolean { -1 } else { 5 },
+        15 | 16 | 21 => if bad || signed_int { -5 } else if ptr || unsigned { 5 } else { 0 },
+        17 | 18 => if (opc == 17 && m == .Uint) || (opc == 18 && signed_int) { 2 }
+            else if boolean || signed_int || m == .Uint { 1 } else if m == .Unknown { 0 } else { -5 },
+        19 | 20 | 65 | 66 => if ptr { 5 } else if bad { -5 } else { 1 },
+        24 => if bad { -5 } else if ptr || boolean || m == .Unknown { -1 } else if signed_int { 5 } else { 0 },
+        25 | 26 | 27 | 28 | 29 | 30 | 72 | 73 => if bad { -5 } else if ptr || boolean { -1 } else if unsigned { 2 } else { 0 },
+        31 => if bad { -5 } else if ptr || boolean || unsigned { -1 } else { 2 },
+        32 | 33 | 34 | 35 | 36 => if bad { -10 } else if ptr || boolean { -2 }
+            else if opc == 32 || ((opc == 33 || opc == 35) && unsigned) || ((opc == 34 || opc == 36) && signed_int) { 5 } else { 0 },
+        37 | 38 | 39 | 40 => if boolean { 10 } else if unsigned || signed_int { -1 } else { -10 },
+        54 => if bad { -10 } else if ptr { -5 } else if signed_int { 5 } else { 0 },
+        62 => if bad { -5 } else { 0 },
+        67 => if slot == 2 { if ptr { 5 } else if bad { -5 } else { -1 } } else if bad || ptr { -2 } else { 0 },
+        _ => if opc >= 41 && opc <= 59 && m == .Float { 10 } else { -10 },
+    }
+}
+
+fn ScoreUnionFields.visit(mut s: ScoreUnionFields, mut t: Types, f: dcore.Funcdata, tr: Trial, last: bool) fails { dtypes.TypeError } {
+    let op = tr.op
+    let m = t.factory.get(tr.ty).meta
+    if op == NIL {
+        let v = f.vars[tr.vn.to_u64()]
+        if v.is_constant() { s.scores[tr.index] += score_constant(t, v, m) }
+        return
+    }
+    let opc = code(f, op)
+    let slot = tr.slot
+    let next = NIL
+    let via = if slot < 0 { 0i32 } else { -1i32 }
+    let score = 0i32
+    if opc == 1 || opc == 60 || opc == 61 { next = tr.ty }
+    else if opc == 2 && slot < 0 {
+        next = t.factory.get_type_pointer(arg(f, op, 1).size.to_i32(), tr.ty, 1)?
+        via = 1
+    } else if opc == 2 || (opc == 3 && slot == 1) {
+        if opc == 3 { via = 2 }
+        if m != .Ptr { score = -10 }
+        else {
+            let width = f.vars[node(f, op, via).to_u64()].size.to_i32()
+            let el = t.factory.get(tr.ty).component
+            while el != NIL && t.factory.get(el).size > width { el = t.factory.get_sub_type(el, 0)?.type_id }
+            if el != NIL && t.factory.get(el).size == width { score = 10; next = el }
+        }
+    } else if opc == 3 {
+        if slot == 2 { score = if m == .Code { -5 } else { 1 } }
+    } else if opc >= 7 && opc <= 9 {
+        if slot == 0 {
+            if opc == 8 && m == .Ptr { score = if t.factory.get(t.factory.get(tr.ty).component).meta == .Code { 10 } else { -10 } }
+        } else {
+            let required = NIL
+            if opc != 9 && t.calls.get_view(op) is .Some(proto) {
+                if slot < 0 { required = proto.output }
+                else if slot.to_u64() <= proto.inputs.len() { required = proto.inputs[slot.to_u64() - 1] }
+            }
+            if required != NIL { score = score_locked(t.factory, tr.ty, required) }
+            else if aggregate(m) { score = -1 }
+        }
+    } else if (opc == 19 || opc == 20 || opc == 66) && m == .Ptr && slot >= 0 {
+        let v = arg(f, op, 1 - slot.to_u32())
+        if v.is_constant() {
+            next = t.factory.down_chain(tr.ty, v.offset.to_i64(), tr.array)?.pointer
+            if next != NIL { score = 5 }
+        } else if tr.array {
+            score = 1
+            let size = 1i32
+            if code(f, v.def) == 32 && arg(f, v.def, 1).is_constant() { size = arg(f, v.def, 1).offset.to_i32() }
+            if size == t.factory.get(t.factory.get(tr.ty).component).align_size { score = 5; next = tr.ty }
+        } else { score = 5 }
+    } else if opc == 65 && m == .Ptr {
+        if slot > 0 { score = -10 }
+        else if t.factory.get(t.factory.get(tr.ty).component).align_size.to_u64() == arg(f, op, 2).offset {
+            score = 10
+            if slot == 0 { next = tr.ty }
+        } else if slot < 0 { score = 2 }
+    } else if opc == 63 {
+        if slot < 0 {
+            score = if m != .Int && m != .Uint && m != .Bool { -5 } else if arg(f, op, 1).offset == 0 { 3 } else { 1 }
+        } else {
+            let off = byte_offset(f, op, -1, t.factory.organization.big_endian)
+            next = s.truncate(mut t, tr.ty, f.vars[output(f, op).to_u64()].size.to_i32(), off, tr.index)?
+        }
+    } else { score = arithmetic_score(opc, slot, m, t.factory.get(tr.ty).size) }
+    s.scores[tr.index] += score
+    if next != NIL && !last {
+        let id = node(f, op, via)
+        if id != NIL {
+            s.enqueue(t, f, Trial { vn: id, op: op, slot: via, ty: next, index: tr.index, array: tr.array }, via)
+        }
+    }
+}
+
+fn ScoreUnionFields.run(mut s: ScoreUnionFields, mut t: Types, f: dcore.Funcdata) -> u32 fails { dtypes.TypeError } {
+    let total = 0u32
+    for pass in 0u32..6 {
+        if s.trials.is_empty() || total > 256 { break }
+        let pending = s.trials.clone()
+        s.trials.clear()
+        for trial in pending {
+            total += 1
+            if total > 1024 { break }
+            s.visit(mut t, f, trial, pass == 5)?
+        }
+    }
+    let best = 0u64
+    for i in 1..s.scores.len() { if s.scores[i] > s.scores[best] { best = i } }
+    s.fields[best]
+}
+
+fn Types.score_union(mut t: Types, f: dcore.Funcdata, op: u32, slot: i32, ct: u32, offset: Option<i64>) -> u32 fails { dtypes.TypeError } {
+    let ptr = t.factory.get(ct).meta == .Ptr
+    let parent = if ptr { t.factory.get(ct).component } else { ct }
+    let explicit = code(f, op) == 63 && slot == 1
+    let vn = if explicit { output(f, op) } else { node(f, op, slot) }
+    let width = f.vars[vn.to_u64()].size.to_i32()
+    let s = ScoreUnionFields { parent: parent }
+    let n = t.factory.num_depend(parent)
+    for i in 0..(n + 1) {
+        let field = if i == 0 { ct } else { t.factory.get_depend(parent, i - 1) }
+        let array = false
+        if ptr && i != 0 {
+            array = t.factory.get(field).meta == .Array
+            let word = t.factory.get(ct).word_size
+            let size = t.factory.get(ct).size
+            field = t.factory.get_type_pointer_strip_array(size, field, word)?
+        }
+        s.fields.push(field)
+        s.scores.push(0)
+        if offset is .Some(off) {
+            if i == 0 { s.scores[i] = -10; continue }
+            let delta = off - t.factory.get(parent).fields[i - 1].offset.to_i64()
+            if explicit {
+                if delta != 0 || t.factory.get(field).size != width { s.scores[i] = -10; continue }
+                s.enqueue(t, f, Trial { vn: vn, op: op, slot: -1, ty: field, index: i }, -1)
+                continue
+            }
+            field = s.truncate(mut t, field, width, delta, i)?
+            if field == NIL { continue }
+        } else if t.factory.get(field).size != width { s.scores[i] = -10; continue }
+        s.trials.push(Trial { vn: vn, op: op, slot: slot, ty: field, index: i, array: array })
+        s.seen.insert((vn, i), true)
+    }
+    if offset is .Some(_) && s.trials.len() <= 1 { s.trials.clear() }
+    s.run(mut t, f)?
+}
+
+fn Types.partial_union(mut t: Types, f: dcore.Funcdata, op: u32, slot: i32, ct: u32) -> u32 fails { dtypes.TypeError } {
+    let size = t.factory.get(ct).size
+    let off = t.factory.get(ct).offset.to_i64()
+    let field = t.factory.get(ct).parent
+    while field != NIL && t.factory.get(field).size > size {
+        if t.factory.get(field).meta == .Union {
+            let best = t.score_union(f, op, slot, field, .Some(off))?
+            if best == field { break }
+            for item in t.factory.get(field).fields {
+                if item.type_id == best { off -= item.offset.to_i64(); break }
+            }
+            field = best
+        } else {
+            let sub = t.factory.get_sub_type(field, off)?
+            field = sub.type_id
+            off = sub.offset
+        }
+    }
+    if field != NIL && t.factory.get(field).size == size { field } else { t.factory.strip(ct) }
+}

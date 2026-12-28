@@ -1,0 +1,188 @@
+/// Ghidra coreaction.cc. Restore live SSA edges in the original descendant order.
+namespace dinfer
+
+@overflow(wrap)
+fn Reader.live_type(mut r: Reader, mut t: Types, mut ids: Vec<u32>) -> u32 fails { drules.Unsupported, dtypes.TypeError } {
+    let m = r.small()?
+    if m == 99 { return NIL }
+    if m == 98 {
+        let index = r.number()?
+        if index >= ids.len() || ids[index] == NIL { fail drules.Unsupported.Types }
+        return ids[index]
+    }
+    let size = r.small()?.to_i32()
+    let seq = ids.len()
+    ids.push(NIL)
+    let name = "T$seq"
+    let ct = match m {
+        9 => {
+            let word = r.small()?
+            let el = r.live_type(mut t, mut ids)?
+            if r.small()? == 0 { t.factory.get_type_pointer(size, el, word)? }
+            else {
+                let offset = r.small()?.to_i32()
+                let formal = r.small()?
+                let parent = r.live_type(mut t, mut ids)?
+                t.factory.get_type_pointer_rel(size, parent, el, word, offset, if formal == 0 { "" } else { name })?
+            }
+        },
+        7 => {
+            let n = r.small()?
+            let el = r.live_type(mut t, mut ids)?
+            t.factory.get_type_array(n.to_i32(), el)?
+        },
+        3 | 4 => {
+            let ty = if m == 3 { t.factory.get_type_union(name)? } else { t.factory.get_type_struct(name)? }
+            ids[seq] = ty
+            let align = r.small()?.to_i32()
+            let n = r.small()?
+            let fields: Vec<dtypes.TypeField> = []
+            for i in 0u32..n {
+                let off = r.small()?.to_i32()
+                let field = r.live_type(mut t, mut ids)?
+                fields.push(dtypes.TypeField { name: "f$i", type_id: field, offset: off, ident: if m == 3 { i.to_i32() } else { off } })
+            }
+            t.factory.set_fields(ty, move fields, size, std.num.max(align, 1i32), 0)?
+            ty
+        },
+        16 => {
+            let space = r.small()?
+            let word = r.small()?
+            let width = r.small()?
+            let ty = t.factory.get_type_spacebase(space, name, .None)?
+            ids[seq] = ty
+            t.spaces.insert(space, Space { word: word, address_size: width })
+            let n = r.small()?
+            let entries: Vec<dtypes.SpacebaseEntry> = []
+            for _ in 0u32..n {
+                let address = r.number()?
+                let length = r.small()?.to_i32()
+                let off = r.small()?.to_i32()
+                let field = r.live_type(mut t, mut ids)?
+                entries.push(dtypes.SpacebaseEntry { address: address, size: length, symbol_offset: off, type_id: field })
+            }
+            t.factory.set_spacebase_layout(ty, dtypes.SpacebaseLayout { entries: move entries, word_size: word,
+                address_mask: dcore.calc_mask(width) })?
+            ty
+        },
+        0 | 1 | 2 => {
+            let off = r.small()?.to_i32()
+            let parent = r.live_type(mut t, mut ids)?
+            t.factory.get_type_partial(if m == 0 { .PartialUnion } else if m == 2 { .PartialEnum } else { .PartialStruct }, parent, off, size)?
+        },
+        13 | 14 => {
+            let character = r.small()? != 0
+            let enumeration = r.small()? != 0
+            let meta: dtypes.Meta = if m == 13 { .Uint } else { .Int }
+            if enumeration {
+                let ty = dtypes.Datatype.new(.Enum, meta, size)
+                ty.named(name)
+                ty.flags = dtypes.ENUM
+                ty.submeta = if m == 13 { 13 } else { 15 }
+                t.factory.find_add(move ty)?
+            } else if character && size == 1 && m == 14 { t.factory.get_type_char(name)? }
+            else if character { t.factory.get_type_unicode(name, size, meta)? }
+            else { t.factory.get_base(size, meta)? }
+        },
+        10 => t.factory.get_base(size, .Float)?,
+        11 => t.factory.get_type_code()?,
+        12 => t.factory.get_base(size, .Bool)?,
+        15 => t.factory.get_base(size, .Unknown)?,
+        17 => t.factory.get_type_void()?,
+        _ => fail drules.Unsupported.Types,
+    }
+    ids[seq] = ct
+    ct
+}
+
+fn replay_case(line: str, mut out: std.bytes.Bytes) fails { drules.Unsupported, dtypes.TypeError } {
+    let r = Reader { fields: line.split(" ") }
+    let big = r.small()? != 0
+    let word = r.small()?
+    let width = r.small()?
+    let code_space = r.small()?
+    let unique = r.small()?
+    let f = dcore.Funcdata.new(0, code_space, unique)
+    f.big = big
+    let block = f.new_block(0, 0)
+    let org = dtypes.DataOrganization { big_endian: big, word_size: word, pointer_size: width.to_i32(),
+        max_base_size: r.small()?.to_i32(), alignments: [0] }
+    for _ in 1u32..17 { org.alignments.push(r.small()?.to_i32()) }
+    let t = Types.new(dtypes.TypeFactory.new(move org))
+    for size in [10i32, 16i32] {
+        if r.small()? != 0 { let _ = t.factory.set_core_type("float$size", size, .Float, false)? }
+    }
+    t.factory.cache_core_types()
+    let ids: Vec<u32> = []
+    t.pointer_lower = r.number()?
+    t.pointer_upper = r.number()?
+    t.return_locked = r.small()? != 0
+    let ret = r.live_type(mut t, mut ids)?
+    t.return_type = ret
+    let n = r.small()?
+    for _ in 0u32..n {
+        let opc = r.small()?.to_u8()
+        let slots = r.small()?
+        let op = f.new_op(slots, 0)
+        f.op_set_opcode(op, opc)
+        f.ops[op.to_u64()].flags |= r.small()?
+        if r.small()? != 0 { f.ops[op.to_u64()].addl |= dcore.OA_STOP_TYPE_PROPAGATION }
+        f.op_insert_end(op, block)
+        if opc == 9 || (f.ops[op.to_u64()].flags & dcore.OP_CALL) != 0 {
+            let proto = dtypes.Prototype { output: r.live_type(mut t, mut ids)? }
+            let start = if opc == 9 { 0u32 } else { 1u32 }
+            for _ in start..slots { proto.inputs.push(r.live_type(mut t, mut ids)?) }
+            t.calls.insert(op, move proto)
+        }
+    }
+    let count = r.small()?
+    let order: Vec<u32> = []
+    for i in 0u32..count {
+        let size = r.small()?
+        let space = r.small()?
+        let off = r.number()?
+        let flags = r.small()?
+        let stop = r.small()?
+        let nz = r.number()?
+        let def = r.small()?
+        let sp = r.small()?
+        let ct = r.live_type(mut t, mut ids)?
+        let symbol = r.live_type(mut t, mut ids)?
+        if symbol != NIL { t.symbols.insert(i, (symbol, r.small()?.to_i32())) }
+        let id = f.new_varnode(size, space, off)
+        if id != i { fail drules.Unsupported.Record }
+        order.push(i)
+        if def != 0 { f.op_set_output(def - 1, id) }
+        f.vars[i.to_u64()].flags = flags
+        f.vars[i.to_u64()].nzmask = nz
+        if stop != 0 { f.vars[i.to_u64()].addl |= dcore.VA_STOP_UPPROPAGATION }
+        if sp != 0 { t.bases.insert(i, dcore.STACK_SPACE) }
+        t.current.push(ct)
+        t.temp.push(ct)
+        let uses = r.small()?
+        for _ in 0u32..uses {
+            let op = r.small()?
+            let slot = r.small()?
+            f.op_set_input(op, id, slot)
+        }
+    }
+    if r.at != r.fields.len() { fail drules.Unsupported.Record }
+    let _ = t.infer_ordered(mut f, order)?
+    for id in order { print_type(t.factory, t.current[id.to_u64()], mut out); out.push_str(",") }
+}
+
+fn replay(line: str, mut out: std.bytes.Bytes) {
+    try { replay_case(line, mut out)? } catch {
+        drules.Unsupported.Record => out.push_str("!record"),
+        drules.Unsupported.Types => out.push_str("!type"),
+        dtypes.TypeError.MissingFlowResolver => out.push_str("!resolution"),
+        dtypes.TypeError.MissingSpacebaseResolver => out.push_str("!spacebase"),
+        dtypes.TypeError.InvalidSize => out.push_str("!size"),
+        dtypes.TypeError.InvalidType => out.push_str("!invalid-type"),
+        dtypes.TypeError.InvalidField => out.push_str("!field"),
+        dtypes.TypeError.Redefined => out.push_str("!redefined"),
+        dtypes.TypeError.InvalidAlignment => out.push_str("!align"),
+        _ => out.push_str("!unsupported"),
+    }
+    out.push_str("\n")
+}

@@ -1,0 +1,108 @@
+/// Scheduling boundaries from Action::perform and its groups in action.cc.
+namespace drules
+
+fn run_action(mut a: Action, mut f: dcore.Funcdata, mut ctl: Control) -> i64 {
+    let failure: Option<Unsupported> = try {
+        return a.perform(mut f, mut ctl)?
+    } catch { err => .Some(err) }
+    assert failure is .None
+    -2
+}
+
+fn step(mut f: dcore.Funcdata, mut _ctl: Control) -> Result<u32, Unsupported> {
+    if f.heritage_pass >= 3 { return .Ok(0) }
+    f.heritage_pass += 1
+    .Ok(1)
+}
+
+fn restart(mut f: dcore.Funcdata, mut _ctl: Control) -> Result<u32, Unsupported> {
+    f.restart_pending = f.heritage_pass < 2
+    .Ok(1)
+}
+
+fn clear_analysis(mut f: dcore.Funcdata) {
+    f.heritage_pass += 1
+}
+
+test "a child breakpoint resumes in the child, a group breakpoint resumes after it" {
+    let f = dcore.Funcdata.new(0, 1, 2)
+    let ctl = Control {}
+    let a = Action.new(.Group, REPEAT)
+    let child = Action.new(.Leaf, ONE_CHANGE)
+    child.run = .Some(step)
+    child.stats.breaks = TEMP_START | TEMP_ACTION
+    a.children.push(move child)
+    let second = Action.new(.Leaf, 0)
+    second.run = .Some(step)
+    a.children.push(move second)
+    a.stats.breaks = TEMP_ACTION
+    assert run_action(mut a, mut f, mut ctl) == -1
+    assert a.status == .Mid && a.children[0].status == .StartHit
+    assert run_action(mut a, mut f, mut ctl) == -1
+    assert a.children[0].status == .ActionHit && a.count == 0
+    assert run_action(mut a, mut f, mut ctl) == -1
+    assert a.children[0].status == .End && a.count == 1
+    assert run_action(mut a, mut f, mut ctl) == 3
+    assert a.children[0].stats.tests == 0 && a.children[0].stats.applied == 1
+    assert a.children[1].stats.tests == 3 && a.children[1].stats.applied == 2
+    assert a.stats.tests == 1 && a.stats.applied == 2
+}
+
+test "restart clears analysis and resets a once-per-function child until settled" {
+    let f = dcore.Funcdata.new(0, 1, 2)
+    let ctl = Control { clear: .Some(clear_analysis) }
+    let a = Action.new(.RestartGroup, ONCE)
+    let child = Action.new(.Leaf, ONCE)
+    child.run = .Some(restart)
+    a.children.push(move child)
+    a.max_restarts = 2
+    assert run_action(mut a, mut f, mut ctl) == 3
+    assert f.heritage_pass == 2 && !ctl.exceeded && !f.restart_pending
+    assert run_action(mut a, mut f, mut ctl) == 0
+    assert a.children[0].stats.tests == 3 && a.stats.applied == 1
+    a.reset()
+    f.heritage_pass = 0
+    a.max_restarts = 1
+    assert run_action(mut a, mut f, mut ctl) == 2
+    assert ctl.exceeded && f.restart_pending
+    a.reset()
+    ctl.recovering_table = true
+    assert run_action(mut a, mut f, mut ctl) == 1
+    assert f.heritage_pass == 1 && f.restart_pending
+}
+
+fn mark_order(mut f: dcore.Funcdata, id: u32) -> Result<u32, Unsupported> {
+    f.entry = f.entry * 10 + id.to_u64() + 1
+    if id == 1 {
+        for pc in [2u64, 0u64] {
+            let extra = f.new_op(0, pc)
+            f.op_set_opcode(extra, 1)
+            f.op_insert_end(extra, 0)
+        }
+    }
+    .Ok(0)
+}
+
+test "the pool visits new ops ahead of the cursor in sequence order and ignores disabled rules" {
+    let f = dcore.Funcdata.new(0, 1, 2)
+    let _ = f.new_block(0, 10)
+    for pc in [3u64, 1u64, 3u64] {
+        let op = f.new_op(0, pc)
+        f.op_set_opcode(op, 1)
+        f.op_insert_end(op, 0)
+    }
+    let ctl = Control {}
+    let a = Action.new(.Pool, REPEAT)
+    let disabled = Rule.new("disabled", [], mark_order)
+    disabled.disabled = true
+    disabled.stats.breaks = BREAK_ACTION
+    a.pool.add_rule(move disabled)
+    a.pool.add_rule(Rule.new("mark", [1], mark_order))
+    assert run_action(mut a, mut f, mut ctl) == 0
+    assert f.entry == 2413
+    assert a.pool.rules[0].stats.tests == 0 && a.pool.rules[1].stats.tests == 4
+    a.reset_stats()
+    assert a.pool.rules[0].stats.breaks == BREAK_ACTION && a.pool.rules[1].stats.tests == 0
+    a.clear_breakpoints()
+    assert a.pool.rules[0].stats.breaks == 0
+}

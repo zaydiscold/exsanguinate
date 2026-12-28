@@ -48,6 +48,7 @@ pub struct ActionPool {
     pos: u64 = 0
     index: u64 = 0
     pub trace: bool = false
+    pub detailed: bool = false
     pub events: std.bytes.Bytes
 }
 
@@ -109,15 +110,22 @@ fn ActionPool.apply(mut p: ActionPool, mut f: dcore.Funcdata, resume: bool, mut 
                 p.rules[r].stats.tests += 1
                 let run = p.rules[r].apply
                 let before = f.ops.len()
-                let res = match run(mut f, id) { .Ok(n) => n, .Err(e) => fail e }
+                let res = match run(mut f, id) {
+                    .Ok(n) => n,
+                    .Err(e) => {
+                        if p.detailed { p.events.push_str("U${p.rules[r].name}@${f.ops[i].seq.time}") }
+                        fail e
+                    },
+                }
                 if f.ops.len() != before { p.insert_new(f, before) }
                 if res > 0 {
                     p.rules[r].stats.applied += 1
                     count += res
                     if p.trace {
                         if p.rules[r].stats.applied > 4096 { fail Unsupported.NonConvergent }
-                        p.events.push_str("A${f.ops[i].seq.time}:$res")
-                        dump(f, mut p.events)
+                        if p.detailed { p.events.push_str("A${p.rules[r].name}@") } else { p.events.push_str("A") }
+                        p.events.push_str("${f.ops[i].seq.time}:$res")
+                        dump_state(f, p.detailed, mut p.events)
                         p.events.push_str("|")
                     }
                     if p.rules[r].stats.break_action() { return false }
@@ -138,6 +146,7 @@ fn ActionPool.apply(mut p: ActionPool, mut f: dcore.Funcdata, resume: bool, mut 
 @derive(Eq, Copy)
 pub enum Kind { Pool, Group, RestartGroup, Leaf }
 
+@derive(Copy)
 pub struct Control {
     pub restart_pending: bool = false
     pub recovering_table: bool = false
@@ -238,4 +247,20 @@ pub fn Action.perform(mut a: Action, mut f: dcore.Funcdata, mut ctl: Control) ->
     }
     a.status = if (a.flags & ONCE) != 0 || ((a.flags & ONE_CHANGE) != 0 && a.count > 0) { .End } else { .Start }
     a.count.to_i64()
+}
+
+pub fn Action.reset_stats(mut a: Action) {
+    a.stats.tests = 0
+    a.stats.applied = 0
+    for i in 0u64..a.pool.rules.len() {
+        a.pool.rules[i].stats.tests = 0
+        a.pool.rules[i].stats.applied = 0
+    }
+    for i in 0u64..a.children.len() { a.children[i].reset_stats() }
+}
+
+pub fn Action.clear_breakpoints(mut a: Action) {
+    a.stats.breaks = 0
+    for i in 0u64..a.pool.rules.len() { a.pool.rules[i].stats.breaks = 0 }
+    for i in 0u64..a.children.len() { a.children[i].clear_breakpoints() }
 }

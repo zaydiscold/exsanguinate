@@ -61,7 +61,7 @@ fn TransformManager.split(mut t: TransformManager, f: dcore.Funcdata, id: u32) -
     let old = t.index[id.to_u64()]
     if old != NIL { return old }
     let v = f.vars[id.to_u64()]
-    if (v.flags & dcore.VN_TYPELOCK) != 0 || v.is_input() || (v.is_free() && !v.is_constant()) { return NIL }
+    if ((v.flags & dcore.VN_TYPELOCK) != 0 && !v.partial_struct) || v.is_input() || (v.is_free() && !v.is_constant()) { return NIL }
     let r = t.vars.len().to_u32()
     t.index[id.to_u64()] = r
     let hi = t.width - t.low

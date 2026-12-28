@@ -69,6 +69,7 @@ fn Funcdata.preserve_piece(mut f: Funcdata, r: Region, before: u32, size: u32, s
     }
     let piece = f.new_storage(loc)
     f.sub_read(r, piece, before, skip)
+    f.vars[piece.to_u64()].addl &= ~VA_WRITEMASK
     piece
 }
 

@@ -18,7 +18,7 @@ fn Funcdata.heritage_ids(f: Funcdata, l: sleigh.Language) -> Vec<u32> {
     let ids: Vec<u32> = []
     for id in f.location_order() {
         let v = f.vars[id.to_u64()]
-        if (v.flags & VN_ANNOTATION) != 0 || (v.addl & VA_WRITEMASK) != 0 { continue }
+        if (v.addl & VA_WRITEMASK) != 0 { continue }
         if v.is_free() && v.has_no_descend() { continue }
         if f.space_delay(l, v.space) > f.heritage_pass { continue }
         ids.push(id)
@@ -68,11 +68,11 @@ fn RangeNodes.collect(mut nodes: RangeNodes, f: Funcdata, id: u32) {
     let v = f.vars[id.to_u64()]
     if v.is_input() { nodes.inputs.push(id) }
     else if v.is_written() { nodes.writes.push(id) }
-    else if !v.has_no_descend() { nodes.reads.push(id) }
+    else if (v.flags & (VN_ANNOTATION | VN_INSERT | VN_CONSTANT)) == 0 && !v.has_no_descend() { nodes.reads.push(id) }
 }
 
 fn Funcdata.place_range(mut f: Funcdata, tree: DomTree, calls: Vec<u32>, r: Region, mut nodes: RangeNodes, old: bool) fails { Unsupported } {
-    if nodes.reads.len() == 0 && (r.loc.space == f.unique_space || old) { return }
+    if nodes.reads.len() == 0 && (r.loc.space == f.unique_space || old || nodes.inputs.len() + nodes.writes.len() == 0) { return }
     f.guard_input(r, nodes.inputs)?
     for id in nodes.reads {
         let v = f.vars[id.to_u64()]
@@ -126,7 +126,7 @@ fn Funcdata.place_multiequals(mut f: Funcdata, l: sleigh.Language, tree: DomTree
             }
             nodes.collect(f, id)
         }
-        if old && nodes.reads.len() == 0 { history.push(rec); continue }
+        if previous < j && nodes.reads.len() == 0 { history.push(rec); continue }
         if previous < j && nodes.reads.len() != 0 { f.note_revisit(l, loc.space) }
         let big = if loc.space == STACK_SPACE { l.big } else { l.spaces[loc.space.to_u64()].big }
         let r = Region { loc: loc, id: group, big: big, addr_size: f.address_size(l, loc.space) }

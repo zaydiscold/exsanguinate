@@ -20,6 +20,7 @@ pub fn lookup(name: str) -> Option<drules.Rule> {
         "RuleDoubleLoad" => .Some(drules.Rule.new(name, [62], double_load)),
         "RuleDoubleStore" => .Some(drules.Rule.new(name, [3], double_store)),
         "RuleDoubleIn" => .Some(drules.Rule.new(name, [63], double_in)),
+        "RuleOrPredicate" => .Some(drules.Rule.new(name, [28,26], or_predicate)),
         _ => .None,
     }
 }
@@ -74,5 +75,5 @@ fn subvar(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
         }
         if !aggressive && out.has_no_descend() { return .Ok(0) }
     }
-    trace_subvariable(mut f, root, mask, aggressive, p.code == 18, big)
+    trace_subvariable(mut f, root, mask, TraceOptions { aggressive: aggressive, sext: p.code == 18, allow_wide: big })
 }

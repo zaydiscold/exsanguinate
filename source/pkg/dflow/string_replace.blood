@@ -1,0 +1,170 @@
+/// Replacement of constant write sequences from constseq.cc.
+namespace dflow
+
+@derive(Copy)
+struct IndirectPair { input: u32, out: u32, duplicate: u32 = NIL }
+
+fn Sequence.gather(mut s: Sequence, f: dcore.Funcdata) -> bool {
+    let marked = std.Vec.filled(f.ops.len(), false)
+    for w in s.writes {
+        let op = f.ops[w.op.to_u64()].prev
+        while code(f, op) == 61 {
+            s.indirects.push(op)
+            marked[op.to_u64()] = true
+            op = f.ops[op.to_u64()].prev
+        }
+    }
+    for op in s.indirects {
+        let out = out_id(f, op)
+        let live = for use in f.descendants(out) { if !marked[use.to_u64()] { break true } } else { false }
+        if !live { continue }
+        let input = f.input(op, 0)
+        while def(f, input) != NIL && marked[def(f, input).to_u64()] { input = f.input(def(f, input), 0) }
+        let v = f.vars[out.to_u64()]
+        let duplicate = NIL
+        for pair in s.pairs {
+            let a = f.vars[pair.out.to_u64()]
+            if a.space != v.space || a.offset.wrapping_sub(v.offset) >= v.size.to_u64() && v.offset.wrapping_sub(a.offset) >= a.size.to_u64() { continue }
+            if a.offset != v.offset || a.size != v.size || input != pair.input { return false }
+            duplicate = pair.out
+            break
+        }
+        s.pairs.push(IndirectPair { input: input, out: out, duplicate: duplicate })
+    }
+    true
+}
+
+
+fn new_indirect(mut f: dcore.Funcdata, op: u32, input: u32, out: u32, creation: bool) {
+    let pc = f.ops[op.to_u64()].seq.pc
+    let ind = f.new_op(2, pc)
+    let ref = f.new_varnode(8, dcore.IOP_SPACE, op.to_u64())
+    f.op_set_opcode(ind, 61)
+    f.op_set_input(ind, input, 0)
+    f.op_set_input(ind, ref, 1)
+    f.op_set_output(ind, out)
+    if creation {
+        f.ops[ind.to_u64()].flags |= dcore.OP_INDIRECT_CREATION
+        f.vars[out.to_u64()].flags |= dcore.VN_INDIRECT_CREATION
+    }
+    f.op_insert_before(ind, op)
+}
+
+fn Sequence.remove_stores(s: Sequence, mut f: dcore.Funcdata, op: u32) {
+    for pair in s.pairs {
+        if pair.duplicate != NIL { f.total_replace(pair.out, pair.duplicate) }
+        let d = def(f, pair.out)
+        f.op_unset_output(d)
+    }
+    for w in s.writes { destroy_recursive(mut f, w.op) }
+    for ind in s.indirects { f.op_destroy(ind) }
+    for pair in s.pairs {
+        if pair.duplicate == NIL { new_indirect(mut f, op, pair.input, pair.out, false) }
+    }
+}
+
+fn Sequence.remove_copies(s: Sequence, mut f: dcore.Funcdata, op: u32) {
+    let points: Vec<u32> = []
+    let dead: Vec<u32> = []
+    let concat = std.Vec.filled(f.ops.len(), NIL)
+    for w in s.writes { dead.push(w.op) }
+    let i = 0u64
+    while i < dead.len() {
+        let id = out_id(f, dead[i])
+        i += 1
+        for use in f.descendants(id) {
+            if code(f, use) == 62 {
+                let j = concat[use.to_u64()]
+                if j != NIL {
+                    points[j.to_u64()] = NIL
+                    dead.push(use)
+                    continue
+                }
+                concat[use.to_u64()] = points.len().to_u32()
+            }
+            points.push(id)
+        }
+    }
+    for id in points {
+        if id == NIL || code(f, def(f, id)) == 61 { continue }
+        let size = f.vars[id.to_u64()].size
+        let input = f.new_constant(size, 0)
+        new_indirect(mut f, op, input, id, true)
+    }
+    for d in dead { f.op_destroy(d) }
+}
+
+fn emit_before(mut f: dcore.Funcdata, anchor: u32, c: u8, args: Vec<u32>, size: u32) -> u32 {
+    let pc = f.ops[anchor.to_u64()].seq.pc
+    let op = f.new_op(args.len().to_u32(), pc)
+    f.op_set_opcode(op, c)
+    for i in 0u64..args.len() { f.op_set_input(op, args[i], i.to_u32()) }
+    let out = f.new_unique_out(size, op)
+    f.op_insert_before(op, anchor)
+    out
+}
+
+fn Sequence.destination(s: Sequence, mut f: dcore.Funcdata, anchor: u32, size: u32) -> u32 {
+    let ptr = s.base
+    let index = NIL
+    let width = if s.heap { size } else { 4u32 }
+    if !s.heap {
+        let zero = f.new_constant(size, 0)
+        let addr = f.new_constant(size, s.start)
+        ptr = emit_before(mut f, anchor, 66, [zero, addr], size)
+    }
+    for term in s.terms {
+        if index == NIL { index = term }
+        else { index = emit_before(mut f, anchor, 19, [index, term], size) }
+    }
+    if s.offset != 0 {
+        let delta = f.new_constant(width, s.offset / s.unit)
+        if index == NIL { index = delta }
+        else { index = emit_before(mut f, anchor, 19, [index, delta], size) }
+    }
+    if index != NIL {
+        let step = f.new_constant(width, s.unit)
+        ptr = emit_before(mut f, anchor, 65, [ptr, index, step], size)
+    }
+    ptr
+}
+
+fn FlowTypes.string_sequence(mut t: FlowTypes, mut f: dcore.Funcdata, op: u32, heap: bool) -> bool fails { dtypes.TypeError } {
+    let x = arg(f, op, if heap { 2 } else { 0 })
+    if !x.is_constant() || (!heap && (output(f, op).flags & dcore.VN_ADDRTIED) == 0) { return false }
+    let ct = if heap { t.target(f.input(op, 1)) } else { t.get(out_id(f, op)) }
+    if ct == NIL || !t.types.get(ct).is_char_print() || t.types.get(ct).has(dtypes.OPAQUE_STRING) { return false }
+    let unit = t.size(ct).to_u64()
+    if unit != 1 && unit != 2 && unit != 4 { return false }
+    let s = Sequence { root: op, heap: heap, unit: unit }
+    if !s.collect(f, t.regions, ct) || (heap && !s.gather(f)) { return false }
+    let anchor = s.writes[0].op
+    let pc = f.ops[anchor.to_u64()].seq.pc
+    let data = s.string_data(t.big, pc)
+    if data.key == 0 { return false }
+    let size = if heap { arg(f, op, 1).size } else { t.types.organization.pointer_size.to_u32() }
+    let ptr = if heap { t.get(f.input(op, 1)) } else { t.types.get_type_pointer(size.to_i32(), ct, 1)? }
+    let id = f.new_constant(4, 0x10000000)
+    let key = f.new_constant(8, data.key)
+    t.strings.push(move data)
+    let src = emit_before(mut f, anchor, 9, [id, key], size)
+    let string_op = def(f, src)
+    f.ops[string_op.to_u64()].flags &= ~dcore.OP_CALL
+    t.bind(src, ptr)
+    let copy = if heap { NIL } else { f.new_op(4, pc) }
+    let dest = s.destination(mut f, anchor, size)
+    t.bind(dest, ptr)
+    if heap { copy = f.new_op(4, pc) }
+    let builtin = if unit.to_i32() == t.types.organization.char_size { 0x10000004u64 }
+        else if unit.to_i32() == t.types.organization.wchar_size { 0x10000005u64 } else { 0x10000003u64 }
+    let func = f.new_constant(4, builtin)
+    let n = f.new_constant(4, s.values.len() * (if builtin == 0x10000003 { unit } else { 1u64 }))
+    f.op_set_opcode(copy, 9)
+    f.op_set_input(copy, func, 0)
+    f.op_set_input(copy, dest, 1)
+    f.op_set_input(copy, src, 2)
+    f.op_set_input(copy, n, 3)
+    f.op_insert_before(copy, anchor)
+    if heap { s.remove_stores(mut f, copy) } else { s.remove_copies(mut f, copy) }
+    true
+}

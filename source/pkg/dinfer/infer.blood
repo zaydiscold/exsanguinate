@@ -48,7 +48,7 @@ pub fn Types.write_back(mut t: Types, f: dcore.Funcdata, order: [u32]) -> bool {
     change
 }
 
-fn Types.resolve(t: Types, f: dcore.Funcdata, op: u32, slot: i32, ct: u32) -> u32 fails { dtypes.TypeError } {
+fn Types.resolve(mut t: Types, f: dcore.Funcdata, op: u32, slot: i32, ct: u32) -> u32 fails { dtypes.TypeError } {
     let dt = t.factory.get(ct)
     if !dt.has(dtypes.NEEDS_RESOLUTION) { return ct }
     if t.resolutions.lookup(flow_key(op, slot)) is .Some(res) { return res }
@@ -67,6 +67,7 @@ fn Types.resolve(t: Types, f: dcore.Funcdata, op: u32, slot: i32, ct: u32) -> u3
         }
         return t.factory.get_depend(ct, 0)
     }
+    if dt.meta == .PartialUnion { return t.partial_union(f, op, slot, ct)? }
     if (f.ops[op.to_u64()].flags & dcore.OP_MARKER) != 0 { return ct }
     if dt.meta == .Ptr {
         if slot < 0 || t.factory.get(dt.component).meta != .Union { return ct }
@@ -82,7 +83,9 @@ fn Types.resolve(t: Types, f: dcore.Funcdata, op: u32, slot: i32, ct: u32) -> u3
         }
     }
     if opc == 1 && slot >= 0 && !locked(f.vars[output(f, op).to_u64()]) { return ct }
-    fail dtypes.TypeError.MissingFlowResolver
+    let result = t.score_union(f, op, slot, ct, .None)?
+    t.resolutions.insert(flow_key(op, slot), result)
+    result
 }
 
 @derive(Copy)
@@ -121,7 +124,8 @@ fn Types.edge(mut t: Types, f: dcore.Funcdata, s: PropagationState) -> u32 fails
     let v = f.vars[id.to_u64()]
     if locked(v) || (v.flags & dcore.VN_ANNOTATION) != 0 { return NIL }
     if s.dst >= 0 && (v.addl & dcore.VA_STOP_UPPROPAGATION) != 0 { return NIL }
-    let ct = t.resolve(f, s.op, s.src, t.temp[s.id.to_u64()])?
+    let original = t.temp[s.id.to_u64()]
+    let ct = t.resolve(f, s.op, s.src, original)?
     if t.factory.get(ct).meta == .Bool && v.nzmask > 1 { return NIL }
     let next = t.propagate_type(f, s.op, s.src, s.dst, ct)?
     if next == NIL || t.factory.compare(next, t.temp[id.to_u64()], 10) >= 0 { return NIL }
@@ -226,6 +230,10 @@ pub fn Types.infer(mut t: Types, mut f: dcore.Funcdata) -> bool fails { dtypes.T
     if t.passes >= 7 { t.exceeded = true; return false }
     t.sync(f)?
     let order = f.location_order()
+    t.infer_ordered(mut f, order)?
+}
+
+fn Types.infer_ordered(mut t: Types, mut f: dcore.Funcdata, order: [u32]) -> bool fails { dtypes.TypeError } {
     let marks = Vec.filled(f.vars.len(), false)
     t.build_localtypes(mut f, order)?
     for vn in order {

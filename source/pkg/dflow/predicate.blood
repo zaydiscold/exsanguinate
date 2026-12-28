@@ -1,0 +1,145 @@
+/// RuleOrPredicate and MultiPredicate from condexe.cc.
+namespace dflow
+
+@derive(Copy)
+struct MultiPredicate { op: u32, slot: u32, other: u32, zero: u32 = NIL, branch: u32 = NIL, yes: bool = false }
+
+fn zero_slot(f: dcore.Funcdata, id: u32) -> Option<MultiPredicate> {
+    let op = def(f, id)
+    if code(f, op) != 60 || f.ops[op.to_u64()].n_ins != 2 { return .None }
+    for i in 0u32..2 {
+        let d = arg(f, op, i).def
+        if code(f, d) != 1 { continue }
+        let k = arg(f, d, 0)
+        if !k.is_constant() || k.offset != 0 { continue }
+        if arg(f, op, 1 - i).is_free() { return .None }
+        return .Some(MultiPredicate { op: op, slot: i, other: f.input(op, 1 - i) })
+    }
+    .None
+}
+
+fn head(f: dcore.Funcdata, id: u32) -> u32 {
+    let b = id.to_u64()
+    if f.blocks[b].succ.len() == 2 { return id }
+    if f.blocks[b].succ.len() != 1 || f.blocks[b].pred.len() != 1 { return NIL }
+    f.blocks[b].pred[0]
+}
+
+fn MultiPredicate.discover(mut p: MultiPredicate, f: dcore.Funcdata) -> bool {
+    let b = parent(f, p.op).to_u64()
+    if f.blocks[b].pred.len() != 2 { return false }
+    p.zero = f.blocks[b].pred[p.slot.to_u64()]
+    let cond = head(f, p.zero)
+    if cond == NIL || cond != head(f, f.blocks[b].pred[1 - p.slot.to_u64()]) { return false }
+    let i = cond.to_u64()
+    p.branch = f.blocks[i].last
+    if f.blocks[i].succ.len() != 2 || code(f, p.branch) != 5 { return false }
+    p.yes = f.blocks[i].succ[1] == p.zero || (f.blocks[i].succ[0] != p.zero && f.blocks[i].succ[1].to_u64() == b)
+    true
+}
+
+fn single_predicate(mut f: dcore.Funcdata, op: u32, vn: u32, pred: MultiPredicate) -> Result<u32, drules.Unsupported> {
+    let p = pred
+    if f.vars[vn.to_u64()].is_free() || !p.discover(f) || f.lone_descend(out_id(f, p.op)) != op { return .Ok(0) }
+    let d = arg(f, p.branch, 1).def
+    let c = code(f, d)
+    if c != 11 && c != 12 { return .Ok(0) }
+    let k = other(f, d, vn)
+    if k == NIL || !f.vars[k.to_u64()].is_constant() || f.vars[k.to_u64()].offset != 0 { return .Ok(0) }
+    if (p.yes != (c == 12)) != flipped(f, p.branch) { return .Ok(0) }
+    f.op_set_input(p.op, vn, p.slot)
+    let x = out_id(f, p.op)
+    unary(mut f, op, 1, x)
+    .Ok(1)
+}
+
+fn or_predicate(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let x = f.input(op, 0)
+    let y = f.input(op, 1)
+    let first = zero_slot(f, x)
+    let second = zero_slot(f, y)
+    if first is .None {
+        let p = second ?? return .Ok(0)
+        return single_predicate(mut f, op, x, p)
+    }
+    let a = first ?? return .Ok(0)
+    let b = second ?? return single_predicate(mut f, op, y, a)
+    if !a.discover(f) || !b.discover(f) { return .Ok(0) }
+    if a.branch == b.branch {
+        if a.zero == b.zero { return .Ok(0) }
+    } else {
+        let flip = condition_flip(f, a.branch, b.branch) ?? return .Ok(0)
+        if (a.yes == b.yes) != flip { return .Ok(0) }
+    }
+    let order = earlier(f, a.op, b.op)
+    if !order && !earlier(f, b.op, a.op) { return .Ok(0) }
+    let block = parent(f, if order { b.op } else { a.op })
+    let direct = if order { b.slot == 0 } else { a.slot == 1 }
+    let pc = f.blocks[block.to_u64()].start
+    let phi = f.new_op(2, pc)
+    f.op_set_opcode(phi, 60)
+    f.op_set_input(phi, if direct { a.other } else { b.other }, 0)
+    f.op_set_input(phi, if direct { b.other } else { a.other }, 1)
+    let size = f.vars[a.other.to_u64()].size
+    let out = f.new_unique_out(size, phi)
+    f.op_insert_begin(phi, block)
+    unary(mut f, op, 1, out)
+    .Ok(1)
+}
+
+// BooleanMatch from expression.cc, shared logic with the private drulesb evaluator.
+fn negative(v: u64, n: u32) -> bool { (v & shl(128, 8 * (n.to_u64() - 1))) != 0 }
+fn opposite(c: u8) -> u8 {
+    match c { 11 | 13 | 15 | 41 | 43 => c + 1, 12 | 14 | 16 | 42 | 44 => c - 1, _ => 0 }
+}
+
+@overflow(wrap)
+fn complement(f: dcore.Funcdata, a: u32, b: u32) -> bool {
+    let c = code(f, a)
+    if c != 13 && c != 15 { return false }
+    let slot = if arg(f, a, 1).is_constant() { 1u32 } else { 0u32 }
+    let x = arg(f, a, slot)
+    let y = arg(f, b, 1 - slot)
+    if !x.is_constant() || !y.is_constant() || !same_value(f, f.input(a, 1 - slot), f.input(b, slot)) { return false }
+    let lo = if slot == 0 { x.offset } else { y.offset }
+    let hi = if slot == 0 { y.offset } else { x.offset }
+    lo + 1 == hi && (if c == 15 { hi != 0 } else { !negative(hi, x.size) || negative(lo, x.size) })
+}
+
+// +1 denotes identical conditions, -1 denotes complements, zero is uncorrelated.
+fn evaluate(f: dcore.Funcdata, x: u32, y: u32, depth: u32) -> i32 {
+    if x == y { return 1 }
+    let a = def(f, x)
+    let b = def(f, y)
+    let p = code(f, a)
+    let q = code(f, b)
+    if p == 37 { return -evaluate(f, f.input(a, 0), y, depth) }
+    if q == 37 { return -evaluate(f, x, f.input(b, 0), depth) }
+    if a == NIL || b == NIL || (f.ops[a.to_u64()].flags & f.ops[b.to_u64()].flags & dcore.OP_BOOLOUTPUT) == 0 { return 0 }
+    if depth != 0 && p >= 38 && p <= 40 {
+        if q < 38 || q > 40 || (p != q && (p == 38 || q == 38)) { return 0 }
+        let i = 0u32
+        let l = evaluate(f, f.input(a, 0), f.input(b, 0), depth - 1)
+        if l == 0 { i = 1; l = evaluate(f, f.input(a, 0), f.input(b, 1), depth - 1) }
+        if l == 0 { return 0 }
+        let r = evaluate(f, f.input(a, 1), f.input(b, 1 - i), depth - 1)
+        if p == 38 { return l * r }
+        if p == q && l == 1 && r == 1 { return 1 }
+        if p != q && l == -1 && r == -1 { return -1 }
+        return 0
+    }
+    if p == q {
+        for i in 0u32..f.ops[a.to_u64()].n_ins {
+            if !same_value(f, f.input(a, i), f.input(b, i)) { return if complement(f, a, b) { -1 } else { 0 } }
+        }
+        return 1
+    }
+    let i = if q == 13 || q == 14 || q == 15 || q == 16 || q == 43 || q == 44 { 1u32 } else { 0u32 }
+    if p == opposite(q) && same_value(f, f.input(a, 0), f.input(b, i)) && same_value(f, f.input(a, 1), f.input(b, 1 - i)) { -1 } else { 0 }
+}
+
+fn condition_flip(f: dcore.Funcdata, a: u32, b: u32) -> Option<bool> {
+    let relation = evaluate(f, f.input(a, 1), f.input(b, 1), 1)
+    if relation == 0 { return .None }
+    .Some((relation < 0) != (flipped(f, a) != flipped(f, b)))
+}

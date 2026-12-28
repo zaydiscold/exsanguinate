@@ -87,7 +87,8 @@ fn TransformManager.apply(mut t: TransformManager, mut f: dcore.Funcdata) -> Res
             let result = NIL
             if x.old != NIL && t.low != 0 && f.vars[x.old.to_u64()].space != f.unique_space {
                 let v = f.vars[x.old.to_u64()]
-                result = f.new_varnode_out(x.size, v.space, v.offset + x.offset, op)
+                let delta = if f.big { (v.size - x.size).to_u64() - x.offset } else { x.offset }
+                result = f.new_varnode_out(x.size, v.space, v.offset.wrapping_add(delta), op)
             } else { result = f.new_unique_out(x.size, op) }
             t.vars[dest.to_u64()].result = result
             if c == 60 { f.op_insert_begin(op, p.parent) } else { f.op_insert_before(op, old) }

@@ -9,11 +9,24 @@ pub fn calc_mask(size: u32) -> u64 {
     if size >= 8 { std.u64.MAX } else { (1u64 << (8 * size.to_u64())) - 1 }
 }
 
+fn Funcdata.storage_flags(f: Funcdata, loc: sleigh.Var) -> u32 {
+    if loc.space == f.unique_space || loc.space == 0 || loc.space > STACK_SPACE { return 0 }
+    for (range, flags) in f.storage_properties {
+        if contains(range, loc) && range.size == loc.size { return flags }
+    }
+    for (range, flags) in f.storage_properties {
+        if contains(range, loc) { return flags & ~VN_TYPELOCK }
+    }
+    if loc.space == STACK_SPACE { VN_MAPPED | VN_ADDRTIED }
+    else if loc.space == f.code_space { VN_PERSIST | VN_ADDRTIED | VN_MAPPED } else { 0u32 }
+}
+
 pub fn Funcdata.new_varnode(mut f: Funcdata, size: u32, space: u32, offset: u64) -> u32 {
     let id = f.vars.len().to_u32()
     let flags = if space == 0 { VN_CONSTANT } else if space == IOP_SPACE || space == FSPEC_SPACE {
         VN_ANNOTATION | VN_COVERDIRTY
     } else { VN_COVERDIRTY }
+    flags |= f.storage_flags(sleigh.Var { space: space, size: size, offset: offset })
     f.vars.push(Varnode { size: size, space: space, offset: offset, flags: flags,
         consume: std.u64.MAX, nzmask: if space == 0 { offset } else { std.u64.MAX } })
     id

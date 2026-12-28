@@ -38,6 +38,10 @@ pub struct CallSpec {
     pub placeholder: u32 = NIL
     pub stack_offset: Option<u64> = .None
     pub input_recovered: bool = false
+    pub stack_input: Option<sleigh.Var> = .None
+    pub stack_align: u32 = 1
+    pub input_active: bool = false
+    pub effects_index: u32 = NIL
     pub output_locked: bool = false
     pub output_active: bool = false
 }

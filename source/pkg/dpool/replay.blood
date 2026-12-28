@@ -1,0 +1,244 @@
+/// Import an SSA graph at the entrance to ActionPool from action.cc.
+namespace dpool
+
+struct Reader { fields: Vec<str>, at: u64 = 1 }
+
+fn Reader.number(mut r: Reader) -> u64 fails { drules.Unsupported } {
+    if r.at >= r.fields.len() { fail drules.Unsupported.Record }
+    let n = std.num.parse_u64(r.fields[r.at]) ?? fail drules.Unsupported.Record
+    r.at += 1
+    n
+}
+
+fn Reader.small(mut r: Reader) -> u32 fails { drules.Unsupported } {
+    let n = r.number()?
+    if n > 0xFFFF_FFFF { fail drules.Unsupported.Record }
+    n.to_u32()
+}
+
+fn Reader.op(mut r: Reader, f: dcore.Funcdata) -> u32 fails { drules.Unsupported } {
+    let id = r.small()?
+    if id.to_u64() >= f.ops.len() || f.ops[id.to_u64()].gone { fail drules.Unsupported.Record }
+    id
+}
+
+fn holes(mut f: dcore.Funcdata, until: u64) fails { drules.Unsupported } {
+    if f.ops.len() > until || until > 1000000 { fail drules.Unsupported.Record }
+    while f.ops.len() < until {
+        let id = f.new_op(0, 0)
+        f.op_dead_and_gone(id)
+    }
+}
+
+fn Reader.graph(mut r: Reader, mut state: State) -> dcore.Funcdata fails { drules.Unsupported } {
+    let entry = r.number()?
+    let space = r.small()?
+    let unique = r.small()?
+    let f = dcore.Funcdata.new(entry, space, unique)
+    f.unique_base = r.number()?
+    let next_time = r.number()?
+    f.big = r.small()? != 0
+    f.heritage_pass = r.small()?
+    f.funcptr_align = r.small()?
+    let blocks = r.number()?
+    for b in 0u64..blocks {
+        let start = r.number()?
+        let stop = r.number()?
+        let _ = f.new_block(start, stop)
+        f.blocks[b].idom = r.small()?
+        let ins = r.small()?
+        for _ in 0u32..ins { f.blocks[b].pred.push(r.small()?) }
+        let outs = r.small()?
+        for _ in 0u32..outs { f.blocks[b].succ.push(r.small()?) }
+    }
+    let count = r.small()?
+    for _ in 0u32..count {
+        let index = r.number()?
+        holes(mut f, index)?
+        let pc = r.number()?
+        let code = r.small()?
+        let n = r.small()?
+        if code == 0 || code >= dcore.CPUI_MAX.to_u32() || n > 100000 { fail drules.Unsupported.Record }
+        let id = f.new_op(n, pc)
+        f.op_set_opcode(id, code.to_u8())
+        f.ops[index].flags |= r.small()?
+        f.ops[index].addl = r.small()?
+    }
+    holes(mut f, next_time)?
+    let nodes = r.small()?
+    for _ in 0u32..nodes {
+        let size = r.small()?
+        let sp = r.small()?
+        let off = r.number()?
+        let id = f.new_varnode(size, sp, off)
+        let i = id.to_u64()
+        f.vars[i].flags = r.small()?
+        f.vars[i].addl = r.small()?
+        f.vars[i].primitive_whole = .Some(r.small()? != 0)
+        f.vars[i].partial_struct = r.small()? != 0
+        state.control_flow.locked.push(r.small()? != 0)
+        f.vars[i].nzmask = r.number()?
+        f.vars[i].consume = r.number()?
+        let def = r.small()?
+        if def != dcore.NIL {
+            if def.to_u64() >= next_time || f.ops[def.to_u64()].gone { fail drules.Unsupported.Record }
+            f.op_set_output(def, id)
+        }
+        let uses = r.small()?
+        for _ in 0u32..uses {
+            let op = r.op(f)?
+            let slot = r.small()?
+            if slot >= f.ops[op.to_u64()].n_ins { fail drules.Unsupported.Record }
+            f.op_set_input(op, id, slot)
+        }
+    }
+    for b in 0u64..blocks {
+        let n = r.small()?
+        for _ in 0u32..n {
+            let op = r.op(f)?
+            f.op_insert_end(op, b.to_u32())
+        }
+    }
+    let locs = r.small()?
+    for _ in 0u32..locs {
+        let sp = r.small()?
+        let off = r.number()?
+        let size = r.small()?
+        let loc = sleigh.Var { space: sp, offset: off, size: size }
+        f.heritage_ranges.push(dcore.LocationPass { loc: loc, pass: 0 })
+    }
+    let spaces = r.small()?
+    for _ in 0u32..spaces {
+        let sp = r.small()?
+        let allowed = r.small()?
+        f.set_deadcode_delay(sp, if allowed == 0 { f.heritage_pass } else { 0u32 })
+    }
+    let tables = r.small()?
+    for _ in 0u32..tables {
+        let op = r.op(f)?
+        let labelled = r.small()? != 0
+        let n = r.small()?
+        let addresses: Vec<u64> = []
+        for _ in 0u32..n { addresses.push(r.number()?) }
+        f.tables.push(dcore.JumpTable { op: op, labelled: labelled, addresses: move addresses })
+    }
+    f.return_bytes_consumed = r.small()?
+    f.output_locked = r.small()? != 0
+    f.output_recovered = r.small()? != 0
+    let calls = r.small()?
+    for i in 0u32..calls {
+        let op = r.op(f)?
+        let locked = r.small()? != 0
+        let recovered = r.small()? != 0
+        let varargs = r.small()? != 0
+        let output_locked = r.small()? != 0
+        let output_active = r.small()? != 0
+        let off = r.number()?
+        let pop = r.small()?.to_i32()
+        let effective = r.small()?.to_i32()
+        let entry_addr = r.number()?
+        state.calls.push(dcall.StackCall { op: op, extra_pop: pop, effective_extra_pop: effective })
+        f.symbols.push(dcore.FunctionSymbol { addr: entry_addr, name: "", inputs: [], locked: locked, varargs: varargs })
+        f.calls.push(dcore.CallSpec { op: op, entry: entry_addr, symbol: i, input_recovered: recovered,
+            output_locked: output_locked, output_active: output_active,
+            stack_offset: if off == 0xBADBEEF { .None } else { .Some(off) } })
+        let slots = r.small()?
+        for j in 0u32..slots {
+            let amount = r.small()?
+            if amount != 0 { f.input_bytes_consumed.push((op, j, amount)) }
+        }
+    }
+    state.control_flow.pointer_size = r.small()?
+    let lanes = r.small()?
+    for _ in 0u32..lanes {
+        let sp = r.small()?
+        let off = r.number()?
+        let size = r.small()?
+        let mask = r.small()?
+        state.control_flow.lanes.push(dact.Lane { space: sp, offset: off, size: size, mask: mask })
+    }
+    state.flow.stack_space = r.small()?
+    let reg = r.small()?
+    let off = r.number()?
+    let size = r.small()?
+    f.stack_pointer = sleigh.Var { space: reg, offset: off, size: size }
+    state.flow.pointer = f.stack_pointer
+    state.flow.called_extra_pop = r.small()?.to_i32()
+    r.call_context(f, mut state)?
+    if r.at != r.fields.len() { fail drules.Unsupported.Record }
+    move f
+}
+
+fn verified(f: dcore.Funcdata) fails { drules.Unsupported } {
+    try { f.verify()? } catch { _ => fail drules.Unsupported.Record }
+}
+
+fn replay(names: str, graph: str, mut out: std.bytes.Bytes) fails { drules.Unsupported } {
+    let classes = names.split(" ")
+    let action = match oppool1(classes[1..classes.len()], lookup) {
+        .Ok(pool) => move pool,
+        .Err(missing) => { out.push_str("U$missing UnknownRule\n"); return },
+    }
+    let r = Reader { fields: graph.split(" ") }
+    let through = r.small()?
+    let state = State.new()
+    let f = r.graph(mut state)?
+    verified(f)?
+    let ctl = drules.Control {}
+    action.pool.trace = true
+    action.pool.detailed = true
+    out.push_str("I")
+    drules.dump_state(f, true, mut out)
+    out.push_str("|")
+    let count = try { action.perform(mut f, mut ctl)? } catch {
+        err => { out.push_bytes(action.pool.events.view_of()); out.push_str(" $err\n"); return },
+    }
+    verified(f)?
+    out.push_bytes(action.pool.events.view_of())
+    out.push_str("Z$count:${action.stats.tests}:${action.stats.applied}")
+    drules.dump_state(f, true, mut out)
+    out.push_str("|N")
+    for rule in action.pool.rules { out.push_str(" ${rule.stats.tests}:${rule.stats.applied}") }
+    for index in 0u32..through {
+        let name = after_pool(index)
+        let result = try { state.apply(mut f, name)? } catch {
+            err => { out.push_str("|U$name $err\n"); return },
+        }
+        verified(f)?
+        out.push_str("|L$name:$result")
+        drules.dump_state(f, true, mut out)
+        if index >= 3 {
+            out.push_str(if f.restart_pending { " R1" } else { " R0" })
+            for i in 0u64..f.calls.len() {
+                let call = f.calls[i]
+                let effective = state.calls[i].effective_extra_pop.to_u32()
+                out.push_str(" ${call.op}:${call.entry}:$effective")
+            }
+        }
+    }
+    out.push_str("\n")
+}
+
+fn run() -> u8 needs { std.sys.Stdio } {
+    try {
+        let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
+        let out = std.bytes.Bytes.new()
+        let names = ""
+        for line in input.lines() {
+            if line.starts_with("R ") { names = line.clone() }
+            else if line.starts_with("G ") && !names.is_empty() {
+                replay(names, line, mut out)?
+                std.sys.Stdio.write_out(out)?
+                out.clear()
+                names = ""
+            } else if !line.is_empty() { return 2 }
+        }
+        if names.is_empty() { 0u8 } else { 2u8 }
+    } catch {
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln(kind.message()); 2 },
+        std.Malformed { .. } => 2,
+        err => { std.sys.Stdio.eprintln("$err"); 1 },
+    }
+}
+
+pub fn main() -> u8 { provide { std.sys.SystemStdio } { run() } }

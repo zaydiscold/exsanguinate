@@ -263,7 +263,6 @@ fn distribute(mut f: dcore.Funcdata, op: u32) -> bool {
     true
 }
 
-@overflow(wrap)
 pub fn Types.ptr_arith(mut t: Types, mut f: dcore.Funcdata, op: u32) -> u32 fails { dtypes.TypeError } {
     let slot = t.pointer_slot(f, op)
     if !t.started || slot == NIL || t.evaluate(f, op, slot) != 2 { return 0 }

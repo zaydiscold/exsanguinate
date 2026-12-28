@@ -5,7 +5,7 @@ fn preferred(size: u32) -> u32 { if size < 4 { 4 } else if size < 8 { 8 } else {
 
 fn SubvariableFlow.return_pull(mut s: SubvariableFlow, f: dcore.Funcdata, id: u32, op: u32, slot: u32) -> bool {
     let r = s.vars[id.to_u64()]
-    if slot == 0 || (!s.aggressive && (f.vars[r.vn.to_u64()].consume & ~r.mask) != 0) { return false }
+    if slot == 0 || f.output_locked || (!s.aggressive && (f.vars[r.vn.to_u64()].consume & ~r.mask) != 0) { return false }
     if !s.returns {
         let ret = f.by_code[10].first
         while ret != NIL {
@@ -59,7 +59,8 @@ fn SubvariableFlow.forward(mut s: SubvariableFlow, f: dcore.Funcdata, id: u32) -
     let v = f.vars[r.vn.to_u64()]
     let m = r.mask
     let uses = f.descendants(r.vn)
-    for op in uses {
+    for at in 0u64..uses.len() {
+        let op = uses[at]
         let p = f.ops[op.to_u64()]
         if p.out != NIL && s.index[p.out.to_u64()] != NIL && (p.flags & dcore.OP_CALL) == 0 { continue }
         let slot = f.get_slot(op, r.vn)
@@ -156,7 +157,28 @@ fn SubvariableFlow.forward(mut s: SubvariableFlow, f: dcore.Funcdata, id: u32) -
                 if !s.compare(f, id, op, slot) { return false }
                 continue
             },
-            7 | 8 => { return s.call(f, op) },
+            7 | 8 => {
+                if slot == 0 || (!s.aggressive && (v.consume & ~m) != 0) { return false }
+                let active = true
+                for spec in f.calls {
+                    if spec.op != op { continue }
+                    if spec.symbol != NIL {
+                        let k = spec.symbol.to_u64()
+                        if f.symbols[k].locked && !f.symbols[k].varargs { return false }
+                    }
+                    active = !spec.input_recovered
+                    break
+                }
+                if active { return false }
+                for j in 0u64..at {
+                    if uses[j] != op { continue }
+                    slot += 1
+                    while slot < p.n_ins && f.input(op, slot) != r.vn { slot += 1 }
+                }
+                if slot >= p.n_ins { return false }
+                s.patch(.Parameter, op, id, slot, true)
+                continue
+            },
             10 => {
                 if !s.return_pull(f, id, op, slot) { return false }
                 continue

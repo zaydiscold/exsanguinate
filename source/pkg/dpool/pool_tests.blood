@@ -1,0 +1,29 @@
+/// Membership and invalid schedules for ActionDatabase::universalAction in coreaction.cc.
+namespace dpool
+
+test "all built-in oppool1 classes resolve once in universal order" {
+    let names = universal()
+    assert names.len() == 134
+    let result = oppool1(names.view_of(), lookup)
+    assert result is .Ok(_)
+    if result is .Ok(action) {
+        assert action.flags == drules.REPEAT
+        assert action.pool.rules.len() == names.len()
+        for i in 0u64..names.len() {
+            assert action.pool.rules[i].name == names[i]
+            for j in 0u64..i { assert names[i] != names[j] }
+        }
+    }
+}
+
+fn absent(_name: str) -> Option<drules.Rule> { .None }
+
+test "a missing rule and an inverted subsequence both return the first offending name" {
+    let names: Vec<str> = ["RuleCollapseConstants", "RuleTermOrder"]
+    let wrong = oppool1(names.view_of(), lookup)
+    assert wrong is .Err(_)
+    if wrong is .Err(name) { assert name == "RuleTermOrder" }
+    let unported = oppool1(names.view_of(), absent)
+    assert unported is .Err(_)
+    if unported is .Err(name) { assert name == "RuleCollapseConstants" }
+}

@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 import tempfile
+import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from slot import slot
@@ -62,6 +63,7 @@ class Graph:
         self.mode, self.breaks = mode, breaks
         self.parts = []
         self.count = self.ops = 0
+        self.last = None
 
     def _add(self, *fields):
         self.parts.append(' '.join(map(str, fields)))
@@ -85,6 +87,7 @@ class Graph:
         pc = b * 256 + self.ops if pc is None else pc
         self.ops += 1
         v = self._add('O', b, pc, code, size, int(hold) | (2 if flip else 0) | (4 if transformed else 0), len(args), *args)
+        self.last = (size, v, b) if size else None
         if size:
             return v
         self.count -= 1
@@ -112,13 +115,15 @@ def compare(expected, actual):
 
 
 def execute(cmd, lines):
-    with tempfile.TemporaryFile(mode='w+') as stream:
+    with tempfile.TemporaryFile(mode='w+') as stream, tempfile.TemporaryFile(mode='w+') as output:
         stream.write('\n'.join(lines) + '\n')
         stream.seek(0)
-        p = subprocess.run(cmd, stdin=stream, text=True, capture_output=True, timeout=60)
+        p = subprocess.run(cmd, stdin=stream, stdout=output, stderr=subprocess.PIPE, text=True, timeout=60)
+        output.seek(0)
+        rows = output.read().splitlines()
     if p.returncode:
         raise RuntimeError(f'{cmd[0]} exited {p.returncode}: {p.stderr[:1000]}')
-    return p.stdout.splitlines()
+    return rows
 
 
 def check(name, graphs, binary=BLOOD):
@@ -191,9 +196,9 @@ def generate(name, i, rng):
             g.op('COPY', width, y)
     elif name == 'RuleCollectTerms':
         g.op(19, size, g.op(32, size, x, g.const(size, val)), x if k % 9 else g.inp(size))
-        if k % 3 == 0:
+        if k % 3 == 0 and k % 9:
             g.op(19, size, g.op(19, size, x, g.const(size, val)), g.const(size, k))
-        if k % 4 == 0:
+        if k % 4 == 0 and k % 9:
             g.op(19, size, x, g.op(32, size, g.op(19, size, x, g.inp(size)), g.const(size, val)))
     elif name in ('RulePullsubMulti', 'RulePushMulti', 'RuleMultiCollapse'):
         g.blocks, g.edges = 4, [(0, 1), (0, 2), (1, 3), (2, 3)]
@@ -475,9 +480,121 @@ def generate(name, i, rng):
             g.op(33, size, g.const(size, val), g.const(size, 0))
         if k % 8 == 0:
             g.op(19, size, x, g.const(size, val))
+        if k % 6 == 0:
+            g.op(63, min(size, 8), g.const(16, val), g.const(4, (0, 7, 8, 256)[(k // 6) % 4]))
     else:
         raise ValueError(name)
+    # Keep both live reads when the graph goes through dead-code analysis.
+    if g.last and k % 7 == 3:
+        width, node, block = g.last
+        g.op('COPY', width, node, b=block, hold=True)
+        g.op('COPY', width, node, b=block, hold=True)
     return g
+
+
+POOL = ROOT / 'build/lanes/dpool/run'
+STOPS = ('oppool1', 'lanedivide', 'multicse', 'shadowvar', 'deindirect', 'stackptrflow')
+
+
+def first_pool():
+    text = (CPP / 'coreaction.cc').read_text().split('"oppool1"', 1)[1]
+    text = text.split('for(iter=conf->extra_pool_rules', 1)[0]
+    return re.findall(r'actprop->addRule\( new (Rule\w+)', text)
+
+
+def differing_step(classes, expected, actual):
+    """Identify the first mismatched event and token, including counter-only errors."""
+    if expected == actual:
+        return None
+    for step, (a, b) in enumerate(zip_longest(expected.split('|'), actual.split('|'))):
+        if a == b:
+            continue
+        a, b = a or '<missing>', b or '<missing>'
+        left, right = a.split(), b.split()
+        index = next((i for i, pair in enumerate(zip_longest(left, right)) if pair[0] != pair[1]), 0)
+        name = classes[index - 1] if left[0] == right[0] == 'N' and 0 < index <= len(classes) else left[0]
+        tokens = slice(max(index - 1, 0), index + 2)
+        return (f'step {step} {name} vs {right[0]}, token {index}: '
+                f'{" ".join(left[tokens])} vs {" ".join(right[tokens])}')
+
+
+def fixture_commands(path, function):
+    # Earlier loads own the prototype overrides, return mappings and hash
+    # annotations that precede selection of the requested function.
+    commands = []
+    selected = None
+    for com in ET.parse(path).iter('com'):
+        words = (com.text or '').split()
+        if not words or words[0] in ('print', 'quit'):
+            continue
+        if words[0].startswith('dec') and len(words) == 1:
+            if selected == function:
+                return commands
+            continue
+        if len(words) == 3 and words[0] in ('lo', 'load') and words[1] in ('fu', 'function'):
+            selected = words[2]
+        if len(words) == 4 and words[0] == 'map' and words[1] in ('fun', 'function'):
+            selected = words[3]
+        commands.append(' '.join(words))
+    raise ValueError(f'{path.name} never decompiles {function}')
+
+
+def fixture_rows(item, classes, through=0):
+    import oracle
+    filename, function = item
+    path = oracle.FIXTURES / filename
+    with slot('ghidra'):
+        rows = execute([JUDGE, HOME, '--fixture', path, str(through)],
+                       [' '.join(classes), *fixture_commands(path, function)])
+    if len(rows) != 3 or not rows[0].startswith('R ') or not rows[1].startswith('G '):
+        raise RuntimeError(f'unexpected oracle output: {[s[:100] for s in rows[:4]]}')
+    rows[1] = f"G {through} {rows[1][2:]}"
+    return rows
+
+
+def replay(item, classes, through):
+    try:
+        rows = fixture_rows(item, classes, through)
+        result, = execute([POOL], rows[:2])
+        active = rows[0].split()[1:]
+        diff = differing_step(active, rows[2], result)
+        return diff, rows[2].count('|A')
+    except (RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
+        return str(error), 0
+
+
+def check_pool(args):
+    import passes
+    if args.build:
+        subprocess.run([sys.executable, '-I', 'harness/lane.py', 'dpool', 'run', 'dpool.main', POOL],
+                       cwd=ROOT, check=True)
+    items = [i for i in passes.functions() if not args.rules or set(i).intersection(args.rules)]
+    if not items:
+        raise ValueError('no matching fixture or function')
+    classes = first_pool()
+    # Check registration, order and failure handling independently of fixture coverage.
+    for bad in ('RuleUnported', 'RuleCollapseConstants RuleTermOrder'):
+        result, = execute([POOL], ['R ' + bad, 'G 0'])
+        assert result == 'U' + bad.split()[-1] + ' UnknownRule', result
+    assert 'step 1 ARuleA' in differing_step([], 'I|ARuleA@0:1 x|Z', 'I|ARuleB@0:1 x|Z')
+    assert 'step 2 RuleB' in differing_step(['RuleB'], 'I|Z|N 1:0', 'I|Z|N 2:0')
+    start = time.monotonic()
+    exact = steps = 0
+    first = None
+    with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        for item, (diff, n) in zip(items, pool.map(lambda i: replay(i, classes, STOPS.index(args.through)), items)):
+            if diff is None:
+                exact += 1
+                steps += n
+            else:
+                line = f'{item[0]} {item[1]}: {diff}'
+                first = first or line
+                print(line, flush=True)
+    print(f'{args.through}: {exact}/{len(items)} exact functions, {steps} applications in exact traces, '
+          f'{len(classes)} universal rules in {time.monotonic()-start:.2f}s')
+    if first:
+        print('first difference:', first)
+    return int(first is not None)
 
 
 def main():
@@ -487,8 +604,12 @@ def main():
     parser.add_argument('--min-firing', type=int, default=2000)
     parser.add_argument('--jobs', type=int, default=2)
     parser.add_argument('--build', action='store_true')
+    parser.add_argument('--through', choices=STOPS, default='oppool1')
+    parser.add_argument('--pool', action='store_true', help='replay oppool1, optionally selecting fixture or function names')
     args = parser.parse_args()
     build_judge()
+    if args.pool or args.through != 'oppool1':
+        return check_pool(args)
     if args.build:
         subprocess.run([sys.executable, '-I', 'harness/lane.py', 'drules', 'run', 'drules.main', BLOOD],
                        cwd=ROOT, check=True)

@@ -1,0 +1,145 @@
+/// ConditionalJoin and ActionNodeJoin from blockaction.cc, functionalEqualityLevel from expression.cc.
+namespace dact
+
+@derive(Copy)
+struct Merge { left: u32, right: u32, output: u32 = NIL }
+
+@derive(Copy)
+struct Exit { block: u32, left: u32, right: u32 }
+
+fn compare_input(f: dcore.Funcdata, a: u32, b: u32) -> u32 {
+    if a == b { return 0 }
+    let x = f.vars[a.to_u64()]
+    let y = f.vars[b.to_u64()]
+    if x.size != y.size { return 2 }
+    if x.is_constant() && y.is_constant() && x.offset == y.offset { return 0 }
+    if x.is_free() || y.is_free() { 2 } else { 1 }
+}
+
+fn matching_conditions(f: dcore.Funcdata, a: u32, b: u32) -> bool {
+    if a == b { return true }
+    let x = f.vars[a.to_u64()]
+    let y = f.vars[b.to_u64()]
+    if x.size != y.size || !x.is_written() || !y.is_written() || ((x.flags | y.flags) & dcore.VN_SPACEBASE) != 0 { return false }
+    let p = f.ops[x.def.to_u64()]
+    let q = f.ops[y.def.to_u64()]
+    if p.code != q.code || p.n_ins != q.n_ins || p.n_ins == 0 || (p.flags & (dcore.OP_MARKER | dcore.OP_CALL)) != 0 { return false }
+    if p.code == dcore.CPUI_SUBPIECE || p.code == dcore.CPUI_COPY { return false }
+    if p.code == dcore.CPUI_LOAD && p.seq.pc != q.seq.pc { return false }
+    if p.n_ins >= 3 && (p.code != dcore.CPUI_PTRADD ||
+        f.vars[f.input(x.def, 2).to_u64()].offset != f.vars[f.input(y.def, 2).to_u64()].offset) { return false }
+    let l = compare_input(f, f.input(x.def, 0), f.input(y.def, 0))
+    if p.n_ins == 1 { return l < 2 }
+    let r = compare_input(f, f.input(x.def, 1), f.input(y.def, 1))
+    if l == 0 || r == 0 { return l + r < 2 }
+    if (p.flags & dcore.OP_COMMUTATIVE) == 0 { return false }
+    compare_input(f, f.input(x.def, 0), f.input(y.def, 1)) +
+        compare_input(f, f.input(x.def, 1), f.input(y.def, 0)) < 2
+}
+
+fn collect_pair(mut pairs: Vec<Merge>, x: u32, y: u32) {
+    if x == y { return }
+    for pair in pairs { if pair.left == x && pair.right == y { return } }
+    pairs.push(Merge { left: x, right: y })
+}
+
+fn merged(pairs: Vec<Merge>, x: u32, y: u32) -> u32 fails { dblocks.Error } {
+    if x == y { return x }
+    for pair in pairs { if pair.left == x && pair.right == y { return pair.output } }
+    fail dblocks.Error.BadTree
+}
+
+fn exit_phis(f: dcore.Funcdata, b: u32) -> Vec<u32> {
+    let result: Vec<u32> = []
+    let op = f.blocks[b.to_u64()].first
+    while op != NIL {
+        let p = f.ops[op.to_u64()]
+        if p.code == dcore.CPUI_MULTIEQUAL { result.push(op) }
+        else if p.code != dcore.CPUI_COPY { break }
+        op = p.next
+    }
+    result
+}
+
+fn join_blocks(mut f: dcore.Funcdata, mut g: dblocks.BlockGraph, a: u32, b: u32) -> bool fails { dblocks.Error } {
+    if a == b || g.nout(b) != 2 || g.succ(a, 0) == g.succ(a, 1) { return false }
+    if g.succ(a, 0) != g.succ(b, 0) || g.succ(a, 1) != g.succ(b, 1) { return false }
+    let first = f.blocks[a.to_u64()].last
+    let second = f.blocks[b.to_u64()].last
+    if code(f, first) != dcore.CPUI_CBRANCH || code(f, second) != dcore.CPUI_CBRANCH { return false }
+    if ((f.ops[first.to_u64()].flags | f.ops[second.to_u64()].flags) & dcore.OP_BOOLEAN_FLIP) != 0 { return false }
+    let x = f.input(first, 1)
+    let y = f.input(second, 1)
+    if !matching_conditions(f, x, y) { return false }
+    let pairs: Vec<Merge> = []
+    let exits: Vec<Exit> = []
+    collect_pair(mut pairs, x, y)
+    for side in 0u64..2 {
+        let end = g.succ(a, side)
+        let i = g.blocks[a.to_u64()].outgoing[side].rev.to_u32()
+        let j = g.blocks[b.to_u64()].outgoing[side].rev.to_u32()
+        exits.push(Exit { block: end, left: i, right: j })
+        for op in exit_phis(f, end) { collect_pair(mut pairs, f.input(op, i), f.input(op, j)) }
+    }
+    let pc = f.ops[first.to_u64()].seq.pc
+    let target = f.new_block(pc, pc)
+    let _ = g.add_block(target)
+    g.blocks[target.to_u64()].flags |= dblocks.JOINED
+    for e in exits { g.remove_edge(if e.left > e.right { a } else { b }, e.block)? }
+    for e in exits {
+        let from = if e.left > e.right { b } else { a }
+        let idx = g.out_index(from, e.block) ?? fail dblocks.Error.BadEdge
+        g.move_out_edge(from, idx, target)
+    }
+    g.add_edge(a, target, 0)
+    g.add_edge(b, target, 0)
+    reset(mut g)?
+    pairs.sort_by(|u: Merge, v: Merge| -> Ordering { u.left.cmp(v.left).then(u.right.cmp(v.right)) })
+    for i in 0..pairs.len() {
+        let pair = pairs[i]
+        let op = f.new_op(2, pc)
+        f.op_set_opcode(op, dcore.CPUI_MULTIEQUAL)
+        let size = f.vars[pair.left.to_u64()].size
+        pairs[i].output = f.new_unique_out(size, op)
+        f.op_set_input(op, pair.left, 0)
+        f.op_set_input(op, pair.right, 1)
+        f.op_insert_end(op, target)
+    }
+    f.op_uninsert(first)
+    f.op_insert_end(first, target)
+    f.op_set_input(first, merged(pairs, x, y)?, 1)
+    f.op_destroy(second)
+    for e in exits {
+        for op in exit_phis(f, e.block) {
+            let value = merged(pairs, f.input(op, e.left), f.input(op, e.right))?
+            f.op_remove_input(op, std.num.max(e.left, e.right))
+            f.op_set_input(op, value, std.num.min(e.left, e.right))
+            if f.ops[op.to_u64()].n_ins == 1 {
+                f.op_uninsert(op)
+                f.op_set_opcode(op, dcore.CPUI_COPY)
+                f.op_insert_begin(op, e.block)
+            }
+        }
+    }
+    true
+}
+
+pub fn action_node_join(mut f: dcore.Funcdata, mut state: State) -> u32 fails { dblocks.Error } {
+    let g = flat(f, state)?
+    let count = 0u32
+    let i = 0u64
+    while i < g.order.len() {
+        let a = g.order[i]
+        i += 1
+        if g.nout(a) != 2 { continue }
+        let side = if g.nin(g.succ(a, 0)) < g.nin(g.succ(a, 1)) { 0u64 } else { 1u64 }
+        let edge = g.blocks[a.to_u64()].outgoing[side]
+        for j in 0..g.nin(edge.point) {
+            if j == edge.rev { continue }
+            let b = g.pred(edge.point, j)
+            if join_blocks(mut f, mut g, a, b)? { count += 1; break }
+        }
+    }
+    if count != 0 { publish(mut f, g, mut state) }
+    count
+}

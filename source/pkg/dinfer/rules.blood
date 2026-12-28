@@ -2,13 +2,36 @@
 namespace dinfer
 
 pub fn Types.apply_rule(mut t: Types, mut f: dcore.Funcdata, name: str, op: u32) -> u32 fails { drules.Unsupported, dtypes.TypeError } {
-    match name {
+    t.sync(f)?
+    let count = match name {
+        "RulePtrFlow" => t.ptr_flow(mut f, op),
+        "RuleFuncPtrEncoding" => funcptr_encoding(mut f, op),
+        "RulePtraddUndo" => t.ptradd_undo(mut f, op)?,
+        "RulePtrsubUndo" => t.ptrsub_undo(mut f, op)?,
+        "RuleSegment" => t.segment(mut f, op)?,
+        "RulePiecePathology" => t.piece_pathology(mut f, op),
+        "RulePushPtr" => t.push_ptr(mut f, op)?,
+        "RuleStructOffset0" => t.struct_zero(mut f, op)?,
         "RulePtrArith" => t.ptr_arith(mut f, op)?,
+        "RuleIndirectConcat" => indirect_concat(mut f, op),
         "RuleLoadVarnode" | "RuleStoreVarnode" => match t.memory(mut f, op) {
             .Ok(n) => n, .Err(e) => fail e,
         },
+        "RuleMultNegOne" | "Rule2Comp2Sub" => {
+            let result = if name == "RuleMultNegOne" { mult_neg_one(mut f, op) } else { comp_sub(mut f, op) }
+            match result { .Ok(n) => n, .Err(e) => fail e }
+        },
+        "RuleAddUnsigned" => t.add_unsigned(mut f, op)?,
+        "RuleSubRight" => t.sub_right(mut f, op)?,
+        "RuleFloatSignCleanup" => t.float_cleanup(mut f, op),
+        "RuleExpandLoad" => t.expand_load(mut f, op)?,
+        "RulePtrsubCharConstant" => t.char_constant(mut f, op)?,
+        "RuleExtensionPush" => t.extension_push(mut f, op)?,
+        "RulePieceStructure" => t.piece_structure(mut f, op)?,
         _ => fail drules.Unsupported.UnknownRule,
     }
+    t.sync(f)?
+    count
 }
 
 fn plain_memory(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
@@ -18,8 +41,142 @@ fn plain_memory(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupporte
 
 pub fn lookup(name: str) -> Option<drules.Rule> {
     match name {
+        "RulePtrFlow" => {
+            let r = drules.Rule.new(name, [3, 2, 1, 60, 61, 19, 8, 6, 66, 65], initial_flow)
+            r.disabled = true
+            .Some(move r)
+        },
+        "RuleFuncPtrEncoding" => .Some(drules.Rule.new(name, [8], initial_encoding)),
+        "RulePtraddUndo" => .Some(drules.Rule.new(name, [65], before_recovery)),
+        "RulePtrsubUndo" => .Some(drules.Rule.new(name, [66], before_recovery)),
+        "RuleSegment" => .Some(drules.Rule.new(name, [67], initial_segment)),
+        "RulePiecePathology" => .Some(drules.Rule.new(name, [62], initial_piece)),
         "RuleLoadVarnode" => .Some(drules.Rule.new(name, [2], plain_memory)),
         "RuleStoreVarnode" => .Some(drules.Rule.new(name, [3], plain_memory)),
+        "RuleMultNegOne" => .Some(drules.Rule.new(name, [32], mult_neg_one)),
+        "Rule2Comp2Sub" => .Some(drules.Rule.new(name, [24], comp_sub)),
         _ => .None,
     }
+}
+
+/// The initial pool precedes startTypeRecovery. Later pools must use Types.apply_rule.
+fn before_recovery(mut _f: dcore.Funcdata, _op: u32) -> Result<u32, drules.Unsupported> {
+    .Ok(0)
+}
+
+fn initial_flow(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let t = Types.new(dtypes.TypeFactory.new(dtypes.DataOrganization {}))
+    .Ok(t.ptr_flow(mut f, op))
+}
+
+fn initial_encoding(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    .Ok(funcptr_encoding(mut f, op))
+}
+
+fn initial_segment(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let t = Types.new(dtypes.TypeFactory.new(dtypes.DataOrganization {}))
+    try { .Ok(t.segment(mut f, op)?) } catch { e => .Err(e) }
+}
+
+fn initial_piece(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let t = Types.new(dtypes.TypeFactory.new(dtypes.DataOrganization { big_endian: f.big }))
+    for c in f.calls {
+        t.calls.insert(c.op, dtypes.Prototype {})
+        t.input_active.insert(c.op, !c.input_recovered)
+        t.output_active.insert(c.op, c.output_active)
+        t.input_locked.insert(c.op, c.symbol != NIL && f.symbols[c.symbol.to_u64()].locked)
+    }
+    .Ok(t.piece_pathology(mut f, op))
+}
+
+@derive(Copy, Eq)
+pub enum Pool { Main, Pointer, Cleanup }
+
+/// Return the enabled subset for one opcode, in universalAction registration order.
+pub fn Types.rules_for(t: Types, pool: Pool, opc: u8) -> Vec<str> {
+    let result: Vec<str> = []
+    match pool {
+        .Main => {
+            let truncations = false
+            for space in t.spaces.values() { if space.truncated { truncations = true; break } }
+            if truncations {
+                match opc {
+                    3 | 2 | 1 | 60 | 61 | 19 | 8 | 6 | 66 | 65 => result.push("RulePtrFlow"),
+                    _ => (),
+                }
+            }
+            match opc {
+                8 => result.push("RuleFuncPtrEncoding"),
+                65 => result.push("RulePtraddUndo"),
+                66 => result.push("RulePtrsubUndo"),
+                67 => result.push("RuleSegment"),
+                62 => result.push("RulePiecePathology"),
+                _ => (),
+            }
+        },
+        .Pointer => match opc {
+            19 => { result.push("RulePushPtr"); result.push("RulePtrArith") },
+            2 | 3 => {
+                result.push("RuleStructOffset0")
+                result.push(if opc == 2 { "RuleLoadVarnode" } else { "RuleStoreVarnode" })
+            },
+            _ => (),
+        },
+        .Cleanup => match opc {
+            32 => result.push("RuleMultNegOne"),
+            19 => result.push("RuleAddUnsigned"),
+            24 => result.push("Rule2Comp2Sub"),
+            63 => result.push("RuleSubRight"),
+            27 | 26 => result.push("RuleFloatSignCleanup"),
+            2 => result.push("RuleExpandLoad"),
+            66 => result.push("RulePtrsubCharConstant"),
+            17 => { result.push("RuleExtensionPush"); result.push("RulePieceStructure") },
+            18 => result.push("RuleExtensionPush"),
+            62 => result.push("RulePieceStructure"),
+            _ => (),
+        },
+    }
+    move result
+}
+
+/// The historical rule is commented out in ruleaction.cc and universalAction.
+/// Keep explicit single-rule access separate from the active pools.
+@overflow(wrap)
+fn indirect_concat(mut f: dcore.Funcdata, op: u32) -> u32 {
+    let piece = arg(f, op, 0).def
+    if code(f, piece) != 62 { return 0 }
+    for i in 0u32..2 {
+        let v = arg(f, piece, i)
+        if v.is_free() || (v.flags & (dcore.VN_VOLATIL | dcore.VN_SPACEBASE)) != 0 { return 0 }
+    }
+    let refnode = arg(f, op, 1)
+    if refnode.space != dcore.IOP_SPACE || refnode.offset >= f.ops.len() { return 0 }
+    let effect = refnode.offset.to_u32()
+    let whole = output(f, op)
+    let dst = f.vars[whole.to_u64()]
+    let high_size = arg(f, piece, 0).size
+    let low_size = arg(f, piece, 1).size
+    let hi = f.new_varnode(high_size, dst.space, if f.big { dst.offset } else { dst.offset + low_size.to_u64() })
+    let lo = f.new_varnode(low_size, dst.space, if f.big { dst.offset + high_size.to_u64() } else { dst.offset })
+    let pc = f.ops[refnode.offset].seq.pc
+    for i in 0u32..2 {
+        let part = f.new_op(2, pc)
+        let input = f.input(piece, i)
+        let addr = f.new_varnode(8, dcore.IOP_SPACE, refnode.offset)
+        f.op_set_opcode(part, 61)
+        f.op_set_output(part, if i == 0 { hi } else { lo })
+        f.op_set_input(part, input, 0)
+        f.op_set_input(part, addr, 1)
+        f.op_insert_before(part, effect)
+    }
+    f.vars[whole.to_u64()].flags &= ~dcore.VN_ADDRFORCE
+    if dst.has_no_descend() { make_copy(mut f, op) }
+    else {
+        f.op_uninsert(op)
+        f.op_set_opcode(op, 62)
+        f.op_set_input(op, hi, 0)
+        f.op_set_input(op, lo, 1)
+        f.op_insert_after(op, effect)
+    }
+    1
 }

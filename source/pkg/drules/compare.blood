@@ -207,7 +207,10 @@ fn collapse_value(f: dcore.Funcdata, op: u32) -> Option<u64> {
     let y = if p.n_ins < 2 { 0u64 } else { arg(f, op, 1).offset }
     let size = dst(f, op).size
     let c = p.code.to_u64()
-    if c == 63 { return .Some(drange.pcode_right(x.offset, 8 * (y & 255)) & dcore.calc_mask(size)) }
+    if c == 63 {
+        if y >= 8 { return .Some(0) }
+        return .Some(drange.pcode_right(x.offset, 8 * y) & dcore.calc_mask(size))
+    }
     if c == 72 { return .Some(x.offset.popcount()) }
     if c == 73 && x.size > 8 { return .Some(x.offset.leading_zeros() + 8 * (x.size.to_u64() - 8)) }
     if c < 41 || c > 59 { return sleigh.evaluate(c, size.to_u64(), std.num.min(x.size.to_u64(), 8u64), x.offset, y, 0) }

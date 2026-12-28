@@ -1,0 +1,100 @@
+/// Ghidra ruleaction.cc, varnode.cc. Segment operations and pointer flow.
+namespace dinfer
+
+@derive(Copy)
+pub struct Segment {
+    pub far: bool
+    pub execute: fn(u64, u64) -> u64
+}
+
+fn Types.segment(t: Types, mut f: dcore.Funcdata, op: u32) -> u32 fails { drules.Unsupported } {
+    let space = arg(f, op, 0).offset.to_u32()
+    let seg = t.segments.lookup(space) ?? fail drules.Unsupported.AddressSpace
+    let hi = arg(f, op, 1)
+    let lo = arg(f, op, 2)
+    let whole = NIL
+    if hi.is_constant() && lo.is_constant() {
+        let size = f.vars[output(f, op).to_u64()].size
+        whole = f.new_constant(size, (seg.execute)(hi.offset, lo.offset))
+    } else {
+        if !seg.far || code(f, hi.def) != 63 || code(f, lo.def) != 63 { return 0 }
+        whole = f.input(hi.def, 0)
+        if whole != f.input(lo.def, 0) || arg(f, lo.def, 1).offset != 0 ||
+            arg(f, hi.def, 1).offset != lo.size.to_u64() || f.vars[whole.to_u64()].is_free() { return 0 }
+    }
+    make_copy(mut f, op)
+    f.op_set_input(op, whole, 0)
+    1
+}
+
+fn trial(mut f: dcore.Funcdata, op: u32) -> bool {
+    match code(f, op) {
+        1 | 60 | 19 | 61 | 66 | 65 => {
+            if (f.ops[op.to_u64()].flags & dcore.OP_PTRFLOW) != 0 { return false }
+            f.ops[op.to_u64()].flags |= dcore.OP_PTRFLOW
+            true
+        },
+        _ => false,
+    }
+}
+
+fn mark_flow(mut f: dcore.Funcdata, vn: u32, reads: bool) -> bool {
+    let v = f.vars[vn.to_u64()]
+    let changed = (v.addl & dcore.VA_PTRFLOW) == 0
+    f.vars[vn.to_u64()].addl |= dcore.VA_PTRFLOW
+    if reads {
+        for op in f.descendants(vn) { if trial(mut f, op) { changed = true } }
+    } else if trial(mut f, v.def) { changed = true }
+    changed
+}
+
+fn Types.ptr_flow(t: Types, mut f: dcore.Funcdata, op: u32) -> u32 {
+    let p = f.ops[op.to_u64()]
+    let changed = false
+    match p.code {
+        2 | 3 | 8 | 6 => {
+            let slot = if p.code == 2 || p.code == 3 { 1u32 } else { 0u32 }
+            let info = if slot == 1 { t.space(f, op) } else { t.spaces.lookup(f.code_space) ?? Space {} }
+            let vn = f.input(op, slot)
+            let v = arg(f, op, slot)
+            if v.size > info.address_size {
+                let trunc = f.new_op(2, p.seq.pc)
+                f.op_set_opcode(trunc, 63)
+                let c = f.new_constant(v.size, 0)
+                f.op_set_input(trunc, c, 1)
+                let result = if v.space == f.unique_space { f.new_unique_out(info.address_size, trunc) }
+                    else {
+                        let delta = if t.factory.organization.big_endian { v.size - info.address_size } else { 0u32 }
+                        f.new_varnode_out(info.address_size, v.space, v.offset + delta.to_u64(), trunc)
+                    }
+                f.op_set_input(op, result, slot)
+                f.op_set_input(trunc, vn, 0)
+                f.op_insert_before(trunc, op)
+                vn = result
+                changed = true
+            }
+            if mark_flow(mut f, vn, false) { changed = true }
+        },
+        69 => { changed = mark_flow(mut f, p.out, true) },
+        1 | 60 | 19 | 61 | 66 | 65 => {
+            if (p.flags & dcore.OP_PTRFLOW) == 0 { return 0 }
+            changed = mark_flow(mut f, p.out, true)
+            let n = if p.code == 19 || p.code == 60 { p.n_ins } else { 1u32 }
+            for i in 0u32..n {
+                let vn = f.input(op, i)
+                if mark_flow(mut f, vn, false) { changed = true }
+            }
+        },
+        _ => (),
+    }
+    if changed { 1 } else { 0 }
+}
+
+fn funcptr_encoding(mut f: dcore.Funcdata, op: u32) -> u32 {
+    let def = arg(f, op, 0).def
+    if f.funcptr_align == 0 || code(f, def) != 27 { return 0 }
+    let c = arg(f, def, 1)
+    if !c.is_constant() || (dcore.calc_mask(c.size) & (std.u64.MAX << f.funcptr_align)) != c.offset { return 0 }
+    make_copy(mut f, def)
+    1
+}

@@ -1,0 +1,226 @@
+/// ActionConditionalConst in coreaction.cc and PcodeOpNode in expression.hh.
+namespace dact
+
+@derive(Copy)
+struct Point { vn: u32, value: u64, block: u32, slot: u32, restricted: bool }
+
+@derive(Copy, Eq)
+struct Edge { op: u32, slot: u32 }
+
+fn add_point(g: dblocks.BlockGraph, mut queue: Vec<Point>, a: u32, side: u64, v: u32, value: u64) {
+    let e = g.blocks[a.to_u64()].outgoing[side]
+    queue.push(Point { vn: v, value: value, block: e.point, slot: e.rev.to_u32(),
+        restricted: g.restricted_by_conditional(e.point, a) })
+}
+
+fn find_compare(f: dcore.Funcdata, g: dblocks.BlockGraph, mut queue: Vec<Point>, a: u32, condition: u32, flip: bool) {
+    let op = f.vars[condition.to_u64()].def
+    let invert = flip
+    if code(f, op) == dcore.CPUI_BOOL_NEGATE {
+        invert = !flip
+        op = f.vars[f.input(op, 0).to_u64()].def
+    }
+    let c = code(f, op)
+    if c != dcore.CPUI_INT_EQUAL && c != dcore.CPUI_INT_NOTEQUAL { return }
+    let slot = if f.vars[f.input(op, 1).to_u64()].is_constant() { 0u32 } else { 1u32 }
+    let v = f.input(op, slot)
+    let k = f.vars[f.input(op, 1 - slot).to_u64()]
+    if !k.is_constant() || f.lone_descend(v) != NIL { return }
+    let side = if (c == dcore.CPUI_INT_EQUAL) != invert { 1u64 } else { 0u64 }
+    add_point(g, mut queue, a, side, v, k.offset)
+}
+
+fn push_constant(f: dcore.Funcdata, mut queue: Vec<Point>, point: Point, op: u32) {
+    let p = f.ops[op.to_u64()]
+    if (p.flags & dcore.OP_SPECIAL) != 0 || (p.code >= 41 && p.code <= 59) || p.out == NIL || p.n_ins > 3 { return }
+    let size = f.vars[p.out.to_u64()].size
+    if size > 8 { return }
+    let slot = f.get_slot(op, point.vn)
+    let args = [0u64, 0u64, 0u64]
+    for i in 0u32..p.n_ins {
+        let v = f.vars[f.input(op, i).to_u64()]
+        if i == slot { args[i.to_u64()] = point.value }
+        else if v.is_constant() && v.size <= 8 { args[i.to_u64()] = v.offset }
+        else { return }
+    }
+    let width = f.vars[f.input(op, 0).to_u64()].size.to_u64()
+    let .Some(value) = sleigh.evaluate(p.code.to_u64(), size.to_u64(), width, args[0], args[1], args[2]) else { return }
+    queue.push(Point { vn: p.out, value: value, block: point.block, slot: point.slot, restricted: point.restricted })
+}
+
+fn alternate(f: dcore.Funcdata, vn: u32, op: u32, skip: u32, depth: u32) -> bool {
+    for i in 0u32..f.ops[op.to_u64()].n_ins {
+        if i == skip { continue }
+        let v = f.input(op, i)
+        if v == vn { return true }
+        let def = f.vars[v.to_u64()].def
+        let c = code(f, def)
+        if c == dcore.CPUI_INT_ADD || c == dcore.CPUI_PTRSUB || c == dcore.CPUI_PTRADD {
+            if f.input(def, 0) == vn || f.input(def, 1) == vn { return true }
+        } else if c == dcore.CPUI_MULTIEQUAL && depth > 0 && alternate(f, vn, def, NIL, depth - 1) { return true }
+    }
+    false
+}
+
+fn phi_edges(f: dcore.Funcdata, g: dblocks.BlockGraph, point: Point, op: u32, mut edges: Vec<Edge>) {
+    let p = f.ops[op.to_u64()]
+    let v = f.vars[point.vn.to_u64()]
+    let dst = f.vars[p.out.to_u64()]
+    if (v.flags & dcore.VN_ADDRTIED) != 0 && v.offset == dst.offset && v.space == dst.space { return }
+    if point.block == p.parent {
+        if point.value <= 1 && (dst.flags & dcore.VN_ADDRTIED) == 0 && f.input(op, point.slot) == point.vn &&
+            !alternate(f, point.vn, op, point.slot, 2) { edges.push(Edge { op: op, slot: point.slot }) }
+    } else if point.restricted {
+        for i in 0u32..p.n_ins {
+            if f.input(op, i) == point.vn && g.dominates(point.block, g.pred(p.parent, i.to_u64())) {
+                edges.push(Edge { op: op, slot: i })
+            }
+        }
+    }
+}
+
+/// Mark the component reachable through copies and markers, with the proposed constant edges cut.
+fn reachable(f: dcore.Funcdata, vn: u32, cut: Vec<Edge>) -> Vec<bool> {
+    let seen = std.Vec.filled(f.ops.len(), false)
+    let queue: Vec<u32> = [vn]
+    let def = f.vars[vn.to_u64()].def
+    if code(f, def) == dcore.CPUI_MULTIEQUAL { seen[def.to_u64()] = true }
+    let i = 0u64
+    while i < queue.len() {
+        let v = queue[i]
+        i += 1
+        for op in f.descendants(v) {
+            if seen[op.to_u64()] { continue }
+            let p = f.ops[op.to_u64()]
+            if p.code == dcore.CPUI_MULTIEQUAL {
+                let live = for slot in 0u32..p.n_ins {
+                    if f.input(op, slot) == v && !cut.contains(Edge { op: op, slot: slot }) { break true }
+                } else { false }
+                if !live { continue }
+            } else if p.code != dcore.CPUI_COPY && p.code != dcore.CPUI_INDIRECT { continue }
+            seen[op.to_u64()] = true
+            queue.push(p.out)
+        }
+    }
+    seen
+}
+
+fn place_copy(mut f: dcore.Funcdata, b: u32, fallback: u32, point: Point) -> u32 {
+    let last = f.blocks[b.to_u64()].last
+    let pc = f.ops[if last == NIL { fallback.to_u64() } else { last.to_u64() }].seq.pc
+    let id = f.new_op(1, pc)
+    f.op_set_opcode(id, dcore.CPUI_COPY)
+    let size = f.vars[point.vn.to_u64()].size
+    let out = f.new_unique_out(size, id)
+    let k = f.new_constant(size, point.value)
+    f.op_set_input(id, k, 0)
+    f.op_insert_end(id, b)
+    out
+}
+
+fn handle_phis(mut f: dcore.Funcdata, g: dblocks.BlockGraph, point: Point, mut edges: Vec<Edge>) -> u32 {
+    edges.sort_by(|a: Edge, b: Edge| -> Ordering { a.op.cmp(b.op).then(a.slot.cmp(b.slot)) })
+    let other = reachable(f, point.vn, edges)
+    let marks = std.Vec.filled(edges.len(), 0u32)
+    let empty: Vec<Edge> = []
+    for i in 0..edges.len() {
+        let forward = reachable(f, f.ops[edges[i].op.to_u64()].out, empty)
+        let together = for j in 0..forward.len() {
+            if forward[j] && other[j] && f.ops[j].code == dcore.CPUI_MULTIEQUAL { break true }
+        } else { false }
+        if !together { marks[i] = 1 }
+    }
+    for i in 0..edges.len() {
+        if marks[i] == 0 { continue }
+        let forward = reachable(f, f.ops[edges[i].op.to_u64()].out, empty)
+        for j in 0..edges.len() {
+            if i != j && marks[j] != 0 && forward[edges[j].op.to_u64()] { marks[i] = 2; marks[j] = 2 }
+        }
+    }
+    let count = 0u32
+    let common = NIL
+    let last = NIL
+    for i in 0..edges.len() {
+        let e = edges[i]
+        let b = g.pred(f.ops[e.op.to_u64()].parent, e.slot.to_u64())
+        if marks[i] == 1 {
+            let copy = place_copy(mut f, b, e.op, point)
+            f.op_set_input(e.op, copy, e.slot)
+            count += 1
+        } else if marks[i] == 2 {
+            common = if last == NIL { b } else { g.common_dominator(common, b) }
+            last = e.op
+        }
+    }
+    if common != NIL {
+        let copy = place_copy(mut f, common, last, point)
+        for i in 0..edges.len() {
+            if marks[i] == 2 { f.op_set_input(edges[i].op, copy, edges[i].slot) }
+        }
+        count += 1
+    }
+    count
+}
+
+fn propagate(mut f: dcore.Funcdata, g: dblocks.BlockGraph, mut queue: Vec<Point>, use_phi: bool) -> u32 {
+    let count = 0u32
+    let i = 0u64
+    while i < queue.len() {
+        let point = queue[i]
+        i += 1
+        let v = f.vars[point.vn.to_u64()]
+        let edges: Vec<Edge> = []
+        let previous = NIL
+        for op in f.descendants(point.vn) {
+            if op == previous { continue }
+            previous = op
+            let p = f.ops[op.to_u64()]
+            if p.code == dcore.CPUI_INDIRECT { continue }
+            if p.code == dcore.CPUI_MULTIEQUAL {
+                if use_phi { phi_edges(f, g, point, op, mut edges) }
+                continue
+            }
+            if p.code == dcore.CPUI_COPY {
+                let follow = f.lone_descend(p.out)
+                if follow == NIL || code(f, follow) == dcore.CPUI_COPY || (f.ops[follow.to_u64()].flags & dcore.OP_MARKER) != 0 { continue }
+            }
+            if !point.restricted { continue }
+            if !g.dominates(point.block, p.parent) { push_constant(f, mut queue, point, op); continue }
+            let k = f.new_constant(v.size, point.value)
+            if p.code == dcore.CPUI_RETURN {
+                let copy = f.new_op(1, p.seq.pc)
+                f.op_set_opcode(copy, dcore.CPUI_COPY)
+                f.op_set_input(copy, k, 0)
+                let result = f.new_varnode_out(v.size, v.space, v.offset, copy)
+                f.op_set_input(op, result, 1)
+                f.op_insert_before(copy, op)
+            } else {
+                let slot = f.get_slot(op, point.vn)
+                f.op_set_input(op, k, slot)
+            }
+            count += 1
+        }
+        if !edges.is_empty() { count += handle_phis(mut f, g, point, mut edges) }
+    }
+    count
+}
+
+pub fn action_conditional_const(mut f: dcore.Funcdata, state: State) -> u32 fails { dblocks.Error } {
+    let g = flat(f, state)?
+    let count = 0u32
+    for a in g.order {
+        let op = f.blocks[a.to_u64()].last
+        if code(f, op) != dcore.CPUI_CBRANCH { continue }
+        if g.nout(a) != 2 { fail dblocks.Error.BadCondition }
+        let condition = f.input(op, 1)
+        let flip = (f.ops[op.to_u64()].flags & dcore.OP_BOOLEAN_FLIP) != 0
+        let queue: Vec<Point> = []
+        if f.lone_descend(condition) == NIL {
+            add_point(g, mut queue, a, 0, condition, if flip { 1 } else { 0 })
+            add_point(g, mut queue, a, 1, condition, if flip { 0 } else { 1 })
+        }
+        find_compare(f, g, mut queue, a, condition, flip)
+        count += propagate(mut f, g, mut queue, state.use_phi)
+    }
+    count
+}

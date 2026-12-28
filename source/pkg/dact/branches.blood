@@ -1,0 +1,316 @@
+/// ActionRedundBranch, ActionDeterminedBranch and ActionDoNothing from coreaction.cc.
+/// The block handles stay stable through structureReset in funcdata_block.cc.
+namespace dact
+
+const NIL: u32 = dcore.NIL
+
+pub struct State {
+    pub flags: Vec<u32> = []
+    pub gotos: Vec<Vec<u32>> = []
+    pub complete: bool = false
+    pub use_phi: bool = false
+    pub pointer_size: u32 = 8
+    pub lanes: Vec<Lane> = []
+    pub locked: Vec<bool> = []
+    pub invalidate_structure: bool = false
+    pub unreachable: bool = false
+}
+
+pub fn flat(f: dcore.Funcdata, state: State) -> dblocks.BlockGraph fails { dblocks.Error } {
+    let pred: Vec<Vec<u32>> = []
+    let succ: Vec<Vec<u32>> = []
+    for b in 0..f.blocks.len() {
+        pred.push(f.blocks[b].pred.slice(0, f.blocks[b].pred.len()))
+        succ.push(f.blocks[b].succ.slice(0, f.blocks[b].succ.len()))
+    }
+    let g = dblocks.from_adjacency(pred, succ)?
+    for b in 0..f.blocks.len() {
+        g.blocks[b].idom = f.blocks[b].idom
+        if b < state.flags.len() { g.blocks[b].flags = state.flags[b] }
+        else if code(f, f.blocks[b].last) == dcore.CPUI_BRANCHIND { g.blocks[b].flags |= dblocks.SWITCH_OUT }
+        if b == f.entry_block.to_u64() { g.blocks[b].flags |= dblocks.ENTRY }
+    }
+    g
+}
+
+fn reset(mut g: dblocks.BlockGraph) fails { dblocks.Error } {
+    g.structure_loops()?
+    g.calc_forward_dominator()?
+    // In block.cc the temporary root has index zero. At a merge of
+    // distinct roots its postorder lookup resolves to the first real block.
+    if g.roots.len() > 1 {
+        for a in g.order {
+            if g.blocks[a.to_u64()].idom == NIL && !g.roots.contains(a) {
+                g.blocks[a.to_u64()].idom = g.order[0]
+            }
+        }
+    }
+}
+
+fn publish(mut f: dcore.Funcdata, g: dblocks.BlockGraph, mut state: State) {
+    let blocks: Vec<dcore.BlockBasic> = []
+    state.flags.clear()
+    state.gotos.clear()
+    state.invalidate_structure = true
+    state.unreachable = g.roots.len() > 1
+    for a in g.order {
+        let b = a.to_u64()
+        let i = g.blocks[b].index
+        if g.has(a, dblocks.ENTRY) { f.entry_block = i }
+        state.flags.push(g.blocks[b].flags)
+        let dom = g.blocks[b].idom
+        let block = dcore.BlockBasic { index: i, start: f.blocks[b].start, stop: f.blocks[b].stop,
+            first: f.blocks[b].first, last: f.blocks[b].last, pred: [], succ: [],
+            idom: if dom == NIL { NIL } else { g.blocks[dom.to_u64()].index } }
+        for e in g.blocks[b].incoming { block.pred.push(g.blocks[e.point.to_u64()].index) }
+        for e in g.blocks[b].outgoing { block.succ.push(g.blocks[e.point.to_u64()].index) }
+        let op = block.first
+        while op != NIL {
+            f.ops[op.to_u64()].parent = i
+            op = f.ops[op.to_u64()].next
+        }
+        blocks.push(move block)
+    }
+    f.blocks = move blocks
+}
+
+fn code(f: dcore.Funcdata, op: u32) -> u8 {
+    if op == NIL { 0 } else { f.ops[op.to_u64()].code }
+}
+
+fn zero_multi(mut f: dcore.Funcdata, op: u32) {
+    let p = f.ops[op.to_u64()]
+    if p.n_ins > 1 { return }
+    if p.n_ins == 0 {
+        let v = f.vars[p.out.to_u64()]
+        let free = f.new_varnode(v.size, v.space, v.offset)
+        let x = f.set_input_varnode(free)
+        f.op_insert_input(op, x, 0)
+    }
+    f.op_set_opcode(op, dcore.CPUI_COPY)
+}
+
+fn remove_branch(mut f: dcore.Funcdata, mut g: dblocks.BlockGraph, a: u32, edge: u64) fails { dblocks.Error } {
+    if g.nout(a) == 2 {
+        let last = f.blocks[a.to_u64()].last
+        if last == NIL { fail dblocks.Error.BadCondition }
+        f.op_destroy(last)
+    }
+    let b = g.succ(a, edge)
+    let slot = g.in_index(b, a) ?? fail dblocks.Error.BadEdge
+    g.remove_edge(a, b)?
+    let op = f.blocks[b.to_u64()].first
+    while op != NIL {
+        if code(f, op) == dcore.CPUI_MULTIEQUAL {
+            f.op_remove_input(op, slot.to_u32())
+            zero_multi(mut f, op)
+        }
+        op = f.ops[op.to_u64()].next
+    }
+    reset(mut g)?
+}
+
+fn splice(mut f: dcore.Funcdata, mut g: dblocks.BlockGraph, a: u32, b: u32) fails { dblocks.Error } {
+    let first = f.blocks[b.to_u64()].first
+    if code(f, first) == dcore.CPUI_MULTIEQUAL { fail dblocks.Error.BadTree }
+    let last = f.blocks[a.to_u64()].last
+    if last != NIL && (f.ops[last.to_u64()].flags & dcore.OP_BRANCH) != 0 { f.op_destroy(last) }
+    if first != NIL {
+        f.ops[first.to_u64()].flags &= ~dcore.OP_STARTBASIC
+        let tail = f.blocks[a.to_u64()].last
+        if tail == NIL { f.blocks[a.to_u64()].first = first } else { f.ops[tail.to_u64()].next = first }
+        f.ops[first.to_u64()].prev = tail
+        f.blocks[a.to_u64()].last = f.blocks[b.to_u64()].last
+        let op = f.blocks[a.to_u64()].first
+        let n = 0u32
+        while op != NIL { n += 1; op = f.ops[op.to_u64()].next }
+        let step = (std.u32.MAX / n) - 1
+        op = f.blocks[a.to_u64()].first
+        let order = 0u32
+        while op != NIL {
+            order += step
+            f.ops[op.to_u64()].parent = a
+            f.ops[op.to_u64()].seq.order = order
+            op = f.ops[op.to_u64()].next
+        }
+    }
+    f.blocks[a.to_u64()].start = std.num.min(f.blocks[a.to_u64()].start, f.blocks[b.to_u64()].start)
+    f.blocks[a.to_u64()].stop = std.num.max(f.blocks[a.to_u64()].stop, f.blocks[b.to_u64()].stop)
+    g.splice_block(a)?
+    reset(mut g)?
+}
+
+pub fn action_redund_branch(mut f: dcore.Funcdata, mut state: State) -> u32 fails { dblocks.Error } {
+    let g = flat(f, state)?
+    let i = 0u64
+    let count = 0u32
+    while i < g.order.len() {
+        let a = g.order[i]
+        i += 1
+        if g.nout(a) == 0 { continue }
+        let b = g.succ(a, 0)
+        if g.nout(a) == 1 {
+            if g.nin(b) == 1 && !g.has(b, dblocks.ENTRY) && !g.has(a, dblocks.SWITCH_OUT) {
+                splice(mut f, mut g, a, b)?
+                count += 1
+                i = 0
+            }
+        } else {
+            let same = for j in 1..g.nout(a) { if g.succ(a, j) != b { break false } } else { true }
+            if same { remove_branch(mut f, mut g, a, 1)?; count += 1 }
+        }
+    }
+    if count != 0 { publish(mut f, g, mut state) }
+    count
+}
+
+pub fn action_determined_branch(mut f: dcore.Funcdata, mut state: State) -> u32 fails { dblocks.Error } {
+    let g = flat(f, state)?
+    let count = 0u32
+    for i in 0..g.order.len() {
+        let a = g.order[i]
+        let op = f.blocks[a.to_u64()].last
+        if code(f, op) != dcore.CPUI_CBRANCH { continue }
+        let v = f.vars[f.input(op, 1).to_u64()]
+        if !v.is_constant() { continue }
+        let flip = (f.ops[op.to_u64()].flags & dcore.OP_BOOLEAN_FLIP) != 0
+        remove_branch(mut f, mut g, a, if (v.offset != 0) != flip { 0 } else { 1 })?
+        count += 1
+    }
+    if count != 0 { publish(mut f, g, mut state) }
+    count
+}
+
+fn empty_block(f: dcore.Funcdata, g: dblocks.BlockGraph, a: u32) -> bool {
+    if g.nout(a) != 1 || g.nin(a) == 0 || code(f, f.blocks[a.to_u64()].last) == dcore.CPUI_BRANCHIND { return false }
+    if g.nin(g.succ(a, 0)) > 1 {
+        for e in g.blocks[a.to_u64()].incoming {
+            if g.has(e.point, dblocks.SWITCH_OUT) && g.nout(e.point) > 1 { return false }
+        }
+    }
+    let op = f.blocks[a.to_u64()].first
+    while op != NIL {
+        let p = f.ops[op.to_u64()]
+        if (p.flags & (dcore.OP_MARKER | dcore.OP_BRANCH)) == 0 { return false }
+        op = p.next
+    }
+    true
+}
+
+fn local_phi(f: dcore.Funcdata, v: u32, a: u32) -> bool {
+    let op = f.vars[v.to_u64()].def
+    code(f, op) == dcore.CPUI_MULTIEQUAL && f.ops[op.to_u64()].parent == a
+}
+
+fn unblocked(f: dcore.Funcdata, g: dblocks.BlockGraph, a: u32, b: u32, slot: u32) -> bool {
+    for i in 0..g.nin(a) {
+        let .Some(other) = g.in_index(b, g.pred(a, i)) else { continue }
+        let op = f.blocks[b.to_u64()].first
+        while op != NIL {
+            if code(f, op) == dcore.CPUI_MULTIEQUAL {
+                let v = f.input(op, slot)
+                if local_phi(f, v, a) { v = f.input(f.vars[v.to_u64()].def, i.to_u32()) }
+                if v != f.input(op, other.to_u32()) { return false }
+            }
+            op = f.ops[op.to_u64()].next
+        }
+    }
+    true
+}
+
+fn push_phi(mut f: dcore.Funcdata, g: dblocks.BlockGraph, v: u32, b: u32, slot: u32) {
+    let node = f.vars[v.to_u64()]
+    let unique = false
+    let needed = false
+    let uses = f.descendants(v)
+    for op in uses {
+        let p = f.ops[op.to_u64()]
+        if p.code != dcore.CPUI_MULTIEQUAL || p.parent != b { needed = true; break }
+        for j in 0u32..p.n_ins {
+            if j != slot && f.input(op, j) == v { needed = true; break }
+        }
+        if needed { break }
+        let out = f.vars[p.out.to_u64()]
+        if (node.flags & dcore.VN_ADDRTIED) != 0 && out.space == node.space && out.offset == node.offset { unique = true }
+    }
+    if !needed { return }
+    let pc = f.blocks[b.to_u64()].start
+    let phi = f.new_op(g.nin(b).to_u32(), pc)
+    f.op_set_opcode(phi, dcore.CPUI_MULTIEQUAL)
+    let replacement = if unique { f.new_unique_out(node.size, phi) } else {
+        f.new_varnode_out(node.size, node.space, node.offset, phi)
+    }
+    for j in 0u32..g.nin(b).to_u32() { f.op_set_input(phi, if j == slot { v } else { replacement }, j) }
+    f.op_insert_begin(phi, b)
+    for op in uses {
+        let p = f.ops[op.to_u64()]
+        for j in 0u32..p.n_ins {
+            if j == slot && p.parent == b && p.code == dcore.CPUI_MULTIEQUAL { continue }
+            if f.input(op, j) == v { f.op_set_input(op, replacement, j); break }
+        }
+    }
+}
+
+fn bypass(mut f: dcore.Funcdata, mut g: dblocks.BlockGraph, a: u32, b: u32, slot: u32) fails { dblocks.Error } {
+    let op = f.blocks[a.to_u64()].first
+    while op != NIL {
+        let p = f.ops[op.to_u64()]
+        if p.code == dcore.CPUI_MULTIEQUAL { push_phi(mut f, g, p.out, b, slot) }
+        op = p.next
+    }
+    op = f.blocks[b.to_u64()].first
+    while op != NIL {
+        if code(f, op) == dcore.CPUI_MULTIEQUAL {
+            let v = f.input(op, slot)
+            let def = f.vars[v.to_u64()].def
+            f.op_remove_input(op, slot)
+            for i in 0u32..g.nin(a).to_u32() {
+                let value = if local_phi(f, v, a) { f.input(def, i) } else { v }
+                let end = f.ops[op.to_u64()].n_ins
+                f.op_insert_input(op, value, end)
+            }
+            zero_multi(mut f, op)
+        }
+        op = f.ops[op.to_u64()].next
+    }
+    g.remove_from_flow(a)?
+    op = f.blocks[a.to_u64()].first
+    while op != NIL {
+        let p = f.ops[op.to_u64()]
+        if p.out != NIL {
+            for follow in f.descendants(p.out) {
+                if f.ops[follow.to_u64()].parent != a { fail dblocks.Error.BadTree }
+            }
+        }
+        f.op_destroy(op)
+        op = p.next
+    }
+    g.remove_block(a)?
+    reset(mut g)?
+}
+
+pub fn action_do_nothing(mut f: dcore.Funcdata, mut state: State) -> u32 fails { dblocks.Error } {
+    let g = flat(f, state)?
+    for i in 0..g.order.len() {
+        let a = g.order[i]
+        if !empty_block(f, g, a) { continue }
+        let b = g.succ(a, 0)
+        if a == b {
+            while state.flags.len() < g.order.len() { state.flags.push(g.blocks[state.flags.len()].flags) }
+            state.flags[i] |= dblocks.DO_NOTHING
+            g.blocks[i].flags |= dblocks.DO_NOTHING
+            continue
+        }
+        let slot = g.blocks[i].outgoing[0].rev.to_u32()
+        if !unblocked(f, g, a, b, slot) { continue }
+        bypass(mut f, mut g, a, b, slot)?
+        publish(mut f, g, mut state)
+        return 1
+    }
+    0
+}
+
+pub fn action_stop(mut f: dcore.Funcdata, mut state: State) {
+    state.complete = true
+    f.destroy_dead()
+}

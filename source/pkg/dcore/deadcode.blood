@@ -138,7 +138,7 @@ fn minimal_mask(value: u64) -> u64 {
 }
 
 fn Funcdata.return_consume(f: Funcdata) -> u64 {
-    if !f.output_recovered { return std.u64.MAX }
+    if f.output_locked || !f.output_recovered { return std.u64.MAX }
     let value = 0u64
     let id = f.by_code[CPUI_RETURN.to_u64()].first
     while id != NIL {
@@ -175,7 +175,7 @@ pub fn action_dead_code(mut f: Funcdata, l: sleigh.Language) {
         f.vars[i].addl &= ~(VA_VACCONSUME | VA_LISCONSUME)
         if (f.vars[i].flags & VN_DIRECTWRITE) == 0 { f.vars[i].flags &= ~VN_ADDRFORCE }
         let v = f.vars[i]
-        let delay = f.deadcode_delay(l, v.space)
+        let delay = if v.space == JOIN_SPACE { 0u32 } else { f.deadcode_delay(l, v.space) }
         if (delay != NIL && f.heritage_pass <= delay) || (v.flags & (VN_ADDRFORCE | VN_AUTOLIVE_HOLD)) != 0 {
             f.push_consumed(mut work, id, std.u64.MAX)
         }
@@ -215,7 +215,7 @@ pub fn action_dead_code(mut f: Funcdata, l: sleigh.Language) {
     }
     for vn in order {
         let v = f.vars[vn.to_u64()]
-        if !v.is_written() || f.heritage_pass <= f.deadcode_delay(l, v.space) { continue }
+        if !v.is_written() || (v.space != JOIN_SPACE && f.heritage_pass <= f.deadcode_delay(l, v.space)) { continue }
         f.vars[vn.to_u64()].addl &= ~(VA_VACCONSUME | VA_LISCONSUME)
         if (v.addl & VA_VACCONSUME) != 0 {
             if v.consume != 0 || v.size > 8 { continue }
@@ -231,6 +231,8 @@ pub fn action_dead_code(mut f: Funcdata, l: sleigh.Language) {
     f.destroy_dead()
     for vn in order {
         let v = f.vars[vn.to_u64()]
-        if v.is_free() && v.has_no_descend() { f.vars[vn.to_u64()].gone = true }
+        if v.has_no_descend() && (v.is_free() || (v.is_input() && (v.addl & VA_LOCKED_INPUT) == 0)) {
+            f.vars[vn.to_u64()].gone = true
+        }
     }
 }

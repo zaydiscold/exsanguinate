@@ -1,0 +1,257 @@
+/// SplitDatatype from subflow.cc. Associate dcore varnode IDs with dtypes records.
+namespace dflow
+
+pub struct FlowTypes {
+    pub types: dtypes.TypeFactory
+    pub regions: Vec<StringRegion> = []
+    pub strings: Vec<InternalString> = []
+    pub ids: Vec<u32> = []
+    pub partial_roots: Vec<u32> = []
+    pub big: bool = false
+    pub arrays: bool = true
+    pub structures: bool = true
+}
+
+pub fn FlowTypes.new() -> FlowTypes { FlowTypes { types: dtypes.TypeFactory.new(dtypes.DataOrganization {}) } }
+
+pub fn FlowTypes.bind(mut t: FlowTypes, vn: u32, ty: u32) {
+    while t.ids.len() <= vn.to_u64() { t.ids.push(NIL) }
+    t.ids[vn.to_u64()] = ty
+}
+
+pub fn FlowTypes.get(t: FlowTypes, vn: u32) -> u32 {
+    if vn.to_u64() < t.ids.len() { t.ids[vn.to_u64()] } else { NIL }
+}
+
+fn FlowTypes.meta(t: FlowTypes, ty: u32) -> dtypes.Meta {
+    if ty == NIL { .Unknown } else { t.types.get(ty).meta }
+}
+
+fn FlowTypes.size(t: FlowTypes, ty: u32) -> u32 { t.types.get(ty).size.to_u32() }
+
+fn FlowTypes.target(t: FlowTypes, vn: u32) -> u32 {
+    let ty = t.get(vn)
+    if t.meta(ty) != .Ptr && t.meta(ty) != .PtrRel { return NIL }
+    t.types.get(ty).component
+}
+
+fn FlowTypes.value_type(mut t: FlowTypes, f: dcore.Funcdata, op: u32, size: u32) -> u32 fails { dtypes.TypeError } {
+    let ptr = f.input(op, 1)
+    let base = t.target(ptr)
+    if base == NIL { return NIL }
+    let offset = 0i32
+    let ty = t.get(ptr)
+    if t.types.get(ty).kind == .PointerRel {
+        base = t.types.get(ty).parent
+        offset = t.types.get(ty).offset
+    }
+    let m = t.meta(base)
+    let stride = t.types.get(base).align_size.to_u32()
+    if stride > 0 && stride < size && size % stride == 0 &&
+        (m == .Int || m == .Uint || m == .Bool || m == .Float || m == .Ptr) {
+        return t.types.get_type_array((size / stride).to_i32(), base)?
+    }
+    if m != .Struct && m != .Array { return NIL }
+    if offset == 0 && t.size(base) == size { return base }
+    if offset < 0 || offset.to_u32() + size > t.size(base) { return NIL }
+    let part = t.types.get_sub_type(base, offset.to_i64())?
+    if part.type_id != NIL && part.offset == 0 && t.size(part.type_id) == size { return part.type_id }
+    t.types.get_type_partial_struct(base, offset, size.to_i32())?
+}
+
+fn FlowTypes.category(t: FlowTypes, ty: u32) -> u32 {
+    let base = ty
+    if t.meta(base) == .PartialStruct { base = t.types.get(base).parent }
+    match t.meta(base) {
+        .Array => {
+            if !t.arrays { return NIL }
+            let x = t.types.get(base).component
+            if t.meta(x) == .Unknown && t.size(x) == 1 { 2 } else { 1 }
+        },
+        .Struct => if t.structures && (base != ty || t.types.get(base).fields.len() > 1) { 0 } else { NIL },
+        .Int | .Uint | .Unknown => 2,
+        _ => NIL,
+    }
+}
+
+@derive(Copy)
+struct Part { ty: u32, hole: bool = false }
+
+@derive(Copy)
+struct Field { src: u32, dst: u32, off: u32, size: u32 }
+
+fn FlowTypes.component(mut t: FlowTypes, base: u32, off: u32) -> Part fails { dtypes.TypeError } {
+    let ty = base
+    let pos = off.to_i64()
+    loop {
+        let child = t.types.get_sub_type(ty, pos)?
+        if child.type_id == NIL {
+            let n = t.types.get_hole_size(base, off.to_i32())
+            if n <= 0 { return Part { ty: NIL } }
+            let hole = t.types.get_base(std.num.min(n, 8), .Unknown)?
+            return Part { ty: hole, hole: true }
+        }
+        ty = child.type_id
+        pos = child.offset
+        if pos == 0 && t.meta(ty) != .Array { return Part { ty: ty } }
+    }
+}
+
+@derive(Copy)
+struct SplitOptions { constant: bool = false, memory: bool = false }
+
+fn FlowTypes.layout(mut t: FlowTypes, src: u32, dst: u32, width: u32, options: SplitOptions) -> Vec<Field> fails { dtypes.TypeError } {
+    let constant = options.constant
+    let memory = options.memory
+    let a = t.category(src)
+    let b = t.category(dst)
+    if a == NIL || b == NIL || (a == 2 && b == 2) || (!constant && src == dst && t.meta(src) == .Struct) { return [] }
+    if memory && ((a == 1 && b == 2) || (!constant && b == 1 && a != 0)) { return [] }
+    let off = 0u32
+    let fields: Vec<Field> = []
+    while off < width {
+        let x = Part { ty: NIL }
+        let y = Part { ty: NIL }
+        if a != 2 { x = t.component(src, off)? }
+        if b != 2 { y = t.component(dst, off)? }
+        if (a != 2 && x.ty == NIL) || (b != 2 && y.ty == NIL) { return [] }
+        if a == 2 {
+            let n = t.size(y.ty)
+            x.ty = if constant { y.ty } else { t.types.get_base(n.to_i32(), .Unknown)? }
+        } else if b == 2 {
+            let n = t.size(x.ty)
+            y.ty = t.types.get_base(n.to_i32(), .Unknown)?
+        } else {
+            while t.size(x.ty) != t.size(y.ty) {
+                let small = std.num.min(t.size(x.ty), t.size(y.ty))
+                if t.size(x.ty) > small {
+                    if x.hole { x.ty = t.types.get_base(small.to_i32(), .Unknown)? } else { x = t.component(x.ty, 0)? }
+                } else {
+                    if y.hole { y.ty = t.types.get_base(small.to_i32(), .Unknown)? } else { y = t.component(y.ty, 0)? }
+                }
+                if x.ty == NIL || y.ty == NIL { return [] }
+            }
+        }
+        let n = t.size(x.ty)
+        if n == 0 || n + off > width { return [] }
+        fields.push(Field { src: x.ty, dst: y.ty, off: off, size: n })
+        off += n
+        if (a == 2 || b == 2) && (x.hole || y.hole) && (fields.len() == 1 || (off == width && fields.len() == 2)) { return [] }
+    }
+    if fields.len() < 2 { return [] }
+    move fields
+}
+
+fn int_math(c: u8) -> bool { arithmetic(c) && (c < 41 || c > 59) }
+
+fn math_use(f: dcore.Funcdata, vn: u32) -> bool {
+    let uses = f.descendants(vn)
+    for op in uses { if int_math(code(f, op)) { return true } }
+    false
+}
+
+fn FlowTypes.inputs(mut t: FlowTypes, mut f: dcore.Funcdata, vn: u32, op: u32, fields: Vec<Field>) -> Vec<u32> {
+    let v = f.vars[vn.to_u64()]
+    let pc = f.ops[op.to_u64()].seq.pc
+    let k = v.is_constant()
+    let low = v.offset
+    let high = 0u64
+    let n = v.size
+    let c = code(f, v.def)
+    if (c == 17 || c == 62) && f.lone_descend(vn) != NIL && arg(f, v.def, 0).is_constant() && (c == 17 || arg(f, v.def, 1).is_constant()) {
+        k = true
+        for field in fields { if field.size > 8 { k = false } }
+        let x = arg(f, v.def, if c == 17 { 0 } else { 1 })
+        low = x.offset
+        n = x.size
+        if c == 62 { high = arg(f, v.def, 0).offset }
+    }
+    let values: Vec<u32> = []
+    for field in fields {
+        let off = if t.big { v.size - field.off - field.size } else { field.off }
+        let x = NIL
+        if k {
+            let value = 0u64
+            if off >= n { value = shr(high, (off - n).to_u64()) }
+            else {
+                value = shr(low, 8 * off.to_u64())
+                if off + field.size > n { value |= shl(high, 8 * (n - off).to_u64()) }
+            }
+            x = f.new_constant(field.size, value & dcore.calc_mask(field.size))
+        } else {
+            let sub = f.new_op(2, pc)
+            let amount = f.new_constant(4, off.to_u64())
+            f.op_set_opcode(sub, 63)
+            f.op_set_input(sub, vn, 0)
+            f.op_set_input(sub, amount, 1)
+            x = f.new_varnode_out(field.size, v.space, v.offset + field.off.to_u64(), sub)
+            f.op_insert_before(sub, op)
+        }
+        t.bind(x, field.src)
+        values.push(x)
+    }
+    if k && v.is_written() { f.op_destroy(v.def) }
+    move values
+}
+
+fn FlowTypes.outputs(mut t: FlowTypes, mut f: dcore.Funcdata, vn: u32, op: u32, fields: Vec<Field>) -> Vec<u32> {
+    let v = f.vars[vn.to_u64()]
+    let partial = (v.flags & dcore.VN_ADDRTIED) == 0
+    let values: Vec<u32> = []
+    for field in fields {
+        let x = f.new_varnode(field.size, v.space, v.offset + field.off.to_u64())
+        if partial && !v.has_no_descend() { f.vars[x.to_u64()].flags |= dcore.VN_PROTO_PARTIAL }
+        t.bind(x, field.dst)
+        values.push(x)
+    }
+    if v.has_no_descend() { return move values }
+    let pc = f.ops[op.to_u64()].seq.pc
+    let prev = op
+    let x = values[if t.big { 0u64 } else { values.len() - 1 }]
+    for j in 1u64..values.len() {
+        let i = if t.big { j } else { values.len() - j - 1 }
+        let concat = f.new_op(2, pc)
+        f.op_set_opcode(concat, 62)
+        f.op_set_input(concat, x, 0)
+        f.op_set_input(concat, values[i], 1)
+        f.op_insert_after(concat, prev)
+        if j + 1 == values.len() {
+            f.op_set_output(concat, vn)
+            if partial { t.partial_roots.push(vn) }
+        } else {
+            let size = f.vars[x.to_u64()].size + fields[i].size
+            let addr = if t.big { v.offset } else { v.offset + fields[i].off.to_u64() }
+            x = f.new_varnode_out(size, v.space, addr, concat)
+            if partial { f.vars[x.to_u64()].flags |= dcore.VN_PROTO_PARTIAL }
+            prev = concat
+        }
+    }
+    move values
+}
+
+pub fn FlowTypes.split_copy(mut t: FlowTypes, mut f: dcore.Funcdata, op: u32) -> bool fails { dtypes.TypeError } {
+    let src = f.input(op, 0)
+    let dst = out_id(f, op)
+    let v = arg(f, op, 0)
+    let w = output(f, op)
+    if v.is_input() || int_math(code(f, v.def)) || math_use(f, dst) { return false }
+    if (v.flags & dcore.VN_ADDRTIED) != 0 {
+        if (w.flags & dcore.VN_ADDRTIED) != 0 && v.space == w.space && v.offset == w.offset { return false }
+    } else if code(f, v.def) == 2 && f.lone_descend(src) == op { return false }
+    let a = t.get(src)
+    let b = t.get(dst)
+    let fields = t.layout(a, b, v.size, SplitOptions { constant: v.is_constant() })?
+    if fields.is_empty() { return false }
+    let ins = t.inputs(mut f, src, op, fields)
+    let outs = t.outputs(mut f, dst, op, fields)
+    let pc = f.ops[op.to_u64()].seq.pc
+    for i in 0u64..ins.len() {
+        let copy = f.new_op(1, pc)
+        f.op_set_opcode(copy, 1)
+        f.op_set_input(copy, ins[i], 0)
+        f.op_set_output(copy, outs[i])
+        f.op_insert_before(copy, op)
+    }
+    f.op_destroy(op)
+    true
+}
