@@ -197,6 +197,21 @@ fn typed_case(line: str, mut out: std.bytes.Bytes) fails { drules.Unsupported, d
             print_type(t.factory, cast, mut out)
             out.push_str("|")
         }
+        let first = if output(f, index) == NIL { 0i32 } else { -1i32 }
+        let end = f.ops[index.to_u64()].n_ins.to_i32()
+        for i in first..end {
+            let vn = node(f, index, i).to_u64()
+            t.temp[vn] = t.current[vn]
+        }
+        for i in first..end {
+            let ty = t.current[node(f, index, i).to_u64()]
+            for j in first..end {
+                if i == j { continue }
+                let next = t.propagate_type(f, index, i, j, ty)?
+                print_type(t.factory, next, mut out)
+                out.push_str("|")
+            }
+        }
         out.push_str("\n")
         return
     }

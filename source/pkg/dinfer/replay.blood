@@ -182,7 +182,15 @@ fn replay(line: str, mut out: std.bytes.Bytes) {
         dtypes.TypeError.InvalidField => out.push_str("!field"),
         dtypes.TypeError.Redefined => out.push_str("!redefined"),
         dtypes.TypeError.InvalidAlignment => out.push_str("!align"),
-        _ => out.push_str("!unsupported"),
+        drules.Unsupported.NonConvergent => out.push_str("!nonconvergent"),
+        drules.Unsupported.MissingRestart => out.push_str("!restart"),
+        drules.Unsupported.UnknownRule => out.push_str("!rule"),
+        drules.Unsupported.Prototype => out.push_str("!prototype"),
+        drules.Unsupported.AddressSpace => out.push_str("!space"),
+        dtypes.TypeError.InvalidDeclaration { .. } => out.push_str("!declaration"),
+        dtypes.TypeError.UnknownName { .. } => out.push_str("!name"),
+        dtypes.TypeError.InvalidXml => out.push_str("!xml"),
+        dtypes.TypeError.UnsupportedXml => out.push_str("!unsupported-xml"),
     }
     out.push_str("\n")
 }

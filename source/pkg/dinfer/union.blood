@@ -217,8 +217,7 @@ fn ScoreUnionFields.run(mut s: ScoreUnionFields, mut t: Types, f: dcore.Funcdata
     let total = 0u32
     for pass in 0u32..6 {
         if s.trials.is_empty() || total > 256 { break }
-        let pending = s.trials.clone()
-        s.trials.clear()
+        let pending = std.mem.take(mut s.trials)
         for trial in pending {
             total += 1
             if total > 1024 { break }

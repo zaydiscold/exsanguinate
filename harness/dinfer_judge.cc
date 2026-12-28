@@ -142,6 +142,14 @@ void typedCase(istream &in, Funcdata &fd) {
         printType(cout,op->inputTypeLocal(i)); cout << ',';
         printType(cout,op->getOpcode()->getInputCast(op,i,strategy)); cout << '|';
       }
+      int first = op->getOut() ? -1 : 0;
+      auto node = [op](int slot) { return slot<0 ? op->getOut() : op->getIn(slot); };
+      for (int i=first;i<op->numInput();++i) node(i)->setTempType(node(i)->getType());
+      for (int i=first;i<op->numInput();++i) for (int j=first;j<op->numInput();++j) {
+        if (i==j) continue;
+        printType(cout,op->getOpcode()->propagateType(node(i)->getType(),op,node(i),node(j),i,j));
+        cout << '|';
+      }
     } else {
       ActionSetCasts action("analysis");
       action.reset(fd);

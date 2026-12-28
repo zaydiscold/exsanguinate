@@ -1,0 +1,94 @@
+/// Ghidra coreaction.cc and ruleaction.cc integration checks.
+namespace dinfer
+
+test "the seventh changing pass is the last and a fresh function has no pass count" {
+    let f = dcore.Funcdata.new(0, 3, 2)
+    let block = f.new_block(0, 0)
+    let op = f.new_op(1, 0)
+    let v = f.new_constant(4, 1)
+    f.op_set_opcode(op, dcore.CPUI_INT_2COMP)
+    f.op_set_input(op, v, 0)
+    let dst = f.new_unique_out(4, op)
+    f.op_insert_end(op, block)
+    let t = Types.new(dtypes.TypeFactory.new(dtypes.DataOrganization {}))
+    let ok: Result<bool, dtypes.TypeError> = try {
+        t.sync(f)?
+        let unknown = t.current[dst.to_u64()]
+        t.started = false
+        let initial = t.infer(mut f)?
+        assert !initial && t.passes == 0
+        t.started = true
+        for i in 1u32..8 {
+            t.current[dst.to_u64()] = unknown
+            let changed = t.infer(mut f)?
+            assert changed && t.passes == i && !t.exceeded
+        }
+        t.current[dst.to_u64()] = unknown
+        let changed = t.infer(mut f)?
+        .Ok(!changed && t.exceeded && t.current[dst.to_u64()] == unknown)
+    } catch { err => .Err(err) }
+    assert ok is .Ok(true)
+}
+
+test "the registered pool order omits indirect concatenation and gates truncated flow" {
+    let t = Types.new(dtypes.TypeFactory.new(dtypes.DataOrganization {}))
+    assert t.rules_for(.Pointer, 61).is_empty()
+    assert t.rules_for(.Main, 8) == ["RuleFuncPtrEncoding"]
+    t.spaces.insert(3, Space { truncated: true })
+    assert t.rules_for(.Main, 8) == ["RulePtrFlow", "RuleFuncPtrEncoding"]
+    assert t.rules_for(.Pointer, 2) == ["RuleStructOffset0", "RuleLoadVarnode"]
+    assert t.rules_for(.Pointer, 19) == ["RulePushPtr", "RulePtrArith"]
+    assert t.rules_for(.Cleanup, 17) == ["RuleExtensionPush", "RulePieceStructure"]
+}
+
+test "a load resolves the call stack placeholder in byte units and removes the temporary" {
+    let f = dcore.Funcdata.new(0, 3, 2)
+    let block = f.new_block(0, 0)
+    let op = f.new_op(2, 0)
+    f.op_set_opcode(op, 2)
+    let space = f.new_constant(8, 3)
+    let addr = f.new_constant(4, 12)
+    f.op_set_input(op, space, 0)
+    f.op_set_input(op, addr, 1)
+    let v = f.new_unique_out(1, op)
+    f.vars[v.to_u64()].addl |= dcore.VA_SPACEBASE_PLACEHOLDER
+    f.op_insert_end(op, block)
+    let call = f.new_op(2, 1)
+    f.op_set_opcode(call, 7)
+    let dest = f.new_constant(4, 256)
+    f.op_set_input(call, dest, 0)
+    f.op_set_input(call, v, 1)
+    f.op_insert_end(call, block)
+    f.calls.push(dcore.CallSpec { op: call, entry: 256, symbol: NIL, placeholder: 1 })
+    let t = Types.new(dtypes.TypeFactory.new(dtypes.DataOrganization {}))
+    t.spaces.insert(3, Space { word: 2 })
+    let result = t.memory(mut f, op)
+    assert result is .Ok(1)
+    assert f.calls[0].stack_offset == .Some(24u64) && f.calls[0].placeholder == NIL
+    assert f.vars[v.to_u64()].gone && f.ops[call.to_u64()].n_ins == 1
+}
+
+test "initial pointer pool recognizes a register relative stack load before type recovery" {
+    let f = dcore.Funcdata.new(0, 3, 2)
+    let b = f.new_block(0, 1)
+    let raw = f.new_varnode(4, 4, 32)
+    let reg = f.set_input_varnode(raw)
+    f.vars[reg.to_u64()].flags |= dcore.VN_SPACEBASE
+    f.stack_pointer = f.vars[reg.to_u64()].storage()
+    let load = f.new_op(2, 1)
+    f.op_set_opcode(load, 2)
+    f.op_insert_end(load, b)
+    let space = f.new_constant(8, 3)
+    let c = f.new_constant(4, 20)
+    let address = before(mut f, load, 19, reg, c, NIL)
+    f.op_set_input(load, space, 0)
+    f.op_set_input(load, address, 1)
+    let _ = f.new_unique_out(4, load)
+    for name in ["RulePushPtr", "RulePtrArith", "RuleStructOffset0"] {
+        assert lookup(name) is .Some(_)
+    }
+    let result = plain_memory(mut f, load)
+    assert result is .Ok(1)
+    assert code(f, load) == 1
+    assert arg(f, load, 0).space == dcore.STACK_SPACE && arg(f, load, 0).offset == 20
+}

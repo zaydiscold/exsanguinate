@@ -36,6 +36,21 @@ pub fn Types.apply_rule(mut t: Types, mut f: dcore.Funcdata, name: str, op: u32)
 
 fn plain_memory(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
     let t = Types.new(dtypes.TypeFactory.new(dtypes.DataOrganization {}))
+    let sp = f.stack_pointer
+    if sp.space != NIL {
+        t.spaces.insert(dcore.STACK_SPACE, Space { address_size: sp.size, contained: f.code_space })
+        let addr = arg(f, op, 1)
+        let id = if code(f, addr.def) == 67 { f.input(addr.def, 2) } else { f.input(op, 1) }
+        let def = f.vars[id.to_u64()].def
+        let count = if code(f, def) == 19 { 2u32 } else { 1u32 }
+        for i in 0u32..count {
+            let candidate = if count == 2 { f.input(def, i) } else { id }
+            let v = f.vars[candidate.to_u64()]
+            if v.space == sp.space && v.offset == sp.offset && v.size == sp.size && base(v) && v.is_input() {
+                t.bases.insert(candidate, dcore.STACK_SPACE)
+            }
+        }
+    }
     t.memory(mut f, op)
 }
 
@@ -51,6 +66,8 @@ pub fn lookup(name: str) -> Option<drules.Rule> {
         "RulePtrsubUndo" => .Some(drules.Rule.new(name, [66], before_recovery)),
         "RuleSegment" => .Some(drules.Rule.new(name, [67], initial_segment)),
         "RulePiecePathology" => .Some(drules.Rule.new(name, [62], initial_piece)),
+        "RulePushPtr" | "RulePtrArith" => .Some(drules.Rule.new(name, [19], before_recovery)),
+        "RuleStructOffset0" => .Some(drules.Rule.new(name, [2, 3], before_recovery)),
         "RuleLoadVarnode" => .Some(drules.Rule.new(name, [2], plain_memory)),
         "RuleStoreVarnode" => .Some(drules.Rule.new(name, [3], plain_memory)),
         "RuleMultNegOne" => .Some(drules.Rule.new(name, [32], mult_neg_one)),
@@ -80,6 +97,7 @@ fn initial_segment(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsuppo
 
 fn initial_piece(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
     let t = Types.new(dtypes.TypeFactory.new(dtypes.DataOrganization { big_endian: f.big }))
+    t.return_locked = f.output_locked
     for c in f.calls {
         t.calls.insert(c.op, dtypes.Prototype {})
         t.input_active.insert(c.op, !c.input_recovered)
@@ -97,8 +115,7 @@ pub fn Types.rules_for(t: Types, pool: Pool, opc: u8) -> Vec<str> {
     let result: Vec<str> = []
     match pool {
         .Main => {
-            let truncations = false
-            for space in t.spaces.values() { if space.truncated { truncations = true; break } }
+            let truncations = for space in t.spaces.values() { if space.truncated { break true } } else { false }
             if truncations {
                 match opc {
                     3 | 2 | 1 | 60 | 61 | 19 | 8 | 6 | 66 | 65 => result.push("RulePtrFlow"),

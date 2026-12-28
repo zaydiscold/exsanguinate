@@ -96,3 +96,24 @@ fn through_parent(dt: dtypes.TypeFactory, id: u32) -> bool {
         (dt.get(p.component).meta != .Struct || dt.get(p.component).size == 0) &&
         p.offset >= 0 && p.offset < dt.get(p.parent).size
 }
+
+/// Import address units and match input registers to their spacebase spaces.
+/// dcore uses STACK_SPACE as its internal id for the architecture's stack space.
+pub fn Types.configure_spaces(mut t: Types, f: dcore.Funcdata, arch: dproto.Architecture) {
+    t.spaces.clear()
+    t.bases.clear()
+    for i in 0..arch.spaces.len() {
+        let sp = arch.spaces[i]
+        let id = if i.to_u32() == arch.stack_space { dcore.STACK_SPACE } else { i.to_u32() }
+        t.spaces.insert(id, Space { word: sp.word_size.to_u32(), address_size: sp.address_size.to_u32(),
+            contained: sp.backing_space, truncated: sp.truncated })
+        if sp.backing_space == NIL { continue }
+        let reg = sp.base_register
+        for j in 0..f.vars.len() {
+            let v = f.vars[j]
+            if !v.gone && v.is_input() && base(v) && v.space == reg.space && v.offset == reg.offset && v.size == reg.size.to_u32() {
+                t.bases.insert(j.to_u32(), id)
+            }
+        }
+    }
+}
