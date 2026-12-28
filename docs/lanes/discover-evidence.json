@@ -1,0 +1,863 @@
+{
+  "blind": {
+    "arm64-O0": {
+      "extras": {
+        "pointer-table": 83
+      },
+      "ghidra": [
+        1160,
+        3,
+        0
+      ],
+      "hits": {
+        "after-terminator": 1,
+        "pattern": 368,
+        "pointer-table": 4,
+        "reachable-call": 769
+      },
+      "misses": 21
+    },
+    "arm64-O1": {
+      "extras": {
+        "pointer-table": 83
+      },
+      "ghidra": [
+        632,
+        91,
+        6
+      ],
+      "hits": {
+        "after-terminator": 61,
+        "pattern": 287,
+        "pointer-table": 4,
+        "reachable-call": 248,
+        "return-pattern": 3,
+        "tail-branch": 7
+      },
+      "misses": 113
+    },
+    "arm64-O2": {
+      "extras": {
+        "pointer-table": 83
+      },
+      "ghidra": [
+        631,
+        93,
+        5
+      ],
+      "hits": {
+        "after-terminator": 63,
+        "pattern": 301,
+        "reachable-call": 238,
+        "return-pattern": 4,
+        "tail-branch": 6
+      },
+      "misses": 112
+    },
+    "arm64-Os": {
+      "extras": {
+        "pointer-table": 72
+      },
+      "ghidra": [
+        742,
+        77,
+        2
+      ],
+      "hits": {
+        "after-terminator": 66,
+        "pattern": 276,
+        "pointer-table": 4,
+        "reachable-call": 338,
+        "return-pattern": 2,
+        "tail-branch": 12
+      },
+      "misses": 121
+    },
+    "x86_64-O0": {
+      "extras": {
+        "pointer-table": 83
+      },
+      "ghidra": [
+        1161,
+        2,
+        0
+      ],
+      "hits": {
+        "pattern": 412,
+        "pointer-table": 4,
+        "reachable-call": 726
+      },
+      "misses": 21
+    },
+    "x86_64-O1": {
+      "extras": {
+        "after-terminator": 1,
+        "pointer-table": 83
+      },
+      "ghidra": [
+        701,
+        23,
+        6
+      ],
+      "hits": {
+        "after-terminator": 25,
+        "pattern": 352,
+        "pointer-table": 4,
+        "reachable-call": 233,
+        "tail-branch": 8
+      },
+      "misses": 102
+    },
+    "x86_64-O2": {
+      "extras": {
+        "after-terminator": 1,
+        "pointer-table": 83
+      },
+      "ghidra": [
+        691,
+        33,
+        7
+      ],
+      "hits": {
+        "after-terminator": 22,
+        "pattern": 373,
+        "reachable-call": 218,
+        "tail-branch": 6
+      },
+      "misses": 105
+    },
+    "x86_64-Os": {
+      "extras": {
+        "after-terminator": 1,
+        "pointer-table": 82
+      },
+      "ghidra": [
+        809,
+        10,
+        104
+      ],
+      "hits": {
+        "after-terminator": 8,
+        "pattern": 364,
+        "pointer-table": 4,
+        "reachable-call": 319,
+        "tail-branch": 17
+      },
+      "misses": 107
+    }
+  },
+  "final": {
+    "arm64-O0": {
+      "development_causes": {
+        "duplicate symbol": 26,
+        "other": 1
+      },
+      "extra_with_symbol": {
+        "pattern": 1,
+        "reachable-call": 25
+      },
+      "extras": {
+        "after-terminator": 1,
+        "pattern": 1,
+        "reachable-call": 25
+      },
+      "ghidra": [
+        3773,
+        13,
+        26
+      ],
+      "hits": {
+        "after-terminator": 11,
+        "pattern": 641,
+        "pointer-table": 438,
+        "reachable-call": 2696
+      },
+      "misses": 0
+    },
+    "arm64-O1": {
+      "development_causes": {
+        "duplicate symbol": 1,
+        "other": 1
+      },
+      "extra_with_symbol": {
+        "reachable-call": 1
+      },
+      "extras": {
+        "after-terminator": 1,
+        "reachable-call": 1
+      },
+      "ghidra": [
+        1735,
+        508,
+        30
+      ],
+      "hits": {
+        "after-terminator": 188,
+        "pattern": 384,
+        "pointer-table": 499,
+        "reachable-call": 1030,
+        "return-pattern": 14,
+        "tail-branch": 26
+      },
+      "misses": 102
+    },
+    "arm64-O2": {
+      "development_causes": {
+        "duplicate symbol": 1,
+        "other": 1
+      },
+      "extra_with_symbol": {
+        "reachable-call": 1
+      },
+      "extras": {
+        "after-terminator": 1,
+        "reachable-call": 1
+      },
+      "ghidra": [
+        1726,
+        510,
+        20
+      ],
+      "hits": {
+        "after-terminator": 181,
+        "pattern": 382,
+        "pointer-table": 493,
+        "reachable-call": 1029,
+        "return-pattern": 16,
+        "tail-branch": 21
+      },
+      "misses": 114
+    },
+    "arm64-Os": {
+      "development_causes": {
+        "duplicate symbol": 2,
+        "other": 1
+      },
+      "extra_with_symbol": {
+        "reachable-call": 2
+      },
+      "extras": {
+        "after-terminator": 1,
+        "reachable-call": 2
+      },
+      "ghidra": [
+        2007,
+        453,
+        14
+      ],
+      "hits": {
+        "after-terminator": 171,
+        "pattern": 332,
+        "pointer-table": 477,
+        "reachable-call": 1290,
+        "return-pattern": 13,
+        "tail-branch": 70
+      },
+      "misses": 107
+    },
+    "x86_64-O0": {
+      "development_causes": {
+        "duplicate symbol": 26,
+        "other": 1
+      },
+      "extra_with_symbol": {
+        "pattern": 1,
+        "reachable-call": 25
+      },
+      "extras": {
+        "after-terminator": 1,
+        "pattern": 1,
+        "reachable-call": 25
+      },
+      "ghidra": [
+        3766,
+        20,
+        26
+      ],
+      "hits": {
+        "pattern": 692,
+        "pointer-table": 441,
+        "reachable-call": 2653
+      },
+      "misses": 0
+    },
+    "x86_64-O1": {
+      "development_causes": {
+        "duplicate symbol": 1
+      },
+      "extra_with_symbol": {
+        "reachable-call": 1
+      },
+      "extras": {
+        "reachable-call": 1
+      },
+      "ghidra": [
+        2130,
+        117,
+        19
+      ],
+      "hits": {
+        "after-terminator": 71,
+        "pattern": 580,
+        "pointer-table": 499,
+        "reachable-call": 999,
+        "tail-branch": 30
+      },
+      "misses": 68
+    },
+    "x86_64-O2": {
+      "development_causes": {
+        "duplicate symbol": 1,
+        "other": 1
+      },
+      "extra_with_symbol": {
+        "reachable-call": 1
+      },
+      "extras": {
+        "pattern": 1,
+        "reachable-call": 1
+      },
+      "ghidra": [
+        2122,
+        117,
+        19
+      ],
+      "hits": {
+        "after-terminator": 71,
+        "pattern": 574,
+        "pointer-table": 495,
+        "reachable-call": 995,
+        "tail-branch": 28
+      },
+      "misses": 76
+    },
+    "x86_64-Os": {
+      "development_causes": {
+        "duplicate symbol": 2,
+        "other": 2
+      },
+      "extra_with_symbol": {
+        "reachable-call": 2
+      },
+      "extras": {
+        "after-terminator": 1,
+        "pattern": 1,
+        "reachable-call": 2
+      },
+      "ghidra": [
+        2397,
+        67,
+        10
+      ],
+      "hits": {
+        "after-terminator": 52,
+        "pattern": 535,
+        "pointer-table": 480,
+        "reachable-call": 1270,
+        "tail-branch": 59
+      },
+      "misses": 68
+    }
+  },
+  "initial": {
+    "arm64-O0": {
+      "development_causes": {
+        "duplicate symbol": 26,
+        "non-pointer": 4,
+        "other": 4
+      },
+      "extra_with_symbol": {
+        "pattern": 1,
+        "reachable-call": 25
+      },
+      "extras": {
+        "after-terminator": 4,
+        "pattern": 1,
+        "pointer-table": 4,
+        "reachable-call": 25
+      },
+      "ghidra": [
+        3773,
+        13,
+        26
+      ],
+      "hits": {
+        "after-terminator": 11,
+        "pattern": 639,
+        "pointer-table": 438,
+        "reachable-call": 2695
+      },
+      "misses": 3
+    },
+    "arm64-O1": {
+      "development_causes": {
+        "case": 35,
+        "conditional": 155,
+        "duplicate symbol": 1,
+        "non-pointer": 7,
+        "other": 3
+      },
+      "extra_with_symbol": {
+        "reachable-call": 1
+      },
+      "extras": {
+        "after-terminator": 99,
+        "pattern": 7,
+        "pointer-table": 7,
+        "reachable-call": 1,
+        "return-pattern": 87
+      },
+      "ghidra": [
+        1735,
+        508,
+        30
+      ],
+      "hits": {
+        "after-terminator": 201,
+        "pattern": 260,
+        "pointer-table": 499,
+        "reachable-call": 1026,
+        "return-pattern": 15,
+        "tail-branch": 27
+      },
+      "misses": 215
+    },
+    "arm64-O2": {
+      "development_causes": {
+        "case": 27,
+        "conditional": 161,
+        "duplicate symbol": 1,
+        "non-pointer": 6,
+        "other": 2
+      },
+      "extra_with_symbol": {
+        "reachable-call": 1
+      },
+      "extras": {
+        "after-terminator": 82,
+        "pattern": 7,
+        "pointer-table": 6,
+        "reachable-call": 1,
+        "return-pattern": 101
+      },
+      "ghidra": [
+        1726,
+        510,
+        20
+      ],
+      "hits": {
+        "after-terminator": 199,
+        "pattern": 246,
+        "pointer-table": 493,
+        "reachable-call": 1027,
+        "return-pattern": 15,
+        "tail-branch": 24
+      },
+      "misses": 232
+    },
+    "arm64-Os": {
+      "development_causes": {
+        "case": 14,
+        "conditional": 97,
+        "duplicate symbol": 2,
+        "non-pointer": 3,
+        "other": 2
+      },
+      "extra_with_symbol": {
+        "reachable-call": 2
+      },
+      "extras": {
+        "after-terminator": 66,
+        "pattern": 1,
+        "pointer-table": 3,
+        "reachable-call": 2,
+        "return-pattern": 46
+      },
+      "ghidra": [
+        2007,
+        453,
+        14
+      ],
+      "hits": {
+        "after-terminator": 181,
+        "pattern": 258,
+        "pointer-table": 477,
+        "reachable-call": 1281,
+        "return-pattern": 17,
+        "tail-branch": 70
+      },
+      "misses": 176
+    },
+    "x86_64-O0": {
+      "development_causes": {
+        "duplicate symbol": 26,
+        "non-pointer": 84,
+        "other": 1
+      },
+      "extra_with_symbol": {
+        "pattern": 1,
+        "reachable-call": 25
+      },
+      "extras": {
+        "after-terminator": 1,
+        "pattern": 1,
+        "pointer-table": 84,
+        "reachable-call": 25
+      },
+      "ghidra": [
+        3766,
+        20,
+        26
+      ],
+      "hits": {
+        "pattern": 674,
+        "pointer-table": 441,
+        "reachable-call": 2616
+      },
+      "misses": 55
+    },
+    "x86_64-O1": {
+      "development_causes": {
+        "case": 10,
+        "conditional": 36,
+        "duplicate symbol": 1,
+        "non-pointer": 58,
+        "other": 2
+      },
+      "extra_with_symbol": {
+        "reachable-call": 1
+      },
+      "extras": {
+        "after-terminator": 37,
+        "pattern": 11,
+        "pointer-table": 58,
+        "reachable-call": 1
+      },
+      "ghidra": [
+        2130,
+        117,
+        19
+      ],
+      "hits": {
+        "after-terminator": 73,
+        "pattern": 465,
+        "pointer-table": 499,
+        "reachable-call": 937,
+        "tail-branch": 27
+      },
+      "misses": 246
+    },
+    "x86_64-O2": {
+      "development_causes": {
+        "case": 11,
+        "conditional": 42,
+        "duplicate symbol": 1,
+        "non-pointer": 66
+      },
+      "extra_with_symbol": {
+        "reachable-call": 1
+      },
+      "extras": {
+        "after-terminator": 41,
+        "pattern": 12,
+        "pointer-table": 66,
+        "reachable-call": 1
+      },
+      "ghidra": [
+        2122,
+        117,
+        19
+      ],
+      "hits": {
+        "after-terminator": 73,
+        "pattern": 442,
+        "pointer-table": 495,
+        "reachable-call": 935,
+        "tail-branch": 23
+      },
+      "misses": 271
+    },
+    "x86_64-Os": {
+      "development_causes": {
+        "case": 4,
+        "conditional": 26,
+        "duplicate symbol": 2,
+        "non-pointer": 50,
+        "other": 1
+      },
+      "extra_with_symbol": {
+        "reachable-call": 2
+      },
+      "extras": {
+        "after-terminator": 26,
+        "pattern": 5,
+        "pointer-table": 50,
+        "reachable-call": 2
+      },
+      "ghidra": [
+        2397,
+        67,
+        10
+      ],
+      "hits": {
+        "after-terminator": 52,
+        "pattern": 474,
+        "pointer-table": 480,
+        "reachable-call": 1221,
+        "tail-branch": 56
+      },
+      "misses": 181
+    }
+  },
+  "ordinary": {
+    "arm64-O0": {
+      "extras": {
+        "reachable-call": 8
+      },
+      "ghidra": [
+        458,
+        10,
+        8
+      ],
+      "hits": {
+        "after-terminator": 7,
+        "pattern": 275,
+        "reachable-call": 186
+      },
+      "misses": 0
+    },
+    "arm64-O1": {
+      "extras": {},
+      "ghidra": [
+        173,
+        174,
+        7
+      ],
+      "hits": {
+        "after-terminator": 123,
+        "pattern": 134,
+        "reachable-call": 45,
+        "return-pattern": 5,
+        "tail-branch": 3
+      },
+      "misses": 37
+    },
+    "arm64-O2": {
+      "extras": {},
+      "ghidra": [
+        174,
+        174,
+        6
+      ],
+      "hits": {
+        "after-terminator": 124,
+        "pattern": 133,
+        "reachable-call": 46,
+        "return-pattern": 4,
+        "tail-branch": 3
+      },
+      "misses": 38
+    },
+    "arm64-Os": {
+      "extras": {},
+      "ghidra": [
+        194,
+        175,
+        6
+      ],
+      "hits": {
+        "after-terminator": 130,
+        "pattern": 133,
+        "reachable-call": 61,
+        "return-pattern": 2,
+        "tail-branch": 4
+      },
+      "misses": 39
+    },
+    "x86_64-O0": {
+      "extras": {
+        "reachable-call": 8
+      },
+      "ghidra": [
+        387,
+        75,
+        8
+      ],
+      "hits": {
+        "pattern": 282,
+        "reachable-call": 180
+      },
+      "misses": 0
+    },
+    "x86_64-O1": {
+      "extras": {
+        "after-terminator": 44,
+        "pattern": 1
+      },
+      "ghidra": [
+        239,
+        107,
+        3
+      ],
+      "hits": {
+        "after-terminator": 25,
+        "pattern": 251,
+        "reachable-call": 42,
+        "tail-branch": 4
+      },
+      "misses": 24
+    },
+    "x86_64-O2": {
+      "extras": {
+        "after-terminator": 44,
+        "pattern": 1
+      },
+      "ghidra": [
+        233,
+        115,
+        0
+      ],
+      "hits": {
+        "after-terminator": 27,
+        "pattern": 245,
+        "reachable-call": 43,
+        "tail-branch": 4
+      },
+      "misses": 29
+    },
+    "x86_64-Os": {
+      "extras": {},
+      "ghidra": [
+        346,
+        22,
+        0
+      ],
+      "hits": {
+        "after-terminator": 15,
+        "pattern": 267,
+        "reachable-call": 57,
+        "tail-branch": 8
+      },
+      "misses": 21
+    }
+  },
+  "v2": {
+    "arm64-O0": {
+      "extras": {
+        "reachable-call": 10
+      },
+      "ghidra": [
+        444,
+        2,
+        10
+      ],
+      "hits": {
+        "after-terminator": 1,
+        "pattern": 429,
+        "reachable-call": 16
+      },
+      "misses": 0
+    },
+    "arm64-O1": {
+      "extras": {},
+      "ghidra": [
+        21,
+        409,
+        0
+      ],
+      "hits": {
+        "after-terminator": 394,
+        "pattern": 23,
+        "return-pattern": 5,
+        "section-start": 1
+      },
+      "misses": 7
+    },
+    "arm64-O2": {
+      "extras": {},
+      "ghidra": [
+        20,
+        410,
+        0
+      ],
+      "hits": {
+        "after-terminator": 391,
+        "pattern": 22,
+        "return-pattern": 7,
+        "section-start": 1
+      },
+      "misses": 9
+    },
+    "arm64-Os": {
+      "extras": {},
+      "ghidra": [
+        23,
+        409,
+        0
+      ],
+      "hits": {
+        "after-terminator": 383,
+        "pattern": 25,
+        "reachable-call": 1,
+        "return-pattern": 8,
+        "section-start": 1
+      },
+      "misses": 14
+    },
+    "x86_64-O0": {
+      "extras": {
+        "reachable-call": 13
+      },
+      "ghidra": [
+        447,
+        6,
+        13
+      ],
+      "hits": {
+        "pattern": 430,
+        "reachable-call": 23
+      },
+      "misses": 0
+    },
+    "x86_64-O1": {
+      "extras": {},
+      "ghidra": [
+        418,
+        12,
+        0
+      ],
+      "hits": {
+        "after-terminator": 5,
+        "pattern": 424
+      },
+      "misses": 1
+    },
+    "x86_64-O2": {
+      "extras": {},
+      "ghidra": [
+        418,
+        12,
+        3
+      ],
+      "hits": {
+        "after-terminator": 6,
+        "pattern": 423
+      },
+      "misses": 1
+    },
+    "x86_64-Os": {
+      "extras": {},
+      "ghidra": [
+        423,
+        9,
+        2
+      ],
+      "hits": {
+        "after-terminator": 6,
+        "pattern": 423,
+        "reachable-call": 1
+      },
+      "misses": 2
+    }
+  }
+}

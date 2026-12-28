@@ -35,7 +35,8 @@ pub struct Image {
     pub listed: bool
     /// Public entry records can be present without a complete start table.
     pub exports: Vec<u64> = []
-    pub islands: Vec<(u64, u64)> = []
+    pub islands: Vec<(u64, u64, u32)> = []
+    pub chained: bool = false
     pub rebases: Map<u64, u64> = Map.new()
 }
 
@@ -378,11 +379,12 @@ priv fn macho_tables(bytes: [u8], file: binfmt.Mach64File, mut im: Image) {
             for j in 0u64..b.len / 8 {
                 let offset = u32_at(b, j * 8).to_u64()
                 let size = (u32_at(b, j * 8 + 4) & 65535).to_u64()
-                if offset <= std.u64.MAX - im.base { im.islands.push((im.base + offset, size)) }
+                if offset <= std.u64.MAX - im.base { im.islands.push((im.base + offset, size, u32_at(b, j * 8 + 4) >> 16)) }
             }
         }
     }
     let .Some(fix) = file.chained_fixups else { return }
+    im.chained = fix.datasize != 0
     let b = part(slice, fix.dataoff.to_u64(), fix.datasize.to_u64())
     if b.len < 28 || u32_at(b, 0) != 0 { return }
     let start = u32_at(b, 4).to_u64()

@@ -310,7 +310,7 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
                 if command == "sigs" { return sig_listing(im, bytes)? }
                 if command == "decomp" { return decomp_listing(im, bytes, place)? }
                 if command == "ssa" { return ssa_listing(im, bytes, place)? }
-                if command == "functions" { print_functions(im, bytes)? } else if command == "lift" { return lift_listing(im, bytes, place)? } else { return disasm(im, bytes, place)? }
+                if command == "functions" { print_functions(im, bytes, place == "--evidence")? } else if command == "lift" { return lift_listing(im, bytes, place)? } else { return disasm(im, bytes, place)? }
             },
             _ => { std.sys.Stdio.eprintln("exsanguinate: unknown command: ${command}"); return 2 },
         }

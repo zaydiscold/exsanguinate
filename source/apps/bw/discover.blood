@@ -12,7 +12,7 @@ struct Search {
 
 fn discover(im: Image, bytes: [u8], mut starts: Vec<u64>, mut patterns: Map<u64, str>, move regions: Vec<VisitRegion>) {
     let s = Search { regions: move regions, decoder: Lifter.silent(), inst: Lifted.new() }
-    for (addr, size) in im.islands {
+    for (addr, size, _) in im.islands {
         let r = im.exec_region(addr) ?? continue
         let off = addr - im.regions[r].addr
         for i in 0u64..size {
@@ -36,12 +36,13 @@ fn discover(im: Image, bytes: [u8], mut starts: Vec<u64>, mut patterns: Map<u64,
         let area = im.regions[r]
         if !area.exec || !(area.name == "__TEXT,__text" || area.name == ".text" || area.name == "text" || area.name.starts_with(".text.")) { continue }
         let code = im.code(bytes, r)
+        let internal = block_targets(im, bytes, code, area.addr, s.regions[r].seen)
         let step: u64 = if im.arch == Arch.A64 { 4 } else { 1 }
         let at: u64 = 0
         while at < code.len {
-            if s.regions[r].seen[at] == 0 {
+            if s.regions[r].seen[at] == 0 && internal[at] == 0 {
                 let pc = area.addr + at
-                let why = gap(im.arch, code, at, pc, s.regions[r].seen, im.entry is .None)
+                let why = gap(im.arch, code, at, pc, s.regions[r].seen, im.entry is .None, im.kind == "Mach-O 64")
                 if why.len > 0 {
                     s.work.push((pc, why.clone()))
                     s.drain(im, bytes, mut starts, mut patterns)
@@ -65,8 +66,15 @@ priv fn Search.tables(mut s: Search, im: Image, bytes: [u8]) {
         let stride: u64 = if offsets { 4 } else { 8 }
         let previous: Option<u64> = .None
         for i in 0u64..b.len / stride {
+            let slot = im.regions[r].addr + i * stride
+            // With chained fixups, a raw integer is not a pointer unless the
+            // loader actually rebases this slot. Initializer offsets are relative.
+            if !offsets && im.chained && !im.rebases.contains(slot) {
+                previous = .None
+                continue
+            }
             let addr = if offsets { im.base.wrapping_add(std.bytes.load_u32_le(b, i * stride).to_u64()) }
-                else { im.rebases.get(im.regions[r].addr + i * stride) ?? std.bytes.load_u64_le(b, i * stride) }
+                else { im.rebases.get(slot) ?? std.bytes.load_u64_le(b, i * stride) }
             if addr == 0 || im.arch == Arch.A64 && (addr & 3) != 0 || im.exec_region(addr) is .None {
                 previous = .None
                 continue
@@ -189,7 +197,7 @@ priv fn frame_header(arch: Arch, bytes: [u8], at: u64) -> bool {
         word == 0xd503237f || word == 0xd503233f || word == 0xd503245f
 }
 
-priv fn gap(arch: Arch, code: [u8], at: u64, pc: u64, seen: Vec<u8>, no_entry: bool) -> str {
+priv fn gap(arch: Arch, code: [u8], at: u64, pc: u64, seen: Vec<u8>, no_entry: bool, macho: bool) -> str {
     let frame = frame_header(arch, code, at)
     if arch == Arch.A64 {
         if code.len - at < 4 { return "" }
@@ -197,7 +205,7 @@ priv fn gap(arch: Arch, code: [u8], at: u64, pc: u64, seen: Vec<u8>, no_entry: b
         if w == 0 || w == 0xd503201f || w == 0xffffffff { return "" }
     } else {
         if code[at] == 0 || code[at] == 0xcc || code[at] == 0x90 { return "" }
-        if !frame && (pc & 15) != 0 {
+        if !frame && at != 0 && (pc & 15) != 0 {
             if at == 0 || code[at - 1] != 0xc3 || seen[at - 1] != 3 { return "" }
             // A bare RET at an entry is weak evidence for unaligned code after it.
             if !no_entry && (at < 2 || seen[at - 2] != 1 || !(code[at - 2] == 0x5d || code[at - 2] == 0xc9)) { return "" }
@@ -210,6 +218,18 @@ priv fn gap(arch: Arch, code: [u8], at: u64, pc: u64, seen: Vec<u8>, no_entry: b
     }
     if at == 0 { return if frame { "pattern" } else if no_entry { "section-start" } else { "" } }
     if frame && after_return(arch, code, at, seen, false) { return "pattern" }
+    if macho && arch == Arch.X64 && frame && std.bytes.load_u32_le(code, at) == 0xe5894855 {
+        // A linear decode can lose alignment in a zero-filled gap. Check for
+        // a conditional fallthrough ending exactly at this prologue too.
+        if at >= 2 && (code[at - 2] & 0xf0) == 0x70 { return "" }
+        if at >= 6 && code[at - 6] == 0x0f && (code[at - 5] & 0xf0) == 0x80 { return "" }
+        return "pattern"
+    }
+    if macho && arch == Arch.A64 && at >= 4 {
+        let prev = std.bytes.load_u32_le(code, at - 4)
+        if frame && ((prev & 0x7c000000) == 0x14000000 || (prev & 0xfffffc1f) == 0xd61f0000 ||
+            prev == 0xd503201f || prev == 0) { return "pattern" }
+    }
     let reached = after_return(arch, code, at, seen, true)
     if reached || arch == Arch.A64 && no_entry && at >= 4 && seen[at - 4] == 0 && std.bytes.load_u32_le(code, at - 4) == 0xd65f03c0 {
         if arch == Arch.X64 && code[at] == 0xe8 || arch == Arch.A64 &&
@@ -257,4 +277,105 @@ priv fn after_return(arch: Arch, bytes: [u8], at: u64, seen: Vec<u8>, reached: b
         if i == at { return true }
     }
     false
+}
+
+/// A gap can be a case block or a conditional destination even if the containing
+/// function was never found. This pass only vetoes guesses. It cannot make a seed.
+priv fn block_targets(im: Image, bytes: [u8], code: [u8], base: u64, seen: Vec<u8>) -> Vec<u8> {
+    let targets: Vec<u8> = Vec.filled(code.len, 0u8)
+    if im.arch == Arch.A64 {
+        for i in 0u64..code.len / 4 {
+            let at = i * 4
+            let w = std.bytes.load_u32_le(code, at)
+            let kind = w & 0x7e000000
+            if (w & 0xff000010) == 0x54000000 || kind == 0x34000000 || kind == 0x36000000 {
+                let delta = if kind == 0x36000000 { sext((w >> 5) & 0x3fff, 14) } else { sext((w >> 5) & 0x7ffff, 19) }
+                let to = at.wrapping_add((delta * 4).to_u64())
+                if to < code.len { targets[to] = 1 }
+                if at + 4 < code.len { targets[at + 4] = 1 }
+            } else if (w & 0xfffffc1f) == 0xd61f0000 {
+                arm_cases(im, bytes, code, base, at, mut targets)
+            }
+        }
+        return move targets
+    }
+    for (addr, size, kind) in im.islands {
+        // DICE_KIND_JUMP_TABLE32 has signed offsets from the table base.
+        if kind != 4 || addr < base || addr - base >= code.len || size > code.len - (addr - base) { continue }
+        for j in 0u64..size / 4 {
+            let rel = sext(std.bytes.load_u32_le(code, addr - base + j * 4), 32)
+            let to = (addr - base).wrapping_add(rel.to_u64())
+            if to < code.len { targets[to] = 1 }
+        }
+    }
+    let d = X86.new()
+    d.silent = true
+    let at: u64 = 0
+    while at < code.len {
+        if seen[at] == 8 { at += 1; continue }
+        let n = d.decode(code, at, base + at)
+        if n == 0 { at += 1; continue }
+        if (d.op & 0xf0) == 0x70 || d.op == 0x0f && (d.op2 & 0xf0) == 0x80 {
+            if d.dest >= base && d.dest - base < code.len { targets[d.dest - base] = 1 }
+            // Shrink wrapping can put the frame setup on the slow path only.
+            if at + n < code.len { targets[at + n] = 1 }
+        }
+        at += n
+    }
+    move targets
+}
+
+/// Compact arm64 switch. A checked selector indexes a byte or halfword table,
+/// then ADD scales the entry by four relative to the first case.
+priv fn arm_cases(im: Image, bytes: [u8], code: [u8], base: u64, at: u64, mut targets: Vec<u8>) {
+    if at < 24 { return }
+    let jump = std.bytes.load_u32_le(code, at)
+    let add = std.bytes.load_u32_le(code, at - 4)
+    let load = std.bytes.load_u32_le(code, at - 8)
+    let adr = std.bytes.load_u32_le(code, at - 12)
+    if (add & 0xffe0fc00) != 0x8b000800 || (add & 31) != ((jump >> 5) & 31) ||
+        ((add >> 16) & 31) != (load & 31) || ((add >> 5) & 31) != (adr & 31) { return }
+    if (load & 0xbfe0ec00) != 0x38606800 || (adr & 0x9f000000) != 0x10000000 { return }
+    let width: u8 = if (load & 0x40000000) != 0 { 2 } else { 1 }
+    let first = (at - 12).wrapping_add(adr_delta(adr))
+    if first >= code.len { return }
+    let low = std.bytes.load_u32_le(code, at - 16)
+    let high = std.bytes.load_u32_le(code, at - 20)
+    if (low & 31) != ((load >> 5) & 31) { return }
+    let table: u64 = 0
+    if (low & 0x9f000000) == 0x10000000 {
+        table = (base + at - 16).wrapping_add(adr_delta(low))
+    } else {
+        if (low & 0xffc00000) != 0x91000000 || (high & 0x9f000000) != 0x90000000 ||
+            ((low >> 5) & 31) != (high & 31) { return }
+        table = ((base + at - 20) & 0xfffffffffffff000).wrapping_add(adr_delta(high) << 12)
+        table = table.wrapping_add(((low >> 10) & 4095).to_u64())
+    }
+    let pos = at - 20
+    let index = (load >> 16) & 31
+    let checked = false
+    while pos >= 4 && at - pos < 128 {
+        pos -= 4
+        let op = std.bytes.load_u32_le(code, pos)
+        if (op & 0xff00001f) == 0x54000008 { checked = true; continue }
+        if (op & 0x7fe0ffe0) == 0x2a0003e0 && (op & 31) == index {
+            index = (op >> 16) & 31
+        }
+        if !checked || (op & 0x7fc0001f) != 0x7100001f { continue }
+        if ((op >> 5) & 31) != index { return }
+        let count = ((op >> 10) & 4095).to_u64() + 1
+        let cases: Vec<u64> = []
+        for i in 0u64..count {
+            let value = im.read(bytes, table.wrapping_add(i * width.to_u64()), width) ?? return
+            let to = first + value * 4
+            if to >= code.len { return }
+            cases.push(to)
+        }
+        for to in cases { targets[to] = 1 }
+        return
+    }
+}
+
+priv fn adr_delta(word: u32) -> u64 {
+    sext((((word >> 5) & 0x7ffff) << 2) | ((word >> 29) & 3), 21).to_u64()
 }

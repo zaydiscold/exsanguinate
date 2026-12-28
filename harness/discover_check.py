@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -84,6 +85,8 @@ def evidence(binary, file):
     result = {int(f['address'], 16): f['start_evidence'] for f in rows}
     assert len(rows) == len(result) and all(result.values())
     assert set(result) == listing(binary, file)
+    tagged = run(binary, 'functions', file, '--evidence').splitlines()
+    assert result == {int(row.split()[0], 16): row.rsplit('\t', 1)[1] for row in tagged}
     return result
 
 
@@ -180,6 +183,87 @@ bad:
         assert rows == expected, (arch, system, rows, expected)
 
 
+def switches(folder, binary, arch):
+    """Case labels, a delayed prologue and non-pointer integers all decode to returns."""
+    arm = arch == 'arm64'
+    assembly = """
+    cmp w0, #2
+    b.hi Ldefault
+    adrp x9, Ltable@PAGE
+    add x9, x9, Ltable@PAGEOFF
+    adr x10, Lfirst
+    ldrb w11, [x9, x0]
+    add x10, x10, x11, lsl #2
+    br x10
+Lfirst:
+    mov w0, #10
+    ret
+Lsecond:
+    mov w0, #11
+    ret
+Lthird:
+    mov w0, #12
+    ret
+Ldefault:
+    mov w0, #13
+    ret
+    .long 0xffffffff
+Ldecoy:
+    mov w0, #7
+    ret
+    .section __TEXT,__const
+Ltable:
+    .byte 0,2,4
+""" if arm else """
+    cmp $2, %edi
+    ja Ldefault
+    lea Ltable(%rip), %rax
+    movslq (%rax,%rdi,4), %rcx
+    add %rcx, %rax
+    jmp *%rax
+Lfirst:
+    mov $10, %eax
+    ret
+Lsecond:
+    push %rbp
+    mov %rsp, %rbp
+    pop %rbp
+    ret
+Lthird:
+    xor %eax, %eax
+    ret
+Ldefault:
+    mov $13, %eax
+    ret
+    .byte 0x0f,0xff,0xff,0xff
+Ldecoy:
+    mov $7, %eax
+    ret
+    .p2align 2
+    .data_region jt32
+Ltable:
+    .long Lfirst-Ltable, Lsecond-Ltable, Lthird-Ltable
+    .end_data_region
+"""
+    src, full, masked = [folder / ('switch' + ext) for ext in ('.s', '.full', '.masked')]
+    src.write_text('.text\n.globl _root\n_root:\n' + assembly + """
+.data
+.p2align 3
+.quad _root
+.quad 0x1122334455667788, 0x7766554433221100
+""")
+    run(bench.CLANG, '-arch', arch, '-dynamiclib', '-Wl,-no_exported_symbols', src, '-o', full)
+    bench.without_start_hints(full, masked)
+    base, code = bench.macho_text(masked)
+    decoy = bytes.fromhex('e0008052c0035fd6' if arm else 'b807000000c3')
+    address = base + code.index(decoy)
+    data = masked.read_bytes()
+    sentinel = struct.pack('<QQ', 0x1122334455667788, 0x7766554433221100)
+    assert data.count(sentinel) == 1
+    masked.write_bytes(data.replace(sentinel, struct.pack('<QQ', address, base)))
+    assert listing(binary, masked) == {base}, run(binary, 'functions', masked, '--evidence')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary', type=Path)
@@ -193,6 +277,7 @@ def main():
         (folder / 'sample.c').write_text(SOURCE)
         for arch in bench.ARCHES:
             controls(folder, args.binary, arch)
+            switches(folder, args.binary, arch)
         (folder / 'leaves.c').write_text(LEAVES)
         cases = dict(make(folder, args.binary, arch, opt, args.baseline, unit)
                      for arch in bench.ARCHES for opt in bench.OPTS for unit in ('leaves', 'sample'))

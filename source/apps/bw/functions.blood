@@ -47,7 +47,7 @@ pub fn functions(im: Image, bytes: [u8]) -> Vec<Func> {
     out
 }
 
-pub fn print_functions(im: Image, bytes: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+pub fn print_functions(im: Image, bytes: [u8], evidence: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
     let out = std.bytes.Bytes.with_capacity(1 << 20)
     let p = Program.new(im, bytes)
     for f in p.funcs {
@@ -57,6 +57,7 @@ pub fn print_functions(im: Image, bytes: [u8]) needs { std.sys.Stdio } fails { s
         out.push_u64(f.end - f.addr)
         out.push_byte(' ')
         match f.sym { .Some(k) => { out.push_str(im.syms[k].name); if demangle(im.syms[k].name) is .Some(t) { out.push_str("  "); out.push_str(t) } }, .None => { out.push_str("sub_"); push_hex_min(mut out, f.addr) } }
+        if evidence { out.push_byte('\t'); out.push_str(f.evidence) }
         out.push_byte('\n')
     }
     std.sys.Stdio.write_out(out)?
