@@ -317,6 +317,7 @@ fn replay_line(line: str, l: sleigh.Language, mut out: std.bytes.Bytes) fails { 
     let r = ReplayReader { fields: line.split(" ") }
     let f = Funcdata.new(r.word()?, r.id()?, r.id()?)
     f.big = l.big
+    if r.fields[0] == "inject" { replay_injection(mut r, mut f, mut out)?; return }
     let next = r.metadata(mut f)?
     r.graph(mut f, next)?
     let action = r.fields[0].clone()
@@ -355,4 +356,105 @@ fn run_replay(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     }
     std.sys.Stdio.write_out(out.view_of()) ?? return 1
     0
+}
+
+fn ReplayReader.operand(mut r: ReplayReader) -> InjectOperand fails { Unsupported } {
+    let kind = match r.id()? {
+        0 => InjectBinding.Fixed, 1 => InjectBinding.Input, 2 => InjectBinding.Output,
+        3 => InjectBinding.Base, 4 => InjectBinding.Target, _ => fail Unsupported.InvalidSpec,
+    }
+    InjectOperand { binding: kind, slot: r.id()?, loc: r.loc()? }
+}
+
+fn raw_location(f: Funcdata, id: u32, mut out: std.bytes.Bytes) {
+    let v = f.vars[id.to_u64()]
+    small_field(mut out, v.space)
+    if v.space == FSPEC_SPACE { small_field(mut out, f.calls[v.offset].op) } else { field(mut out, v.offset) }
+    small_field(mut out, v.size)
+}
+
+fn replay_injection(mut r: ReplayReader, mut f: Funcdata, mut out: std.bytes.Bytes) fails { Unsupported } {
+    let site = r.id()?
+    let next = r.word()?
+    let head = r.id()?
+    let nc = r.word()?
+    for _ in 0u64..nc {
+        f.calls.push(CallSpec { op: r.id()?, entry: r.word()?, paramshift: r.id()?, symbol: NIL })
+    }
+    let order = r.ids()?
+    for _ in 0u64..order.len() {
+        let time = r.word()?
+        f.pad_ops(time)?
+        let pc = r.word()?
+        let code = r.id()?
+        let flags = r.id()?
+        let addl = r.id()?
+        let dst = if r.id()? != 0 { f.new_storage(r.loc()?) } else { NIL }
+        let n = r.id()?
+        let op = f.new_op(n, pc)
+        f.op_set_opcode(op, code.to_u8())
+        f.ops[time].flags = flags
+        f.ops[time].addl = addl
+        if dst != NIL { f.op_set_output(op, dst) }
+        for slot in 0u32..n {
+            let loc = r.loc()?
+            if loc.space == FSPEC_SPACE {
+                let index = for k in 0u64..nc { if f.calls[k].op.to_u64() == loc.offset { break k } } else { fail Unsupported.InvalidSpec }
+                loc.offset = index
+            }
+            let vn = f.new_storage(loc)
+            f.op_set_input(op, vn, slot)
+        }
+    }
+    f.pad_ops(next)?
+    f.dead = OpList {}
+    for id in order { f.append_bank(id, false) }
+    f.verify()?
+    let user = f.ops[site.to_u64()].code == CPUI_CALLOTHER
+    let refid = f.vars[f.input(site, 0).to_u64()].offset
+    let key = if user { refid } else { f.calls[refid].entry }
+    let payload = InjectPayload { userop: user, key: key, incidental_copy: r.id()? != 0,
+        paramshift: r.id()?, input_sizes: r.ids()?, ops: [] }
+    let size = r.id()?
+    if size != NIL { payload.output_size = .Some(size) }
+    let n = r.word()?
+    for _ in 0u64..n {
+        let item = InjectOp { code: r.id()?.to_u8(), inputs: [] }
+        if r.id()? != 0 { item.out = .Some(r.operand()?) }
+        let count = r.word()?
+        for _ in 0u64..count { item.inputs.push(r.operand()?) }
+        payload.ops.push(move item)
+    }
+    if r.at != r.fields.len() { fail Unsupported.InvalidSpec }
+    f.injections.push(move payload)
+    let flow = FlowInfo.new(f.entry)
+    if head != NIL { flow.visited.insert(f.entry, Visit { first: head, after: next.to_u32(), fall: f.entry.wrapping_add(1) }) }
+    flow.inject.push((site, NIL))
+    f.inject_pcode(mut flow)?
+    f.verify()?
+    out.push_str("I")
+    field(mut out, f.ops.len())
+    let h = if head == NIL { NIL } else { flow.target(f.entry)? }
+    small_field(mut out, h)
+    for c in f.calls {
+        out.push_str(" C")
+        small_field(mut out, c.op)
+        field(mut out, c.entry)
+        small_field(mut out, c.paramshift)
+    }
+    let id = f.dead.first
+    while id != NIL {
+        let p = f.ops[id.to_u64()]
+        out.push_str(" O")
+        small_field(mut out, id)
+        field(mut out, p.seq.pc)
+        small_field(mut out, p.code.to_u32())
+        small_field(mut out, p.flags)
+        small_field(mut out, p.addl)
+        small_field(mut out, if p.out == NIL { 0 } else { 1 })
+        if p.out != NIL { raw_location(f, p.out, mut out) }
+        small_field(mut out, p.n_ins)
+        for slot in 0u32..p.n_ins { raw_location(f, f.input(id, slot), mut out) }
+        id = p.bank_next
+    }
 }

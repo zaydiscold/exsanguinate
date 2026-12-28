@@ -3,5 +3,5 @@ Package {
     src: "."
     caps: [.Fs, .Env, .Stdio]
     deps: [Dep { name: "dcore", caps: [.Fs, .Env, .Stdio] }, Dep { name: "dproto", caps: [.Fs, .Env, .Stdio] },
-        Dep { name: "sleigh", caps: [] }]
+        Dep { name: "sleigh", caps: [] }, Dep { name: "drange", caps: [.Env, .Stdio] }]
 }

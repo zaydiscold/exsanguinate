@@ -133,6 +133,10 @@ fn configure(mut f: Funcdata, l: sleigh.Language, mut e: sleigh.Engine, args: Ve
             },
             "tail" => f.call_returns.push(number(a[1])?),
             "readonly" => f.readonly.push((number(a[1])?, number(a[2])?)),
+            "prefersplit" => {
+                let loc = register(l, a[1])?
+                f.preferred_splits.push(PreferSplitRecord { loc: loc, split_offset: loc.size / 2 })
+            },
             "copyfix" | "callfix" => {
                 let key = if a[0] == "copyfix" {
                     let mutkey = NIL

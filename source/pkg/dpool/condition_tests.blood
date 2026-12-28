@@ -27,7 +27,7 @@ test "normalization prefers equality and leaves a comparison with two uses alone
     let state = State.new()
     let f = dcore.Funcdata.new(0, 1, 2)
     conditional(mut f, 12)
-    let changes = try { state.normalize_branches(mut f)? } catch { err => { assert err == dblocks.Error.BadCondition; 99u32 } }
+    let changes = state.normalize_branches(mut f)?
     assert changes == 1 && f.ops[0].code == 11
     assert (f.ops[1].flags & dcore.OP_FALLTHRU_TRUE) != 0
     assert (f.ops[1].flags & dcore.OP_BOOLEAN_FLIP) == 0

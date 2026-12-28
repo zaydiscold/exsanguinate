@@ -28,13 +28,13 @@ Checked on 2026-12-28 by running both programs on the same input. Each command a
 | `dinfer` | 20 pointer and type rules, 52,000 graphs | 0 | `harness/dinfer_check.py --build` |
 | `dinfer` | Type inference and casts, 26,000 generated snapshots | 0 | same |
 | `dact` | 8 control flow actions, 19,200 generated graphs and 1,144 fixture applications | 0 | `harness/dact_check.py --build` |
-| `dpool` | **The first full lap of Ghidra's main loop, joined and in order,** from the end of the first dead code removal through conditional constants. 158 of 158 fixture functions, 22,829 rule changes | 0 | `harness/rule_check.py --through condconst --build` |
+| `dpool` | **From raw bytes through the first full lap of Ghidra's main loop, joined and in order.** 158 of 158 fixture functions, 22,829 rule changes | 0 | `harness/rule_check.py --raw --through condconst --build` |
 | `dcall` | 11 call, return and stack actions, 58,000 generated cases and every call in 158 of 158 fixture functions | 0 | `harness/dcall_check.py` |
 | `dmerge` | 15 merging, stack variable and naming actions: 80,000 generated cases and 3,251 replays from 158 of 158 fixture functions | 0 | `harness/dmerge_check.py --fixtures --self-test` |
 | `dprint` | C text, byte for byte, starting from Ghidra's own final state: 158 of 158 fixture functions and 5,000 of 5,000 compiled ones on x86-64, arm64, ARM, MIPS and PowerPC | 0 | `harness/dprint_check.py --jobs 2 --max-bytes 2048` |
 | `demit` | 100,000 each of expressions, token streams and literals | 0 | `harness/demit_check.py expr --count 100000`, then `tokens`, `literal` |
 
-The joined run is `dpool`. It starts from the state after dead code removal, runs Ghidra's first pool of 134 rules until nothing changes, then block structuring, the second rule pool and the actions after it. After every rule change and every action the state is the same as Ghidra's, for all 158 functions. Ghidra goes around this loop again until nothing changes, and the second lap is next.
+The joined run is `dpool`. It starts from the program's bytes and takes no state from Ghidra. It follows the code, builds SSA form, removes dead code, runs Ghidra's first pool of 134 rules until nothing changes, then block structuring, the second rule pool and the actions after it. After every rule change and every action the state is the same as Ghidra's, for all 158 functions. Ghidra goes around this loop again until nothing changes, and the second lap is next. For now the test script, not Blood, reads the processor and compiler definition files and passes the settings in.
 
 The other rows test one pass at a time, on graphs built to make it fire, and most of the graphs do. `RuleSignForm2` changes an operand and still reports that it did nothing, in Ghidra as here, so its check compares the changed operands. `RuleTransformCpool` is only checked with an empty constant pool. No fixture makes `nodejoin` change anything, so only generated graphs test it.
 

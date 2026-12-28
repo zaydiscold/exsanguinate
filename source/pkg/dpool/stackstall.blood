@@ -6,6 +6,7 @@ pub struct State {
     pub flow: dcall.StackFlow
     pub calls: Vec<dcall.StackCall>
     pub types_started: bool = false
+    lane_masks: Vec<u32> = []
     pub lanes_done: bool = false
     pub arch: dproto.Architecture = dproto.Architecture {}
     pub specs: Vec<dcall.FuncCallSpecs> = []
@@ -13,6 +14,7 @@ pub struct State {
     pub overrides: Vec<dcall.CallOverride> = []
     pub tree: dblocks.BlockGraph = dblocks.BlockGraph.new()
     pub max_implied_ref: u32 = 0
+    pub bindings: Vec<dcall.SpacebaseBinding> = []
     pub defaults: Vec<(u32, u32)> = []
 }
 
@@ -46,6 +48,7 @@ pub fn State.apply(mut state: State, mut f: dcore.Funcdata, name: str) -> u32 fa
         "lanedivide" => {
             if state.lanes_done { return 0 }
             state.lanes_done = true
+            state.record_lanes(f)
             dact.action_lane_divide(mut f, mut state.control_flow)
         },
         "multicse" => dcall.action_multi_cse(mut f),

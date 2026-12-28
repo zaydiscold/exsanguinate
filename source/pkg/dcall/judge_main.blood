@@ -10,7 +10,7 @@ fn judge(line: str, mut arch: dproto.Architecture, mut out: std.bytes.Bytes) fai
         action == "normalizesetup" || action == "likelytrash" || action == "unjustparams" || action == "prototypetypes"
     let extra_setup = action == "extrapopsetup"
     if action != "stackptrflow" && !proto_action && !extra_setup &&
-        action != "shadowvar" && action != "multicse" && action != "constbase" { fail JudgeError.Record }
+        action != "shadowvar" && action != "multicse" && action != "constbase" && action != "spacebase" && action != "varnodeprops" && action != "forcegoto" { fail JudgeError.Record }
     let f = dcore.Funcdata.new(r.number()?, r.small()?, r.small()?)
     f.unique_base = r.number()?
     let next_op = r.number()?
@@ -55,6 +55,26 @@ fn judge(line: str, mut arch: dproto.Architecture, mut out: std.bytes.Bytes) fai
         high = r.small()? != 0
         proto = r.prototype(mut arch)?
     }
+    let force = action == "forcegoto"
+    let overrides: Vec<GotoOverride> = []
+    let gotos: Vec<Vec<u32>> = []
+    if force {
+        let count = r.number()?
+        for _ in 0u64..count { overrides.push(GotoOverride { address: r.number()?, destination: r.number()? }) }
+    }
+    let memory: Vec<ReadOnlyValue> = []
+    let readonly = false
+    let preserve_reads = false
+    if action == "varnodeprops" {
+        f.heritage_pass = r.small()?
+        readonly = r.small()? != 0
+        preserve_reads = r.small()? != 0
+        let count = r.number()?
+        for _ in 0u64..count {
+            let loc = sleigh.Var { space: r.small()?, offset: r.number()?, size: r.small()? }
+            memory.push(ReadOnlyValue { location: loc, value: r.number()? })
+        }
+    }
     let injection = false
     if action == "constbase" {
         injection = r.small()? != 0
@@ -77,7 +97,7 @@ fn judge(line: str, mut arch: dproto.Architecture, mut out: std.bytes.Bytes) fai
             pointers.push(TruncatedPointer { truncated: tr, full: full })
         }
     }
-    let types = r.read_graph(mut f, proto_action)?
+    let types = r.read_graph(mut f, proto_action, force, mut gotos)?
     while f.ops.len() < next_op {
         let unused = f.new_op(0, 0)
         f.ops[unused.to_u64()].gone = true
@@ -111,6 +131,19 @@ fn judge(line: str, mut arch: dproto.Architecture, mut out: std.bytes.Bytes) fai
             count = try { action_active_param(mut f, mut specs, context, arch, mut restrictions)? } catch {
                 _ => fail JudgeError.Record,
             }
+        }
+        "forcegoto" => { action_force_goto(f, overrides, mut gotos) }
+        "varnodeprops" => {
+            let updates: Vec<NodeTypeUpdate> = []
+            let warnings: Vec<PrototypeWarning> = []
+            let userops = VolatileOps { read: 0x10000001, write: 0x10000002, preserve_reads: preserve_reads }
+            count = try { action_varnode_props(mut f, readonly, userops, [], mut updates, mut warnings, memory)? } catch {
+                _ => fail JudgeError.Record,
+            }
+        }
+        "spacebase" => {
+            let bindings: Vec<SpacebaseBinding> = []
+            action_spacebase(mut f, arch, mut bindings)
         }
         "constbase" => {
             try { action_constbase(mut f, injection)? } catch { _ => fail JudgeError.Record }
@@ -156,7 +189,7 @@ fn judge(line: str, mut arch: dproto.Architecture, mut out: std.bytes.Bytes) fai
         else { out.push_u64(value.to_u64()) }
         if active { dump_trials(specs[index], arch, active_return, mut out) }
     }
-    dump_graph(f, mut out)
+    dump_graph(f, action == "varnodeprops", gotos, mut out)
     if proto_action { out.push_str(" P"); dump_prototype(proto, arch, mut out) }
     if action == "prototypetypes" {
         if active_result is .Some(result) { out.push_str(" R1:"); out.push_u64(result.max_pass.to_u32().to_u64()) }

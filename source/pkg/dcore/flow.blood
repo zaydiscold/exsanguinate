@@ -35,6 +35,7 @@ pub struct CallSpec {
     pub op: u32
     pub entry: u64
     pub symbol: u32
+    pub paramshift: u32 = 0
     pub placeholder: u32 = NIL
     pub stack_offset: Option<u64> = .None
     pub input_recovered: bool = false
@@ -55,6 +56,13 @@ pub fn Funcdata.new_storage(mut f: Funcdata, loc: sleigh.Var) -> u32 {
     f.new_varnode(loc.size, loc.space, loc.offset)
 }
 
+fn Funcdata.emit_input(mut f: Funcdata, op: u32, slot: u32, loc: sleigh.Var) {
+    let ref = slot == 0 && (f.ops[op.to_u64()].flags & OP_CODEREF) != 0
+    let v = if ref { f.new_varnode(1, loc.space, loc.offset) } else { f.new_storage(loc) }
+    if ref { f.vars[v.to_u64()].flags |= VN_ANNOTATION }
+    f.op_set_input(op, v, slot)
+}
+
 fn Funcdata.emit(mut f: Funcdata, pc: u64, e: sleigh.Engine, raw: sleigh.Pcode) -> u32 {
     let op = f.new_op(raw.n_ins, pc)
     f.op_set_opcode(op, raw.code)
@@ -63,9 +71,7 @@ fn Funcdata.emit(mut f: Funcdata, pc: u64, e: sleigh.Engine, raw: sleigh.Pcode) 
         f.op_set_output(op, v)
     }
     for slot in 0u32..raw.n_ins {
-        let v = f.new_storage(e.vars[(raw.ins + slot).to_u64()])
-        if slot == 0 && (f.ops[op.to_u64()].flags & OP_CODEREF) != 0 { f.vars[v.to_u64()].flags |= VN_ANNOTATION }
-        f.op_set_input(op, v, slot)
+        f.emit_input(op, slot, e.vars[(raw.ins + slot).to_u64()])
     }
     op
 }
@@ -95,6 +101,9 @@ struct FlowInfo {
     pending: Vec<u64>
     starts: Vec<u64>
     indirect: Vec<u32>
+    relative: Map<u32, u32>
+    replaced: Map<u32, u32>
+    inject: Vec<(u32, u32)>
 }
 
 fn FlowInfo.target(flow: FlowInfo, addr: u64) -> u32 fails { Unsupported } {
@@ -136,78 +145,89 @@ fn Funcdata.decode_run(mut f: Funcdata, l: sleigh.Language, mut e: sleigh.Engine
             if op == first { f.ops[op.to_u64()].flags |= OP_STARTMARK }
         }
         let after = f.ops.len().to_u32()
-        let forced_fall = false
-        let last_break = false
-        let deepest = 0u32
-        let id = first
-        while id < after {
-            if begins { f.mark_start(id) }
-            let i = id.to_u64()
-            let code = f.ops[i].code
-            begins = code == CPUI_BRANCH || code == CPUI_CBRANCH || code == CPUI_BRANCHIND || code == CPUI_RETURN
-            last_break = begins && code != CPUI_CBRANCH
-            if code == CPUI_BRANCH || code == CPUI_CBRANCH {
-                let dest = f.vars[f.input(id, 0).to_u64()]
-                if dest.space == 0 {
-                    let rel = id.wrapping_add(dest.offset.to_u32())
-                    if rel < first || rel > after { fail Unsupported.RelativeTarget }
-                    if rel == after { forced_fall = true } else {
-                        f.mark_start(rel)
-                        if rel > deepest { deepest = rel }
-                    }
-                } else {
-                    let override = for at in f.call_returns { if at == pc { break true } } else { false }
-                    if override && code == CPUI_BRANCH {
-                        f.op_set_opcode(id, CPUI_CALL)
-                        let _ = f.setup_call(id)
-                        let _ = f.halt(pc, 0)
-                        after += 1
-                        begins = false
-                        last_break = false
-                    } else {
-                        flow.starts.push(dest.offset)
-                        flow.pending.push(dest.offset)
-                    }
-                }
-            } else if code == CPUI_BRANCHIND { flow.indirect.push(id) }
-            else if code == CPUI_CALL || code == CPUI_CALLIND {
-                let noreturn = f.setup_call(id)
-                let override = for at in f.call_returns { if at == pc { break true } } else { false }
-                if override {
-                    let _ = f.halt(pc, 0)
-                    after += 1
-                } else if noreturn {
-                    let _ = f.halt(pc, OP_NORETURN)
-                    after += 1
-                }
-            }
-            if last_break && id >= deepest && id + 1 < after {
-                for x in (id + 1)..after {
-                    f.op_destroy(x)
-                    f.remove_bank(x)
-                    f.remove_code(x)
-                    f.ops[x.to_u64()].gone = true
-                }
-                after = id + 1
-            }
-            id += 1
-        }
-        flow.visited.insert(pc, Visit { first: first, after: after, fall: fall })
-        if forced_fall { begins = true } else if last_break { break }
+        let (stopped, end) = f.xref_control(mut flow, first, after, pc, mut begins, NIL)?
+        flow.visited.insert(pc, Visit { first: first, after: end, fall: fall })
+        if stopped { break }
         pc = fall
     }
+}
+
+fn Funcdata.xref_control(mut f: Funcdata, mut flow: FlowInfo, first: u32, limit: u32, pc: u64, mut begins: bool, parent: u32) -> (bool, u32) fails { Unsupported } {
+    let after = limit
+    let forced_fall = false
+    let last_break = false
+    let deepest = 0u32
+    let id = first
+    while id < after {
+        if begins { f.mark_start(id) }
+        let i = id.to_u64()
+        let code = f.ops[i].code
+        begins = code == CPUI_BRANCH || code == CPUI_CBRANCH || code == CPUI_BRANCHIND || code == CPUI_RETURN
+        last_break = begins && code != CPUI_CBRANCH
+        if code == CPUI_BRANCH || code == CPUI_CBRANCH {
+            let dest = f.vars[f.input(id, 0).to_u64()]
+            if dest.space == 0 {
+                let rel = id.wrapping_add(dest.offset.to_u32())
+                if rel < first || rel > after { fail Unsupported.RelativeTarget }
+                flow.relative.insert(id, if rel == after { NIL } else { rel })
+                if rel == after { forced_fall = true } else {
+                    f.mark_start(rel)
+                    if rel > deepest { deepest = rel }
+                }
+            } else {
+                let override = for at in f.call_returns { if at == pc { break true } } else { false }
+                if override && code == CPUI_BRANCH {
+                    f.op_set_opcode(id, CPUI_CALL)
+                    let _ = f.setup_call(id)
+                    let _ = f.halt(pc, 0)
+                    after += 1
+                    begins = false
+                    last_break = false
+                } else {
+                    flow.starts.push(dest.offset)
+                    flow.pending.push(dest.offset)
+                }
+            }
+        } else if code == CPUI_BRANCHIND { flow.indirect.push(id) }
+        else if code == CPUI_CALL || code == CPUI_CALLIND {
+            let noreturn = f.setup_call(id)
+            if code == CPUI_CALL { flow.inject.push((id, parent)) }
+            let override = for at in f.call_returns { if at == pc { break true } } else { false }
+            if override {
+                let _ = f.halt(pc, 0)
+                after += 1
+            } else if noreturn {
+                let _ = f.halt(pc, OP_NORETURN)
+                after += 1
+            }
+        }
+        if code == CPUI_CALLOTHER { flow.inject.push((id, parent)) }
+        if last_break && id >= deepest && id + 1 < after {
+            for x in (id + 1)..after {
+                f.raw_delete(x)
+            }
+            after = id + 1
+        }
+        id += 1
+    }
+    if forced_fall { begins = true }
+    (last_break && !forced_fall, after)
 }
 
 fn Funcdata.split_basic(mut f: Funcdata, flow: FlowInfo) fails { Unsupported } {
     if f.dead.first == NIL { fail Unsupported.NoCode }
     for addr in flow.starts { f.mark_start(flow.target(addr)?) }
     let block = NIL
+    let following: Map<u32, u32> = Map.new()
     while f.dead.first != NIL {
         let id = f.dead.first
         let p = f.ops[id.to_u64()]
         if (p.flags & OP_STARTBASIC) != 0 { block = f.new_block(p.seq.pc, p.seq.pc) }
         if block == NIL { fail Unsupported.NoTarget }
         f.blocks[block.to_u64()].stop = p.seq.pc
+        if p.bank_next != NIL && f.ops[p.bank_next.to_u64()].seq.pc == p.seq.pc {
+            following.insert(id, p.bank_next)
+        }
         f.insert_at(id, block, NIL)
     }
     for i in 0u64..f.blocks.len() {
@@ -228,14 +248,15 @@ fn Funcdata.split_basic(mut f: Funcdata, flow: FlowInfo) fails { Unsupported } {
             continue
         }
         if p.code != CPUI_BRANCH && p.code != CPUI_RETURN {
-            let next = if id + 1 < v.after { id + 1 } else { flow.target(v.fall)? }
+            let next = following.get(id) ?? flow.target(v.fall)?
             let dest = f.ops[next.to_u64()].parent
             f.add_edge(src, dest)
         }
         if p.code == CPUI_BRANCH || p.code == CPUI_CBRANCH {
             let loc = f.vars[f.input(id, 0).to_u64()]
-            let rel = id.wrapping_add(loc.offset.to_u32())
-            let target = if loc.space != 0 { flow.target(loc.offset)? } else if rel == v.after { flow.target(v.fall)? } else { rel }
+            let rel = flow.relative.get(id) ?? NIL
+            let target = if loc.space != 0 { flow.target(loc.offset)? } else if rel == NIL { flow.target(v.fall)? } else { rel }
+            while flow.replaced.contains(target) { target = flow.replaced.get(target) ?? fail Unsupported.NoTarget }
             let dest = f.ops[target.to_u64()].parent
             f.add_edge(src, dest)
         }
@@ -253,11 +274,24 @@ pub fn action_start(mut f: Funcdata, l: sleigh.Language, mut e: sleigh.Engine) f
     f.expand_flow(l, mut e, mut flow)?
     f.inline_calls(l, mut e, mut flow)?
     f.split_basic(flow)?
-    f.apply_fixups()
     action_unreachable(mut f)
+    f.sort_call_specs()
 }
 
-fn FlowInfo.new(entry: u64) -> FlowInfo { FlowInfo { visited: Map.new(), pending: [entry], starts: [], indirect: [] } }
+pub fn Funcdata.sort_call_specs(mut f: Funcdata) {
+    let sorted: Vec<CallSpec> = []
+    for index in f.call_order() {
+        let site = f.calls[index.to_u64()]
+        if f.ops[site.op.to_u64()].code == CPUI_CALL {
+            let refid = f.input(site.op, 0)
+            if f.vars[refid.to_u64()].space == FSPEC_SPACE { f.vars[refid.to_u64()].offset = sorted.len() }
+        }
+        sorted.push(site)
+    }
+    f.calls = move sorted
+}
+
+fn FlowInfo.new(entry: u64) -> FlowInfo { FlowInfo { visited: Map.new(), pending: [entry], starts: [], indirect: [], relative: Map.new(), replaced: Map.new(), inject: [] } }
 
 fn Funcdata.expand_flow(mut f: Funcdata, l: sleigh.Language, mut e: sleigh.Engine, mut flow: FlowInfo) fails { Unsupported } {
     let index = 0u64
@@ -267,6 +301,10 @@ fn Funcdata.expand_flow(mut f: Funcdata, l: sleigh.Language, mut e: sleigh.Engin
             let pc = flow.pending[last]
             flow.pending.truncate(last)
             f.decode_run(l, mut e, mut flow, pc)?
+        }
+        if flow.inject.len() != 0 {
+            f.inject_pcode(mut flow)?
+            if flow.pending.len() != 0 { continue }
         }
         if index >= flow.indirect.len() { break }
         let id = flow.indirect[index]

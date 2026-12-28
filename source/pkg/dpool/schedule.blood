@@ -1,0 +1,96 @@
+/// The stackstall group and mainloop tail from ActionDatabase::universalAction in coreaction.cc.
+namespace dpool
+
+pub const CONDCONST: u32 = 15
+
+/// Keep one schedule per function. Its pools retain cumulative statistics across rounds.
+pub struct Schedule {
+    pub first: drules.Action
+    pub second: drules.Action
+    pub state: State
+    pub through: u32 = CONDCONST
+    pub trace: bool = false
+    pub events: std.bytes.Bytes
+}
+
+pub fn Schedule.new(names: [str], find: fn(str) -> Option<drules.Rule>) -> Result<Schedule, str> {
+    let first = match oppool1(names, find) { .Ok(p) => move p, .Err(n) => return .Err(move n) }
+    let second = match oppool2(find) { .Ok(p) => move p, .Err(n) => return .Err(move n) }
+    .Ok(Schedule { first: move first, second: move second, state: State.new(), events: std.bytes.Bytes.new() })
+}
+
+fn verified(f: dcore.Funcdata) fails { drules.Unsupported } {
+    try { f.verify()? } catch { _ => fail drules.Unsupported.Record }
+}
+
+fn sweep(mut action: drules.Action, mut f: dcore.Funcdata, mut ctl: drules.Control,
+        trace: bool, mut out: std.bytes.Bytes) -> i64 fails { drules.Unsupported } {
+    action.pool.trace = trace
+    action.pool.detailed = true
+    action.pool.events.clear()
+    let count = try { action.perform(mut f, mut ctl)? } catch {
+        err => { out.push_bytes(action.pool.events.view_of()); fail err },
+    }
+    if trace {
+        verified(f)?
+        out.push_bytes(action.pool.events.view_of())
+        out.push_str("Z$count:${action.stats.tests}:${action.stats.applied}")
+        drules.dump_state(f, true, mut out)
+        out.push_str("|N")
+        for rule in action.pool.rules { out.push_str(" ${rule.stats.tests}:${rule.stats.applied}") }
+    }
+    count
+}
+
+fn Schedule.leaf(mut s: Schedule, mut f: dcore.Funcdata, index: u32) -> i64 fails { drules.Unsupported } {
+    let name = after_pool(index)
+    let result = try { s.state.apply(mut f, name)? } catch {
+        err => { s.events.push_str("|U$name"); fail err },
+    }
+    if s.trace {
+        verified(f)?
+        s.events.push_str("|L$name:$result")
+        drules.dump_state(f, true, mut s.events)
+        if index == 3 || index == 4 {
+            s.events.push_str(if f.restart_pending { " R1" } else { " R0" })
+            for i in 0u64..f.calls.len() {
+                let call = f.calls[i]
+                let effective = s.state.calls[i].effective_extra_pop.to_u32()
+                s.events.push_str(" ${f.ops[call.op.to_u64()].seq.time}:${call.entry}:$effective")
+            }
+        }
+    }
+    result.to_i64()
+}
+
+pub fn Schedule.run(mut s: Schedule, mut f: dcore.Funcdata) -> i64 fails { drules.Unsupported } {
+    s.events.clear()
+    if s.through > CONDCONST { fail drules.Unsupported.Record }
+    if s.trace {
+        verified(f)?
+        s.events.push_str("I")
+        drules.dump_state(f, true, mut s.events)
+    }
+    let ctl = drules.Control {}
+    let total = 0i64
+    let round = 0u32
+    loop {
+        if round > 128 { fail drules.Unsupported.NonConvergent }
+        round += 1
+        if s.trace { s.events.push_str("|") }
+        let count = sweep(mut s.first, mut f, mut ctl, s.trace, mut s.events)?
+        for index in 0u32..std.num.min(s.through, 5u32) { count += s.leaf(mut f, index)? }
+        total += count
+        if s.through < 6 || count == 0 { break }
+    }
+    if s.trace && s.through >= 6 { s.events.push_str("|Gstackstall:$total") }
+    for index in 6u32..s.through {
+        if index == 9 {
+            if s.trace { s.events.push_str("|Poppool2|") }
+            total += sweep(mut s.second, mut f, mut ctl, s.trace, mut s.events)?
+        } else {
+            total += s.leaf(mut f, index)?
+        }
+    }
+    total
+}

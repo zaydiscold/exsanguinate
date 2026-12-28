@@ -43,12 +43,12 @@ fn Funcdata.splice_straight(mut f: Funcdata, mut flow: FlowInfo, op: u32, first:
             flow.visited.insert(p.seq.pc, v)
         }
     }
+    if replacement != NIL { flow.replaced.insert(op, replacement) }
     f.raw_delete(op)
 }
 
 fn Funcdata.inline_calls(mut f: Funcdata, l: sleigh.Language, mut e: sleigh.Engine, mut flow: FlowInfo) fails { Unsupported } {
     let pos = 0u64
-    let size = l.spaces[l.code_space.to_u64()].size
     while pos < f.calls.len() {
         let site = f.calls[pos]
         pos += 1
@@ -64,15 +64,21 @@ fn Funcdata.inline_calls(mut f: Funcdata, l: sleigh.Language, mut e: sleigh.Engi
         } else { false }
         if !hard {
             f.splice_straight(mut flow, site.op, first)?
+            pos -= 1
+            f.delete_call_spec(pos)
             continue
         }
         if resume == call.seq.pc { fail Unsupported.NoTarget }
         f.mark_start(call.bank_next)
         for i in first.to_u64()..f.ops.len() {
-            if f.ops[i].code == CPUI_RETURN { f.jump_to(i.to_u32(), resume, size) }
+            if f.ops[i].code == CPUI_RETURN { f.jump_to(i.to_u32(), resume, 1) }
         }
         for (pc, v) in nested.visited.entries() { flow.visited.insert(pc, v) }
+        for (id, dst) in nested.relative.entries() { flow.relative.insert(id, dst) }
+        for (id, dst) in nested.replaced.entries() { flow.replaced.insert(id, dst) }
         for pc in nested.starts { flow.starts.push(pc) }
-        f.jump_to(site.op, site.entry, size)
+        f.jump_to(site.op, site.entry, 1)
+        pos -= 1
+        f.delete_call_spec(pos)
     }
 }

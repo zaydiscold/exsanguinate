@@ -1,4 +1,4 @@
-/// ActionVarnodeProps and FlowInfo::injectPcode from coreaction.cc and flow.cc.
+/// ActionVarnodeProps from coreaction.cc.
 namespace dcore
 
 pub const JOIN_SPACE: u32 = 0xFFFF_FFFB
@@ -8,38 +8,6 @@ pub struct Fixup {
     pub userop: bool
     pub key: u64
     pub reg: sleigh.Var
-}
-
-fn Funcdata.apply_fixups(mut f: Funcdata) {
-    if f.fixups.len() == 0 { return }
-    for i in 0u64..f.ops.len() {
-        let p = f.ops[i]
-        if p.parent == NIL || (p.code != CPUI_CALL && p.code != CPUI_CALLOTHER) { continue }
-        let op = i.to_u32()
-        let v = f.vars[f.input(op, 0).to_u64()]
-        let user = p.code == CPUI_CALLOTHER
-        let key = if user { v.offset } else { f.calls[v.offset].entry }
-        for j in 0u64..f.fixups.len() {
-            let fix = f.fixups[j]
-            if fix.userop != user || fix.key != key { continue }
-            let sub = f.new_op(1, p.seq.pc)
-            let input = f.new_storage(fix.reg)
-            f.op_set_input(sub, input, 0)
-            if user {
-                f.op_set_opcode(sub, CPUI_COPY)
-                let dst = f.new_storage(fix.reg)
-                f.op_set_output(sub, dst)
-                f.ops[sub.to_u64()].addl |= OA_INCIDENTAL_COPY
-            } else {
-                f.op_set_opcode(sub, CPUI_CALLIND)
-                let _ = f.setup_call(sub)
-            }
-            f.ops[sub.to_u64()].flags |= p.flags & (OP_STARTMARK | OP_STARTBASIC)
-            f.op_insert_before(sub, op)
-            f.op_destroy(op)
-            break
-        }
-    }
 }
 
 pub fn action_varnode_props(mut f: Funcdata, l: sleigh.Language, e: sleigh.Engine) {

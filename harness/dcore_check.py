@@ -280,6 +280,8 @@ def prepare(path, name, tree, code_path):
             if c.get('readonly') == 'true':
                 a = number(c.get('offset'))
                 extra.append(f'readonly:{a}:{a + len(bytes.fromhex(c.text))}')
+    for reg in cspec.findall("./prefersplit[@style='inhalf']/register"):
+        extra.append(f"prefersplit:{reg.get('name')}")
     for fix in cspec.findall('./callotherfixup'):
         copy = re.fullmatch(r'\s*(\w+)\s*=\s*\1\s*;\s*', fix.findtext('pcode/body', ''))
         if copy:

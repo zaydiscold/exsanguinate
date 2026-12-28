@@ -558,13 +558,38 @@ def fixture_rows(item, classes, through=0):
     return rows
 
 
-def replay(item, classes, through):
+def raw_trace(item, through):
+    import dcore_check
+    filename, name = item
+    path = dcore_check.oracle.FIXTURES / filename
+    tree = ET.parse(path)
+    with tempfile.TemporaryDirectory() as folder:
+        base = Path(folder)
+        args = dcore_check.prepare(path, name, tree, base / 'code')
+        args.insert(4, 'deadcode')
+        _, pspec, cspec, _ = dcore_check.specs(tree.find('.//binaryimage').get('arch'))
+        pspec.write(base / 'processor', encoding='utf-8')
+        cspec.write(base / 'compiler', encoding='utf-8')
+        result, = execute([POOL, 'raw', str(through), base / 'processor', base / 'compiler', *args], [])
+        return result
+
+
+def replay(item, classes, through, raw=False):
     try:
-        rows = fixture_rows(item, classes, through)
-        result, = execute([POOL], rows[:2])
-        active = rows[0].split()[1:]
-        diff = differing_step(active, rows[2], result)
-        return diff, rows[2].count('|A')
+        if raw:
+            import oracle
+            path = oracle.FIXTURES / item[0]
+            result = raw_trace(item, through)
+            with slot('ghidra'):
+                names, expected = execute([JUDGE, HOME, '--raw', path, str(through)],
+                                          [' '.join(classes), *fixture_commands(path, item[1])])
+            if names.split()[1:] != classes:
+                return 'different active rule list', 0
+        else:
+            names, graph, expected = fixture_rows(item, classes, through)
+            result, = execute([POOL], [names, graph])
+        diff = differing_step(names.split()[1:], expected, result)
+        return diff, expected.count('|A')
     except (RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
         return str(error), 0
 
@@ -588,7 +613,7 @@ def check_pool(args):
     exact = steps = 0
     first = None
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        for item, (diff, n) in zip(items, pool.map(lambda i: replay(i, classes, STOPS.index(args.through)), items)):
+        for item, (diff, n) in zip(items, pool.map(lambda i: replay(i, classes, STOPS.index(args.through), args.raw), items)):
             if diff is None:
                 exact += 1
                 steps += n
@@ -611,10 +636,11 @@ def main():
     parser.add_argument('--jobs', type=int, default=2)
     parser.add_argument('--build', action='store_true')
     parser.add_argument('--through', choices=STOPS, default='oppool1')
+    parser.add_argument('--raw', action='store_true', help='start from fixture bytes and language specs, with no SSA import')
     parser.add_argument('--pool', action='store_true', help='replay oppool1, optionally selecting fixture or function names')
     args = parser.parse_args()
     build_judge()
-    if args.pool or args.through != 'oppool1':
+    if args.raw or args.pool or args.through != 'oppool1':
         return check_pool(args)
     if args.build:
         subprocess.run([sys.executable, '-I', 'harness/lane.py', 'drules', 'run', 'drules.main', BLOOD],

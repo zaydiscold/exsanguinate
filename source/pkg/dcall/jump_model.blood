@@ -1,0 +1,149 @@
+/// Single-path JumpBasic model discovery from jumptable.cc.
+namespace dcall
+
+@derive(Copy)
+struct GuardRange { node: u32, range: drange.CircleRange, guard: JumpGuard }
+
+fn input_facts(f: dcore.Funcdata, op: u32) -> Vec<drange.RangeInput> {
+    let inputs: Vec<drange.RangeInput> = []
+    for slot in 0u32..f.ops[op.to_u64()].n_ins {
+        let id = f.input(op, slot)
+        let node = f.vars[id.to_u64()]
+        let constant: Option<u64> = if node.is_constant() { .Some(node.offset) } else { .None }
+        inputs.push(drange.RangeInput { id: id, size: node.size.to_i64(), constant: constant,
+            nz_mask: node.nzmask, has_symbol: false })
+    }
+    move inputs
+}
+
+fn model_guards(f: dcore.Funcdata, switch_block: u32, flipped: Vec<u32>) -> Vec<GuardRange> {
+    let result: Vec<GuardRange> = []
+    let block = switch_block
+    let visited = std.Set.new<u32>()
+    let inspected = 0u32
+    while block != dcore.NIL && visited.insert(block) && inspected < 2 {
+        let b = f.blocks[block.to_u64()]
+        if b.pred.len() != 1 { break }
+        let prev = b.pred[0]
+        let parent = f.blocks[prev.to_u64()]
+        let target = block
+        block = prev
+        if parent.succ.len() == 1 { continue }
+        if parent.succ.len() != 2 || parent.last == dcore.NIL { break }
+        let p = f.ops[parent.last.to_u64()]
+        if p.code != dcore.CPUI_CBRANCH { break }
+        let slot = if parent.succ[0] == target { 0u32 } else { 1u32 }
+        if inspected != 0 {
+            let other = f.blocks[parent.succ[(1 - slot).to_u64()].to_u64()].last
+            if other != dcore.NIL && f.ops[other.to_u64()].code == dcore.CPUI_BRANCHIND &&
+                f.ops[other.to_u64()].parent != switch_block { break }
+        }
+        inspected += 1
+        let flip = (p.flags & dcore.OP_BOOLEAN_FLIP) != 0
+        let actual = if flipped.contains(prev) { 1 - slot } else { slot }
+        let guard = JumpGuard { branch: parent.last, indirect_path: actual }
+        let node = f.input(parent.last, 1)
+        let range = drange.CircleRange.boolean((slot != 0) != flip)
+        result.push(GuardRange { node: node, range: range, guard: guard })
+        for _ in 0u32..3 {
+            let v = f.vars[node.to_u64()]
+            if !v.is_written() { break }
+            let code = f.ops[v.def.to_u64()].code
+            let inputs = input_facts(f, v.def)
+            let .Some(pulled) = range.pull_back(code.to_u64(), inputs.view_of(), v.size.to_i64(), true) else { break }
+            if range.is_empty() { break }
+            node = pulled.input
+            result.push(GuardRange { node: node, range: range, guard: guard })
+        }
+    }
+    move result
+}
+
+@overflow(wrap)
+fn candidate_range(f: dcore.Funcdata, id: u32, guards: Vec<GuardRange>) -> drange.CircleRange {
+    let v = f.vars[id.to_u64()]
+    if v.is_constant() { return drange.CircleRange.single(v.offset, v.size.to_i64()) }
+    let mask = dcore.calc_mask(v.size)
+    let stride = 1u64
+    let low = v.nzmask
+    while stride < 32 && (low & 1) == 0 {
+        stride <<= 1
+        low >>= 1
+    }
+    let limit = 0u64
+    if v.is_written() {
+        let p = f.ops[v.def.to_u64()]
+        if (p.flags & dcore.OP_BOOLOUTPUT) != 0 { return drange.CircleRange.new(0, 2, 1, 1) }
+        if p.code == dcore.CPUI_INT_AND {
+            let c = f.vars[f.input(v.def, 1).to_u64()]
+            if c.is_constant() {
+                let cover = c.offset
+                for n in [1u64, 2u64, 4u64, 8u64, 16u64, 32u64] { cover |= cover >> n }
+                limit = (cover + 1) & mask
+            }
+        }
+    }
+    let range = drange.CircleRange.new(0, limit, v.size.to_i64(), stride)
+    for entry in guards {
+        if entry.node == id { let _ = range.intersect(entry.range) }
+    }
+    if range.get_size() > 0x10000 {
+        let positive = drange.CircleRange.new(0, (mask >> 1) + 1, v.size.to_i64(), stride)
+        let _ = positive.intersect(range)
+        if !positive.is_empty() { range = positive }
+    }
+    range
+}
+
+pub fn discover_jump_model(f: dcore.Funcdata, branch: u32, flipped_blocks: Vec<u32>, expected: u64,
+    max_table: u64) -> JumpModel fails { JumpError } {
+    let op = f.ops[branch.to_u64()]
+    if op.code != dcore.CPUI_BRANCHIND || op.parent == dcore.NIL { fail JumpError.InvalidPath }
+    let guards = model_guards(f, op.parent, flipped_blocks)
+    let node = f.input(branch, 0)
+    let normal = node
+    let range = candidate_range(f, node, guards)
+    let chain: Vec<u32> = []
+    let limit = 0u64
+    let seen = std.Set.new<u32>()
+    while seen.insert(node) {
+        let n = candidate_range(f, node, guards)
+        if n.get_size() < range.get_size() && (n.get_size() != 256 || f.vars[node.to_u64()].size != 1) {
+            normal = node
+            range = n
+            limit = chain.len()
+        }
+        if range.get_size() == expected { break }
+        let v = f.vars[node.to_u64()]
+        if !v.is_written() { break }
+        let p = f.ops[v.def.to_u64()]
+        let next = dcore.NIL
+        let ptradd = p.code == dcore.CPUI_PTRADD
+        for slot in 0u32..p.n_ins {
+            let id = f.input(v.def, slot)
+            if f.vars[id.to_u64()].is_constant() { continue }
+            if next != dcore.NIL || (ptradd && slot == 2) { fail JumpError.UnsupportedModel }
+            next = id
+        }
+        if next == dcore.NIL { break }
+        chain.push(v.def)
+        node = next
+    }
+    let size = range.get_size()
+    if size == 0 { fail JumpError.EmptyTable }
+    if size > max_table { fail JumpError.TooManyBranches }
+    let steps: Vec<u32> = []
+    let i = limit
+    while i > 0 { i -= 1; steps.push(chain[i]) }
+    let table: Vec<JumpValue> = []
+    let value = range.get_min()
+    for _ in 0u64..size {
+        table.push(JumpValue { value: value })
+        if !range.get_next(mut value) { break }
+    }
+    let selected: Vec<JumpGuard> = []
+    for entry in guards {
+        if entry.node == normal { selected.push(entry.guard) }
+    }
+    JumpModel { normal: normal, path: move steps, values: move table, guards: move selected }
+}

@@ -1,0 +1,55 @@
+/// Funcdata::doLiveInject from funcdata.cc for entry and call-return payloads.
+namespace dcall
+
+fn inject_location(operand: dcore.InjectOperand, pc: u64) -> sleigh.Var {
+    let loc = operand.loc
+    if operand.binding == dcore.InjectBinding.Base { loc.offset = pc }
+    loc
+}
+
+pub fn live_inject(mut f: dcore.Funcdata, payload: dcore.InjectPayload, pc: u64, block: u32, before: u32)
+    fails { ActionError } {
+    if !payload.input_sizes.is_empty() || payload.output_size.is_some() { fail ActionError.UnsupportedInjection }
+    for operation in payload.ops {
+        let opcode = operation.code
+        if opcode == 0 || opcode >= dcore.CPUI_MAX ||
+            (dcore.opcode_flags(opcode) & (dcore.OP_BRANCH | dcore.OP_CALL | dcore.OP_RETURNS)) != 0 {
+            fail ActionError.UnsupportedInjection
+        }
+        if operation.out is .Some(v) {
+            if v.binding != dcore.InjectBinding.Fixed && v.binding != dcore.InjectBinding.Base {
+                fail ActionError.UnsupportedInjection
+            }
+        }
+        for v in operation.inputs {
+            if v.binding != dcore.InjectBinding.Fixed && v.binding != dcore.InjectBinding.Base {
+                fail ActionError.UnsupportedInjection
+            }
+        }
+    }
+    for operation in payload.ops {
+        let id = f.new_op(operation.inputs.len().to_u32(), pc)
+        f.op_set_opcode(id, operation.code)
+        if operation.out is .Some(v) {
+            let loc = inject_location(v, pc)
+            let _ = f.new_varnode_out(loc.size, loc.space, loc.offset, id)
+        }
+        for i in 0u64..operation.inputs.len() {
+            let input = f.new_storage(inject_location(operation.inputs[i], pc))
+            f.op_set_input(id, input, i.to_u32())
+        }
+        if before == dcore.NIL { f.op_insert_end(id, block) }
+        else { f.op_insert_before(id, before) }
+    }
+}
+
+pub fn action_constbase_with_payload(mut f: dcore.Funcdata, payload: dcore.InjectPayload) fails { ActionError } {
+    if f.blocks.is_empty() { return }
+    live_inject(mut f, payload, f.blocks[0].start, 0, f.blocks[0].first)?
+    dcore.action_constbase(mut f)
+}
+
+pub fn inject_upon_return(mut f: dcore.Funcdata, call: u32, payload: dcore.InjectPayload) fails { ActionError } {
+    let p = f.ops[call.to_u64()]
+    live_inject(mut f, payload, p.seq.pc, p.parent, p.next)?
+}

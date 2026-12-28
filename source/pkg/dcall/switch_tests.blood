@@ -54,3 +54,29 @@ test "basic jump address emulation and biased labels" {
     assert state.blocks_by_address == [(0u32, 0u32), (1u32, 1u32)]
     assert !reset && warnings.is_empty()
 }
+
+test "basic switch model follows the bounded input" {
+    let f = fixture_jump()
+    let normal = f.ops[0].out
+    let guard = f.new_block(0x90, 0x99)
+    let exit = f.new_block(0x500, 0x500)
+    f.add_edge(guard, exit)
+    f.add_edge(guard, 0)
+    let compare = f.new_op(2, 0x92)
+    f.op_set_opcode(compare, dcore.CPUI_INT_LESS)
+    let limit = f.new_constant(4, 3)
+    let cond = f.new_unique_out(1, compare)
+    f.op_set_all_input(compare, [normal, limit])
+    f.op_insert_end(compare, guard)
+    let branch = f.new_op(2, 0x94)
+    f.op_set_opcode(branch, dcore.CPUI_CBRANCH)
+    let dest = f.new_varnode(4, 1, 0x100)
+    f.op_set_all_input(branch, [dest, cond])
+    f.op_insert_end(branch, guard)
+
+    let model = discover_jump_model(f, 3, [], 0, 12)?
+    assert model.normal == normal
+    assert model.path == [1u32, 2u32]
+    assert model.values.len() == 3 && model.values[2].value == 2
+    assert model.guards.len() == 1 && model.guards[0].branch == branch
+}

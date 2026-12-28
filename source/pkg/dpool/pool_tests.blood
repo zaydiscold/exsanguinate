@@ -27,3 +27,37 @@ test "a missing rule and an inverted subsequence both return the first offending
     assert unported is .Err(_)
     if unported is .Err(name) { assert name == "RuleCollapseConstants" }
 }
+
+test "the production schedule accumulates changes and keeps pool statistics without tracing" {
+    let names: Vec<str> = ["RuleTermOrder"]
+    let result = Schedule.new(names.view_of(), lookup)
+    assert result is .Ok(_)
+    if result is .Ok(s) {
+        let f = dcore.Funcdata.new(0, 1, 2)
+        conditional(mut f, dcore.CPUI_INT_EQUAL)
+        s.through = 6
+        assert s.run(mut f)? == 1
+        assert s.events.view_of().len() == 0
+        assert s.first.stats.tests == 2 && s.first.stats.applied == 1
+        assert s.first.pool.rules[0].stats.applied == 1
+        assert s.second.stats.tests == 0
+        assert s.run(mut f)? == 0
+        assert s.first.stats.tests == 3
+        assert f.vars[f.input(0, 0).to_u64()].is_input()
+        assert f.vars[f.input(0, 1).to_u64()].is_constant()
+    }
+}
+
+test "lane records include unique temporaries in descending size order and skip duplicate locations" {
+    let f = dcore.Funcdata.new(0, 1, 2)
+    let s = State.new()
+    s.lane_masks = [0, 0, 2, 0, 4]
+    let _ = f.new_varnode(2, 2, 0)
+    let _ = f.new_varnode(4, 2, 0)
+    let _ = f.new_varnode(2, 2, 0)
+    let _ = f.new_constant(4, 0)
+    s.record_lanes(f)
+    assert s.control_flow.lanes.len() == 2
+    assert s.control_flow.lanes[0].size == 4 && s.control_flow.lanes[0].mask == 4
+    assert s.control_flow.lanes[1].size == 2 && s.control_flow.lanes[1].mask == 2
+}

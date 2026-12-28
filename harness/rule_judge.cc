@@ -500,7 +500,7 @@ void exportGraph(Funcdata &fd, Graph &graph, uintm nextTime, uintb nextUnique) {
   cout << '\n';
 }
 
-void fixture(const string &path, int through) {
+void fixture(const string &path, int through, bool snapshot) {
   string line;
   getline(cin, line);
   istringstream names(line);
@@ -508,9 +508,9 @@ void fixture(const string &path, int through) {
   while (getline(cin, line)) if (!line.empty()) commands.push_back(line);
   // Allocation counters are private. Probe an independent copy so the
   // observed function keeps its original sequence times and unique offsets.
-  uintm nextTime;
-  uintb nextUnique;
-  {
+  uintm nextTime = 0;
+  uintb nextUnique = 0;
+  if (snapshot) {
     Fixture probe(path, commands);
     nextTime = probe.fd->newOp(0, probe.fd->getAddress())->getTime();
     nextUnique = probe.fd->newUnique(1)->getOffset();
@@ -537,8 +537,12 @@ void fixture(const string &path, int through) {
   if (original.pool->print(listed, 0, 0) != int(rules.size()+1))
     throw runtime_error("unaccounted rule in oppool1: " + listed.str());
   cout << '\n';
-  exportGraph(fd, graph, nextTime, nextUnique);
-  if (through >= 6) {
+  if (snapshot) exportGraph(fd, graph, nextTime, nextUnique);
+  else {
+    auto &cfg = fd.getBasicBlocks();
+    for (int i = 0; i < cfg.getSize(); ++i) graph.blocks.push_back(static_cast<BlockBasic *>(cfg.getBlock(i)));
+  }
+  if (snapshot && through >= 6) {
     cout << "S " << arch->max_implied_ref << ' ' << fd.hasTypeRecoveryStarted() << ' ' << fd.numJumpTables();
     for (int i = 0; i < fd.numJumpTables(); ++i) {
       auto table = fd.getJumpTable(i);
@@ -642,8 +646,8 @@ int main(int argc, char **argv) {
   int line = 0;
   try {
     startDecompilerLibrary(argv[1]);
-    if (argc >= 4 && string(argv[2]) == "--fixture") {
-      fixture(argv[3], argc > 4 ? stoi(argv[4]) : 0);
+    if (argc >= 4 && (string(argv[2]) == "--fixture" || string(argv[2]) == "--raw")) {
+      fixture(argv[3], argc > 4 ? stoi(argv[4]) : 0, string(argv[2]) == "--fixture");
       return 0;
     }
     DocumentStorage store;

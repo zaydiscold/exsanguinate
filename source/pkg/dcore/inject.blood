@@ -1,0 +1,197 @@
+/// InjectPayload, FlowInfo::injectPcode, doInjection and deleteCallSpec from flow.cc.
+namespace dcore
+
+@derive(Copy, Eq)
+pub enum InjectBinding { Fixed, Input, Output, Base, Target }
+
+@derive(Copy)
+pub struct InjectOperand {
+    pub binding: InjectBinding = .Fixed
+    pub loc: sleigh.Var
+    pub slot: u32 = 0
+}
+
+pub struct InjectOp {
+    pub code: u8
+    pub out: Option<InjectOperand> = .None
+    pub inputs: Vec<InjectOperand>
+}
+
+pub struct InjectPayload {
+    pub userop: bool
+    pub key: u64
+    pub input_sizes: Vec<u32>
+    pub output_size: Option<u32> = .None
+    pub incidental_copy: bool = false
+    pub paramshift: u32 = 0
+    pub ops: Vec<InjectOp>
+}
+
+struct BoundOp {
+    code: u8
+    out: Option<sleigh.Var> = .None
+    inputs: Vec<sleigh.Var>
+}
+
+struct Injection {
+    incidental: bool
+    shift: u32
+    ops: Vec<BoundOp>
+}
+
+fn Funcdata.bind_operand(f: Funcdata, op: u32, payload: InjectPayload, operand: InjectOperand) -> sleigh.Var fails { Unsupported } {
+    let loc = operand.loc
+    match operand.binding {
+        .Fixed => {},
+        .Base => loc.offset = f.ops[op.to_u64()].seq.pc,
+        .Target => {
+            if payload.userop { fail Unsupported.InvalidSpec }
+            loc.offset = payload.key
+        },
+        .Input => {
+            if operand.slot.to_u64() >= payload.input_sizes.len() { fail Unsupported.InvalidSpec }
+            loc = f.vars[f.input(op, operand.slot + 1).to_u64()].storage()
+        },
+        .Output => {
+            let dst = f.ops[op.to_u64()].out
+            if dst == NIL { fail Unsupported.InvalidSpec }
+            loc = f.vars[dst.to_u64()].storage()
+        },
+    }
+    if loc.size == 0 { fail Unsupported.InvalidSpec }
+    loc
+}
+
+fn Funcdata.bind_payload(f: Funcdata, op: u32, payload: InjectPayload) -> Injection fails { Unsupported } {
+    let p = f.ops[op.to_u64()]
+    if payload.ops.len() == 0 || p.n_ins.to_u64() != 1 + payload.input_sizes.len() { fail Unsupported.InvalidSpec }
+    for i in 0u64..payload.input_sizes.len() {
+        let sz = payload.input_sizes[i]
+        if sz != 0 && sz != f.vars[f.input(op, i.to_u32() + 1).to_u64()].size { fail Unsupported.InvalidSpec }
+    }
+    if payload.output_size is .Some(size) {
+        if p.out == NIL || (size != 0 && f.vars[p.out.to_u64()].size != size) { fail Unsupported.InvalidSpec }
+    } else if p.out != NIL { fail Unsupported.InvalidSpec }
+    let expansion = Injection { incidental: payload.incidental_copy, shift: payload.paramshift, ops: [] }
+    for i in 0u64..payload.ops.len() {
+        let code = payload.ops[i].code
+        let n = payload.ops[i].inputs.len()
+        if code == 0 || code >= CPUI_MAX || (n == 0 && code <= CPUI_RETURN) { fail Unsupported.MalformedOp }
+        let item = BoundOp { code: code, inputs: [] }
+        if payload.ops[i].out is .Some(dst) { item.out = .Some(f.bind_operand(op, payload, dst)?) }
+        for src in payload.ops[i].inputs { item.inputs.push(f.bind_operand(op, payload, src)?) }
+        if (code == CPUI_BRANCH || code == CPUI_CBRANCH) && item.inputs[0].space == 0 {
+            let target = i.to_u32().wrapping_add(item.inputs[0].offset.to_u32())
+            if target.to_u64() > payload.ops.len() { fail Unsupported.RelativeTarget }
+        }
+        expansion.ops.push(move item)
+    }
+    move expansion
+}
+
+fn Funcdata.expansion(f: Funcdata, op: u32, user: bool, key: u64) -> Option<Injection> fails { Unsupported } {
+    for k in 0u64..f.injections.len() {
+        if f.injections[k].userop == user && f.injections[k].key == key {
+            return .Some(f.bind_payload(op, f.injections[k])?)
+        }
+    }
+    for fix in f.fixups {
+        if fix.userop != user || fix.key != key { continue }
+        let arg = InjectOperand { loc: fix.reg }
+        let item = InjectOp { code: if user { CPUI_COPY } else { CPUI_CALLIND }, inputs: [arg] }
+        if user { item.out = .Some(arg) }
+        let payload = InjectPayload { key: key, userop: user, input_sizes: [], incidental_copy: user, ops: [move item] }
+        return .Some(f.bind_payload(op, payload)?)
+    }
+    .None
+}
+
+fn Funcdata.delete_call_spec(mut f: Funcdata, index: u64) {
+    let last = f.calls.len() - 1
+    for i in index..last {
+        let site = f.calls[i + 1]
+        f.calls[i] = site
+        if f.ops[site.op.to_u64()].code == CPUI_CALL {
+            let refid = f.input(site.op, 0)
+            f.vars[refid.to_u64()].offset = i
+        }
+    }
+    f.calls.truncate(last)
+}
+
+fn Funcdata.do_injection(mut f: Funcdata, mut flow: FlowInfo, op: u32, payload: Injection, parent: u32) fails { Unsupported } {
+    let p = f.ops[op.to_u64()]
+    let first = f.ops.len().to_u32()
+    let nc = f.calls.len()
+    for i in 0u64..payload.ops.len() {
+        let id = f.new_op(payload.ops[i].inputs.len().to_u32(), p.seq.pc)
+        f.op_set_opcode(id, payload.ops[i].code)
+        if payload.ops[i].out is .Some(dst) {
+            let v = f.new_storage(dst)
+            f.op_set_output(id, v)
+        }
+        for j in 0u64..payload.ops[i].inputs.len() { f.emit_input(id, j.to_u32(), payload.ops[i].inputs[j]) }
+    }
+    let starts = (p.flags & OP_STARTBASIC) != 0
+    let limit = f.ops.len().to_u32()
+    let (_, after) = f.xref_control(mut flow, first, limit, p.seq.pc, mut starts, parent)?
+    if starts && p.bank_next != NIL { f.mark_start(p.bank_next) }
+    if payload.incidental {
+        for i in first.to_u64()..after.to_u64() {
+            if f.ops[i].code == CPUI_COPY { f.ops[i].addl |= OA_INCIDENTAL_COPY }
+        }
+    }
+    if p.bank_next != NIL {
+        let last = f.dead.last
+        let tail = f.ops[first.to_u64()].bank_prev
+        f.ops[tail.to_u64()].bank_next = NIL
+        f.dead.last = tail
+        f.ops[op.to_u64()].bank_next = first
+        f.ops[first.to_u64()].bank_prev = op
+        f.ops[last.to_u64()].bank_next = p.bank_next
+        f.ops[p.bank_next.to_u64()].bank_prev = last
+    }
+    if flow.visited.contains(p.seq.pc) {
+        let v = flow.visited.get(p.seq.pc) ?? fail Unsupported.NoTarget
+        if v.first == op {
+            flow.visited.insert(p.seq.pc, Visit { first: first, after: after, fall: v.fall })
+        }
+    }
+    flow.replaced.insert(op, first)
+    if p.code == CPUI_CALL {
+        if payload.shift != 0 {
+            if f.calls.len() == nc { fail Unsupported.InvalidSpec }
+            let last = f.calls.len() - 1
+            f.calls[last].paramshift = payload.shift
+        }
+        let index = f.vars[f.input(op, 0).to_u64()].offset
+        f.delete_call_spec(index)
+    }
+    f.raw_delete(op)
+}
+
+fn Funcdata.inject_pcode(mut f: Funcdata, mut flow: FlowInfo) fails { Unsupported } {
+    let keys: Vec<(bool, u64)> = []
+    let i = 0u64
+    while i < flow.inject.len() {
+        let (op, parent) = flow.inject[i]
+        let v = f.vars[f.input(op, 0).to_u64()]
+        let user = f.ops[op.to_u64()].code == CPUI_CALLOTHER
+        let key = if user { v.offset } else { f.calls[v.offset].entry }
+        keys.push((user, key))
+        i += 1
+        let ancestor = parent
+        let cycle = false
+        while ancestor != NIL {
+            let (kind, prior) = keys[ancestor.to_u64()]
+            if user == kind && prior == key { cycle = true; break }
+            let (_, next) = flow.inject[ancestor.to_u64()]
+            ancestor = next
+        }
+        if cycle { continue }
+        if f.expansion(op, user, key)? is .Some(payload) {
+            f.do_injection(mut flow, op, payload, i.to_u32() - 1)?
+        }
+    }
+    flow.inject.truncate(0)
+}

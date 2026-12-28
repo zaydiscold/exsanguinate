@@ -1,0 +1,155 @@
+/// Build the action context from SLEIGH, processor and compiler inputs (architecture.cc, coreaction.cc).
+namespace dpool
+
+fn parameter(loc: sleigh.Var, arch: dproto.Architecture, locked: bool) -> dcall.ProtoParameter {
+    let space = if loc.space == dcore.STACK_SPACE { arch.stack_space }
+        else if loc.space == dcore.JOIN_SPACE { dproto.JOIN_SPACE } else { loc.space }
+    let range = dproto.StorageRange { space: space, offset: loc.offset, size: loc.size.to_i32() }
+    dcall.ProtoParameter { range: range, locked: locked }
+}
+
+fn prototype(symbol: dcore.FunctionSymbol, arch: dproto.Architecture) -> dcall.FuncProto {
+    let p = dcall.FuncProto { varargs: symbol.varargs, inline_body: symbol.inline_body,
+        noreturn: symbol.noreturn, override_site: symbol.override_site,
+        void_input_locked: symbol.locked && symbol.inputs.is_empty() }
+    if symbol.locked { p.set_model(arch.default_model, arch) }
+    if symbol.output is .Some(loc) { p.output = parameter(loc, arch, symbol.locked) }
+    else { p.output.locked = symbol.locked }
+    for input in symbol.inputs { p.inputs.push(parameter(input.loc, arch, symbol.locked)) }
+    move p
+}
+
+fn State.setup_calls(mut s: State, mut f: dcore.Funcdata) fails { drules.Unsupported } {
+    let eval = if s.arch.eval_called_model == dcore.NIL { s.arch.default_model } else { s.arch.eval_called_model }
+    if eval.to_u64() >= s.arch.models.len() { fail drules.Unsupported.Prototype }
+    s.flow.called_extra_pop = s.arch.models[eval.to_u64()].extrapop
+    for symbol in f.symbols {
+        if symbol.override_site { continue }
+        let p = prototype(symbol, s.arch)
+        for i in 0u64..f.injections.len() {
+            let fix = f.injections[i]
+            if !fix.userop && fix.key == symbol.addr {
+                p.inject_id = i.to_u32()
+                p.inline_body = true
+            }
+        }
+        for i in 0u64..f.fixups.len() {
+            let fix = f.fixups[i]
+            if !fix.userop && fix.key == symbol.addr {
+                p.inject_id = (f.injections.len() + i).to_u32()
+                p.inline_body = true
+            }
+        }
+        s.targets.push(dcall.CallTarget { address: symbol.addr, name: symbol.name.clone(), prototype: move p })
+    }
+    let here = f.find_symbol(f.entry)
+    if here != dcore.NIL { f.output_locked = f.symbols[here.to_u64()].locked }
+    for i in 0u64..f.calls.len() {
+        let site = f.calls[i]
+        let fc = dcall.FuncCallSpecs { op: site.op,
+            stack_offset: site.stack_offset ?? dcall.STACK_OFFSET_UNKNOWN, placeholder_slot: site.placeholder.to_i32() }
+        if f.ops[site.op.to_u64()].code == dcore.CPUI_CALL { fc.entry = .Some(site.entry) }
+        if site.symbol != dcore.NIL {
+            fc.prototype = prototype(f.symbols[site.symbol.to_u64()], s.arch)
+            fc.name = f.symbols[site.symbol.to_u64()].name.clone()
+        }
+        if fc.prototype.model == dcore.NIL { fc.prototype.set_model(eval, s.arch) }
+        fc.input_active = !site.input_recovered && (!fc.prototype.is_input_locked() || fc.prototype.varargs)
+        fc.output_active = !fc.prototype.output.locked
+        f.calls[i].input_active = fc.input_active
+        f.calls[i].input_recovered = !fc.input_active
+        f.calls[i].output_active = fc.output_active
+        f.calls[i].output_locked = fc.prototype.output.locked
+        fc.extra_pop = fc.prototype.extra_pop
+        if fc.extra_pop != 0 { fc.effective_extra_pop = fc.extra_pop }
+        s.calls.push(dcall.StackCall { op: site.op, extra_pop: fc.extra_pop, effective_extra_pop: fc.effective_extra_pop })
+        s.specs.push(move fc)
+    }
+}
+
+/// Architecture::getLanedRegister uses the storage size alone. The map keys
+/// include unique temporaries synthesized by the first pool.
+fn State.record_lanes(mut s: State, f: dcore.Funcdata) {
+    if s.lane_masks.is_empty() { return }
+    for i in f.location_order() {
+        let v = f.vars[i.to_u64()]
+        if v.is_constant() || v.size.to_u64() >= s.lane_masks.len() { continue }
+        let mask = s.lane_masks[v.size.to_u64()]
+        if mask == 0 { continue }
+        if !s.control_flow.lanes.is_empty() {
+            let prev = s.control_flow.lanes[s.control_flow.lanes.len() - 1]
+            if prev.space == v.space && prev.offset == v.offset && prev.size == v.size { continue }
+        }
+        s.control_flow.lanes.push(dact.Lane { space: v.space, offset: v.offset, size: v.size, mask: mask })
+    }
+    s.control_flow.lanes.sort_by(|x: dact.Lane, y: dact.Lane| -> Ordering {
+        x.space.cmp(y.space).then(x.offset.cmp(y.offset)).then(y.size.cmp(x.size))
+    })
+}
+
+pub fn State.from_arch(mut f: dcore.Funcdata, move arch: dproto.Architecture) -> State fails { drules.Unsupported } {
+    let s = State.new()
+    if arch.data_space.to_u64() >= arch.spaces.len() { fail drules.Unsupported.Record }
+    s.control_flow.pointer_size = arch.spaces[arch.data_space.to_u64()].address_size.to_u32()
+    s.max_implied_ref = 2
+    for node in arch.compiler_spec.nodes {
+        if node.name != "funcptr" { continue }
+        let align = std.num.parse_u64(node.attr("align")) ?? fail drules.Unsupported.Record
+        f.funcptr_align = 0
+        while align != 0 && (align & 1) == 0 { f.funcptr_align += 1; align >>= 1 }
+    }
+    for reg in arch.register_data {
+        if reg.lane_sizes.is_empty() { continue }
+        let mask = 0u32
+        for width in reg.lane_sizes { if width > 0 && width < 32 { mask |= 1u32 << width.to_u32() } }
+        let size = reg.range.size.to_u64()
+        if s.lane_masks.len() <= size {
+            s.lane_masks.reserve(size + 1 - s.lane_masks.len())
+            while s.lane_masks.len() <= size { s.lane_masks.push(0) }
+        }
+        s.lane_masks[size] |= mask
+    }
+    if arch.stack_space != dcore.NIL {
+        s.flow.stack_space = dcore.STACK_SPACE
+        s.flow.pointer = f.stack_pointer
+    }
+    s.arch = move arch
+    s.setup_calls(mut f)?
+    move s
+}
+
+pub fn Schedule.prepare(mut s: Schedule, mut f: dcore.Funcdata, move arch: dproto.Architecture)
+    fails { drules.Unsupported } {
+    s.state = State.from_arch(mut f, move arch)?
+    dcall.action_spacebase(mut f, s.state.arch, mut s.state.bindings)
+    dcore.action_nonzero_mask(mut f)
+}
+
+fn raw(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() < 5 { return 2 }
+    try {
+        let config: Vec<str> = []
+        for i in 4u64..args.len() { config.push(args[i].clone()) }
+        let c = dcore.read_case(config)?
+        dcore.first_deadcode(mut c.f, c.l)?
+        let processor = std.sys.Fs.read(args[2])?
+        let compiler = std.sys.Fs.read(args[3])?
+        let arch = dproto.Architecture.read(c.l, processor.view_of(), compiler.view_of())?
+        let names = universal()
+        let schedule = match Schedule.new(names.view_of(), lookup) {
+            .Ok(s) => move s,
+            .Err(name) => { std.sys.Stdio.eprintln("unresolved rule $name"); return 1 },
+        }
+        schedule.through = (std.num.parse_u64(args[1]) ?? return 2).to_u32()
+        try { schedule.prepare(mut c.f, move arch)? } catch { err => { std.sys.Stdio.eprintln("$err"); return 1 } }
+        let out = std.bytes.Bytes.new()
+        trace(mut schedule, mut c.f, mut out)
+        std.sys.Stdio.write_out(out)?
+        0u8
+    } catch {
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln(kind.message()); 2 },
+        dproto.SpecError.Invalid { reason } => { std.sys.Stdio.eprintln(reason); 1 },
+        dproto.SpecError.Xml { offset } => { std.sys.Stdio.eprintln("spec at $offset"); 1 },
+        err => { std.sys.Stdio.eprintln("$err"); 1 },
+    }
+}

@@ -58,6 +58,8 @@ pub fn action_prototype_types(mut f: dcore.Funcdata, mut proto: FuncProto, arch:
         let storage = f.new_storage(to_var(param.range, arch))
         let v = f.set_input_varnode(storage)
         f.vars[v.to_u64()].addl |= dcore.VA_LOCKED_INPUT
+        f.vars[v.to_u64()].flags |= dcore.VN_TYPELOCK
+        type_updates.push(NodeTypeUpdate { node: v, datatype: param.datatype })
         if has_blocks {
             let (kind, container) = arch.models[model.to_u64()].input.assumed_extension(param.range)
             let code = extension_opcode(kind, param.datatype.meta)
