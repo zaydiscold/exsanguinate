@@ -1,0 +1,133 @@
+/// Evidence from the instruction stream before tentative data pointers claim code.
+/// Each indexed load is associated with the address used to form its base.
+namespace bw
+
+struct Dispatch {
+    addresses: Vec<u64> = Vec.filled(32, 0u64)
+    pages: Vec<u64> = Vec.filled(32, std.u64.MAX)
+    indexed: u64 = 0
+    destination: u64 = 0
+    tables: Map<u64, u64> = Map.new()
+    calls: Map<u64, bool> = Map.new()
+    labels: Map<u64, bool> = Map.new()
+    called: Map<u64, bool> = Map.new()
+    sites: Vec<(u64, u64)> = []
+    previous: u64 = 0
+    returned: u64 = 0
+    loaded: u64 = 0
+}
+
+fn Dispatch.region(mut d: Dispatch, base: u64) {
+    d.previous = 0
+    d.returned = base
+    d.loaded = 0
+    for reg in 0u64..32 { d.pages[reg] = std.u64.MAX; d.addresses[reg] = 0 }
+}
+
+// An indexed tail call can target a separate, already terminated body.
+// Keep the earliest observed dispatch, including its preceding return.
+priv fn Dispatch.jumps(mut d: Dispatch, table: u64) {
+    if !d.tables.contains(table) { d.tables.insert(table, d.returned) }
+}
+
+fn Dispatch.arm(mut d: Dispatch, code: [u8], at: u64, base: u64, w: u32) {
+    let rd = (w & 31).to_u64()
+    let rn = ((w >> 5) & 31).to_u64()
+    let pc = base + at
+    if (w & 0xfffffc1f) == 0xd65f0000 { d.returned = pc + 4 }
+    if (w & 0xfc000000) == 0x94000000 {
+        let to = pc.wrapping_add((sext(w & 0x03ffffff, 26) * 4).to_u64())
+        if to != pc + 4 { d.called.insert(to, true); d.sites.push((at + 4, to)) }
+    }
+    if (w & 0x9f000000) == 0x90000000 {
+        d.pages[rd] = (pc & 0xfffffffffffff000).wrapping_add(adr_delta(w) << 12)
+        d.addresses[rd] = 0
+    } else if (w & 0x9f000000) == 0x10000000 {
+        d.pages[rd] = std.u64.MAX
+        d.addresses[rd] = pc.wrapping_add(adr_delta(w))
+    } else if (w & 0xffc00000) == 0x91000000 && rn != 31 {
+        d.addresses[rd] = if d.pages[rn] != std.u64.MAX {
+            d.pages[rn].wrapping_add(((w >> 10) & 4095).to_u64())
+        } else { 0 }
+        d.pages[rd] = std.u64.MAX
+    } else if (w & 0xffe05c00) == 0xf8605800 && rn != 31 {
+        // A pointer load using an extended or shifted index scaled by eight.
+        let table = d.addresses[rn]
+        d.addresses[rd] = 0
+        d.pages[rd] = std.u64.MAX
+        if table == 0 || at + 8 > code.len { return }
+        let next = std.bytes.load_u32_le(code, at + 4)
+        if (next & 0xfffffc1f) == 0xd63f0000 && ((next >> 5) & 31).to_u64() == rd {
+            d.calls.insert(table, true)
+        } else if (next & 0xfffffc1f) == 0xd61f0000 && ((next >> 5) & 31).to_u64() == rd {
+            d.jumps(table)
+        } else if (next & 0xffc003ff) == (0xf90003e0 | (w & 31)) && at + 12 <= code.len {
+            // A shared branch block can reload the very same stack slot.
+            let branch = std.bytes.load_u32_le(code, at + 8)
+            if (branch & 0xfc000000) != 0x14000000 { return }
+            let to = (at + 8).wrapping_add((sext(branch & 0x03ffffff, 26) * 4).to_u64())
+            if to >= code.len || code.len - to < 8 { return }
+            let reload = std.bytes.load_u32_le(code, to)
+            let jump = std.bytes.load_u32_le(code, to + 4)
+            if (reload & 0xffffffe0) == ((next | 0x00400000) & 0xffffffe0) &&
+                jump == (0xd61f0000 | ((reload & 31) << 5)) { d.jumps(table) }
+        }
+    }
+}
+
+fn Dispatch.intel(mut d: Dispatch, code: [u8], x: X86, pc: u64, n: u64) {
+    let reg = x.reg_field().to_u64()
+    let rm = x.rm_field().to_u64()
+    let prev = d.previous
+    if x.op == 0xc3 || x.op == 0xc2 { d.returned = pc + n }
+    d.previous = x.start
+    if x.op == 0xe8 && x.dest != pc + n { d.called.insert(x.dest, true); d.sites.push((x.start + n, x.dest)) }
+    if x.op == 0x8d && (x.rex & 8) != 0 && x.rip is .Some(disp) {
+        d.addresses[reg] = (pc + n).wrapping_add(disp.to_u64())
+        return
+    }
+    let transfer = x.op == 0xff && ((reg & 7) == 4 || (reg & 7) == 2)
+    if !transfer && (x.op != 0x8b || (x.rex & 8) == 0) { return }
+    let table: u64 = 0
+    if x.is_reg() {
+        if !transfer || d.loaded != pc || rm != d.destination { return }
+        table = d.indexed
+    } else if (x.modrm & 7) == 4 && !x.addr32 {
+        let mode = x.modrm >> 6
+        let disp: u64 = if mode == 1 { 1 } else if mode == 2 { 4 } else { 0 }
+        if n < 3 + disp { return }
+        let end = x.start + n
+        let sib = code[end - disp - 1]
+        if (sib & 0xc0) != 0xc0 || (sib & 7) == 5 && mode == 0 || (sib & 0x38) == 0x20 && (x.rex & 2) == 0 { return }
+        table = d.addresses[((sib & 7) | ((x.rex & 1) << 3)).to_u64()]
+        if table == 0 { return }
+        if disp == 1 { table = table.wrapping_add(sext(code[end - 1].to_u32(), 8).to_u64()) }
+        if disp == 4 { table = table.wrapping_add(sext(std.bytes.load_u32_le(code, end - 4), 32).to_u64()) }
+    }
+    if !transfer {
+        d.addresses[reg] = 0
+        d.loaded = pc + n
+        d.indexed = table
+        d.destination = reg
+        if table != 0 && intel_spill(code, x.start + n, reg) { d.jumps(table) }
+    } else if table != 0 {
+        // A jump after restoring the frame is an indirect tail call.
+        if (reg & 7) == 2 || code[prev] == 0x5d || code[prev] == 0xc9 { d.calls.insert(table, true) }
+        else { d.jumps(table) }
+    }
+}
+
+priv fn intel_spill(code: [u8], at: u64, src: u64) -> bool {
+    if code.len - at < 7 || code[at] != (0x48 | ((src.to_u8() & 8) >> 1)) || code[at + 1] != 0x89 { return false }
+    let m = code[at + 2]
+    if ((m >> 3) & 7).to_u64() != (src & 7) || !((m & 0xc7) == 0x45 || (m & 0xc7) == 0x85) { return false }
+    let size: u64 = if m < 128 { 4 } else { 7 }
+    let j = at + size
+    if code.len - j < 5 { return false }
+    let to = if code[j] == 0xe9 { (j + 5).wrapping_add(sext(std.bytes.load_u32_le(code, j + 1), 32).to_u64()) }
+        else if code[j] == 0xeb { (j + 2).wrapping_add(sext(code[j + 1].to_u32(), 8).to_u64()) } else { return false }
+    if to >= code.len || code.len - to < size + 2 || code[to] != 0x48 || code[to + 1] != 0x8b ||
+        (code[to + 2] & 0xc7) != (m & 0xc7) { return false }
+    for i in 3u64..size { if code[at + i] != code[to + i] { return false } }
+    code[to + size] == 0xff && code[to + size + 1] == (0xe0 | ((code[to + 2] >> 3) & 7))
+}

@@ -11,11 +11,244 @@ An empty Mach-O `LC_FUNCTION_STARTS` used to disable inference. The previous gap
 3. Follow local branches in both directions. A jump across a boundary can supply a tail target. The search checks both sides of conditional branches and rejects instruction interiors, overlap, truncation and candidates without a terminator. Failed guesses release all their bytes and discard their outgoing calls.
 4. Check gaps in text for a section start, a frame setup, a return or an observed terminator followed by alignment padding. The patterns cover a subset of the AARCH64_LE and x86-64gcc pairs. Decoding an instruction and translating its arithmetic are separate checks. Discovery requires the former.
 
-`analyze` writes `start_evidence`. The desk shows the reason beside each name. `entry`, `file` and `export` come from the image. `reachable-call` is a decoded direct call. `initial-callback`, `initializer`, `pointer-table`, `tail-branch`, `section-start`, `after-terminator`, `return-pattern` and `pattern` identify inferences. A call reached from a guessed root inherits uncertainty about that root.
+`analyze` writes `start_evidence`. The desk shows the reason beside each name. `entry`, `file` and `export` come from the image. `reachable-call` is a decoded direct call. `call-target`, `initial-callback`, `initializer`, `pointer-table`, `tail-branch`, `section-start`, `after-terminator`, `return-pattern` and `pattern` identify inferences. A call reached from a guessed root inherits uncertainty about that root.
 
 Limits include unresolved indirect branches, unrelocated pointers, unsupported chained pointer formats, shared epilogues and code mixed with unmarked data. The search stops a speculative walk after 256 KiB of decoded bytes. A recognizable return can occur inside a function. A valid instruction sequence alone cannot prove ownership.
 
-## Second pass, 2026-12-28
+## Third pass, 2026-12-28
+
+On libraries neither tool had seen, Exsanguinate now finds more functions than Ghidra but still reports more false starts. Of 12,133 addresses it found 11,813 with 255 false starts. Ghidra found 10,636 with 92.
+
+Of the 255 false starts, 248 come from one build, arm64 at O0. The interpreter there computes its jump address, saves it on the stack and branches to a shared block that reloads it and jumps. The search missed that link and took 248 of the table's 249 distinct labels for functions. The rules stayed frozen after this result, so the failure stands in the score. Leaving out that one table would be a guess about the next library, not a measurement.
+
+The [new blind manifest](discover-dispatch.json) was frozen before changing the search. It pins QuickJS 2024-01-13 with computed goto and libyaml 0.2.5 without computed goto, with 1,318 to 2,020 starts in each of eight builds. The manifest SHA-256 is `b5b18b9cc338f8b26bc699847887f8c41ef52a373ddb1f912dd3d284f3d80572`. The candidate is `build/parallel/discover3/exsanguinate`, SHA-256 `897b082be155d9b7727d641a0eaf0f0867670f9bf560c0e9a3f4926488b0998b`. The new blind set ran once after that freeze. The other four sets reuse headless listings after checking that each masked image has the same digest as before. Both listings were rescored, including those of the previous binary. The two original sets were used only for aggregate results.
+
+### Counting starts by address
+
+A dictionary keyed by symbol name keeps only the last of several private functions sharing a name. Discovery now groups the complete defined text symbol listing by offset, counting aliases once. The name mapping remains available for selecting functions by name. For older inputs, the scoring harness checks the unstripped text and name mapping before reconstructing offsets from the saved symbol log. The previous scores below agree with the original publication when using the old reference. This correction adds 60 development addresses, 23 vector and checksum addresses, 16 ordinary C addresses and none on the previous blind set.
+
+The [complete comparison](discover-addresses.json) records each build with both references. Each table entry is hits / misses / extras. The by-address columns are the corrected results. A missing start has no observed discovery reason. “Misses alone” counts starts absent if only a single kind of evidence is retained. These counts overlap.
+
+| Set | Exsanguinate by name | By address | Ghidra by name | By address |
+|---|---:|---:|---:|---:|
+| New blind | 11,747 / 320 / 321 | 11,813 / 320 / 255 | 10,570 / 1,497 / 158 | 10,636 / 1,497 / 92 |
+| Previous blind | 6,749 / 110 / 0 | 6,749 / 110 / 0 | 6,527 / 332 / 130 | 6,527 / 332 / 130 |
+| Development | 21,248 / 213 / 63 | 21,308 / 213 / 3 | 19,656 / 1,805 / 164 | 19,716 / 1,805 / 104 |
+| Vector and checksum | 3,448 / 35 / 23 | 3,471 / 35 / 0 | 2,214 / 1,269 / 28 | 2,237 / 1,269 / 5 |
+| Ordinary C | 2,900 / 156 / 106 | 2,916 / 156 / 90 | 2,204 / 852 / 38 | 2,220 / 852 / 22 |
+
+### Previous binary, same listings rescored
+
+| Set | Exsanguinate by name | By address | Ghidra by name | By address |
+|---|---:|---:|---:|---:|
+| Previous blind | 6,157 / 702 / 655 | 6,157 / 702 / 655 | 6,527 / 332 / 130 | 6,527 / 332 / 130 |
+| Development | 20,926 / 535 / 68 | 20,986 / 535 / 8 | 19,656 / 1,805 / 164 | 19,716 / 1,805 / 104 |
+| Vector and checksum | 3,449 / 34 / 23 | 3,472 / 34 / 0 | 2,214 / 1,269 / 28 | 2,237 / 1,269 / 5 |
+| Ordinary C | 2,868 / 188 / 106 | 2,884 / 188 / 90 | 2,204 / 852 / 38 | 2,220 / 852 / 22 |
+
+### By address and discovery evidence
+
+#### New blind
+
+| Build | Exsanguinate | Ghidra 12.0.3 |
+|---|---:|---:|
+| arm64-O0 | 2,020 / 0 / 248 | 2,018 / 2 / 0 |
+| arm64-O1 | 1,229 / 89 / 1 | 883 / 435 / 24 |
+| arm64-O2 | 1,224 / 94 / 1 | 878 / 440 / 22 |
+| arm64-Os | 1,327 / 80 / 0 | 1,038 / 369 / 19 |
+| x86_64-O0 | 2,020 / 0 / 1 | 2,018 / 2 / 0 |
+| x86_64-O1 | 1,305 / 17 / 3 | 1,243 / 79 / 8 |
+| x86_64-O2 | 1,310 / 11 / 1 | 1,239 / 82 / 10 |
+| x86_64-Os | 1,378 / 29 / 0 | 1,319 / 88 / 9 |
+| Total | 11,813 / 320 / 255 | 10,636 / 1,497 / 92 |
+
+| Evidence | Hits | Misses alone | Extras | Precision |
+|---|---:|---:|---:|---:|
+| `after-terminator` | 418 | 11,715 | 1 | 99.76% |
+| `call-target` | 1,539 | 10,594 | 0 | 100.00% |
+| `pattern` | 3,289 | 8,844 | 6 | 99.82% |
+| `pointer-table` | 586 | 11,547 | 248 | 70.26% |
+| `reachable-call` | 5,730 | 6,403 | 0 | 100.00% |
+| `return-pattern` | 47 | 12,086 | 0 | 100.00% |
+| `section-start` | 3 | 12,130 | 0 | 100.00% |
+| `tail-branch` | 201 | 11,932 | 0 | 100.00% |
+
+#### Previous blind
+
+| Build | Exsanguinate | Ghidra 12.0.3 |
+|---|---:|---:|
+| arm64-O0 | 1,163 / 0 / 0 | 1,160 / 3 / 0 |
+| arm64-O1 | 697 / 26 / 0 | 632 / 91 / 6 |
+| arm64-O2 | 699 / 25 / 0 | 631 / 93 / 5 |
+| arm64-Os | 797 / 22 / 0 | 742 / 77 / 2 |
+| x86_64-O0 | 1,163 / 0 / 0 | 1,161 / 2 / 0 |
+| x86_64-O1 | 712 / 12 / 0 | 701 / 23 / 6 |
+| x86_64-O2 | 709 / 15 / 0 | 691 / 33 / 7 |
+| x86_64-Os | 809 / 10 / 0 | 809 / 10 / 104 |
+| Total | 6,749 / 110 / 0 | 6,527 / 332 / 130 |
+
+| Evidence | Hits | Misses alone | Extras | Precision |
+|---|---:|---:|---:|---:|
+| `after-terminator` | 157 | 6,702 | 0 | 100.00% |
+| `call-target` | 1,205 | 5,654 | 0 | 100.00% |
+| `pattern` | 1,923 | 4,936 | 0 | 100.00% |
+| `pointer-table` | 24 | 6,835 | 0 | 100.00% |
+| `reachable-call` | 3,234 | 3,625 | 0 | 100.00% |
+| `return-pattern` | 5 | 6,854 | 0 | 100.00% |
+| `tail-branch` | 201 | 6,658 | 0 | 100.00% |
+
+#### Development
+
+| Build | Exsanguinate | Ghidra 12.0.3 |
+|---|---:|---:|
+| arm64-O0 | 3,812 / 0 / 0 | 3,799 / 13 / 0 |
+| arm64-O1 | 2,193 / 51 / 0 | 1,736 / 508 / 29 |
+| arm64-O2 | 2,181 / 56 / 1 | 1,727 / 510 / 19 |
+| arm64-Os | 2,411 / 51 / 1 | 2,009 / 453 / 12 |
+| x86_64-O0 | 3,812 / 0 / 0 | 3,792 / 20 / 0 |
+| x86_64-O1 | 2,228 / 20 / 0 | 2,131 / 117 / 18 |
+| x86_64-O2 | 2,216 / 24 / 0 | 2,123 / 117 / 18 |
+| x86_64-Os | 2,455 / 11 / 1 | 2,399 / 67 / 8 |
+| Total | 21,308 / 213 / 3 | 19,716 / 1,805 / 104 |
+
+| Evidence | Hits | Misses alone | Extras | Precision |
+|---|---:|---:|---:|---:|
+| `after-terminator` | 515 | 21,006 | 2 | 99.61% |
+| `call-target` | 2,463 | 19,058 | 0 | 100.00% |
+| `pattern` | 2,009 | 19,512 | 1 | 99.95% |
+| `pointer-table` | 3,820 | 17,701 | 0 | 100.00% |
+| `reachable-call` | 11,961 | 9,560 | 0 | 100.00% |
+| `return-pattern` | 23 | 21,498 | 0 | 100.00% |
+| `tail-branch` | 517 | 21,004 | 0 | 100.00% |
+
+#### Vector and checksum
+
+| Build | Exsanguinate | Ghidra 12.0.3 |
+|---|---:|---:|
+| arm64-O0 | 456 / 0 / 0 | 454 / 2 / 0 |
+| arm64-O1 | 423 / 7 / 0 | 21 / 409 / 0 |
+| arm64-O2 | 421 / 9 / 0 | 20 / 410 / 0 |
+| arm64-Os | 416 / 16 / 0 | 23 / 409 / 0 |
+| x86_64-O0 | 466 / 0 / 0 | 460 / 6 / 0 |
+| x86_64-O1 | 429 / 1 / 0 | 418 / 12 / 0 |
+| x86_64-O2 | 429 / 1 / 0 | 418 / 12 / 3 |
+| x86_64-Os | 431 / 1 / 0 | 423 / 9 / 2 |
+| Total | 3,471 / 35 / 0 | 2,237 / 1,269 / 5 |
+
+| Evidence | Hits | Misses alone | Extras | Precision |
+|---|---:|---:|---:|---:|
+| `after-terminator` | 1,183 | 2,323 | 0 | 100.00% |
+| `call-target` | 26 | 3,480 | 0 | 100.00% |
+| `pattern` | 2,173 | 1,333 | 0 | 100.00% |
+| `reachable-call` | 64 | 3,442 | 0 | 100.00% |
+| `return-pattern` | 21 | 3,485 | 0 | 100.00% |
+| `section-start` | 3 | 3,503 | 0 | 100.00% |
+| `tail-branch` | 1 | 3,505 | 0 | 100.00% |
+
+#### Ordinary C
+
+| Build | Exsanguinate | Ghidra 12.0.3 |
+|---|---:|---:|
+| arm64-O0 | 476 / 0 / 0 | 466 / 10 / 0 |
+| arm64-O1 | 309 / 38 / 0 | 173 / 174 / 7 |
+| arm64-O2 | 309 / 39 / 0 | 174 / 174 / 6 |
+| arm64-Os | 328 / 41 / 0 | 194 / 175 / 6 |
+| x86_64-O0 | 470 / 0 / 0 | 395 / 75 / 0 |
+| x86_64-O1 | 337 / 9 / 45 | 239 / 107 / 3 |
+| x86_64-O2 | 329 / 19 / 45 | 233 / 115 / 0 |
+| x86_64-Os | 358 / 10 / 0 | 346 / 22 / 0 |
+| Total | 2,916 / 156 / 90 | 2,220 / 852 / 22 |
+
+| Evidence | Hits | Misses alone | Extras | Precision |
+|---|---:|---:|---:|---:|
+| `after-terminator` | 404 | 2,668 | 88 | 82.11% |
+| `call-target` | 304 | 2,768 | 0 | 100.00% |
+| `pattern` | 1,456 | 1,616 | 2 | 99.86% |
+| `reachable-call` | 666 | 2,406 | 0 | 100.00% |
+| `return-pattern` | 10 | 3,062 | 0 | 100.00% |
+| `tail-branch` | 76 | 2,996 | 0 | 100.00% |
+
+### How the search changed
+
+* Before following table pointers, scan for direct call destinations and indexed transfers. Track address formation by ADRP plus ADD or ADR on arm64 and by RIP-relative LEA on x86-64. Match pointer loads used by indirect jumps, including a store and branch to a shared reload from the same stack slot. Keep indirect calls separate. A jump after an epilogue can be a tail call to a real callback.
+* Suppress dispatch destinations during table and gap discovery. Code already occupied by a reached body stays occupied. An ordinary fallthrough vetoes a pointer guess. The scan can miss an addressing form or carry an address across an unrecognized register write. Adjacent tables without an independent reference are ambiguous.
+* A direct call immediately before another independently called start suggests the callee does not return. Use that evidence to stop a walk from absorbing the next body. Frame setup after a call and restored frames before tail branches provide additional boundaries. A remaining direct call destination in Mach-O text can seed a `call-target` guess. It still has to decode without overlap to a terminator. The existing `reachable-call` label requires a call found during a walk.
+* Reject a weak gap guess that branches back into the interior of an earlier body. A single shared epilogue can therefore hide a genuine start. No public discovery signature changed in this pass.
+
+### Where the previous blind set lost starts
+
+For each of the 702 earlier misses, read the preceding non-padding instruction in the unstripped disassembly. Count an independent direct call when a BL or CALL names the exact missing address. Compare that address with the saved headless and new native listings. The rows group symptoms. A preceding call alone does not establish non-return.
+
+| Preceding instruction | Previous misses | Direct call targets | Found by Ghidra | Recovered |
+|---|---:|---:|---:|---:|
+| Call | 428 | 389 | 412 | 405 |
+| Jump | 157 | 57 | 110 | 105 |
+| Return | 97 | 72 | 90 | 78 |
+| Other | 20 | 10 | 15 | 15 |
+| Total | 702 | 528 | 627 | 603 |
+
+The revised search lost 11 previous hits here, so the net gain was 592. It removed all 652 pointer extras and three gap extras. The original vector and checksum set lost one hit. Ordinary C gained 32 hits and retained 90 extras, of which 88 followed a terminator and two came from frames. That is 68 more extras than Ghidra.
+
+### Checks
+
+The assembly control puts an indirect jump table immediately next to a real callback table. It adds unused callbacks and a pointer into the first callback. The previous binary accepted two labels and one interior start and missed one callback on each processor. The revised binary found exactly six starts on each. A separate symbol control includes two private functions with the same name and an alias at one address.
+
+The quick check with headless comparison and the previous binary took 15 seconds. The two small libraries scored 240 / 0 / 0 against 175 / 65 / 3. Default hinted output matched byte for byte for both commands on these builds and for `functions` on 16 larger development files. The package suites passed 69 and 78 tests including cached results. Build, stripped, 72 stripped variants, desk, 1,800 return comparisons and all 373 native flow matches passed. Lint returned nonzero with four warnings and 14 advisories, all in unchanged files.
+
+## Reproduce
+
+From the repository root, stage the two applications as packages for the isolated lane runner. The third pass used compiler revision `2b99255f1be4559374d97afedc34193628bab921` and the previous executable at `build/parallel/discover2/exsanguinate`. The runner queues compilation with two jobs. The headless comparison uses the machine-wide slot queue.
+
+```sh
+d=build/parallel/discover-reproduction
+mkdir -p "$d"
+cat > "$d/lane_app.py" <<'PY'
+import sys
+from pathlib import Path
+root = Path.cwd()
+sys.path.insert(0, str(root / "harness"))
+import lane, build
+tree = build.TOOLCHAINS / (build.TOOLCHAINS/'current-revision').read_text().strip()
+lane.ROOT = Path(__file__).resolve().parent
+stage = lane.ROOT / 'source'
+build.stage(tree, stage)
+for app in ('bw','sang'):
+    target = stage / 'pkg' / app
+    if not target.exists(): target.symlink_to(stage/'apps'/app)
+lane.main()
+PY
+b="$d/exsanguinate"
+python3 -B -I "$d/lane_app.py" bw test
+python3 -B -I "$d/lane_app.py" sang test
+python3 -B -I "$d/lane_app.py" sang run sang.main "$b"
+python3 -B -I harness/discover_check.py "$b" --baseline build/parallel/discover2/exsanguinate --headless
+python3 -B -I harness/stripped_check.py "$b"
+python3 -B -I harness/stripped_variants.py "$b"
+python3 -B harness/build_check.py "$b"
+python3 -B harness/desk_check.py "$b"
+python3 -B -I harness/return_check.py "$b"
+python3 -B harness/native_flow_check.py "$b" --baseline build/parallel/discover2/exsanguinate
+```
+
+Use a new destination. To reproduce the third pass with the existing four reference directories and saved headless reports, run the following after staging the application above. The digest below identifies the measured executable. Pin a rebuilt executable independently if it differs. The first command builds the separate blind libraries from the pinned release archives. Skip it when using an existing freeze. A fresh measurement runs both listings on the new blind inputs once. A rescore checks the saved input digest and only runs the new native binary.
+
+```sh
+python3 -B -I harness/discover_corpus.py "$d" dispatch --freeze
+digest=897b082be155d9b7727d641a0eaf0f0867670f9bf560c0e9a3f4926488b0998b
+base=build/parallel/bench/discovery-address-reproduction
+prev=build/parallel/discover2
+saved=build/parallel/bench/discover-6781ca69
+python3 -B -I harness/discover_corpus.py rescore "$prev/development" "$prev/dev-ghidra" "$base/development" "$b" "$digest"
+python3 -B -I harness/discover_corpus.py rescore "$prev/blind" "$saved/blind/no-hints" "$base/blind" "$b" "$digest"
+for group in v2 ordinary; do
+    python3 -B -I harness/discover_corpus.py rescore "build/parallel/bench/$group" "$saved/$group/no-hints" "$base/$group" "$b" "$digest"
+done
+python3 -B -I harness/discover_corpus.py measure "$d/dispatch" "$base/dispatch" "$b" "$digest"
+```
+
+For a fresh checkout without saved listings, rebuild `development` and `blind` with the same freeze command and follow the [original protocol](../heldout.md) for the two other sets. Use `measure` on each source directory instead of `rescore`. To compare binary versions, first measure the previous executable on those development inputs and pass its `no-hints` directory to `rescore`. The results are in `evidence.json` in each rescore directory and under `no-hints` for a new measurement.
+
+## Second pass, historical name-based scores
 
 The first two sets are now development history. Their individual missed and extra addresses were left unopened. A separate [blind set](discover-blind.json) was frozen before any rule changes. The release archives, file lists, compiler version and hashes of the stripped files, reference maps and text bytes are in the two manifests.
 
@@ -227,55 +460,3 @@ The implementation was frozen before measuring either set. The judge ran once pe
 | x86_64-O2 | 348 | 229 / 119 / 133 | 233 / 115 / 0 |
 | x86_64-Os | 368 | 312 / 56 / 4 | 346 / 22 / 0 |
 | Total | 3056 | 2506 / 550 / 594 | 2204 / 852 / 38 |
-
-## Reproduce
-
-From the repository root, stage the two applications as packages for the isolated lane runner. The run above used revision `2b99255f1be4559374d97afedc34193628bab921` and the previous executable at `build/parallel/discover/exsanguinate`. The runner queues compilation with two jobs. The headless comparison uses the machine-wide slot queue.
-
-```sh
-d=build/parallel/discover-reproduction
-mkdir -p "$d"
-cat > "$d/lane_app.py" <<'PY'
-import sys
-from pathlib import Path
-root = Path.cwd()
-sys.path.insert(0, str(root / "harness"))
-import lane, build
-tree = build.TOOLCHAINS / (build.TOOLCHAINS/'current-revision').read_text().strip()
-lane.ROOT = Path(__file__).resolve().parent
-stage = lane.ROOT / 'source'
-build.stage(tree, stage)
-for app in ('bw','sang'):
-    target = stage / 'pkg' / app
-    if not target.exists(): target.symlink_to(stage/'apps'/app)
-lane.main()
-PY
-b="$d/exsanguinate"
-python3 -B -I "$d/lane_app.py" bw test
-python3 -B -I "$d/lane_app.py" sang test
-python3 -B -I "$d/lane_app.py" sang run sang.main "$b"
-python3 -B -I harness/discover_check.py "$b" --baseline build/parallel/discover/exsanguinate --headless
-python3 -B -I harness/stripped_check.py "$b"
-python3 -B -I harness/stripped_variants.py "$b"
-python3 -B harness/build_check.py "$b"
-python3 -B harness/desk_check.py "$b"
-python3 -B -I harness/return_check.py "$b"
-python3 -B harness/native_flow_check.py "$b" --baseline build/parallel/discover/exsanguinate
-```
-
-For an independent reproduction use a new directory for each stage. The earlier binary is the baseline. The two older input directories come from the [original protocol](../heldout.md). The release builds use the same compiler and symbol reader. The input commands download pinned sources, so run these only when rebuilding the sets. The development baseline was the first pass with just the evidence output enabled. Both development versions used the same headless listings. The judge copies frozen inputs only, checks the binary digest and requests the evidence column during the original no-hints invocation. Record the digest of a new build separately if it differs.
-
-```sh
-python3 -B -I harness/discover_corpus.py "$d" blind --freeze
-python3 -B -I harness/discover_corpus.py "$d" development --freeze
-digest=6781ca69d4942ea785612fb079b5b408f4ccb50e6445ac788f8339a86bfba331
-base=build/parallel/bench/discovery-reproduction
-for name in development blind; do
-    python3 -B -I harness/discover_corpus.py measure "$d/$name" "$base/$name" "$b" "$digest"
-done
-for name in v2 ordinary; do
-    python3 -B -I harness/discover_corpus.py measure "build/parallel/bench/$name" "$base/$name" "$b" "$digest"
-done
-```
-
-The per-build counts are in each destination under `no-hints/evidence.json`. To reproduce the development classification, compare extra addresses with all defined text addresses in the saved symbol output before grouping by pointer evidence. For other extras use direct conditional destinations from `llvm-objdump -d --no-show-raw-insn`, then the signed table offsets in `llvm-objdump --macho --data-in-code` on x86-64 or the arm64 byte and halfword offsets scaled by four from the dispatch base. Count unmatched addresses in the last row.

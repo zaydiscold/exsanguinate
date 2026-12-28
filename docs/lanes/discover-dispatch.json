@@ -1,0 +1,64 @@
+{
+  "compiler": "Homebrew clang version 23.1.8",
+  "counts": {
+    "arm64-O0": 2020,
+    "arm64-O1": 1318,
+    "arm64-O2": 1318,
+    "arm64-Os": 1407,
+    "x86_64-O0": 2020,
+    "x86_64-O1": 1322,
+    "x86_64-O2": 1321,
+    "x86_64-Os": 1407
+  },
+  "files": [
+    "quickjs-2024-01-13/quickjs.c",
+    "quickjs-2024-01-13/libregexp.c",
+    "quickjs-2024-01-13/libunicode.c",
+    "quickjs-2024-01-13/cutils.c",
+    "quickjs-2024-01-13/libbf.c",
+    "libyaml-0.2.5/src/api.c",
+    "libyaml-0.2.5/src/dumper.c",
+    "libyaml-0.2.5/src/emitter.c",
+    "libyaml-0.2.5/src/loader.c",
+    "libyaml-0.2.5/src/parser.c",
+    "libyaml-0.2.5/src/reader.c",
+    "libyaml-0.2.5/src/scanner.c",
+    "libyaml-0.2.5/src/writer.c"
+  ],
+  "sha256": {
+    "arm64-O0/stripped-text.bin": "54b51b8dbd8a519b319c5dec77aaba67c8aaf54081799377034ebc808669dda8",
+    "arm64-O0/stripped.dylib": "8042cf657369bb9090e7b91cdb4891c0a870d60ccfc6279273d4017bc32e1f74",
+    "arm64-O0/truth.json": "66b61e2af5f0d4aa2f595a2ef38e34013c2aec11aff35a3a2e33d9713081e7cb",
+    "arm64-O1/stripped-text.bin": "d5395a5d4001bbeac142094faba6e380ff1c066ac164b8bb5d50de32647e8b89",
+    "arm64-O1/stripped.dylib": "3afedde0ab1f4cc0d451047aced8b0a0b4e4cfd7e21281b4246c616a74ebedbb",
+    "arm64-O1/truth.json": "0050b8d17755879234392f44dc3fd960167300f8fbd91930582895a8e976efaf",
+    "arm64-O2/stripped-text.bin": "fbe7b809167f99a2b4d38c3e4a6d4b8776caeab11f885e5fec5e9b1cab297d71",
+    "arm64-O2/stripped.dylib": "4c0ae1279217a0b523cf8136b38577c31cb0be1635ca126458bcfe7c6b8d588e",
+    "arm64-O2/truth.json": "05a5efdeb1ea2296426f6efa52394c80841d4cb208272ece05b6b7b693212979",
+    "arm64-Os/stripped-text.bin": "73f10cb878dfd1c347067eb107feb87603f6f4ffc030e5cbe78936eac5f17792",
+    "arm64-Os/stripped.dylib": "f700378fb22b635db9f9bcdaa968a72553dd033598349ab44983855b061b3b02",
+    "arm64-Os/truth.json": "02c9933ac33ba86b1b60cea87c0e499ff3b97dea85f9a0a93f9156acf1770f19",
+    "x86_64-O0/stripped-text.bin": "4e4c6e55b1497c71c6ec018754b6577666b2578c2124a1875eef3200356d3636",
+    "x86_64-O0/stripped.dylib": "e467f5af01ebca39ccd7bc4ba3265d29973fc798c7344f7dd75dc5075f0a2a40",
+    "x86_64-O0/truth.json": "c0f75fea3abba799fbf8955e46fb460fad4749df5caabbbcf83486c21602994b",
+    "x86_64-O1/stripped-text.bin": "4639b5545236b8ad15940fb1e93be83367341107dc19489c4cb803b8cd651dcc",
+    "x86_64-O1/stripped.dylib": "43246b4c4792d4fd2d7d9f58de3be3e19f1def5f46994b37ecccaa03c5d48e93",
+    "x86_64-O1/truth.json": "3f1a49c8959fe404e1d07ca3a3346c9fc5230c9e2507b7306533bf3f30722f60",
+    "x86_64-O2/stripped-text.bin": "a79855735a7202a119c8873ddb8e5e5e0add923560b14fa93e692835fd955e60",
+    "x86_64-O2/stripped.dylib": "8b61af264eea8c007a60072bebe8e0c12a63d34d255d7d898dccb31a9ce53d91",
+    "x86_64-O2/truth.json": "bb5d1d0c1b09d3f9a4116e803e40a021020bcf43d969dfb2a7d3722ef1cf9961",
+    "x86_64-Os/stripped-text.bin": "b942485f0c9654334442bce9f889366b1bf54397aeed3177589ffaa9597793f5",
+    "x86_64-Os/stripped.dylib": "380f64c0a705ce817d1b1f8a6b0819bddb6b28db0a4135e560a6bc6368850989",
+    "x86_64-Os/truth.json": "192e63aabbe49f0e72d94cbfb0cc1f1b8fc670da82a5c16d55e8e7a05297a4e8"
+  },
+  "sources": [
+    [
+      "https://bellard.org/quickjs/quickjs-2024-01-13.tar.xz",
+      "3c4bf8f895bfa54beb486c8d1218112771ecfc5ac3be1036851ef41568212e03"
+    ],
+    [
+      "https://codeload.github.com/yaml/libyaml/tar.gz/refs/tags/0.2.5",
+      "fa240dbf262be053f3898006d502d514936c818e422afdcf33921c63bed9bf2e"
+    ]
+  ]
+}

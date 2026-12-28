@@ -1,0 +1,2554 @@
+{
+  "candidate": "897b082be155d9b7727d641a0eaf0f0867670f9bf560c0e9a3f4926488b0998b",
+  "manifest": "b5b18b9cc338f8b26bc699847887f8c41ef52a373ddb1f912dd3d284f3d80572",
+  "previous_misses": {
+    "call": {
+      "called": 389,
+      "ghidra_hits": 412,
+      "previous_misses": 428,
+      "recovered": 405
+    },
+    "changes": {
+      "lost": 11,
+      "recovered": 603
+    },
+    "jump": {
+      "called": 57,
+      "ghidra_hits": 110,
+      "previous_misses": 157,
+      "recovered": 105
+    },
+    "other": {
+      "called": 10,
+      "ghidra_hits": 15,
+      "previous_misses": 20,
+      "recovered": 15
+    },
+    "return": {
+      "called": 72,
+      "ghidra_hits": 90,
+      "previous_misses": 97,
+      "recovered": 78
+    }
+  },
+  "sets": {
+    "blind": {
+      "arm64-O0": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              1163,
+              0,
+              0
+            ],
+            "ghidra": [
+              1160,
+              3,
+              0
+            ]
+          },
+          "exsanguinate": [
+            1163,
+            0,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            1160,
+            3,
+            0
+          ],
+          "hits": {
+            "after-terminator": 1,
+            "call-target": 139,
+            "pattern": 242,
+            "pointer-table": 4,
+            "reachable-call": 777
+          },
+          "misses": 0
+        },
+        "previous": {
+          "by_name": {
+            "exsanguinate": [
+              1142,
+              21,
+              83
+            ],
+            "ghidra": [
+              1160,
+              3,
+              0
+            ]
+          },
+          "exsanguinate": [
+            1142,
+            21,
+            83
+          ],
+          "extras": {
+            "pointer-table": 83
+          },
+          "ghidra": [
+            1160,
+            3,
+            0
+          ],
+          "hits": {
+            "after-terminator": 1,
+            "pattern": 368,
+            "pointer-table": 4,
+            "reachable-call": 769
+          },
+          "misses": 21
+        }
+      },
+      "arm64-O1": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              697,
+              26,
+              0
+            ],
+            "ghidra": [
+              632,
+              91,
+              6
+            ]
+          },
+          "exsanguinate": [
+            697,
+            26,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            632,
+            91,
+            6
+          ],
+          "hits": {
+            "after-terminator": 39,
+            "call-target": 131,
+            "pattern": 221,
+            "pointer-table": 4,
+            "reachable-call": 272,
+            "return-pattern": 2,
+            "tail-branch": 28
+          },
+          "misses": 26
+        },
+        "previous": {
+          "by_name": {
+            "exsanguinate": [
+              610,
+              113,
+              83
+            ],
+            "ghidra": [
+              632,
+              91,
+              6
+            ]
+          },
+          "exsanguinate": [
+            610,
+            113,
+            83
+          ],
+          "extras": {
+            "pointer-table": 83
+          },
+          "ghidra": [
+            632,
+            91,
+            6
+          ],
+          "hits": {
+            "after-terminator": 61,
+            "pattern": 287,
+            "pointer-table": 4,
+            "reachable-call": 248,
+            "return-pattern": 3,
+            "tail-branch": 7
+          },
+          "misses": 113
+        }
+      },
+      "arm64-O2": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              699,
+              25,
+              0
+            ],
+            "ghidra": [
+              631,
+              93,
+              5
+            ]
+          },
+          "exsanguinate": [
+            699,
+            25,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            631,
+            93,
+            5
+          ],
+          "hits": {
+            "after-terminator": 40,
+            "call-target": 173,
+            "pattern": 227,
+            "reachable-call": 233,
+            "return-pattern": 1,
+            "tail-branch": 25
+          },
+          "misses": 25
+        },
+        "previous": {
+          "by_name": {
+            "exsanguinate": [
+              612,
+              112,
+              83
+            ],
+            "ghidra": [
+              631,
+              93,
+              5
+            ]
+          },
+          "exsanguinate": [
+            612,
+            112,
+            83
+          ],
+          "extras": {
+            "pointer-table": 83
+          },
+          "ghidra": [
+            631,
+            93,
+            5
+          ],
+          "hits": {
+            "after-terminator": 63,
+            "pattern": 301,
+            "reachable-call": 238,
+            "return-pattern": 4,
+            "tail-branch": 6
+          },
+          "misses": 112
+        }
+      },
+      "arm64-Os": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              797,
+              22,
+              0
+            ],
+            "ghidra": [
+              742,
+              77,
+              2
+            ]
+          },
+          "exsanguinate": [
+            797,
+            22,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            742,
+            77,
+            2
+          ],
+          "hits": {
+            "after-terminator": 39,
+            "call-target": 123,
+            "pattern": 210,
+            "pointer-table": 4,
+            "reachable-call": 374,
+            "return-pattern": 2,
+            "tail-branch": 45
+          },
+          "misses": 22
+        },
+        "previous": {
+          "by_name": {
+            "exsanguinate": [
+              698,
+              121,
+              72
+            ],
+            "ghidra": [
+              742,
+              77,
+              2
+            ]
+          },
+          "exsanguinate": [
+            698,
+            121,
+            72
+          ],
+          "extras": {
+            "pointer-table": 72
+          },
+          "ghidra": [
+            742,
+            77,
+            2
+          ],
+          "hits": {
+            "after-terminator": 66,
+            "pattern": 276,
+            "pointer-table": 4,
+            "reachable-call": 338,
+            "return-pattern": 2,
+            "tail-branch": 12
+          },
+          "misses": 121
+        }
+      },
+      "x86_64-O0": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              1163,
+              0,
+              0
+            ],
+            "ghidra": [
+              1161,
+              2,
+              0
+            ]
+          },
+          "exsanguinate": [
+            1163,
+            0,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            1161,
+            2,
+            0
+          ],
+          "hits": {
+            "call-target": 186,
+            "pattern": 243,
+            "pointer-table": 4,
+            "reachable-call": 730
+          },
+          "misses": 0
+        },
+        "previous": {
+          "by_name": {
+            "exsanguinate": [
+              1142,
+              21,
+              83
+            ],
+            "ghidra": [
+              1161,
+              2,
+              0
+            ]
+          },
+          "exsanguinate": [
+            1142,
+            21,
+            83
+          ],
+          "extras": {
+            "pointer-table": 83
+          },
+          "ghidra": [
+            1161,
+            2,
+            0
+          ],
+          "hits": {
+            "pattern": 412,
+            "pointer-table": 4,
+            "reachable-call": 726
+          },
+          "misses": 21
+        }
+      },
+      "x86_64-O1": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              712,
+              12,
+              0
+            ],
+            "ghidra": [
+              701,
+              23,
+              6
+            ]
+          },
+          "exsanguinate": [
+            712,
+            12,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            701,
+            23,
+            6
+          ],
+          "hits": {
+            "after-terminator": 18,
+            "call-target": 138,
+            "pattern": 258,
+            "pointer-table": 4,
+            "reachable-call": 265,
+            "tail-branch": 29
+          },
+          "misses": 12
+        },
+        "previous": {
+          "by_name": {
+            "exsanguinate": [
+              622,
+              102,
+              84
+            ],
+            "ghidra": [
+              701,
+              23,
+              6
+            ]
+          },
+          "exsanguinate": [
+            622,
+            102,
+            84
+          ],
+          "extras": {
+            "after-terminator": 1,
+            "pointer-table": 83
+          },
+          "ghidra": [
+            701,
+            23,
+            6
+          ],
+          "hits": {
+            "after-terminator": 25,
+            "pattern": 352,
+            "pointer-table": 4,
+            "reachable-call": 233,
+            "tail-branch": 8
+          },
+          "misses": 102
+        }
+      },
+      "x86_64-O2": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              709,
+              15,
+              0
+            ],
+            "ghidra": [
+              691,
+              33,
+              7
+            ]
+          },
+          "exsanguinate": [
+            709,
+            15,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            691,
+            33,
+            7
+          ],
+          "hits": {
+            "after-terminator": 16,
+            "call-target": 181,
+            "pattern": 263,
+            "reachable-call": 223,
+            "tail-branch": 26
+          },
+          "misses": 15
+        },
+        "previous": {
+          "by_name": {
+            "exsanguinate": [
+              619,
+              105,
+              84
+            ],
+            "ghidra": [
+              691,
+              33,
+              7
+            ]
+          },
+          "exsanguinate": [
+            619,
+            105,
+            84
+          ],
+          "extras": {
+            "after-terminator": 1,
+            "pointer-table": 83
+          },
+          "ghidra": [
+            691,
+            33,
+            7
+          ],
+          "hits": {
+            "after-terminator": 22,
+            "pattern": 373,
+            "reachable-call": 218,
+            "tail-branch": 6
+          },
+          "misses": 105
+        }
+      },
+      "x86_64-Os": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              809,
+              10,
+              0
+            ],
+            "ghidra": [
+              809,
+              10,
+              104
+            ]
+          },
+          "exsanguinate": [
+            809,
+            10,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            809,
+            10,
+            104
+          ],
+          "hits": {
+            "after-terminator": 4,
+            "call-target": 134,
+            "pattern": 259,
+            "pointer-table": 4,
+            "reachable-call": 360,
+            "tail-branch": 48
+          },
+          "misses": 10
+        },
+        "previous": {
+          "by_name": {
+            "exsanguinate": [
+              712,
+              107,
+              83
+            ],
+            "ghidra": [
+              809,
+              10,
+              104
+            ]
+          },
+          "exsanguinate": [
+            712,
+            107,
+            83
+          ],
+          "extras": {
+            "after-terminator": 1,
+            "pointer-table": 82
+          },
+          "ghidra": [
+            809,
+            10,
+            104
+          ],
+          "hits": {
+            "after-terminator": 8,
+            "pattern": 364,
+            "pointer-table": 4,
+            "reachable-call": 319,
+            "tail-branch": 17
+          },
+          "misses": 107
+        }
+      }
+    },
+    "development": {
+      "arm64-O0": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              3786,
+              0,
+              26
+            ],
+            "ghidra": [
+              3773,
+              13,
+              26
+            ]
+          },
+          "exsanguinate": [
+            3812,
+            0,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            3799,
+            13,
+            0
+          ],
+          "hits": {
+            "after-terminator": 5,
+            "call-target": 351,
+            "pattern": 297,
+            "pointer-table": 438,
+            "reachable-call": 2721
+          },
+          "misses": 0
+        },
+        "previous": {
+          "by_name": {
+            "exsanguinate": [
+              3786,
+              0,
+              27
+            ],
+            "ghidra": [
+              3773,
+              13,
+              26
+            ]
+          },
+          "exsanguinate": [
+            3812,
+            0,
+            1
+          ],
+          "extras": {
+            "after-terminator": 1
+          },
+          "ghidra": [
+            3799,
+            13,
+            0
+          ],
+          "hits": {
+            "after-terminator": 11,
+            "pattern": 642,
+            "pointer-table": 438,
+            "reachable-call": 2721
+          },
+          "misses": 0
+        }
+      },
+      "arm64-O1": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              2192,
+              51,
+              1
+            ],
+            "ghidra": [
+              1735,
+              508,
+              30
+            ]
+          },
+          "exsanguinate": [
+            2193,
+            51,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            1736,
+            508,
+            29
+          ],
+          "hits": {
+            "after-terminator": 138,
+            "call-target": 288,
+            "pattern": 174,
+            "pointer-table": 499,
+            "reachable-call": 1016,
+            "return-pattern": 8,
+            "tail-branch": 70
+          },
+          "misses": 51
+        },
+        "previous": {
+          "by_name": {
+            "exsanguinate": [
+              2141,
+              102,
+              2
+            ],
+            "ghidra": [
+              1735,
+              508,
+              30
+            ]
+          },
+          "exsanguinate": [
+            2142,
+            102,
+            1
+          ],
+          "extras": {
+            "after-terminator": 1
+          },
+          "ghidra": [
+            1736,
+            508,
+            29
+          ],
+          "hits": {
+            "after-terminator": 188,
+            "pattern": 384,
+            "pointer-table": 499,
+            "reachable-call": 1031,
+            "return-pattern": 14,
+            "tail-branch": 26
+          },
+          "misses": 102
+        }
+      },
+      "arm64-O2": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              2180,
+              56,
+              2
+            ],
+            "ghidra": [
+              1726,
+              510,
+              20
+            ]
+          },
+          "exsanguinate": [
+            2181,
+            56,
+            1
+          ],
+          "extras": {
+            "after-terminator": 1
+          },
+          "ghidra": [
+            1727,
+            510,
+            19
+          ],
+          "hits": {
+            "after-terminator": 129,
+            "call-target": 284,
+            "pattern": 181,
+            "pointer-table": 493,
+            "reachable-call": 1019,
+            "return-pattern": 10,
+            "tail-branch": 65
+          },
+          "misses": 56
+        },
+        "previous": {
+          "by_name": {
+            "exsanguinate": [
+              2122,
+              114,
+              2
+            ],
+            "ghidra": [
+              1726,
+              510,
+              20
+            ]
+          },
+          "exsanguinate": [
+            2123,
+            114,
+            1
+          ],
+          "extras": {
+            "after-terminator": 1
+          },
+          "ghidra": [
+            1727,
+            510,
+            19
+          ],
+          "hits": {
+            "after-terminator": 181,
+            "pattern": 382,
+            "pointer-table": 493,
+            "reachable-call": 1030,
+            "return-pattern": 16,
+            "tail-branch": 21
+          },
+          "misses": 114
+        }
+      },
+      "arm64-Os": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              2409,
+              51,
+              3
+            ],
+            "ghidra": [
+              2007,
+              453,
+              14
+            ]
+          },
+          "exsanguinate": [
+            2411,
+            51,
+            1
+          ],
+          "extras": {
+            "after-terminator": 1
+          },
+          "ghidra": [
+            2009,
+            453,
+            12
+          ],
+          "hits": {
+            "after-terminator": 138,
+            "call-target": 220,
+            "pattern": 167,
+            "pointer-table": 477,
+            "reachable-call": 1282,
+            "return-pattern": 5,
+            "tail-branch": 122
+          },
+          "misses": 51
+        },
+        "previous": {
+          "by_name": {
+            "exsanguinate": [
+              2353,
+              107,
+              3
+            ],
+            "ghidra": [
+              2007,
+              453,
+              14
+            ]
+          },
+          "exsanguinate": [
+            2355,
+            107,
+            1
+          ],
+          "extras": {
+            "after-terminator": 1
+          },
+          "ghidra": [
+            2009,
+            453,
+            12
+          ],
+          "hits": {
+            "after-terminator": 171,
+            "pattern": 332,
+            "pointer-table": 477,
+            "reachable-call": 1292,
+            "return-pattern": 13,
+            "tail-branch": 70
+          },
+          "misses": 107
+        }
+      },
+      "x86_64-O0": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              3786,
+              0,
+              26
+            ],
+            "ghidra": [
+              3766,
+              20,
+              26
+            ]
+          },
+          "exsanguinate": [
+            3812,
+            0,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            3792,
+            20,
+            0
+          ],
+          "hits": {
+            "call-target": 391,
+            "pattern": 302,
+            "pointer-table": 441,
+            "reachable-call": 2678
+          },
+          "misses": 0
+        },
+        "previous": {
+          "by_name": {
+            "exsanguinate": [
+              3786,
+              0,
+              27
+            ],
+            "ghidra": [
+              3766,
+              20,
+              26
+            ]
+          },
+          "exsanguinate": [
+            3812,
+            0,
+            1
+          ],
+          "extras": {
+            "after-terminator": 1
+          },
+          "ghidra": [
+            3792,
+            20,
+            0
+          ],
+          "hits": {
+            "pattern": 693,
+            "pointer-table": 441,
+            "reachable-call": 2678
+          },
+          "misses": 0
+        }
+      },
+      "x86_64-O1": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              2227,
+              20,
+              1
+            ],
+            "ghidra": [
+              2130,
+              117,
+              19
+            ]
+          },
+          "exsanguinate": [
+            2228,
+            20,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            2131,
+            117,
+            18
+          ],
+          "hits": {
+            "after-terminator": 39,
+            "call-target": 330,
+            "pattern": 294,
+            "pointer-table": 499,
+            "reachable-call": 996,
+            "tail-branch": 70
+          },
+          "misses": 20
+        },
+        "previous": {
+          "by_name": {
+            "exsanguinate": [
+              2179,
+              68,
+              1
+            ],
+            "ghidra": [
+              2130,
+              117,
+              19
+            ]
+          },
+          "exsanguinate": [
+            2180,
+            68,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            2131,
+            117,
+            18
+          ],
+          "hits": {
+            "after-terminator": 71,
+            "pattern": 580,
+            "pointer-table": 499,
+            "reachable-call": 1000,
+            "tail-branch": 30
+          },
+          "misses": 68
+        }
+      },
+      "x86_64-O2": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              2215,
+              24,
+              1
+            ],
+            "ghidra": [
+              2122,
+              117,
+              19
+            ]
+          },
+          "exsanguinate": [
+            2216,
+            24,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            2123,
+            117,
+            18
+          ],
+          "hits": {
+            "after-terminator": 33,
+            "call-target": 332,
+            "pattern": 295,
+            "pointer-table": 495,
+            "reachable-call": 991,
+            "tail-branch": 70
+          },
+          "misses": 24
+        },
+        "previous": {
+          "by_name": {
+            "exsanguinate": [
+              2163,
+              76,
+              2
+            ],
+            "ghidra": [
+              2122,
+              117,
+              19
+            ]
+          },
+          "exsanguinate": [
+            2164,
+            76,
+            1
+          ],
+          "extras": {
+            "pattern": 1
+          },
+          "ghidra": [
+            2123,
+            117,
+            18
+          ],
+          "hits": {
+            "after-terminator": 71,
+            "pattern": 574,
+            "pointer-table": 495,
+            "reachable-call": 996,
+            "tail-branch": 28
+          },
+          "misses": 76
+        }
+      },
+      "x86_64-Os": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              2453,
+              11,
+              3
+            ],
+            "ghidra": [
+              2397,
+              67,
+              10
+            ]
+          },
+          "exsanguinate": [
+            2455,
+            11,
+            1
+          ],
+          "extras": {
+            "pattern": 1
+          },
+          "ghidra": [
+            2399,
+            67,
+            8
+          ],
+          "hits": {
+            "after-terminator": 33,
+            "call-target": 267,
+            "pattern": 299,
+            "pointer-table": 478,
+            "reachable-call": 1258,
+            "tail-branch": 120
+          },
+          "misses": 11
+        },
+        "previous": {
+          "by_name": {
+            "exsanguinate": [
+              2396,
+              68,
+              4
+            ],
+            "ghidra": [
+              2397,
+              67,
+              10
+            ]
+          },
+          "exsanguinate": [
+            2398,
+            68,
+            2
+          ],
+          "extras": {
+            "after-terminator": 1,
+            "pattern": 1
+          },
+          "ghidra": [
+            2399,
+            67,
+            8
+          ],
+          "hits": {
+            "after-terminator": 52,
+            "pattern": 535,
+            "pointer-table": 480,
+            "reachable-call": 1272,
+            "tail-branch": 59
+          },
+          "misses": 68
+        }
+      }
+    },
+    "dispatch": {
+      "arm64-O0": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              1987,
+              0,
+              281
+            ],
+            "ghidra": [
+              1985,
+              2,
+              33
+            ]
+          },
+          "exsanguinate": [
+            2020,
+            0,
+            248
+          ],
+          "extras": {
+            "pointer-table": 248
+          },
+          "ghidra": [
+            2018,
+            2,
+            0
+          ],
+          "hits": {
+            "after-terminator": 1,
+            "call-target": 151,
+            "pattern": 450,
+            "pointer-table": 59,
+            "reachable-call": 1359
+          },
+          "misses": 0
+        }
+      },
+      "arm64-O1": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              1229,
+              89,
+              1
+            ],
+            "ghidra": [
+              883,
+              435,
+              24
+            ]
+          },
+          "exsanguinate": [
+            1229,
+            89,
+            1
+          ],
+          "extras": {
+            "pattern": 1
+          },
+          "ghidra": [
+            883,
+            435,
+            24
+          ],
+          "hits": {
+            "after-terminator": 92,
+            "call-target": 160,
+            "pattern": 340,
+            "pointer-table": 83,
+            "reachable-call": 512,
+            "return-pattern": 14,
+            "section-start": 1,
+            "tail-branch": 27
+          },
+          "misses": 89
+        }
+      },
+      "arm64-O2": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              1224,
+              94,
+              1
+            ],
+            "ghidra": [
+              878,
+              440,
+              22
+            ]
+          },
+          "exsanguinate": [
+            1224,
+            94,
+            1
+          ],
+          "extras": {
+            "pattern": 1
+          },
+          "ghidra": [
+            878,
+            440,
+            22
+          ],
+          "hits": {
+            "after-terminator": 78,
+            "call-target": 162,
+            "pattern": 343,
+            "pointer-table": 75,
+            "reachable-call": 516,
+            "return-pattern": 21,
+            "section-start": 1,
+            "tail-branch": 28
+          },
+          "misses": 94
+        }
+      },
+      "arm64-Os": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              1327,
+              80,
+              0
+            ],
+            "ghidra": [
+              1038,
+              369,
+              19
+            ]
+          },
+          "exsanguinate": [
+            1327,
+            80,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            1038,
+            369,
+            19
+          ],
+          "hits": {
+            "after-terminator": 97,
+            "call-target": 142,
+            "pattern": 327,
+            "pointer-table": 76,
+            "reachable-call": 633,
+            "return-pattern": 12,
+            "section-start": 1,
+            "tail-branch": 39
+          },
+          "misses": 80
+        }
+      },
+      "x86_64-O0": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              1987,
+              0,
+              34
+            ],
+            "ghidra": [
+              1985,
+              2,
+              33
+            ]
+          },
+          "exsanguinate": [
+            2020,
+            0,
+            1
+          ],
+          "extras": {
+            "after-terminator": 1
+          },
+          "ghidra": [
+            2018,
+            2,
+            0
+          ],
+          "hits": {
+            "call-target": 301,
+            "pattern": 451,
+            "pointer-table": 59,
+            "reachable-call": 1209
+          },
+          "misses": 0
+        }
+      },
+      "x86_64-O1": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              1305,
+              17,
+              3
+            ],
+            "ghidra": [
+              1243,
+              79,
+              8
+            ]
+          },
+          "exsanguinate": [
+            1305,
+            17,
+            3
+          ],
+          "extras": {
+            "pattern": 3
+          },
+          "ghidra": [
+            1243,
+            79,
+            8
+          ],
+          "hits": {
+            "after-terminator": 54,
+            "call-target": 215,
+            "pattern": 465,
+            "pointer-table": 83,
+            "reachable-call": 456,
+            "tail-branch": 32
+          },
+          "misses": 17
+        }
+      },
+      "x86_64-O2": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              1310,
+              11,
+              1
+            ],
+            "ghidra": [
+              1239,
+              82,
+              10
+            ]
+          },
+          "exsanguinate": [
+            1310,
+            11,
+            1
+          ],
+          "extras": {
+            "pattern": 1
+          },
+          "ghidra": [
+            1239,
+            82,
+            10
+          ],
+          "hits": {
+            "after-terminator": 63,
+            "call-target": 219,
+            "pattern": 461,
+            "pointer-table": 75,
+            "reachable-call": 460,
+            "tail-branch": 32
+          },
+          "misses": 11
+        }
+      },
+      "x86_64-Os": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              1378,
+              29,
+              0
+            ],
+            "ghidra": [
+              1319,
+              88,
+              9
+            ]
+          },
+          "exsanguinate": [
+            1378,
+            29,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            1319,
+            88,
+            9
+          ],
+          "hits": {
+            "after-terminator": 33,
+            "call-target": 189,
+            "pattern": 452,
+            "pointer-table": 76,
+            "reachable-call": 585,
+            "tail-branch": 43
+          },
+          "misses": 29
+        }
+      }
+    },
+    "ordinary": {
+      "arm64-O0": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              468,
+              0,
+              8
+            ],
+            "ghidra": [
+              458,
+              10,
+              8
+            ]
+          },
+          "exsanguinate": [
+            476,
+            0,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            466,
+            10,
+            0
+          ],
+          "hits": {
+            "after-terminator": 7,
+            "call-target": 68,
+            "pattern": 207,
+            "reachable-call": 194
+          },
+          "misses": 0
+        },
+        "previous": {
+          "by_name": {
+            "exsanguinate": [
+              468,
+              0,
+              8
+            ],
+            "ghidra": [
+              458,
+              10,
+              8
+            ]
+          },
+          "exsanguinate": [
+            476,
+            0,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            466,
+            10,
+            0
+          ],
+          "hits": {
+            "after-terminator": 7,
+            "pattern": 275,
+            "reachable-call": 194
+          },
+          "misses": 0
+        }
+      },
+      "arm64-O1": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              309,
+              38,
+              0
+            ],
+            "ghidra": [
+              173,
+              174,
+              7
+            ]
+          },
+          "exsanguinate": [
+            309,
+            38,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            173,
+            174,
+            7
+          ],
+          "hits": {
+            "after-terminator": 112,
+            "call-target": 28,
+            "pattern": 118,
+            "reachable-call": 42,
+            "return-pattern": 4,
+            "tail-branch": 5
+          },
+          "misses": 38
+        },
+        "previous": {
+          "by_name": {
+            "exsanguinate": [
+              310,
+              37,
+              0
+            ],
+            "ghidra": [
+              173,
+              174,
+              7
+            ]
+          },
+          "exsanguinate": [
+            310,
+            37,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            173,
+            174,
+            7
+          ],
+          "hits": {
+            "after-terminator": 123,
+            "pattern": 134,
+            "reachable-call": 45,
+            "return-pattern": 5,
+            "tail-branch": 3
+          },
+          "misses": 37
+        }
+      },
+      "arm64-O2": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              309,
+              39,
+              0
+            ],
+            "ghidra": [
+              174,
+              174,
+              6
+            ]
+          },
+          "exsanguinate": [
+            309,
+            39,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            174,
+            174,
+            6
+          ],
+          "hits": {
+            "after-terminator": 112,
+            "call-target": 28,
+            "pattern": 117,
+            "reachable-call": 43,
+            "return-pattern": 4,
+            "tail-branch": 5
+          },
+          "misses": 39
+        },
+        "previous": {
+          "by_name": {
+            "exsanguinate": [
+              310,
+              38,
+              0
+            ],
+            "ghidra": [
+              174,
+              174,
+              6
+            ]
+          },
+          "exsanguinate": [
+            310,
+            38,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            174,
+            174,
+            6
+          ],
+          "hits": {
+            "after-terminator": 124,
+            "pattern": 133,
+            "reachable-call": 46,
+            "return-pattern": 4,
+            "tail-branch": 3
+          },
+          "misses": 38
+        }
+      },
+      "arm64-Os": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              328,
+              41,
+              0
+            ],
+            "ghidra": [
+              194,
+              175,
+              6
+            ]
+          },
+          "exsanguinate": [
+            328,
+            41,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            194,
+            175,
+            6
+          ],
+          "hits": {
+            "after-terminator": 116,
+            "call-target": 32,
+            "pattern": 114,
+            "reachable-call": 57,
+            "return-pattern": 2,
+            "tail-branch": 7
+          },
+          "misses": 41
+        },
+        "previous": {
+          "by_name": {
+            "exsanguinate": [
+              330,
+              39,
+              0
+            ],
+            "ghidra": [
+              194,
+              175,
+              6
+            ]
+          },
+          "exsanguinate": [
+            330,
+            39,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            194,
+            175,
+            6
+          ],
+          "hits": {
+            "after-terminator": 130,
+            "pattern": 133,
+            "reachable-call": 61,
+            "return-pattern": 2,
+            "tail-branch": 4
+          },
+          "misses": 39
+        }
+      },
+      "x86_64-O0": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              462,
+              0,
+              8
+            ],
+            "ghidra": [
+              387,
+              75,
+              8
+            ]
+          },
+          "exsanguinate": [
+            470,
+            0,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            395,
+            75,
+            0
+          ],
+          "hits": {
+            "call-target": 68,
+            "pattern": 214,
+            "reachable-call": 188
+          },
+          "misses": 0
+        },
+        "previous": {
+          "by_name": {
+            "exsanguinate": [
+              462,
+              0,
+              8
+            ],
+            "ghidra": [
+              387,
+              75,
+              8
+            ]
+          },
+          "exsanguinate": [
+            470,
+            0,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            395,
+            75,
+            0
+          ],
+          "hits": {
+            "pattern": 282,
+            "reachable-call": 188
+          },
+          "misses": 0
+        }
+      },
+      "x86_64-O1": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              337,
+              9,
+              45
+            ],
+            "ghidra": [
+              239,
+              107,
+              3
+            ]
+          },
+          "exsanguinate": [
+            337,
+            9,
+            45
+          ],
+          "extras": {
+            "after-terminator": 44,
+            "pattern": 1
+          },
+          "ghidra": [
+            239,
+            107,
+            3
+          ],
+          "hits": {
+            "after-terminator": 21,
+            "call-target": 26,
+            "pattern": 228,
+            "reachable-call": 42,
+            "tail-branch": 20
+          },
+          "misses": 9
+        },
+        "previous": {
+          "by_name": {
+            "exsanguinate": [
+              322,
+              24,
+              45
+            ],
+            "ghidra": [
+              239,
+              107,
+              3
+            ]
+          },
+          "exsanguinate": [
+            322,
+            24,
+            45
+          ],
+          "extras": {
+            "after-terminator": 44,
+            "pattern": 1
+          },
+          "ghidra": [
+            239,
+            107,
+            3
+          ],
+          "hits": {
+            "after-terminator": 25,
+            "pattern": 251,
+            "reachable-call": 42,
+            "tail-branch": 4
+          },
+          "misses": 24
+        }
+      },
+      "x86_64-O2": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              329,
+              19,
+              45
+            ],
+            "ghidra": [
+              233,
+              115,
+              0
+            ]
+          },
+          "exsanguinate": [
+            329,
+            19,
+            45
+          ],
+          "extras": {
+            "after-terminator": 44,
+            "pattern": 1
+          },
+          "ghidra": [
+            233,
+            115,
+            0
+          ],
+          "hits": {
+            "after-terminator": 23,
+            "call-target": 26,
+            "pattern": 219,
+            "reachable-call": 43,
+            "tail-branch": 18
+          },
+          "misses": 19
+        },
+        "previous": {
+          "by_name": {
+            "exsanguinate": [
+              319,
+              29,
+              45
+            ],
+            "ghidra": [
+              233,
+              115,
+              0
+            ]
+          },
+          "exsanguinate": [
+            319,
+            29,
+            45
+          ],
+          "extras": {
+            "after-terminator": 44,
+            "pattern": 1
+          },
+          "ghidra": [
+            233,
+            115,
+            0
+          ],
+          "hits": {
+            "after-terminator": 27,
+            "pattern": 245,
+            "reachable-call": 43,
+            "tail-branch": 4
+          },
+          "misses": 29
+        }
+      },
+      "x86_64-Os": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              358,
+              10,
+              0
+            ],
+            "ghidra": [
+              346,
+              22,
+              0
+            ]
+          },
+          "exsanguinate": [
+            358,
+            10,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            346,
+            22,
+            0
+          ],
+          "hits": {
+            "after-terminator": 13,
+            "call-target": 28,
+            "pattern": 239,
+            "reachable-call": 57,
+            "tail-branch": 21
+          },
+          "misses": 10
+        },
+        "previous": {
+          "by_name": {
+            "exsanguinate": [
+              347,
+              21,
+              0
+            ],
+            "ghidra": [
+              346,
+              22,
+              0
+            ]
+          },
+          "exsanguinate": [
+            347,
+            21,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            346,
+            22,
+            0
+          ],
+          "hits": {
+            "after-terminator": 15,
+            "pattern": 267,
+            "reachable-call": 57,
+            "tail-branch": 8
+          },
+          "misses": 21
+        }
+      }
+    },
+    "v2": {
+      "arm64-O0": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              446,
+              0,
+              10
+            ],
+            "ghidra": [
+              444,
+              2,
+              10
+            ]
+          },
+          "exsanguinate": [
+            456,
+            0,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            454,
+            2,
+            0
+          ],
+          "hits": {
+            "after-terminator": 1,
+            "call-target": 13,
+            "pattern": 416,
+            "reachable-call": 26
+          },
+          "misses": 0
+        },
+        "previous": {
+          "by_name": {
+            "exsanguinate": [
+              446,
+              0,
+              10
+            ],
+            "ghidra": [
+              444,
+              2,
+              10
+            ]
+          },
+          "exsanguinate": [
+            456,
+            0,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            454,
+            2,
+            0
+          ],
+          "hits": {
+            "after-terminator": 1,
+            "pattern": 429,
+            "reachable-call": 26
+          },
+          "misses": 0
+        }
+      },
+      "arm64-O1": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              423,
+              7,
+              0
+            ],
+            "ghidra": [
+              21,
+              409,
+              0
+            ]
+          },
+          "exsanguinate": [
+            423,
+            7,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            21,
+            409,
+            0
+          ],
+          "hits": {
+            "after-terminator": 394,
+            "pattern": 23,
+            "return-pattern": 5,
+            "section-start": 1
+          },
+          "misses": 7
+        },
+        "previous": {
+          "by_name": {
+            "exsanguinate": [
+              423,
+              7,
+              0
+            ],
+            "ghidra": [
+              21,
+              409,
+              0
+            ]
+          },
+          "exsanguinate": [
+            423,
+            7,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            21,
+            409,
+            0
+          ],
+          "hits": {
+            "after-terminator": 394,
+            "pattern": 23,
+            "return-pattern": 5,
+            "section-start": 1
+          },
+          "misses": 7
+        }
+      },
+      "arm64-O2": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              421,
+              9,
+              0
+            ],
+            "ghidra": [
+              20,
+              410,
+              0
+            ]
+          },
+          "exsanguinate": [
+            421,
+            9,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            20,
+            410,
+            0
+          ],
+          "hits": {
+            "after-terminator": 391,
+            "pattern": 22,
+            "return-pattern": 7,
+            "section-start": 1
+          },
+          "misses": 9
+        },
+        "previous": {
+          "by_name": {
+            "exsanguinate": [
+              421,
+              9,
+              0
+            ],
+            "ghidra": [
+              20,
+              410,
+              0
+            ]
+          },
+          "exsanguinate": [
+            421,
+            9,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            20,
+            410,
+            0
+          ],
+          "hits": {
+            "after-terminator": 391,
+            "pattern": 22,
+            "return-pattern": 7,
+            "section-start": 1
+          },
+          "misses": 9
+        }
+      },
+      "arm64-Os": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              416,
+              16,
+              0
+            ],
+            "ghidra": [
+              23,
+              409,
+              0
+            ]
+          },
+          "exsanguinate": [
+            416,
+            16,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            23,
+            409,
+            0
+          ],
+          "hits": {
+            "after-terminator": 380,
+            "pattern": 25,
+            "reachable-call": 1,
+            "return-pattern": 9,
+            "section-start": 1
+          },
+          "misses": 16
+        },
+        "previous": {
+          "by_name": {
+            "exsanguinate": [
+              418,
+              14,
+              0
+            ],
+            "ghidra": [
+              23,
+              409,
+              0
+            ]
+          },
+          "exsanguinate": [
+            418,
+            14,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            23,
+            409,
+            0
+          ],
+          "hits": {
+            "after-terminator": 383,
+            "pattern": 25,
+            "reachable-call": 1,
+            "return-pattern": 8,
+            "section-start": 1
+          },
+          "misses": 14
+        }
+      },
+      "x86_64-O0": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              453,
+              0,
+              13
+            ],
+            "ghidra": [
+              447,
+              6,
+              13
+            ]
+          },
+          "exsanguinate": [
+            466,
+            0,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            460,
+            6,
+            0
+          ],
+          "hits": {
+            "call-target": 13,
+            "pattern": 417,
+            "reachable-call": 36
+          },
+          "misses": 0
+        },
+        "previous": {
+          "by_name": {
+            "exsanguinate": [
+              453,
+              0,
+              13
+            ],
+            "ghidra": [
+              447,
+              6,
+              13
+            ]
+          },
+          "exsanguinate": [
+            466,
+            0,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            460,
+            6,
+            0
+          ],
+          "hits": {
+            "pattern": 430,
+            "reachable-call": 36
+          },
+          "misses": 0
+        }
+      },
+      "x86_64-O1": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              429,
+              1,
+              0
+            ],
+            "ghidra": [
+              418,
+              12,
+              0
+            ]
+          },
+          "exsanguinate": [
+            429,
+            1,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            418,
+            12,
+            0
+          ],
+          "hits": {
+            "after-terminator": 5,
+            "pattern": 424
+          },
+          "misses": 1
+        },
+        "previous": {
+          "by_name": {
+            "exsanguinate": [
+              429,
+              1,
+              0
+            ],
+            "ghidra": [
+              418,
+              12,
+              0
+            ]
+          },
+          "exsanguinate": [
+            429,
+            1,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            418,
+            12,
+            0
+          ],
+          "hits": {
+            "after-terminator": 5,
+            "pattern": 424
+          },
+          "misses": 1
+        }
+      },
+      "x86_64-O2": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              429,
+              1,
+              0
+            ],
+            "ghidra": [
+              418,
+              12,
+              3
+            ]
+          },
+          "exsanguinate": [
+            429,
+            1,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            418,
+            12,
+            3
+          ],
+          "hits": {
+            "after-terminator": 6,
+            "pattern": 423
+          },
+          "misses": 1
+        },
+        "previous": {
+          "by_name": {
+            "exsanguinate": [
+              429,
+              1,
+              0
+            ],
+            "ghidra": [
+              418,
+              12,
+              3
+            ]
+          },
+          "exsanguinate": [
+            429,
+            1,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            418,
+            12,
+            3
+          ],
+          "hits": {
+            "after-terminator": 6,
+            "pattern": 423
+          },
+          "misses": 1
+        }
+      },
+      "x86_64-Os": {
+        "current": {
+          "by_name": {
+            "exsanguinate": [
+              431,
+              1,
+              0
+            ],
+            "ghidra": [
+              423,
+              9,
+              2
+            ]
+          },
+          "exsanguinate": [
+            431,
+            1,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            423,
+            9,
+            2
+          ],
+          "hits": {
+            "after-terminator": 6,
+            "pattern": 423,
+            "reachable-call": 1,
+            "tail-branch": 1
+          },
+          "misses": 1
+        },
+        "previous": {
+          "by_name": {
+            "exsanguinate": [
+              430,
+              2,
+              0
+            ],
+            "ghidra": [
+              423,
+              9,
+              2
+            ]
+          },
+          "exsanguinate": [
+            430,
+            2,
+            0
+          ],
+          "extras": {},
+          "ghidra": [
+            423,
+            9,
+            2
+          ],
+          "hits": {
+            "after-terminator": 6,
+            "pattern": 423,
+            "reachable-call": 1
+          },
+          "misses": 2
+        }
+      }
+    }
+  }
+}

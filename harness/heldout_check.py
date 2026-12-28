@@ -560,14 +560,32 @@ def macho_text(path):
     raise ValueError(f"Missing __TEXT,__text in {path}")
 
 
-def text_symbols(path, log):
-    symbols = {}
-    output = execute([LLVM / "llvm-nm", "-m", path], log)["stdout"]
+def text_records(output):
     for line in output.splitlines():
         match = re.match(r"([0-9a-f]+) \(__TEXT,__text\) .* (\S+)$", line)
         if match and not match[2].startswith(("ltmp", "Ltmp", "l_")):
-            symbols[match[2].removeprefix("_")] = int(match[1], 16)
-    return symbols
+            yield match[2].removeprefix("_"), int(match[1], 16)
+
+
+def text_symbols(path, log):
+    output = execute([LLVM / "llvm-nm", "-m", path], log)["stdout"]
+    return dict(text_records(output))
+
+
+def address_reference(output, base):
+    addresses = {}
+    for name, address in text_records(output):
+        addresses.setdefault(str(address - base), []).append(name)
+    return addresses
+
+
+def discovery_addresses(truth):
+    if "discovery_names_by_offset" in truth:
+        return {int(offset): names for offset, names in truth["discovery_names_by_offset"].items()}
+    table = {}
+    for name, offset in truth["discovery_symbols_by_text_offset"].items():
+        table.setdefault(offset, []).append(name)
+    return table
 
 
 def ghidra_command(folder, inputs, report, selection=None, export_metadata=False):
@@ -691,10 +709,11 @@ def compile_inputs(folder, arch, opt):
     return run, full, stripped
 
 
-def write_truth(run, truth, base, code, sbase, stripped_code, discovery_truth):
+def write_truth(run, truth, base, code, sbase, stripped_code, discovery_truth, symbol_log):
     dump(run / "truth.json", {"text_base": base, "stripped_text_base": sbase,
                               "text_sha256": sha256(code).hexdigest(),
                               "stripped_text_sha256": sha256(stripped_code).hexdigest(),
+                              "discovery_names_by_offset": address_reference(load(symbol_log)["stdout"], sbase),
                               "discovery_symbols_by_text_offset": {n: a - sbase for n, a in sorted(discovery_truth.items())},
                               "symbols_by_text_offset": {n: a - base for n, a in sorted(truth.items())}})
     (run / "text.bin").write_bytes(code)
@@ -710,7 +729,7 @@ def disassemble(folder, run, full, stripped, manifest, ghidra_only=False):
     assert names <= truth.keys(), sorted(names - truth.keys())
     selection = run / "selection.tsv"
     selection.write_text("".join(f"{truth[n] - base:x}\t{n}\n" for n in sorted(names)))
-    write_truth(run, truth, base, code, sbase, stripped_code, discovery_truth)
+    write_truth(run, truth, base, code, sbase, stripped_code, discovery_truth, run / "noexport.nm.json")
     if not ghidra_only:
         bw = pin(folder)
         execute([bw, "decomp", full], run / "exsanguinate.decomp.json", check=False)
@@ -1544,9 +1563,7 @@ def no_hints(folder, configurations):
 
 def starts(run, native_path=None, ghidra_path=None, output=None):
     truth_data = load(run / "truth.json")
-    table = {}
-    for name, offset in truth_data["discovery_symbols_by_text_offset"].items():
-        table.setdefault(offset, []).append(name)
+    table = discovery_addresses(truth_data)
     size = (run / "stripped-text.bin").stat().st_size
     sbase = truth_data["stripped_text_base"]
     native = load(native_path or run / "exsanguinate.starts.json")

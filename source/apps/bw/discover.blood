@@ -6,6 +6,8 @@ struct Search {
     regions: Vec<VisitRegion>
     work: Vec<(u64, str)> = []
     known_end: Map<u64, bool> = Map.new()
+    dispatch: Dispatch = Dispatch {}
+    blocks: Vec<VisitRegion> = []
     decoder: Lifter
     inst: Lifted
 }
@@ -19,6 +21,24 @@ fn discover(im: Image, bytes: [u8], mut starts: Vec<u64>, mut patterns: Map<u64,
             if off + i >= s.regions[r].seen.len() { break }
             s.regions[r].seen[off + i] = 8
         }
+    }
+    for r in 0u64..im.regions.len() {
+        let area = im.regions[r]
+        s.dispatch.region(area.addr)
+        let flags = if area.exec { block_targets(im, bytes, im.code(bytes, r), area.addr, s.regions[r].seen, mut s.dispatch) } else { [] }
+        s.blocks.push(VisitRegion { seen: move flags })
+        if im.kind == "Mach-O 64" && area.exec {
+            let code = im.code(bytes, r)
+            // A direct call immediately followed by another independently called
+            // function constrains other calls to the same non-returning routine.
+            for (end, target) in s.dispatch.sites {
+                let next = skip_padding(im.arch, code, end, area.addr)
+                if next < code.len && s.dispatch.called.contains(area.addr + next) {
+                    s.known_end.insert(target, true)
+                }
+            }
+        }
+        s.dispatch.sites.clear()
     }
     for sym in im.syms { if never_returns(sym.name) { s.known_end.insert(sym.addr, true) } }
     for addr in im.exports { patterns.insert(addr, "export") }
@@ -36,13 +56,14 @@ fn discover(im: Image, bytes: [u8], mut starts: Vec<u64>, mut patterns: Map<u64,
         let area = im.regions[r]
         if !area.exec || !(area.name == "__TEXT,__text" || area.name == ".text" || area.name == "text" || area.name.starts_with(".text.")) { continue }
         let code = im.code(bytes, r)
-        let internal = block_targets(im, bytes, code, area.addr, s.regions[r].seen)
+        let internal = s.blocks[r].seen
         let step: u64 = if im.arch == Arch.A64 { 4 } else { 1 }
         let at: u64 = 0
         while at < code.len {
-            if s.regions[r].seen[at] == 0 && internal[at] == 0 {
+            if s.regions[r].seen[at] == 0 && internal[at] != 1 && !s.dispatch.labels.contains(area.addr + at) {
                 let pc = area.addr + at
-                let why = gap(im.arch, code, at, pc, s.regions[r].seen, im.entry is .None, im.kind == "Mach-O 64")
+                let why = if im.kind == "Mach-O 64" && s.dispatch.called.contains(pc) { "call-target" }
+                    else { gap(im.arch, code, at, pc, s.regions[r].seen, im.entry is .None, im.kind == "Mach-O 64") }
                 if why.len > 0 {
                     s.work.push((pc, why.clone()))
                     s.drain(im, bytes, mut starts, mut patterns)
@@ -65,21 +86,32 @@ priv fn Search.tables(mut s: Search, im: Image, bytes: [u8]) {
         let b = im.code(bytes, r)
         let stride: u64 = if offsets { 4 } else { 8 }
         let previous: Option<u64> = .None
+        let jumping = false
         for i in 0u64..b.len / stride {
             let slot = im.regions[r].addr + i * stride
             // With chained fixups, a raw integer is not a pointer unless the
             // loader actually rebases this slot. Initializer offsets are relative.
             if !offsets && im.chained && !im.rebases.contains(slot) {
+                jumping = false
                 previous = .None
                 continue
             }
             let addr = if offsets { im.base.wrapping_add(std.bytes.load_u32_le(b, i * stride).to_u64()) }
                 else { im.rebases.get(slot) ?? std.bytes.load_u64_le(b, i * stride) }
             if addr == 0 || im.arch == Arch.A64 && (addr & 3) != 0 || im.exec_region(addr) is .None {
+                jumping = false
                 previous = .None
                 continue
             }
             if init { s.work.push((addr, "initializer")); continue }
+            let low = s.dispatch.tables.get(slot) ?? std.u64.MAX
+            if s.dispatch.calls.contains(slot) || s.dispatch.called.contains(addr) { jumping = false }
+            else if low != std.u64.MAX { jumping = addr >= low }
+            if jumping {
+                s.dispatch.labels.insert(addr, true)
+                previous = .None
+                continue
+            }
             // A single integer in data is weak evidence. Require adjacent code pointers.
             if previous is .Some(other) && addr != other {
                 s.work.push((other, "pointer-table"))
@@ -98,12 +130,15 @@ priv fn Search.drain(mut s: Search, im: Image, bytes: [u8], mut starts: Vec<u64>
         let off = addr - base
         if off >= s.regions[r].seen.len() || im.arch == Arch.A64 && (addr & 3) != 0 { continue }
         let recorded = why == "file"
+        if why == "pointer-table" && (s.dispatch.labels.contains(addr) || s.blocks[r].seen[off] != 0 && !s.dispatch.called.contains(addr)) { continue }
         if recorded { s.regions[r].seen[off] = 0 }
         if s.regions[r].seen[off] != 0 { continue }
         let code = im.code(bytes, r)
         let trail: Vec<u64> = []
         let edges: Vec<(u64, str)> = []
-        let valid = trace_start(im, bytes, code, base, off, recorded, s.known_end, mut s.regions[r].seen,
+        let weak = why == "after-terminator" || why == "return-pattern" || why == "pattern"
+        let valid = trace_start(im, bytes, code, base, off, recorded, weak, patterns,
+            s.known_end, s.dispatch.called, mut s.regions[r].seen,
             mut trail, mut edges, mut s.decoder, mut s.inst)
         // Temporary marks 4,5,6 become instruction, interior, boundary (1,2,3).
         for i in trail {
@@ -120,8 +155,8 @@ priv fn Search.drain(mut s: Search, im: Image, bytes: [u8], mut starts: Vec<u64>
 
 /// Follow both arms. Stage ownership byte by byte so an invalid path rolls back
 /// every decoded block, including any apparent outgoing calls.
-priv fn trace_start(im: Image, bytes: [u8], code: [u8], base: u64, off: u64, recorded: bool,
-    known_end: Map<u64, bool>, mut seen: Vec<u8>, mut trail: Vec<u64>, mut edges: Vec<(u64, str)>,
+priv fn trace_start(im: Image, bytes: [u8], code: [u8], base: u64, off: u64, recorded: bool, weak: bool, patterns: Map<u64, str>,
+    known_end: Map<u64, bool>, called: Map<u64, bool>, mut seen: Vec<u8>, mut trail: Vec<u64>, mut edges: Vec<(u64, str)>,
     mut decoder: Lifter, mut inst: Lifted) -> bool {
     let todo: Vec<u64> = [off]
     let terminated = false
@@ -154,7 +189,7 @@ priv fn trace_start(im: Image, bytes: [u8], code: [u8], base: u64, off: u64, rec
             if op.k == Il.Call {
                 if op.a is Arg.Const(to) {
                     if to != base + at { edges.push((to, "reachable-call")) }
-                    if known_end.contains(to) { seen[pos] = 6; terminated = true; break }
+                    if known_end.contains(to) || im.kind == "Mach-O 64" && call_boundary(im.arch, code, at, base, called) { seen[pos] = 6; terminated = true; break }
                 } else if via is .Some(to) { edges.push((to, "initial-callback")) }
             } else if op.k == Il.Return || op.k == Il.Trap {
                 if !recorded && pos == off && op.k == Il.Trap { return false }
@@ -170,8 +205,13 @@ priv fn trace_start(im: Image, bytes: [u8], code: [u8], base: u64, off: u64, rec
                     if local && (seen[dest] == 2 || seen[dest] == 5 || seen[dest] == 8) { return false }
                     let outside = !local || dest < off
                     let known = local && (seen[dest] == 7 || seen[dest] == 1 || seen[dest] == 3)
-                    let tail = op.k == Il.Jump && local && dest > at && frame_header(im.arch, code, dest) &&
-                        after_return(im.arch, code, dest, seen, false)
+                    // A case at the end of a body can branch back to its shared
+                    // epilogue. That is not an independent tail-call destination.
+                    if weak && known && dest < off && !patterns.contains(to) && !called.contains(to) { return false }
+                    let exit = op.k == Il.Jump && local && frame_exit(im.arch, code, pos, seen) && frame_header(im.arch, code, dest)
+                    let tail = exit || op.k == Il.Jump && local && dest >= at && (called.contains(to) ||
+                        frame_header(im.arch, code, dest) && (dest == skip_padding(im.arch, code, at, base) ||
+                        after_return(im.arch, code, dest, seen, false)))
                     if outside || known || tail {
                         if !known && (tail || !local || dest == 0 || after_return(im.arch, code, dest, seen, true)) {
                             edges.push((to, "tail-branch"))
@@ -186,6 +226,15 @@ priv fn trace_start(im: Image, bytes: [u8], code: [u8], base: u64, off: u64, rec
         }
     }
     terminated
+}
+
+/// An unconditional branch can reuse the caller's return address after
+/// restoring SP or popping the frame pointer.
+priv fn frame_exit(arch: Arch, code: [u8], at: u64, seen: Vec<u8>) -> bool {
+    if arch == Arch.X64 { return at > 0 && seen[at - 1] == 4 && (code[at - 1] == 0x5d || code[at - 1] == 0xc9) }
+    if at < 4 || seen[at - 4] != 4 { return false }
+    let word = std.bytes.load_u32_le(code, at - 4)
+    (word & 0xffc003ff) == 0x910003ff || (word & 0xffc003e0) == 0xa8c003e0
 }
 
 priv fn frame_header(arch: Arch, bytes: [u8], at: u64) -> bool {
@@ -279,14 +328,18 @@ priv fn after_return(arch: Arch, bytes: [u8], at: u64, seen: Vec<u8>, reached: b
     false
 }
 
-/// A gap can be a case block or a conditional destination even if the containing
-/// function was never found. This pass only vetoes guesses. It cannot make a seed.
-priv fn block_targets(im: Image, bytes: [u8], code: [u8], base: u64, seen: Vec<u8>) -> Vec<u8> {
+/// Mark branch destinations and conditional fallthroughs with 1, ordinary
+/// fallthroughs with 2. The latter veto pointers but allow independent frames.
+/// Also collect direct calls and indexed transfers for later validation.
+priv fn block_targets(im: Image, bytes: [u8], code: [u8], base: u64, seen: Vec<u8>, mut dispatch: Dispatch) -> Vec<u8> {
     let targets: Vec<u8> = Vec.filled(code.len, 0u8)
     if im.arch == Arch.A64 {
         for i in 0u64..code.len / 4 {
             let at = i * 4
             let w = std.bytes.load_u32_le(code, at)
+            dispatch.arm(code, at, base, w)
+            if at + 4 < code.len && targets[at + 4] == 0 && (w & 0x7c000000) != 0x14000000 &&
+                (w & 0xfe000000) != 0xd6000000 && w != 0xd503201f && w != 0 && w != 0xffffffff { targets[at + 4] = 2 }
             let kind = w & 0x7e000000
             if (w & 0xff000010) == 0x54000000 || kind == 0x34000000 || kind == 0x36000000 {
                 let delta = if kind == 0x36000000 { sext((w >> 5) & 0x3fff, 14) } else { sext((w >> 5) & 0x7ffff, 19) }
@@ -315,6 +368,10 @@ priv fn block_targets(im: Image, bytes: [u8], code: [u8], base: u64, seen: Vec<u
         if seen[at] == 8 { at += 1; continue }
         let n = d.decode(code, at, base + at)
         if n == 0 { at += 1; continue }
+        dispatch.intel(code, d, base + at, n)
+        if at + n < code.len && targets[at + n] == 0 && d.op != 0xe8 && d.op != 0xe9 && d.op != 0xeb &&
+            d.op != 0xff && d.op != 0xc3 && d.op != 0xc2 && d.op != 0x90 && d.op != 0xcc &&
+            !(d.op == 0x0f && d.op2 == 0x1f) { targets[at + n] = 2 }
         if (d.op & 0xf0) == 0x70 || d.op == 0x0f && (d.op2 & 0xf0) == 0x80 {
             if d.dest >= base && d.dest - base < code.len { targets[d.dest - base] = 1 }
             // Shrink wrapping can put the frame setup on the slow path only.
@@ -376,6 +433,32 @@ priv fn arm_cases(im: Image, bytes: [u8], code: [u8], base: u64, at: u64, mut ta
     }
 }
 
-priv fn adr_delta(word: u32) -> u64 {
+fn adr_delta(word: u32) -> u64 {
     sext((((word >> 5) & 0x7ffff) << 2) | ((word >> 29) & 3), 21).to_u64()
+}
+
+priv fn skip_padding(arch: Arch, code: [u8], at: u64, base: u64) -> u64 {
+    let pos = at
+    if arch == Arch.A64 {
+        while code.len - pos >= 4 && pos - at < 64 && std.bytes.load_u32_le(code, pos) == 0xd503201f { pos += 4 }
+    } else if at < code.len && (code[at] == 0x90 || code[at] == 0x66 || code[at] == 0x0f || code[at] == 0x2e) {
+        let d = X86.new()
+        d.silent = true
+        while pos < code.len && pos - at < 16 {
+            let n = d.decode(code, pos, base + pos)
+            if n == 0 || !(d.op == 0x90 || d.op == 0x0f && d.op2 == 0x1f) { break }
+            pos += n
+        }
+    }
+    pos
+}
+
+priv fn call_boundary(arch: Arch, code: [u8], at: u64, base: u64, called: Map<u64, bool>) -> bool {
+    let pos = skip_padding(arch, code, at, base)
+    if pos >= code.len { return false }
+    if called.contains(base + pos) { return true }
+    if code.len - pos < 4 { return false }
+    let word = std.bytes.load_u32_le(code, pos)
+    if arch == Arch.A64 { return (word & 0xffc003ff) == 0xd10003ff || (word & 0xffe003e0) == 0xa9a003e0 }
+    word == 0xe5894855
 }

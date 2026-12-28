@@ -264,6 +264,102 @@ Ltable:
     assert listing(binary, masked) == {base}, run(binary, 'functions', masked, '--evidence')
 
 
+def dispatch_tables(folder, binary, arch):
+    """An indexed jump, an indexed call, unused callbacks and an interior pointer."""
+    arm = arch == 'arm64'
+    jump = """
+    and x0, x0, #1
+    adrp x9, Ldispatch@PAGE
+    add x9, x9, Ldispatch@PAGEOFF
+    ldr x10, [x9, x0, lsl #3]
+    br x10
+Lfirst:
+    mov w0, #1
+    ret
+Lsecond:
+    mov w0, #2
+    ret
+_apply:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    and x0, x0, #1
+    adrp x10, Lcallbacks@PAGE
+    add x10, x10, Lcallbacks@PAGEOFF
+    ldr x11, [x10, x0, lsl #3]
+    blr x11
+    ldp x29, x30, [sp], #16
+    ret
+""" if arm else """
+    and $1, %edi
+    lea Ldispatch(%rip), %r13
+    jmp *(%r13,%rdi,8)
+Lfirst:
+    mov $1, %eax
+    ret
+Lsecond:
+    mov $2, %eax
+    ret
+_apply:
+    push %rbp
+    mov %rsp, %rbp
+    and $1, %edi
+    lea Lcallbacks(%rip), %r10
+    call *(%r10,%rdi,8)
+    pop %rbp
+    ret
+"""
+    move = 'mov w0, #11' if arm else 'mov $11, %eax'
+    step = 'add w0, w0, #1' if arm else 'add $1, %eax'
+    src, full, masked = [folder / ('tables' + ext) for ext in ('.s', '.full', '.masked')]
+    src.write_text(f"""
+.text
+.globl _root
+_root:
+{jump}
+_one:
+    {move}
+Linside:
+    {step}
+    ret
+_two:
+    {move}
+    ret
+_three:
+    {move}
+    ret
+_four:
+    {move}
+    ret
+.data
+.p2align 3
+Ldispatch:
+    .quad Lfirst, Lsecond
+Lcallbacks:
+    .quad _one, _two
+    .quad 0
+    .quad _three, _four, Linside
+""")
+    run(bench.CLANG, '-arch', arch, '-dynamiclib', '-Wl,-no_exported_symbols', src, '-o', full)
+    symbols = bench.text_symbols(full, folder/'tables.nm.json')
+    assert set(symbols) == {'root', 'apply', 'one', 'two', 'three', 'four'}
+    bench.without_start_hints(full, masked)
+    rows = evidence(binary, masked)
+    assert set(rows) == set(symbols.values()), (arch, rows, symbols)
+    for name in ('one', 'two', 'three', 'four'):
+        assert rows[symbols[name]] == 'pointer-table', (arch, name, rows)
+
+
+def symbol_control():
+    listing = """0000000000000100 (__TEXT,__text) non-external _local
+0000000000000110 (__TEXT,__text) non-external _local
+0000000000000110 (__TEXT,__text) non-external _alias
+0000000000000120 (__TEXT,__text) non-external ltmp0
+"""
+    records = bench.address_reference(listing, 0x100)
+    assert records == {'0': ['local'], '16': ['local', 'alias']}
+    assert bench.discovery_addresses({'discovery_names_by_offset': records}) == {0: ['local'], 16: ['local', 'alias']}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary', type=Path)
@@ -275,7 +371,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix='discover-') as tmp:
         folder = Path(tmp)
         (folder / 'sample.c').write_text(SOURCE)
+        symbol_control()
         for arch in bench.ARCHES:
+            dispatch_tables(folder, args.binary, arch)
             controls(folder, args.binary, arch)
             switches(folder, args.binary, arch)
         (folder / 'leaves.c').write_text(LEAVES)
