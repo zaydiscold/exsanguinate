@@ -112,7 +112,7 @@ def main():
         if name.startswith('break start '):
             stop = name[12:]
         elif stop and name in ('decompile', 'continue') and not any(
-                line.startswith('Break at ') and line.endswith(f':{stop} start') for line in lines):
+                re.search(rf'^Break at (?:.*:)?{stop} start$', line) for line in lines):
             raise SystemExit(f'The judge never stopped before {stop}: ' + ' '.join(lines))
         if name == {'c': 'print C', 'trace': 'decompile', 'raw': 'print raw'}[mode]:
             print('\n'.join(lines))
