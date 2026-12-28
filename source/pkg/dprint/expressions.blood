@@ -1,0 +1,395 @@
+/// Ghidra printc.cc, printc.hh, printlanguage.cc and typeop.cc (Apache-2.0).
+namespace dprint
+
+const VALUE: u32 = 1
+const NEGATE: u32 = 2
+const COMMA: u32 = 4
+const NO_BRANCH: u32 = 8
+const ONLY_BRANCH: u32 = 16
+
+fn binary(code: u8) -> Option<demit.COperator> {
+    match code {
+        11 | 41 => .Some(.Equal), 12 | 42 => .Some(.NotEqual),
+        13 | 15 | 43 => .Some(.LessThan), 14 | 16 | 44 => .Some(.LessEqual),
+        19 | 47 => .Some(.BinaryPlus), 20 | 50 => .Some(.BinaryMinus),
+        26 => .Some(.BitwiseXor), 27 => .Some(.BitwiseAnd), 28 => .Some(.BitwiseOr),
+        29 => .Some(.ShiftLeft), 30 => .Some(.ShiftRight), 31 => .Some(.ShiftSright),
+        32 | 49 => .Some(.Multiply), 33 | 34 | 48 => .Some(.Divide),
+        35 | 36 => .Some(.Modulo), 38 => .Some(.BooleanXor),
+        39 => .Some(.BooleanAnd), 40 => .Some(.BooleanOr),
+        _ => .None,
+    }
+}
+
+fn implied_code(f: PrintInput, v: Value) -> u8 {
+    if v.implied() && v.def != NIL { f.op(v.def).code } else { 0 }
+}
+
+fn flexible(f: PrintInput, v: Value, segment: bool) -> bool {
+    let code = implied_code(f, v)
+    if segment && code == dcore.CPUI_SEGMENTOP { code = implied_code(f, f.op(v.def).inputs[2]) }
+    else if !segment && code == dcore.CPUI_COPY { code = implied_code(f, f.op(v.def).inputs[0]) }
+    code == dcore.CPUI_PTRADD || code == dcore.CPUI_PTRSUB
+}
+
+fn Printer.vn(mut p: Printer, f: PrintInput, op: u32, slot: u64, mods: u32) fails { PrintError } {
+    if slot >= f.op(op).inputs.len() { fail PrintError.InvalidInput }
+    let v = f.op(op).inputs[slot]
+    if v.implied() {
+        if v.def == NIL { fail PrintError.MissingDefinition }
+        if p.depth >= 512 { fail PrintError.ExpressionDepth }
+        p.depth += 1
+        if v.flags & 64 != 0 && v.field != NIL && v.field.to_u64() < f.ty(v.high_type).fields.len() {
+            p.hits[97] = true
+            p.operator(.ObjectMember)
+            p.operation(f, v.def, op, mods)?
+            p.atom(f.ty(v.high_type).fields[v.field.to_u64()].name)
+        } else { p.operation(f, v.def, op, mods)? }
+        p.depth -= 1
+    } else if v.constant() && !v.annotation() { p.constant(f, v)? }
+    else { p.detail(f, v, true)? }
+}
+
+fn Printer.negated(mut p: Printer, f: PrintInput, id: u32, slot: u64, mods: u32) fails { PrintError } {
+    let code = implied_code(f, f.op(id).inputs[slot])
+    if (code >= 11 && code <= 16) || code == 37 || (code >= 41 && code <= 44) {
+        p.hits[98] = true
+        p.vn(f, id, slot, mods | NEGATE)?
+    } else {
+        p.operator(.BooleanNot)
+        p.vn(f, id, slot, mods)?
+    }
+}
+
+fn Printer.arguments(mut p: Printer, f: PrintInput, id: u32, start: u64, mods: u32) fails { PrintError } {
+    let end = f.op(id).inputs.len()
+    if start >= end { p.blank(); return }
+    for i in (start + 1)..end { p.operator(.Comma) }
+    for i in start..end { p.vn(f, id, i, mods)? }
+}
+
+fn Printer.functional(mut p: Printer, f: PrintInput, id: u32, mods: u32) fails { PrintError } {
+    let op = f.op(id)
+    let name = op.name.clone()
+    match op.code {
+        17 | 18 | 63 => name.push("${op.inputs[0].size}${op.out.size}"),
+        21 | 22 | 23 => name.push("${op.inputs[0].size}"),
+        62 => name.push("${op.inputs[0].size}${op.inputs[1].size}"),
+        _ => (),
+    }
+    p.operator(.FunctionCall)
+    p.atom(name)
+    p.arguments(f, id, 0, mods)?
+}
+
+fn extension_implied(f: PrintInput, op: Operation, read: u32) -> bool {
+    if op.out.explicit() || read == NIL { return false }
+    let parent = f.op(read)
+    match parent.code {
+        65 => return true,
+        11 | 12 | 13 | 14 | 15 | 16 | 19 | 20 | 26 | 27 | 28 | 32 | 33 => (),
+        _ => return false,
+    }
+    let slot = if parent.inputs[0].id == op.out.id { 0u64 } else { 1u64 }
+    let other = parent.inputs[1 - slot]
+    if other.constant() {
+        if other.size > f.int_size { return false }
+    } else if !other.explicit() { return false }
+    f.ty(other.type_id).meta == f.ty(parent.inputs[slot].type_id).meta
+}
+
+fn strip(f: PrintInput, id: u32) -> u32 {
+    let pos = id
+    while f.ty(pos).typedef != NIL { pos = f.ty(pos).typedef }
+    pos
+}
+
+fn address_of_cast(f: PrintInput, op: Operation) -> bool {
+    let dst = f.ty(op.out.type_id)
+    let v = op.inputs[0]
+    let src = f.ty(v.type_id)
+    if dst.meta != .Ptr || src.meta != .Ptr { return false }
+    let array = f.ty(dst.component)
+    if array.meta != .Array || strip(f, array.component) != strip(f, src.component) { return false }
+    let sym = v.entry_type
+    if sym == NIL || v.symbol_offset != NIL {
+        if v.def == NIL || f.op(v.def).code != dcore.CPUI_PTRSUB { return false }
+        let sub = f.op(v.def)
+        let root = f.ty(sub.inputs[0].type_id)
+        if root.meta != .Ptr { return false }
+        let t = f.ty(root.component)
+        let off = sub.inputs[1].offset.to_u32()
+        if t.meta == .Spacebase {
+            let point = sub.inputs[1]
+            if point.symbol_offset != 0 || point.symbol.type_id == NIL { return false }
+            sym = point.symbol.type_id
+        } else if t.meta == .Array {
+            let stride = f.ty(t.component).stride
+            if stride == 0 || off >= t.size || off % stride != 0 { return false }
+            sym = t.component
+        } else {
+            let field = field_at(f, t, off, 0, sub.field)
+            if field == NIL || t.fields[field.to_u64()].offset.to_u32() != off { return false }
+            sym = t.fields[field.to_u64()].type_id
+        }
+    }
+    f.ty(sym).meta == .Array && f.ty(sym).size == array.size
+}
+
+fn Printer.cast(mut p: Printer, f: PrintInput, id: u32, mods: u32) fails { PrintError } {
+    let op = f.op(id)
+    if address_of_cast(f, op) { p.hits[99] = true; p.operator(.Addressof) }
+    else { p.operator(.Typecast); p.push_type(f, op.out.type_id, Symbol {})? }
+    if op.code == 54 && implied_code(f, op.inputs[0]) == 17 {
+        p.vn(f, op.inputs[0].def, 0, mods)?
+    } else { p.vn(f, id, 0, mods)? }
+}
+
+fn Printer.subpiece(mut p: Printer, f: PrintInput, id: u32, mods: u32) fails { PrintError } {
+    let op = f.op(id)
+    let v = op.inputs[0]
+    let t = f.ty(v.type_id)
+    let low = op.inputs[1].offset
+    if op.special() && (t.meta == .Struct || t.meta == .Union || t.meta == .Array) {
+        let off = low.to_u32()
+        if f.big_endian { off = v.size - op.out.size - off }
+        if v.symbol.type_id != NIL && v.explicit() {
+            if v.symbol_offset != NIL { off += v.symbol_offset }
+            p.hits[100] = true
+            p.partial(f, v, off, op.out.size, op.out.high_type, op.field)?
+            return
+        }
+        let index = field_at(f, t, off, op.out.size, op.field)
+        if index.to_u64() < t.fields.len() && t.fields[index.to_u64()].offset.to_u32() == off {
+            p.operator(.ObjectMember)
+            p.vn(f, id, 0, mods)?
+            p.atom(t.fields[index.to_u64()].name)
+            return
+        }
+    }
+    if subpiece_cast(f.ty(op.out.type_id), t, low) { p.hits[101] = true; p.cast(f, id, mods)? }
+    else { p.hits[102] = true; p.functional(f, id, mods)? }
+}
+
+@overflow(wrap)
+fn Printer.ptrsub(mut p: Printer, f: PrintInput, id: u32, mods: u32) fails { PrintError } {
+    let op = f.op(id)
+    let base = op.inputs[0]
+    let v = op.inputs[1]
+    let ptr = f.ty(base.type_id)
+    if ptr.meta != .Ptr { fail PrintError.InvalidPointer }
+    let relative = op.parent_type != NIL
+    let t = f.ty(if relative { op.parent_type } else { ptr.component })
+    let value = mods & VALUE != 0
+    let flex = flexible(f, base, false)
+    let inner = if flex { mods | VALUE } else { mods & ~VALUE }
+    if t.meta == .Spacebase {
+        p.hits[103] = true
+        let sym = v.symbol.type_id
+        let array = sym != NIL && f.ty(sym).meta == .Array
+        if !value && !array && (sym == NIL || f.ty(sym).meta != .Code) { p.operator(.Addressof) }
+        if array && value { p.operator(.Subscript) }
+        if sym == NIL { p.atom("${op.target}${op.address}") }
+        else if v.symbol_offset == 0 || v.symbol_offset == NIL { p.symbol(v) }
+        else { p.partial(f, v, v.symbol_offset, 0, NIL, v.field)? }
+        if array && value { p.atom("0") }
+        return
+    }
+    let suffix = ""
+    let index = false
+    if t.meta == .Array {
+        if v.offset != 0 { fail PrintError.InvalidPointer }
+        p.hits[104] = true
+        index = value
+        if index { p.operator(.Subscript) }
+        if !flex { p.operator(.Dereference) }
+    } else if t.meta == .Struct || t.meta == .Union {
+        p.hits[105] = true
+        let off = (v.offset.to_u32() + op.displacement) * ptr.word_size
+        if !relative || off != 0 {
+            let field = field_at(f, t, off, 0, op.field)
+            let array = false
+            if t.meta == .Union {
+                p.hits[106] = true
+                if off != 0 || field.to_u64() >= t.fields.len() { fail PrintError.UnresolvedUnion }
+            }
+            if field == NIL {
+                if off >= t.size { fail PrintError.InvalidPointer }
+                suffix = "field_0x${hex_text(off.to_u64(), 0)}"
+            } else {
+                let entry = t.fields[field.to_u64()]
+                suffix = entry.name.clone()
+                array = f.ty(entry.type_id).meta == .Array
+            }
+            index = array && value
+            if index { p.operator(.Subscript) }
+            if !value && !array { p.operator(.Addressof) }
+            p.operator(if flex { .ObjectMember } else { .PointerMember })
+        }
+    } else { fail PrintError.InvalidPointer }
+    if relative { p.hits[107] = true; p.operator(.FunctionCall); p.atom("ADJ") }
+    p.vn(f, id, 0, inner)?
+    if !suffix.is_empty() { p.atom(suffix) }
+    if index { p.atom("0") }
+}
+
+fn Printer.pool(mut p: Printer, f: PrintInput, id: u32, mods: u32) fails { PrintError } {
+    let op = f.op(id)
+    match op.display {
+        0 => p.atom("UNKNOWNREF"),
+        2 => { if !p.string_value(f, op.string_id, false, true) { fail PrintError.InvalidInput } },
+        3 => p.atom(op.target),
+        7 => {
+            let t = op.parent_type
+            while f.ty(t).meta == .Ptr { t = f.ty(t).component }
+            p.operator(.FunctionCall)
+            p.atom(op.target)
+            p.operator(.Comma)
+            p.vn(f, id, 0, mods)?
+            p.atom(f.ty(t).name)
+        },
+        _ => {
+            if !op.inputs[0].constant() { p.operator(.PointerMember); p.vn(f, id, 0, mods)? }
+            p.atom(op.target)
+        },
+    }
+}
+
+fn Printer.operation(mut p: Printer, f: PrintInput, id: u32, read: u32, mods: u32) fails { PrintError } {
+    let op = f.op(id)
+    if op.code >= dcore.CPUI_MAX { fail PrintError.UnknownOpcode }
+    p.hits[op.code.to_u64()] = true
+    if binary(op.code) is .Some(token) {
+        if mods & NEGATE != 0 {
+            let .Some(other) = token.negated() else { fail PrintError.InvalidExpression }
+            p.operator(other)
+        } else { p.operator(token) }
+        p.vn(f, id, 0, mods & ~NEGATE)?
+        p.vn(f, id, 1, mods & ~NEGATE)?
+        return
+    }
+    match op.code {
+        1 => p.vn(f, id, 0, mods)?,
+        2 | 3 => {
+            if op.code == 3 { p.operator(.Assignment) }
+            if flexible(f, op.inputs[1], true) {
+                p.hits[108] = true
+                p.vn(f, id, 1, mods | VALUE)?
+            } else {
+                p.hits[109] = true
+                p.operator(.Dereference)
+                p.vn(f, id, 1, mods)?
+            }
+            if op.code == 3 { p.vn(f, id, 2, mods)? }
+        },
+        4 | 60 | 61 => (),
+        5 => {
+            if mods & COMMA == 0 { p.emit.open_paren("(") } else { p.emit.open_group() }
+            if op.flags & 2 != 0 { p.negated(f, id, 1, mods)? } else { p.vn(f, id, 1, mods)? }
+            if mods & COMMA == 0 { p.emit.close_paren(")") } else { p.emit.close_group() }
+        },
+        6 => {
+            p.emit.text("switch")
+            p.emit.open_paren("(")
+            p.vn(f, id, 0, mods)?
+            p.emit.close_paren(")")
+        },
+        7 | 8 => {
+            p.operator(.FunctionCall)
+            if op.code == 8 { p.operator(.Dereference); p.vn(f, id, 0, mods)? }
+            else if op.target.is_empty() { p.atom("func_${op.address}") }
+            else { p.scoped(op.scope, op.target) }
+            p.arguments(f, id, 1, mods)?
+        },
+        9 => {
+            match op.display {
+                0 => { p.operator(.FunctionCall); p.atom(op.target); p.arguments(f, id, 1, mods)? },
+                1 => { p.operator(.Assignment); p.vn(f, id, 1, mods)?; p.vn(f, id, 2, mods)? },
+                2 => p.vn(f, id, 1, mods)?,
+                4 => {
+                    let t = f.ty(op.out.type_id)
+                    let wide = t.meta == .Ptr && f.ty(t.component).size > 1 && f.ty(t.component).flags & 4 == 0
+                    if !p.string_value(f, op.string_id, wide, false) { p.atom("\"badstring\"") }
+                },
+                _ => fail PrintError.InvalidInput,
+            }
+        },
+        10 => {
+            if op.display == 0 {
+                p.emit.text("return")
+                if op.inputs.len() > 1 { p.space(); p.vn(f, id, 1, mods)? }
+            } else {
+                p.operator(.FunctionCall)
+                p.atom(match op.display {
+                    1 => "halt", 2 => "halt_baddata", 3 => "halt_unimplemented", _ => "halt_missing",
+                })
+                p.blank()
+            }
+        },
+        17 | 18 => {
+            let src = f.ty(op.inputs[0].type_id).meta
+            let expected: dtypes.Meta = if op.code == 17 { .Uint } else { .Int }
+            if !integer(f.ty(op.out.type_id)) || (src != expected && src != .Bool) {
+                p.hits[110] = true
+                p.functional(f, id, mods)?
+            } else if extension_implied(f, op, read) {
+                p.hits[111] = true
+                p.operator(.Hidden)
+                p.vn(f, id, 0, mods)?
+            } else { p.hits[112] = true; p.cast(f, id, mods)? }
+        },
+        24 | 25 | 51 => {
+            p.operator(if op.code == 25 { .BitwiseNot } else { .UnaryMinus })
+            p.vn(f, id, 0, mods)?
+        },
+        37 => {
+            if mods & NEGATE != 0 { p.vn(f, id, 0, mods & ~NEGATE)? }
+            else { p.negated(f, id, 0, mods)? }
+        },
+        54 | 55 | 56 | 64 => p.cast(f, id, mods)?,
+        63 => p.subpiece(f, id, mods)?,
+        65 => {
+            p.operator(if mods & VALUE != 0 { .Subscript } else { .BinaryPlus })
+            p.vn(f, id, 0, mods & ~VALUE)?
+            p.vn(f, id, 1, mods & ~VALUE)?
+        },
+        66 => p.ptrsub(f, id, mods)?,
+        67 => p.vn(f, id, 2, mods)?,
+        68 => p.pool(f, id, mods)?,
+        69 => {
+            if op.inputs.len() == 2 && !op.inputs[0].constant() {
+                p.operator(.NewOp)
+                p.atom("new")
+                p.operator(.Subscript)
+                let t = op.out.type_id
+                while t != NIL && f.ty(t).meta == .Ptr { t = f.ty(t).component }
+                if t == NIL { p.atom("<unused>") } else { p.atom(f.ty(t).name) }
+                p.vn(f, id, 1, mods)?
+            } else { p.operator(.FunctionCall); p.atom("new"); p.vn(f, id, 0, mods)? }
+        },
+        21 | 22 | 23 | 46 | 52 | 53 | 57 | 58 | 59 | 62 | 70 | 71 | 72 | 73 => p.functional(f, id, mods)?,
+        _ => fail PrintError.UnknownOpcode,
+    }
+}
+
+fn Printer.expression(mut p: Printer, f: PrintInput, id: u32, mods: u32) fails { PrintError } {
+    let op = f.op(id)
+    if op.out.id != NIL {
+        p.operator(.Assignment)
+        p.detail(f, op.out, false)?
+    } else if op.special() {
+        p.hits[113] = true
+        let dst = f.op(op.inputs[1].def).out
+        p.operator(.Assignment)
+        p.detail(f, dst, false)?
+        p.operator(.NewOp)
+        p.atom("new")
+        p.operator(.FunctionCall)
+        let t = f.ty(dst.type_id)
+        if t.meta == .Ptr { p.atom(f.ty(t.component).name) } else { p.atom(t.name) }
+        p.arguments(f, id, 2, mods)?
+        return
+    }
+    p.operation(f, id, NIL, mods)?
+    if !p.stack.is_empty() { fail PrintError.InvalidExpression }
+}

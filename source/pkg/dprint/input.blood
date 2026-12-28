@@ -1,0 +1,151 @@
+/// Ghidra printc.cc, printlanguage.cc and block.cc (Apache-2.0).
+namespace dprint
+
+pub const NIL: u32 = dtypes.NIL
+
+@derive(Copy, Eq, Show)
+pub enum PrintError {
+    InvalidInput, InvalidType, MissingDefinition, InvalidPointer, UnresolvedUnion,
+    UnknownOpcode, UnknownBlock, ExpressionDepth, InvalidLayout, InvalidExpression,
+}
+
+pub struct PrintInput {
+    pub int_size: u32 = 4
+    pub long_size: u32 = 8
+    pub big_endian: bool = false
+    pub analyze_for_loops: bool = true
+    pub decimal: bool = false
+    pub width: i64 = 100
+    pub name: str = ""
+    pub scope: Vec<str> = []
+    pub output: u32 = NIL
+    pub convention: str = ""
+    pub variadic: bool = false
+    pub params: Vec<Symbol> = []
+    pub locals: Vec<Symbol> = []
+    pub headers: Vec<str> = []
+    pub blocks: Vec<Block> = []
+    pub ops: Vec<Operation> = []
+    pub types: Vec<Type> = []
+    pub strings: Vec<StringData> = []
+}
+
+pub struct StringData {
+    pub utf8: Vec<u8> = []
+    pub truncated: bool = false
+}
+
+pub struct Symbol {
+    pub type_id: u32 = NIL
+    pub name: str = ""
+    pub scope: Vec<str> = []
+    pub exclusions: u32 = 0
+}
+
+pub struct Type {
+    pub meta: dtypes.Meta = .Unknown
+    pub size: u32 = 0
+    pub stride: u32 = 0
+    pub name: str = ""
+    pub flags: u32 = 0
+    pub typedef: u32 = NIL
+    pub component: u32 = NIL
+    pub word_size: u32 = 1
+    pub count: u32 = 0
+    pub fields: Vec<dtypes.TypeField> = []
+    pub variadic: bool = false
+    pub params: Vec<u32> = []
+}
+
+pub struct Value {
+    pub id: u32 = NIL
+    pub def: u32 = NIL
+    pub high: u32 = NIL
+    pub type_id: u32 = NIL
+    pub high_type: u32 = NIL
+    pub size: u32 = 0
+    pub offset: u64 = 0
+    pub flags: u32 = 0
+    pub symbol_offset: u32 = NIL
+    pub symbol: Symbol = Symbol {}
+    pub entry_type: u32 = NIL
+    pub unmerged: u32 = NIL
+    pub format: u32 = 0
+    pub equate: Option<u64> = .None
+    pub field: u32 = NIL
+    pub location: str = ""
+    pub space: str = ""
+    pub addr_size: u32 = 0
+    pub matches: Vec<str> = []
+    pub complement: bool = false
+    pub shift: u32 = 0
+    pub string_id: u32 = NIL
+    pub function_name: str = ""
+}
+
+pub fn Value.constant(v: Value) -> bool { v.flags & 1 != 0 }
+pub fn Value.implied(v: Value) -> bool { v.flags & 2 != 0 }
+pub fn Value.explicit(v: Value) -> bool { v.flags & 4 != 0 }
+pub fn Value.annotation(v: Value) -> bool { v.flags & 8 != 0 }
+pub fn Value.tied(v: Value) -> bool { v.flags & 128 != 0 }
+
+pub struct Operation {
+    pub code: u8 = 0
+    pub parent: u32 = NIL
+    pub flags: u32 = 0
+    pub name: str = ""
+    pub out: Value = Value {}
+    pub inputs: Vec<Value> = []
+    pub target: str = ""
+    pub address: str = ""
+    pub scope: Vec<str> = []
+    pub display: u32 = 0
+    pub string_id: u32 = NIL
+    pub field: u32 = NIL
+    pub parent_type: u32 = NIL
+    pub displacement: u32 = 0
+}
+
+pub fn Operation.branch(op: Operation) -> bool { op.code >= dcore.CPUI_BRANCH && op.code <= dcore.CPUI_BRANCHIND }
+pub fn Operation.hidden(op: Operation) -> bool { op.flags & 1 != 0 }
+pub fn Operation.special(op: Operation) -> bool { op.flags & 4 != 0 }
+
+pub struct Case {
+    pub block: u32
+    pub is_default: bool
+    pub exits: bool
+    pub goto_type: u32
+    pub labels: Vec<u64> = []
+}
+
+pub struct Block {
+    pub kind: u32 = 0
+    pub bumped: bool = false
+    pub unstructured: bool = false
+    pub front: u32 = NIL
+    pub last: u32 = NIL
+    pub label: str = ""
+    pub shortcut: str = ""
+    pub address: str = ""
+    pub special_label: u32 = 0
+    pub pred: Vec<u32> = []
+    pub succ: Vec<u32> = []
+    pub ops: Vec<u32> = []
+    pub comments: Vec<Vec<str>> = []
+    pub children: Vec<u32> = []
+    pub print_goto: bool = true
+    pub goto_type: u32 = 0
+    pub target: u32 = NIL
+    pub condition: u32 = 0
+    pub overflow: bool = false
+    pub initialize: u32 = NIL
+    pub iterate: u32 = NIL
+    pub loop_def: u32 = NIL
+    pub switch_type: u32 = NIL
+    pub cases: Vec<Case> = []
+}
+
+pub fn PrintInput.ty(f: PrintInput, id: u32) -> view Type { f.types[id.to_u64()] }
+pub fn PrintInput.op(f: PrintInput, id: u32) -> view Operation { f.ops[id.to_u64()] }
+pub fn PrintInput.block(f: PrintInput, id: u32) -> view Block { f.blocks[id.to_u64()] }
+

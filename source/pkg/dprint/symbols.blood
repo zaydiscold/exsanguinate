@@ -1,0 +1,202 @@
+/// Ghidra printc.cc and cast.cc (Apache-2.0). Symbol selection and literal syntax.
+namespace dprint
+
+fn hex_text(x: u64, width: u64) -> str {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_hex(x, width, .Lower)
+    bytes.to_str() ?? ""
+}
+
+fn Printer.symbol(mut p: Printer, v: Value) {
+    let name = v.symbol.name.clone()
+    if v.unmerged != NIL {
+        name.push("$")
+        if v.unmerged == NIL - 1 { name.push("$") }
+        else { name.push("${v.unmerged}") }
+    }
+    p.scoped(v.symbol.scope, name)
+}
+
+fn integer(t: Type) -> bool { t.meta == .Int || t.meta == .Uint }
+
+fn subpiece_cast(output: Type, input: Type, offset: u64) -> bool {
+    if offset != 0 { return false }
+    if input.meta == .Ptr {
+        return integer(output) || (output.meta == .Ptr && output.size < input.size)
+    }
+    if !integer(input) && input.meta != .Unknown && input.meta != .PartialStruct && input.meta != .PartialUnion {
+        return false
+    }
+    integer(output) || output.meta == .Unknown || output.meta == .Ptr || output.meta == .Float
+}
+
+fn Printer.string_value(mut p: Printer, f: PrintInput, id: u32, wide: bool, pool: bool) -> bool {
+    if id == NIL { return false }
+    let item = f.strings[id.to_u64()]
+    if item.utf8.is_empty() && !pool { return false }
+    p.hits[93] = true
+    let format = demit.StringFormat { encoding_size: 1, big_endian: false, wide_prefix: wide, truncated: item.truncated }
+    if pool && item.utf8.len() > 2048 {
+        let text = demit.string_literal(item.utf8[0..2048], format).text.clone()
+        p.atom("${text[0..text.len() - 1]}...\"")
+    } else {
+        p.atom(demit.string_literal(item.utf8.view_of(), format).text)
+    }
+    true
+}
+
+@overflow(wrap)
+fn Printer.equate(mut p: Printer, v: Value, base: u64, size: u32) -> bool {
+    let mask = if size >= 8 { std.u64.MAX } else { (1u64 << (size.to_u64() * 8)) - 1 }
+    if base > mask && (base | mask) != std.u64.MAX { return false }
+    let value = v.offset
+    let tail = false
+    if value == (base & mask) { p.symbol(v); return true }
+    if value == (~base & mask) { p.operator(.BitwiseNot) }
+    else if value == ((0u64 - base) & mask) { p.operator(.UnaryMinus) }
+    else if value == ((base + 1) & mask) { p.operator(.BinaryPlus); tail = true }
+    else if value == ((base - 1) & mask) { p.operator(.BinaryMinus); tail = true }
+    else { return false }
+    p.symbol(v)
+    if tail { p.atom("1") }
+    true
+}
+
+fn Printer.constant(mut p: Printer, f: PrintInput, v: Value) fails { PrintError } {
+    let t = f.ty(v.type_id)
+    let size = t.size.to_i64()
+    let signed = t.meta == .Int
+    let options = demit.IntegerFormat.new()
+    options.force_decimal = f.decimal
+    options.base = match v.format {
+        1 => .Hex, 2 => .Decimal, 3 => .Octal, 4 => .Binary, 5 => .Character, _ => .Natural,
+    }
+    options.unsigned_suffix = v.flags & 16 != 0
+    if v.flags & 32 != 0 { options.size_suffix = if f.int_size == f.long_size { "LL" } else { "L" } }
+    match t.meta {
+        .Void => fail PrintError.InvalidType,
+        .Bool => { p.atom(if v.offset == 0 { "false" } else { "true" }); return },
+        .Float => { p.atom(demit.push_float(v.offset, size, false)); return },
+        .Ptr | .PtrRel => {
+            let base = f.ty(t.component)
+            if p.string_value(f, v.string_id, base.size > 1 && base.flags & 4 == 0, false) { return }
+            if !v.function_name.is_empty() { p.atom(v.function_name); return }
+        },
+        .Int | .Uint | .Unknown => {
+            if v.equate is .Some(base) {
+                if p.equate(v, base, t.size) { p.hits[94] = true; return }
+            }
+            if !v.matches.is_empty() {
+                p.hits[95] = true
+                if v.shift != 0 { p.operator(.ShiftRight) }
+                if v.complement { p.operator(.BitwiseNot) }
+                for i in 1..v.matches.len() { p.operator(.EnumCat) }
+                for name in v.matches { p.atom(name) }
+                if v.shift != 0 { p.atom(demit.push_integer(v.shift.to_u64(), 4, false, options)) }
+                return
+            }
+            if t.flags & 1 != 0 && (v.format == 5 || (v.format == 0 && (size != 1 || v.offset < 128))) {
+                p.hits[96] = true
+                p.atom(demit.character_literal(v.offset, size, demit.CharacterFormat { wide_prefix: true, force_hex: false }))
+                return
+            }
+            p.atom(demit.push_integer(v.offset, size, signed, options))
+            return
+        },
+        _ => (),
+    }
+    p.operator(.Typecast)
+    p.push_type(f, v.type_id, Symbol {})?
+    options.force_hex = !f.decimal
+    p.atom(demit.push_integer(v.offset, size, false, options))
+}
+
+struct Part { token: demit.COperator, name: str }
+
+fn field_at(f: PrintInput, t: Type, offset: u32, size: u32, resolution: u32) -> u32 {
+    if t.meta == .Union { return resolution }
+    let index = t.fields.len()
+    while index > 0 {
+        index -= 1
+        let field = t.fields[index]
+        if field.offset.to_u32() > offset { continue }
+        let inner = offset - field.offset.to_u32()
+        let extent = f.ty(field.type_id).size
+        if inner < extent && size <= extent - inner { return index.to_u32() }
+        break
+    }
+    NIL
+}
+
+fn Printer.partial(mut p: Printer, f: PrintInput, v: Value, start: u32, size: u32, cast: u32, resolution: u32) fails { PrintError } {
+    let id = v.symbol.type_id
+    let off = start
+    let parts: Vec<Part> = []
+    while id != NIL {
+        if parts.len() > f.types.len() { fail PrintError.InvalidType }
+        let t = f.ty(id)
+        if off == 0 && (size == 0 || (size == t.size && (t.flags & 2 == 0 || t.meta == .Ptr))) { break }
+        if t.meta == .Struct || t.meta == .Union {
+            if t.meta == .Struct && t.flags & 2 != 0 && size == t.size && resolution == NIL && v.type_id == id { break }
+            let field = field_at(f, t, off, size, resolution)
+            if field.to_u64() < t.fields.len() {
+                let entry = t.fields[field.to_u64()]
+                parts.push(Part { token: .ObjectMember, name: entry.name.clone() })
+                off -= entry.offset.to_u32()
+                id = entry.type_id
+                continue
+            }
+            if t.meta == .Union && size == t.size { break }
+        } else if t.meta == .Array {
+            let stride = f.ty(t.component).stride
+            if stride != 0 && off < t.size && size <= stride - off % stride {
+                let index = off / stride
+                let options = demit.IntegerFormat.new()
+                options.force_decimal = f.decimal
+                parts.push(Part { token: .Subscript, name: demit.push_integer(index.to_u64(), 4, false, options) })
+                off = off % stride
+                id = t.component
+                continue
+            }
+        } else if cast != NIL {
+            let low = if f.big_endian && off < t.size { t.size - 1 - off } else { off }
+            if subpiece_cast(f.ty(cast), t, low.to_u64()) {
+                p.operator(.Typecast)
+                p.push_type(f, cast, Symbol {})?
+                break
+            }
+        }
+        let width = if size == 0 && off < t.size { t.size - off } else { size }
+        parts.push(Part { token: .ObjectMember, name: "_${off}_${width}_" })
+        break
+    }
+    let index = parts.len()
+    while index > 0 { index -= 1; p.operator(parts[index].token) }
+    p.symbol(v)
+    for part in parts { p.atom(part.name) }
+}
+
+fn Printer.detail(mut p: Printer, f: PrintInput, v: Value, read: bool) fails { PrintError } {
+    if v.symbol.type_id == NIL {
+        if v.annotation() {
+            if !v.location.is_empty() { p.atom(v.location); return }
+            let bytes = std.bytes.Bytes.new()
+            if !v.space.is_empty() {
+                let c = v.space.byte(0)
+                bytes.push_byte(if c >= 97 && c <= 122 { c - 32 } else { c })
+                bytes.push_str(v.space[1..v.space.len()])
+            }
+            bytes.push_hex(v.offset, 2 * v.addr_size.to_u64(), .Lower)
+            p.atom(bytes.to_str() ?? "")
+        } else { p.atom("${v.space}${v.location}") }
+        return
+    }
+    let t = f.ty(v.symbol.type_id)
+    if v.symbol_offset == NIL && (t.flags & 2 == 0 || v.annotation()) { p.symbol(v); return }
+    let off = if v.symbol_offset == NIL { 0u32 } else { v.symbol_offset }
+    if off > t.size || v.size > t.size - off {
+        if off == 0 { p.atom("_${v.symbol.name}") } else { p.atom("${v.space}${v.location}") }
+        return
+    }
+    p.partial(f, v, off, v.size, if read && !v.annotation() { v.high_type } else { NIL }, v.field)?
+}

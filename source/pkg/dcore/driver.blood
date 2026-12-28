@@ -126,9 +126,14 @@ fn configure(mut f: Funcdata, l: sleigh.Language, mut e: sleigh.Engine, args: Ve
                 f.fixups.push(fix)
             },
             "join" => {
-                let pair = (register(l, a[1])?, register(l, a[2])?)
-                let loc = sleigh.Var { space: JOIN_SPACE, offset: f.joins.len(), size: pair.0.size + pair.1.size }
-                f.joins.push(pair)
+                let pieces: Vec<sleigh.Var> = []
+                let size = 0u32
+                for j in 1u64..a.len() {
+                    let piece = register(l, a[j])?
+                    pieces.push(piece)
+                    size += piece.size
+                }
+                let loc = f.register_join(move pieces, size, false)?
                 let k = f.symbols.len() - 1
                 f.symbols[k].output = .Some(loc)
             },

@@ -1,0 +1,26 @@
+/// Batch judge for Ghidra printc.cc (Apache-2.0).
+namespace dprint
+
+fn run_line(line: str, mut hits: Vec<bool>) -> str fails { PrintError } {
+    let f = decode(line)?
+    render(f, mut hits)?
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
+        let hits = Vec.filled(128, false)
+        let output = std.bytes.Bytes.new()
+        for line in input.lines() {
+            if line.is_empty() { continue }
+            let text = try { run_line(line, mut hits)? } catch { err => "ERROR ${std.text.show(err)}" }
+            for i in 0..text.len() { output.push_hex(text.byte(i).to_u64(), 2, .Lower) }
+            output.push_byte(10)
+            if output.len() > 240000 { std.sys.Stdio.write_out(output)?; output.clear() }
+        }
+        output.push_str("HITS")
+        for i in 0..hits.len() { if hits[i] { output.push_byte(32); output.push_u64(i) } }
+        output.push_byte(10)
+        std.sys.Stdio.write_out(output)?
+    }
+}

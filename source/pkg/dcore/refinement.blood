@@ -1,4 +1,4 @@
-/// Heritage::refinement, splitPieces, concatPieces and processJoins from heritage.cc.
+/// Heritage::refinement, splitPieces and concatPieces from heritage.cc.
 namespace dcore
 
 fn RangeNodes.refinement(nodes: RangeNodes, f: Funcdata, loc: sleigh.Var) -> Vec<u32> {
@@ -131,39 +131,4 @@ fn Funcdata.refine_range(mut f: Funcdata, tree: DomTree, calls: Vec<u32>, r: Reg
         part.id += 1
     }
     part.id
-}
-
-fn Funcdata.process_joins(mut f: Funcdata, l: sleigh.Language) fails { Unsupported } {
-    if f.joins.len() == 0 { return }
-    for id in f.location_order() {
-        let v = f.vars[id.to_u64()]
-        if v.space != JOIN_SPACE { continue }
-        if v.offset >= f.joins.len() { fail Unsupported.JoinStorage }
-        let pair = f.joins[v.offset]
-        if pair.0.size + pair.1.size != v.size { fail Unsupported.JoinStorage }
-        if v.is_free() {
-            let op = f.lone_descend(id)
-            if op == NIL { fail Unsupported.MalformedOp }
-            let hi = f.new_storage(pair.0)
-            let lo = f.new_storage(pair.1)
-            f.concat_pieces([hi, lo], id, op, true)
-            if (v.flags & VN_TYPELOCK) != 0 {
-                let def = f.vars[id.to_u64()].def
-                f.ops[def.to_u64()].flags |= OP_NOCOLLAPSE
-            } else {
-                f.vars[hi.to_u64()].flags |= VN_PRECISHI
-                f.vars[lo.to_u64()].flags |= VN_PRECISLO
-            }
-        }
-        if f.space_delay(l, pair.0.space) == f.heritage_pass {
-            let hi = f.new_storage(pair.0)
-            let lo = f.new_storage(pair.1)
-            let op = f.vars[id.to_u64()].def
-            f.split_pieces(id, [hi, lo], [pair.1.size, 0u32], op)
-            if (v.flags & VN_TYPELOCK) == 0 {
-                f.vars[hi.to_u64()].flags |= VN_PRECISHI
-                f.vars[lo.to_u64()].flags |= VN_PRECISLO
-            }
-        }
-    }
 }

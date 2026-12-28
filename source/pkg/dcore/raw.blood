@@ -180,11 +180,20 @@ fn Funcdata.print_vn(f: Funcdata, l: sleigh.Language, names: Names, mut out: std
         if call.symbol != NIL { out.push_str(f.symbols[call.symbol.to_u64()].name) }
         else { out.push_str("func_"); pc_address(mut out, l, call.entry) }
     } else if v.space == JOIN_SPACE {
-        let pair = f.joins[v.offset]
         out.push_str("j{")
-        address(mut out, pair.0.offset, l.spaces[pair.0.space.to_u64()].size, 1)
-        out.push_byte(',')
-        address(mut out, pair.1.offset, l.spaces[pair.1.space.to_u64()].size, 1)
+        for i in 0u64..f.joins[v.offset].pieces.len() {
+            if i != 0 { out.push_byte(',') }
+            let piece = f.joins[v.offset].pieces[i]
+            if piece.space == STACK_SPACE { address(mut out, piece.offset, f.stack_pointer.size, 1) }
+            else {
+                let k = piece.space.to_u64()
+                address(mut out, piece.offset, l.spaces[k].size, l.spaces[k].unit)
+            }
+        }
+        if f.joins[v.offset].pieces.len() == 1 {
+            out.push_byte(':')
+            out.push_u64(v.size.to_u64())
+        }
         out.push_byte('}')
     } else if v.space == STACK_SPACE {
         out.push_byte('s')

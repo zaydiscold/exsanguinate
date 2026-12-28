@@ -1,5 +1,5 @@
 /// Extended single-rule action.cc driver based on drules/driver.blood.
-/// R denotes RAM storage. Output bits 4 and 8 carry precision marks from earlier rules.
+/// R denotes RAM storage. Output bits 8 and 16 carry precision marks from earlier rules.
 namespace dflow
 
 struct Reader { fields: Vec<str>, at: u64 = 1 }
@@ -59,6 +59,7 @@ fn Reader.graph(mut r: Reader, mode: u32) -> dcore.Funcdata fails { drules.Unsup
                 if b >= n || code == 0 || code >= dcore.CPUI_MAX.to_u32() || code == 45 || count > 1024 { fail drules.Unsupported.Record }
                 let op = f.new_op(count, pc)
                 f.op_set_opcode(op, code.to_u8())
+                if (hold & 4) != 0 { f.ops[op.to_u64()].addl |= dcore.OA_IS_CPOOL_TRANSFORMED }
                 if (hold & 2) != 0 { f.ops[op.to_u64()].flags |= dcore.OP_BOOLEAN_FLIP }
                 for j in 0u32..count {
                     let index = r.number()?
@@ -66,12 +67,12 @@ fn Reader.graph(mut r: Reader, mode: u32) -> dcore.Funcdata fails { drules.Unsup
                     f.op_set_input(op, vars[index], j)
                 }
                 if size > 0 {
-                    let v = if (hold & 16) != 0 { f.new_varnode_out(size, 1, (hold >> 6).to_u64(), op) } else { f.new_unique_out(size, op) }
-                    if (hold & 16) != 0 { f.vars[v.to_u64()].flags |= dcore.VN_ADDRTIED | dcore.VN_PERSIST }
-                    if (hold & 32) != 0 { f.vars[v.to_u64()].flags |= dcore.VN_ADDRFORCE }
+                    let v = if (hold & 32) != 0 { f.new_varnode_out(size, 1, (hold >> 7).to_u64(), op) } else { f.new_unique_out(size, op) }
+                    if (hold & 32) != 0 { f.vars[v.to_u64()].flags |= dcore.VN_ADDRTIED | dcore.VN_PERSIST }
+                    if (hold & 64) != 0 { f.vars[v.to_u64()].flags |= dcore.VN_ADDRFORCE }
                     if (hold & 1) != 0 { f.vars[v.to_u64()].flags |= dcore.VN_AUTOLIVE_HOLD }
-                    if (hold & 4) != 0 { f.vars[v.to_u64()].flags |= dcore.VN_PRECISLO }
-                    if (hold & 8) != 0 { f.vars[v.to_u64()].flags |= dcore.VN_PRECISHI }
+                    if (hold & 8) != 0 { f.vars[v.to_u64()].flags |= dcore.VN_PRECISLO }
+                    if (hold & 16) != 0 { f.vars[v.to_u64()].flags |= dcore.VN_PRECISHI }
                     vars.push(v)
                 }
                 f.op_insert_end(op, b)

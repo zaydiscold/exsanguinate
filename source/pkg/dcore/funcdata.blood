@@ -99,7 +99,7 @@ pub struct Funcdata {
     pub calls: Vec<CallSpec>
     pub readonly: Vec<(u64, u64)>
     pub fixups: Vec<Fixup>
-    pub joins: Vec<(sleigh.Var, sleigh.Var)>
+    pub joins: Vec<JoinRecord>
     pub tracked: Vec<Tracked>
     pub symbols: Vec<FunctionSymbol>
     pub call_returns: Vec<u64>

@@ -4,6 +4,7 @@ python3 -I harness/ruleb_check.py [--build] [RuleSubCancel ...]
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from math import ceil
 from pathlib import Path
 import random
 import re
@@ -12,7 +13,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from rule_check import Graph, ROOT, JUDGE, HOME, SIZES, check, compare, edge, execute, mask
+from rule_check import CPP, Graph, ROOT, JUDGE, HOME, SIZES, check, compare, edge, execute, mask
 from slot import slot
 
 BINARY = ROOT / 'build/lanes/drulesb/run'
@@ -28,7 +29,7 @@ def generate(rule, i, rng):
     g = Graph(breaks=rng.choice([0, 0, 0, 8, 32, 128]))
     g.ops = rng.randrange(128)
     op, c, inp = g.op, g.const, g.inp
-    addr = rng.randrange(64, 8192) * 32
+    addr = (64 + i) * 128
     val = edge(rng, s, k)
     x = inp(s, addr)
     t = SIZES[i % 4]
@@ -475,7 +476,7 @@ def corruptions():
     actual = execute([BINARY], lines)
     if compare(expected, actual):
         raise RuntimeError('corruption control differed')
-    actual[1] = actual[1].replace(':17', ':18', 1)
+    actual[1] = actual[1].replace(':17 ', ':18 ', 1)
     actual[3] = actual[3].split('|', 1)[1]
     actual[5] = actual[5].replace('Z1:', 'Z0:')
     hits = [i for i, _, _ in compare(expected, actual)]
@@ -484,32 +485,98 @@ def corruptions():
     print('planted opcode, missing application and count at 2,4,6. Detected', hits)
 
 
+def registrations():
+    source = (CPP / 'coreaction.cc').read_text()
+    names = re.findall(r'new (Rule\w+)\(', source)
+    expected = names[names.index('RuleTransformCpool'):names.index('RuleOrCompare')+1]
+    expected += ['RuleNegateNegate', 'RuleConditionalMove', 'RuleFloatCast', 'RuleIgnoreNan',
+                 'RuleUnsigned2Float', 'RuleInt2FloatCollapse']
+    if RULES != expected:
+        raise RuntimeError('registration order differs from universalAction')
+    blood = (ROOT / 'source/pkg/drulesb/rules.blood').read_text()
+    codes = re.findall(r'Rule.new\(name, \[([\d, ]*)\]', blood)
+    with slot('ghidra'):
+        rows = execute([JUDGE, HOME, *RULES], [])
+    for name, values, row in zip(RULES, codes, rows, strict=True):
+        actual = list(map(int, values.split(','))) if values else list(range(74))
+        if row.split()[0] != name or list(map(int, row.split()[1:])) != actual:
+            raise RuntimeError(f'opcode mismatch for {name}')
+
+
+def sign_form_changes(lines):
+    # ruleaction.cc returns zero even on success. No PIECE occurs in these
+    # graphs, so Piece2Zext gives a second, unchanged serialization of the input.
+    controls = [line.replace('RuleSignForm2 ', 'RulePiece2Zext ', 1) for line in lines]
+    with slot('ghidra'):
+        rows = execute([JUDGE, HOME], controls + lines)
+    hits = 0
+    for i, (control, result) in enumerate(zip(rows[:len(lines)], rows[len(lines):], strict=True)):
+        initial = control[control.index(' B0 '):]
+        final = result[result.index(' B0 '):]
+        if 'A' in control or 'A' in result or 'Z0:1:0:' not in result:
+            raise RuntimeError(f'unexpected control or application at SignForm2 case {i+1}')
+        expected = initial
+        if (i // 5) % 7:
+            source = re.search(r':18 u\d+:\d+/\d+,(i\d+:\d+)', initial)
+            expected, count = re.subn(r'(:31 u\d+:\d+/\d+,)u\d+:\d+/\d+(,c4:\d+)$',
+                                      lambda m: m[1] + source[1] + m[2], initial)
+            if count != 1:
+                raise RuntimeError(f'missing final arithmetic shift at SignForm2 case {i+1}')
+        if final != expected:
+            raise RuntimeError(f'SignForm2 case {i+1} expected {expected}, got {final}')
+        hits += initial != final
+    return hits
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('rules', nargs='*')
     p.add_argument('--jobs', type=int, default=3)
     p.add_argument('--cases', type=int, default=3200)
     p.add_argument('--build', action='store_true')
+    p.add_argument('--min-share', type=float, default=0.60,
+                   help='minimum share of firing graphs per rule, with a floor of 2000')
     opts = p.parse_args()
+    if not 0 < opts.min_share < 1 or opts.cases <= 0 or opts.jobs <= 0:
+        p.error('expected 0 < min-share < 1 and positive cases and jobs')
     if opts.build:
         subprocess.run([sys.executable, '-I', 'harness/lane.py', 'drulesb', 'run',
                         'drulesb.main', BINARY], cwd=ROOT, check=True)
     start = time.monotonic()
+    registrations()
     corruptions()
+    minimum = max(2000, ceil(opts.cases * opts.min_share))
+    print(f'Minimum {minimum} firing cases per rule and at least one near miss')
 
     def run(name):
         rng = random.Random(name)
-        graphs = (generate(name, i, rng) for i in range(opts.cases))
-        return check(name, graphs, BINARY)
+        lines = [generate(name, i, rng).line(name) for i in range(opts.cases)]
+        if len(set(lines)) != len(lines):
+            raise RuntimeError(f'duplicate graphs for {name}')
+        score = check(name, lines, BINARY)
+        changes = sign_form_changes(lines) if name == 'RuleSignForm2' else None
+        return score, changes
 
     scores = []
     with ThreadPoolExecutor(opts.jobs) as pool:
-        for score in pool.map(run, opts.rules or RULES):
+        failures = []
+        for score, changes in pool.map(run, opts.rules or RULES):
             print(score, flush=True)
             scores.append(score)
+            measured = score.firing
+            if changes is not None:
+                print(f'  {changes} verified input changes, {score.cases-changes} unchanged. '
+                      'Zero-return rule excluded from firing totals.', flush=True)
+                measured = changes
+            if score.differences or measured < minimum or measured == score.cases:
+                failures.append(score.name)
     print(f'{len(scores)} rules, {sum(s.cases for s in scores)} cases, '
           f'{sum(s.applications for s in scores)} applications in {time.monotonic()-start:.2f}s')
-    return int(any(s.differences or s.firing < 2000 or s.firing == s.cases for s in scores))
+    print(f'{sum(minimum <= s.firing < s.cases and not s.differences for s in scores)} '
+          'rules reached the reported firing threshold')
+    if failures:
+        print('Failed checks for ' + ', '.join(failures), file=sys.stderr)
+    return int(bool(failures))
 
 
 if __name__ == '__main__':

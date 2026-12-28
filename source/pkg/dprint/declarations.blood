@@ -1,0 +1,206 @@
+/// Ghidra printc.cc and printlanguage.cc (Apache-2.0). Types, symbols and declarations.
+namespace dprint
+
+struct Printer {
+    emit: demit.EmitPrettyPrint
+    stack: demit.ExpressionStack = demit.ExpressionStack.new()
+    comment_pos: Vec<u64> = []
+    hits: Vec<bool> = Vec.filled(128, false)
+    depth: u32 = 0
+    pending: bool = false
+}
+
+fn Printer.operator(mut p: Printer, op: demit.COperator) { p.stack.push_op(mut p.emit, op) }
+fn Printer.atom(mut p: Printer, name: str) { p.stack.push_atom(mut p.emit, .Some(name.clone())) }
+fn Printer.blank(mut p: Printer) { p.stack.push_atom(mut p.emit, .None) }
+fn Printer.space(mut p: Printer) { p.emit.spaces(1, 0) }
+
+fn Printer.scoped(mut p: Printer, scope: Vec<str>, name: str) {
+    if !scope.is_empty() { p.hits[90] = true }
+    for i in 0..scope.len() { p.operator(.Scope) }
+    let i = scope.len()
+    while i > 0 { i -= 1; p.atom(scope[i]) }
+    p.atom(name)
+}
+
+fn generic_name(t: Type) -> str {
+    match t.meta {
+        .Int => "unkint${t.size}",
+        .Uint => "unkuint${t.size}",
+        .Unknown => "unkbyte${t.size}",
+        .Float => "unkfloat${t.size}",
+        .Spacebase => "BADSPACEBASE",
+        _ => "BADTYPE",
+    }
+}
+
+fn Printer.push_type(mut p: Printer, f: PrintInput, id: u32, sym: Symbol) fails { PrintError } {
+    let stack: Vec<u32> = []
+    let base = id
+    while true {
+        if base.to_u64() >= f.types.len() || stack.len() > f.types.len() { fail PrintError.InvalidType }
+        let t = f.ty(base)
+        if !t.name.is_empty() || (t.meta != .Ptr && t.meta != .Code && t.meta != .Array) { break }
+        stack.push(base)
+        base = t.component
+    }
+    p.operator(if stack.is_empty() && sym.name.is_empty() { .TypeExprNospace } else { .TypeExprSpace })
+    if f.ty(base).name.is_empty() { p.atom(generic_name(f.ty(base))) }
+    else { p.atom(f.ty(base).name) }
+    let i = stack.len()
+    while i > 0 {
+        i -= 1
+        match f.ty(stack[i]).meta {
+            .Ptr => p.operator(.PtrExpr),
+            .Array => p.operator(.ArrayExpr),
+            .Code => p.operator(.FunctionCall),
+            _ => fail PrintError.InvalidType,
+        }
+    }
+    if sym.name.is_empty() { p.blank() } else { p.scoped(sym.scope, sym.name) }
+    for item in stack {
+        let t = f.ty(item)
+        if t.meta == .Array { p.atom("${t.count}") }
+        if t.meta == .Code {
+            p.hits[91] = true
+            if t.params.is_empty() {
+                if t.variadic { p.blank() } else { p.atom("void") }
+            } else {
+                for j in 1..t.params.len() { p.operator(.Comma) }
+                if t.variadic { p.operator(.Comma) }
+                for param in t.params { p.push_type(f, param, Symbol {})? }
+                if t.variadic { p.atom("...") }
+            }
+        }
+    }
+}
+
+fn Printer.declare(mut p: Printer, f: PrintInput, sym: Symbol) fails { PrintError } {
+    if !sym.name.is_empty() { p.emit.open_group() }
+    p.push_type(f, sym.type_id, sym)?
+    if !sym.name.is_empty() { p.emit.close_group() }
+}
+
+fn Printer.function_declaration(mut p: Printer, f: PrintInput) fails { PrintError } {
+    p.emit.open_group()
+    p.emit.open_group()
+    p.push_type(f, f.output, Symbol {})?
+    p.emit.close_group()
+    p.space()
+    if !f.convention.is_empty() { p.emit.text(f.convention); p.space() }
+    p.emit.open_group()
+    let i = f.scope.len()
+    while i > 0 {
+        i -= 1
+        p.emit.text(f.scope[i])
+        p.emit.text("::")
+    }
+    p.emit.text(f.name)
+    p.emit.spaces(0, 10)
+    p.emit.open_paren("(")
+    p.emit.spaces(0, 10)
+    if f.params.is_empty() { p.emit.text("void") }
+    for j in 0..f.params.len() {
+        if j > 0 { p.emit.text(",") }
+        p.declare(f, f.params[j])?
+    }
+    if f.variadic {
+        if !f.params.is_empty() { p.emit.text(",") }
+        p.emit.text("...")
+    }
+    p.emit.close_paren(")")
+    p.emit.close_group()
+    p.emit.close_group()
+}
+
+fn Printer.local_declarations(mut p: Printer, f: PrintInput) fails { PrintError } {
+    let any = false
+    for sym in f.locals {
+        if sym.exclusions != 0 || sym.name.is_empty() { continue }
+        p.emit.line()
+        p.declare(f, sym)?
+        p.emit.text(";")
+        any = true
+    }
+    if any { p.emit.line() }
+}
+
+fn Printer.comment(mut p: Printer, text: str, indent: i64) {
+    p.hits[92] = true
+    p.resolve_brace()
+    p.emit.line_at(indent)
+    p.emit.start_comment()
+    p.emit.text("/* ")
+    let i = 0u64
+    while i < text.len() {
+        let start = i
+        let c = text.byte(i)
+        i += 1
+        if c == 32 || c == 9 {
+            while i < text.len() && (text.byte(i) == 32 || text.byte(i) == 9) { i += 1 }
+            p.emit.spaces((i - start).to_i64(), 0)
+        } else if c == 10 { p.emit.line() }
+        else if c != 13 {
+            if c == 123 && i < text.len() && text.byte(i) == 64 {
+                while i < text.len() && text.byte(i) != 125 { i += 1 }
+                if i < text.len() { i += 1 }
+            } else {
+                while i < text.len() && text.byte(i) > 32 { i += 1 }
+            }
+            p.emit.text(text[start..i])
+        }
+    }
+    p.emit.text(" */")
+    p.emit.stop_comment()
+}
+
+fn Printer.open_brace(mut p: Printer) {
+    p.space()
+    p.emit.start_indent()
+    p.emit.text("{")
+}
+
+fn Printer.resolve_brace(mut p: Printer) {
+    if p.pending { p.pending = false; p.open_brace() }
+}
+
+fn Printer.close_brace(mut p: Printer) {
+    p.emit.stop_indent()
+    p.emit.line()
+    p.emit.text("}")
+}
+
+fn render(f: PrintInput, mut hits: Vec<bool>) -> str fails { PrintError } {
+    if f.blocks.is_empty() { fail PrintError.InvalidInput }
+    let emit = match demit.EmitPrettyPrint.new(f.width) {
+        .Ok(x) => x,
+        .Err(_) => fail PrintError.InvalidLayout,
+    }
+    emit.comment_fill = "   "
+    let p = Printer { emit: move emit, comment_pos: Vec.filled(f.blocks.len(), 0u64) }
+    p.emit.open_group()
+    for header in f.headers { p.comment(header, 0) }
+    if !f.headers.is_empty() { p.emit.line() }
+    p.emit.line()
+    p.function_declaration(f)?
+    p.emit.line()
+    p.emit.line()
+    p.emit.start_indent()
+    p.emit.text("{")
+    p.local_declarations(f)?
+    p.emit_block(f, 0, 0)?
+    p.close_brace()
+    p.emit.line()
+    p.emit.close_group()
+    if !p.stack.is_empty() { fail PrintError.InvalidExpression }
+    for i in 0..p.hits.len() { if p.hits[i] { hits[i] = true } }
+    match p.emit.flush() {
+        .Ok(text) => text,
+        .Err(_) => fail PrintError.InvalidLayout,
+    }
+}
+
+pub fn doc_function(f: PrintInput) -> str fails { PrintError } {
+    let hits = Vec.filled(128, false)
+    render(f, mut hits)?
+}

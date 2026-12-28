@@ -34,3 +34,110 @@ Use `Dep { name: "dcore", caps: [] }`. All IDs, sizes and slots are u32. NIL is
   `f.op_uninsert(op)`, `f.op_destroy(op)` and `f.add_edge(from, to)`.
   Replace live reads before destroying their definition. Only share input,
   written or spacebase nodes. Constants clone on reuse. IDs never recycle.
+
+## Flow and the action sequence
+
+Read the compiled SLA with `sleigh.Language.read(bytes.view_of())?`.
+`dcore.follow_flow(language, move code, base, entry)?` returns a Funcdata for
+one function at the end of ActionStart. The branch targets, block order,
+predecessor slots and immediate dominators are ready at that point.
+For analysis with external information, use the sequence below. The caller
+owns the image, language, specification and names. The function owns all IDs.
+
+```blood
+let f = dcore.Funcdata.new(entry, l.code_space, l.unique_space)
+let e = sleigh.Engine.new(l, move code, base)
+dcore.action_start(mut f, l, mut e)?
+dcore.action_constbase(mut f)
+dcore.action_prototype_types(mut f, l.big)
+dcore.action_varnode_props(mut f, l, e)
+dcore.action_heritage(mut f, l)?
+dcore.action_direct_write(mut f, l.big, true)
+dcore.action_active_param(mut f, l.big)
+dcore.action_return_recovery(mut f, l.big)
+dcore.action_dead_code(mut f, l)
+```
+
+* Set engine context with `e.set_default` and `e.set_region`. Supply
+  `f.symbols`, `f.fixups`, `f.call_returns`, `f.tracked`, `f.readonly`,
+  `f.stack_pointer`, `f.return_address`, `f.extra_pop`, `f.effects` and
+  `f.joins` before ActionStart. The engine and code base use byte addresses.
+* `action_start` also calls `action_unreachable`. Repeat the latter after
+  a branch edit that can strand blocks. It removes the corresponding phi
+  inputs, renumbers blocks in reverse postorder and rebuilds dominators.
+  Block IDs can change at that point. Varnode and operation IDs are stable.
+* The direct-write arguments specify byte order and whether to propagate
+  through call INDIRECTs. `f.realistic_trial(op, slot, allow_conditional)`
+  runs the ancestry test without editing the call. The driver implements
+  the trial decisions used at the first dead-code stop. A pipeline with
+  complete call recovery can use its own active parameter and return actions.
+* `f.print_raw(l, mut out)` appends to a `std.bytes.Bytes`. The first dump
+  is after varnode properties, the next after heritage and the last after
+  dead code. `action_nonzero_mask(mut f)` propagates NZ masks through
+  the graph and iterates over back edges. It runs later in Ghidra's main loop.
+
+## Storage and edits
+
+Operation inputs share one flat arena with one start index per operation.
+The bank and opcode lists are doubly linked through the operations.
+`f.op_set_all_input(op, values)` unlinks all old slots before adding the new
+ones. `f.op_dead_and_gone(op)` removes one dead operation from both lists.
+`f.destroy_dead()` reclaims the whole dead list. Neither operation recycles IDs.
+Use `f.verify()?` to check the lists, block order, definitions and individual
+read edges including duplicates.
+
+`seq.time` identifies an operation at its instruction address. It never
+changes on insertion. `seq.order` orders the operations in a block and can
+change when a gap fills. At bounds 3 and 5, the separate integer divisions in
+Ghidra 12.0.3 block.cc line 2283 yield 3 again. Here insertion renumbers the
+block if that would reuse the preceding order. The midpoint test exercises
+this case. The raw printer and comparison keep the original sequence times.
+
+## Repeated heritage and covers
+
+* `f.heritage_pass` counts completed passes. `f.heritage_pass_of(space, offset)`
+  returns the first pass covering that byte, or NIL. `f.is_heritaged(vn)`
+  uses the same range map. Locations in `f.heritage_ranges` are sorted by
+  space and offset. A new read can revisit an old interval. A widened
+  interval can turn an old marker into a SUBPIECE.
+* `f.set_deadcode_delay(space, delay)` sets an override. The test
+  `f.dead_removal_allowed_seen(space)` also records a successful removal.
+  A later revisit can set `f.restart_pending` for the surrounding action loop.
+* Set `f.calls[k].stack_offset` to the resolved offset in the caller frame.
+  `f.load_guards` and `f.store_guards` describe indexed stack accesses.
+  Loads create temporary sinks during renaming. The pass propagates address
+  forces back to real definitions before removing those sinks.
+* `f.cover(vn)` builds a sparse live range in block order. Rebuild it after
+  edits. `cover.get(block)` returns a CoverBlock. Endpoints are op IDs or
+  COVER_BEGIN, COVER_INPUT and COVER_END. The index of a MULTIEQUAL is zero.
+  An INDIRECT shares its target's index. A start after a stop wraps around
+  a loop. `cover.intersect(f, other)` returns 0 for disjoint, 1 for a common
+  boundary and 2 for an interval. `intersect_list`, `intersect_by_block`,
+  `contain`, `contain_varnode_def`, `merge` and `rebuild` use the same order.
+
+## Reproduction and limits
+
+```sh
+python3 -I harness/lane.py dcore check
+python3 -I harness/lane.py dcore test
+python3 -I harness/lane.py dcore lint
+python3 -I harness/lane.py dcore run dcore.main build/lanes/dcore/dump
+python3 -I harness/dcore_check.py --quiet --stage all --exercise
+```
+
+The harness reads image chunks, script directives and the selected processor
+and compiler specifications. Its declaration reader handles the fixture
+subset. Full parameter assignment belongs to dproto. The reference is the
+installed decompiler through oracle.py. The comparison uses every output
+line, including sequence numbers, tabs and trailing blank lines.
+`--show` prints the Blood dump. `--exercise` checks the banks and edges at
+each stop and after two further mask and heritage cycles. It changes one
+sequence number, removes the last line and adds an empty line in separate
+copies of each exact dump. Each change must be detected at its original line.
+
+The reference comparison covers the three first-pass stops only. The extra
+cycles check graph invariants. Indexed stack bounds use known masks and a
+conservative default range. Full value-set widening, preferred register
+splits, arbitrary multi-piece and floating-point joins, general user
+injections and full indirect jump-table recovery remain outside this
+implementation. An unresolved flow target returns a typed Unsupported error.

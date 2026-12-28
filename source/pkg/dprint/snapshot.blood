@@ -1,0 +1,288 @@
+/// Test adapter for Ghidra ifacedecomp.cc and printc.cc (Apache-2.0).
+namespace dprint
+
+struct Reader { line: str, at: u64 = 0 }
+
+fn Reader.number(mut r: Reader) -> u64 fails { PrintError } {
+    let x = 0u64
+    let start = r.at
+    while r.at < r.line.len() {
+        let c = r.line.byte(r.at)
+        r.at += 1
+        if c == 32 && r.at > start + 1 { return x }
+        if c < 48 || c > 57 { fail PrintError.InvalidInput }
+        let digit = (c - 48).to_u64()
+        if x > (std.u64.MAX - digit) / 10 { fail PrintError.InvalidInput }
+        x = x * 10 + digit
+    }
+    fail PrintError.InvalidInput
+}
+
+fn Reader.n(mut r: Reader) -> u32 fails { PrintError } {
+    let x = r.number()?
+    if x > std.u32.MAX.to_u64() { fail PrintError.InvalidInput }
+    x.to_u32()
+}
+
+fn Reader.id(mut r: Reader) -> u32 fails { PrintError } {
+    let x = r.n()?
+    if x == 0 { NIL } else { x - 1 }
+}
+
+fn digit(c: u8) -> u8 fails { PrintError } {
+    if c >= 48 && c <= 57 { return c - 48 }
+    if c >= 97 && c <= 102 { return c - 87 }
+    fail PrintError.InvalidInput
+}
+
+fn Reader.bytes(mut r: Reader) -> Vec<u8> fails { PrintError } {
+    let bytes: Vec<u8> = []
+    while r.at + 1 < r.line.len() {
+        let a = r.line.byte(r.at)
+        let b = r.line.byte(r.at + 1)
+        r.at += 2
+        if a == 45 && b == 32 { return bytes }
+        bytes.push(digit(a)? * 16 + digit(b)?)
+    }
+    fail PrintError.InvalidInput
+}
+
+fn Reader.text(mut r: Reader) -> str fails { PrintError } {
+    let bytes = r.bytes()?
+    try { std.text.from_utf8_slice(bytes.view_of())? } catch { _ => fail PrintError.InvalidInput }
+}
+
+fn Reader.names(mut r: Reader) -> Vec<str> fails { PrintError } {
+    let result: Vec<str> = []
+    let count = r.number()?
+    for i in 0..count { result.push(r.text()?) }
+    result
+}
+
+fn Reader.ids(mut r: Reader) -> Vec<u32> fails { PrintError } {
+    let result: Vec<u32> = []
+    let count = r.number()?
+    for i in 0..count { result.push(r.id()?) }
+    result
+}
+
+fn Reader.symbol(mut r: Reader) -> Symbol fails { PrintError } {
+    let x = Symbol {}
+    x.type_id = r.id()?
+    x.name = r.text()?
+    x.scope = r.names()?
+    x
+}
+
+fn Reader.string_data(mut r: Reader, mut f: PrintInput, pool: bool) -> u32 fails { PrintError } {
+    let item = StringData {}
+    if !pool { item.truncated = r.n()? != 0 }
+    item.utf8 = r.bytes()?
+    let id = f.strings.len().to_u32()
+    f.strings.push(move item)
+    id
+}
+
+fn Reader.value(mut r: Reader, mut f: PrintInput) -> Value fails { PrintError } {
+    let v = Value {}
+    v.id = r.n()?
+    v.def = r.id()?
+    v.high = r.id()?
+    v.type_id = r.id()?
+    v.high_type = r.id()?
+    v.size = r.n()?
+    v.offset = r.number()?
+    v.flags = r.n()?
+    v.symbol_offset = r.n()?
+    v.symbol = r.symbol()?
+    v.entry_type = r.id()?
+    v.unmerged = r.n()?
+    v.format = r.n()?
+    if r.n()? != 0 { v.equate = .Some(r.number()?) }
+    v.field = r.id()?
+    if v.annotation() {
+        v.location = r.text()?
+        v.space = r.text()?
+        v.addr_size = r.n()?
+        v.offset = r.number()?
+    } else if v.symbol.type_id == NIL && !v.constant() && !v.implied() {
+        v.space = r.text()?
+        v.location = r.text()?
+    }
+    v.matches = r.names()?
+    v.complement = r.n()? != 0
+    v.shift = r.n()?
+    match r.n()? {
+        0 => (),
+        1 => { v.string_id = r.string_data(mut f, false)? },
+        2 => { v.function_name = r.text()? },
+        _ => fail PrintError.InvalidInput,
+    }
+    v
+}
+
+fn Reader.operation(mut r: Reader, mut f: PrintInput) -> Operation fails { PrintError } {
+    let op = Operation {}
+    op.code = r.n()?.to_u8()
+    op.parent = r.id()?
+    op.flags = r.n()?
+    op.name = r.text()?
+    if r.n()? != 0 { op.out = r.value(mut f)? }
+    let count = r.number()?
+    for i in 0..count { op.inputs.push(r.value(mut f)?) }
+    match op.code {
+        7 => {
+            op.target = r.text()?
+            op.address = r.text()?
+            op.scope = r.names()?
+        },
+        9 => {
+            op.display = r.n()?
+            op.target = r.text()?
+            if op.display == 4 { op.string_id = r.string_data(mut f, false)? }
+        },
+        10 => { op.display = r.n()? },
+        63 => { op.field = r.id()? },
+        66 => {
+            op.field = r.id()?
+            op.parent_type = r.id()?
+            if op.parent_type != NIL { op.displacement = r.n()? }
+            op.target = r.text()?
+            op.address = r.text()?
+        },
+        68 => {
+            op.display = r.n()?
+            if op.display != 0 {
+                op.target = r.text()?
+                op.parent_type = r.id()?
+                if op.display == 2 { op.string_id = r.string_data(mut f, true)? }
+            }
+        },
+        _ => (),
+    }
+    op
+}
+
+fn Reader.datatype(mut r: Reader) -> Type fails { PrintError } {
+    let t = Type {}
+    let kinds: [dtypes.Meta; 18] = [
+        .PartialUnion, .PartialStruct, .PartialEnum, .Union, .Struct, .EnumInt, .EnumUint,
+        .Array, .PtrRel, .Ptr, .Float, .Code, .Bool, .Uint, .Int, .Unknown, .Spacebase, .Void,
+    ]
+    let index = r.number()?
+    if index >= 18 { fail PrintError.InvalidType }
+    t.meta = kinds[index]
+    t.size = r.n()?
+    t.stride = r.n()?
+    t.name = r.text()?
+    t.flags = r.n()?
+    t.typedef = r.id()?
+    match t.meta {
+        .Ptr => { t.component = r.id()?; t.word_size = r.n()? },
+        .Array => { t.component = r.id()?; t.count = r.n()? },
+        .Struct | .Union => {
+            let count = r.number()?
+            for i in 0..count {
+                let offset = r.n()?.to_i32()
+                let id = r.id()?
+                t.fields.push(dtypes.TypeField { offset, type_id: id, name: r.text()? })
+            }
+        },
+        .Code => {
+            t.component = r.id()?
+            t.variadic = r.n()? != 0
+            t.params = r.ids()?
+        },
+        _ => (),
+    }
+    t
+}
+
+fn Reader.block(mut r: Reader) -> Block fails { PrintError } {
+    let b = Block {}
+    b.kind = r.n()?
+    b.bumped = r.n()? != 0
+    b.unstructured = r.n()? != 0
+    b.front = r.id()?
+    b.last = r.id()?
+    if b.kind == 1 {
+        b.label = r.text()?
+        b.shortcut = r.text()?
+        b.address = r.text()?
+        b.special_label = r.n()?
+        b.pred = r.ids()?
+        b.succ = r.ids()?
+        let count = r.number()?
+        for i in 0..count {
+            b.ops.push(r.id()?)
+            b.comments.push(r.names()?)
+        }
+        b.comments.push(r.names()?)
+        return b
+    }
+    b.children = r.ids()?
+    match b.kind {
+        4 | 8 => {
+            if b.kind == 4 { b.print_goto = r.n()? != 0 }
+            b.goto_type = r.n()?
+            b.target = r.id()?
+        },
+        7 => { b.condition = r.n()? },
+        9 => {
+            b.overflow = r.n()? != 0
+            b.initialize = r.id()?
+            b.iterate = r.id()?
+        },
+        11 => {
+            b.switch_type = r.id()?
+            let count = r.number()?
+            for i in 0..count {
+                let block = r.id()?
+                let is_default = r.n()? != 0
+                let exits = r.n()? != 0
+                let c = Case { block, is_default, exits, goto_type: r.n()? }
+                let labels = r.number()?
+                for j in 0..labels { c.labels.push(r.number()?) }
+                b.cases.push(move c)
+            }
+        },
+        _ => (),
+    }
+    b
+}
+
+pub fn decode(line: str) -> PrintInput fails { PrintError } {
+    let r = Reader { line: line.clone() }
+    let f = PrintInput {}
+    f.decimal = r.n()? != 0
+    f.int_size = r.n()?
+    f.long_size = r.n()?
+    f.big_endian = r.n()? != 0
+    f.analyze_for_loops = r.n()? != 0
+    f.name = r.text()?
+    f.scope = r.names()?
+    f.output = r.id()?
+    f.convention = r.text()?
+    f.variadic = r.n()? != 0
+    let params = r.number()?
+    for i in 0..params { f.params.push(r.symbol()?) }
+    let scopes = r.number()?
+    for i in 0..scopes {
+        let count = r.number()?
+        for j in 0..count {
+            let exclusions = r.n()?
+            let sym = r.symbol()?
+            sym.exclusions = exclusions
+            f.locals.push(move sym)
+        }
+    }
+    f.headers = r.names()?
+    while r.n()? != 0 { f.blocks.push(r.block()?) }
+    while r.n()? != 0 {
+        let op = r.operation(mut f)?
+        f.ops.push(move op)
+    }
+    while r.n()? != 0 { f.types.push(r.datatype()?) }
+    if r.at != r.line.len() || f.blocks.is_empty() { fail PrintError.InvalidInput }
+    f
+}

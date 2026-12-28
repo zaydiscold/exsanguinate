@@ -2,7 +2,8 @@
 namespace dcore
 
 priv fn valid(f: Funcdata) -> bool {
-    try { f.verify()?; true } catch { _ => false }
+    let failure: Option<Unsupported> = try { f.verify()?; Option<Unsupported>.None } catch { err => .Some(err) }
+    failure is .None
 }
 
 priv fn assignment(mut f: Funcdata, block: u32, value: u64, loc: sleigh.Var) -> u32 {
@@ -53,8 +54,11 @@ test "dominance frontier and renaming follow the incoming edge slots of a diamon
     let tree = DomTree.build(f)
     let nodes = RangeNodes { reads: [read], inputs: [], writes: [a, b] }
     let r = Region { loc: loc, id: 0, big: false, addr_size: 4 }
-    let ok = try { f.place_range(tree, [], r, mut nodes, false)?; true } catch { _ => false }
-    assert ok
+    let failure: Option<Unsupported> = try {
+        f.place_range(tree, [], r, mut nodes, false)?
+        Option<Unsupported>.None
+    } catch { err => .Some(err) }
+    assert failure is .None
     f.rename(tree, 1)
     let phi = f.blocks[3].first
     assert f.ops[phi.to_u64()].code == CPUI_MULTIEQUAL

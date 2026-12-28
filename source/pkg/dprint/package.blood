@@ -1,0 +1,11 @@
+/// Ghidra printc.cc and block.cc (Apache-2.0).
+Package {
+    name: "dprint"
+    src: "."
+    deps: [
+        Dep { name: "demit", caps: [.Env, .Stdio] },
+        Dep { name: "dtypes", caps: [] },
+        Dep { name: "dcore", caps: [.Fs, .Env, .Stdio] },
+    ]
+    caps: [.Fs, .Env, .Stdio]
+}

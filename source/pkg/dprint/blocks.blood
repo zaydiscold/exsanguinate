@@ -1,0 +1,271 @@
+/// Ghidra printc.cc (Apache-2.0). Structured C block emission.
+namespace dprint
+
+fn Printer.line(mut p: Printer) { p.resolve_brace(); p.emit.line() }
+
+fn Printer.comment_group(mut p: Printer, b: Block, id: u32, end: u64) {
+    let index = id.to_u64()
+    while p.comment_pos[index] < b.comments.len() && p.comment_pos[index] <= end {
+        for text in b.comments[p.comment_pos[index]] { p.comment(text, 20) }
+        p.comment_pos[index] += 1
+    }
+}
+
+fn Printer.comment_tree(mut p: Printer, f: PrintInput, id: u32) {
+    let b = f.block(id)
+    if b.kind == 1 { p.comment_group(b, id, b.ops.len()) }
+    else { for child in b.children { p.comment_tree(f, child) } }
+}
+
+fn Printer.label(mut p: Printer, f: PrintInput, id: u32) fails { PrintError } {
+    let leaf = f.block(id).front
+    if leaf == NIL { return }
+    let b = f.block(f.block(leaf).children[0])
+    if !b.label.is_empty() { p.emit.text(b.label); return }
+    let prefix = match b.special_label { 1 => "joined_", 2 => "dup_", _ => "code_" }
+    p.emit.text("${prefix}${b.shortcut}${b.address}")
+}
+
+fn Printer.any_label(mut p: Printer, f: PrintInput, b: Block, mods: u32) fails { PrintError } {
+    if b.bumped || b.front == NIL || mods & ONLY_BRANCH != 0 || !f.block(b.front).unstructured { return }
+    p.hits[114] = true
+    p.resolve_brace()
+    p.emit.line_at(0)
+    p.label(f, b.front)?
+    p.emit.text(":")
+}
+
+fn Printer.goto_statement(mut p: Printer, f: PrintInput, kind: u32, target: u32) fails { PrintError } {
+    p.emit.open_group()
+    match kind {
+        1 => { p.emit.text("goto"); p.space(); p.label(f, target)? },
+        2 => p.emit.text("break"),
+        4 => p.emit.text("continue"),
+        _ => fail PrintError.InvalidInput,
+    }
+    p.emit.text(";")
+    p.emit.close_group()
+}
+
+fn Printer.statement(mut p: Printer, f: PrintInput, id: u32, mods: u32) fails { PrintError } {
+    p.emit.open_group()
+    p.expression(f, id, mods)?
+    p.emit.close_group()
+    if mods & COMMA == 0 { p.emit.text(";") }
+}
+
+fn Printer.basic(mut p: Printer, f: PrintInput, id: u32, mods: u32) fails { PrintError } {
+    let b = f.block(id)
+    if mods & ONLY_BRANCH != 0 {
+        if b.last != NIL && f.op(b.last).branch() { p.expression(f, b.last, mods)? }
+        return
+    }
+    let separator = false
+    for i in 0..b.ops.len() {
+        let op = f.op(b.ops[i])
+        if op.hidden() || op.out.implied() { continue }
+        if op.branch() && (mods & NO_BRANCH != 0 || op.code == dcore.CPUI_BRANCH) { continue }
+        if mods & COMMA != 0 {
+            if separator { p.hits[115] = true; p.emit.text(","); p.space() }
+        } else {
+            p.comment_group(b, id, i)
+            p.line()
+        }
+        p.statement(f, b.ops[i], mods)?
+        separator = true
+    }
+    p.comment_group(b, id, b.ops.len())
+}
+
+fn Printer.child(mut p: Printer, f: PrintInput, id: u32, mods: u32) fails { PrintError } {
+    p.emit.block_boundary()
+    p.emit_block(f, id, mods)?
+    p.emit.block_boundary()
+}
+
+fn Printer.condition(mut p: Printer, f: PrintInput, b: Block, mods: u32) fails { PrintError } {
+    if mods & NO_BRANCH != 0 { p.child(f, b.children[0], mods)?; return }
+    if mods & (ONLY_BRANCH | COMMA) == 0 { return }
+    p.emit.open_paren("(")
+    p.emit_block(f, b.children[0], mods)?
+    p.space()
+    p.emit.text(if b.condition == 39 { "&&" } else { "||" })
+    p.space()
+    p.emit.open_paren("(")
+    p.emit_block(f, b.children[1], (mods & ~ONLY_BRANCH) | COMMA)?
+    p.emit.close_paren(")")
+    p.emit.close_paren(")")
+}
+
+fn Printer.if_block(mut p: Printer, f: PrintInput, b: Block) fails { PrintError } {
+    let pending = p.pending
+    let cond = b.children[0]
+    p.emit_block(f, cond, NO_BRANCH)?
+    p.comment_tree(f, cond)
+    let opened = pending && !p.pending
+    if p.pending { p.hits[116] = true; p.pending = false; p.space() }
+    else { p.line() }
+    p.emit.text("if")
+    p.space()
+    p.emit_block(f, cond, ONLY_BRANCH)?
+    if b.target != NIL {
+        p.space()
+        p.goto_statement(f, b.goto_type, b.target)?
+    } else {
+        p.open_brace()
+        p.child(f, b.children[1], NO_BRANCH)?
+        p.close_brace()
+        if b.children.len() == 3 {
+            p.line()
+            p.emit.text("else")
+            let other = b.children[2]
+            if f.block(other).kind == 8 {
+                p.pending = true
+                p.child(f, other, NO_BRANCH)?
+            } else {
+                p.open_brace()
+                p.child(f, other, NO_BRANCH)?
+                p.close_brace()
+            }
+        }
+    }
+    if opened { p.hits[117] = true; p.close_brace() }
+}
+
+fn Printer.forever(mut p: Printer) {
+    p.emit.text("while")
+    p.emit.open_paren("(")
+    p.space()
+    p.emit.text("true")
+    p.space()
+    p.emit.close_paren(")")
+}
+
+fn Printer.while_do(mut p: Printer, f: PrintInput, b: Block) fails { PrintError } {
+    p.any_label(f, b, 0)?
+    let cond = b.children[0]
+    if b.overflow && b.iterate == NIL {
+        p.hits[118] = true
+        p.line()
+        p.forever()
+        p.open_brace()
+        p.emit_block(f, cond, NO_BRANCH)?
+        p.comment_tree(f, cond)
+        p.line()
+        p.emit.text("if")
+        p.space()
+        p.emit_block(f, cond, ONLY_BRANCH)?
+        p.space()
+        p.goto_statement(f, 2, NIL)?
+    } else {
+        p.comment_tree(f, cond)
+        p.line()
+        p.emit.text(if b.iterate == NIL { "while" } else { "for" })
+        p.space()
+        p.emit.open_paren("(")
+        if b.iterate != NIL {
+            p.hits[119] = true
+            if b.initialize != NIL { p.hits[120] = true; p.statement(f, b.initialize, COMMA)? }
+            p.emit.text(";")
+            p.space()
+        }
+        p.emit_block(f, cond, COMMA)?
+        if b.iterate != NIL {
+            p.emit.text(";")
+            p.space()
+            p.statement(f, b.iterate, COMMA)?
+        }
+        p.emit.close_paren(")")
+        p.open_brace()
+    }
+    p.child(f, b.children[1], NO_BRANCH)?
+    p.close_brace()
+}
+
+fn Printer.switch_block(mut p: Printer, f: PrintInput, b: Block) fails { PrintError } {
+    p.emit_block(f, b.children[0], NO_BRANCH)?
+    p.line()
+    p.emit_block(f, b.children[0], ONLY_BRANCH | COMMA)?
+    p.space()
+    p.emit.text("{")
+    for i in 0..b.cases.len() {
+        let c = b.cases[i]
+        if c.is_default {
+            p.hits[121] = true
+            p.line()
+            p.emit.text("default")
+            p.emit.text(":")
+        } else {
+            for label in c.labels {
+                p.line()
+                p.emit.text("case")
+                p.space()
+                p.constant(f, Value { type_id: b.switch_type, offset: label })?
+                p.emit.text(":")
+            }
+        }
+        p.emit.start_indent()
+        if c.goto_type != 0 {
+            p.line()
+            p.goto_statement(f, c.goto_type, c.block)?
+        } else {
+            p.emit.block_boundary()
+            p.emit_block(f, c.block, 0)?
+            if c.exits && i + 1 < b.cases.len() {
+                p.line()
+                p.goto_statement(f, 2, NIL)?
+            }
+            p.emit.block_boundary()
+        }
+        p.emit.stop_indent()
+    }
+    p.line()
+    p.emit.text("}")
+}
+
+fn Printer.emit_block(mut p: Printer, f: PrintInput, id: u32, mods: u32) fails { PrintError } {
+    if id.to_u64() >= f.blocks.len() { fail PrintError.UnknownBlock }
+    let b = f.block(id)
+    if b.kind > 12 { fail PrintError.UnknownBlock }
+    p.hits[74 + b.kind.to_u64()] = true
+    match b.kind {
+        1 => p.basic(f, id, mods)?,
+        2 => { for child in b.children { p.child(f, child, mods)? } },
+        3 => { p.any_label(f, b, mods)?; p.emit_block(f, b.children[0], mods)? },
+        4 => {
+            p.emit_block(f, b.children[0], mods | NO_BRANCH)?
+            if b.print_goto { p.line(); p.goto_statement(f, b.goto_type, b.target)? }
+        },
+        5 => p.emit_block(f, b.children[0], mods)?,
+        6 => {
+            if mods & ONLY_BRANCH != 0 {
+                p.emit_block(f, b.children[b.children.len() - 1], mods)?
+            } else {
+                for i in 0..b.children.len() {
+                    p.child(f, b.children[i], if i + 1 == b.children.len() { mods } else { mods | NO_BRANCH })?
+                }
+            }
+        },
+        7 => p.condition(f, b, mods)?,
+        8 => p.if_block(f, b)?,
+        9 => p.while_do(f, b)?,
+        10 | 12 => {
+            p.any_label(f, b, 0)?
+            p.line()
+            p.emit.text("do")
+            p.open_brace()
+            p.child(f, b.children[0], if b.kind == 10 { NO_BRANCH } else { 0 })?
+            p.close_brace()
+            p.space()
+            if b.kind == 12 { p.forever() }
+            else {
+                p.emit.text("while")
+                p.space()
+                p.emit_block(f, b.children[0], ONLY_BRANCH)?
+            }
+            p.emit.text(";")
+        },
+        11 => p.switch_block(f, b)?,
+        _ => fail PrintError.UnknownBlock,
+    }
+}

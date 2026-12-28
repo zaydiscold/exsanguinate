@@ -1,0 +1,132 @@
+/// JoinRecord, Heritage::splitJoinLevel, splitJoinRead, splitJoinWrite and float extensions from heritage.cc.
+namespace dcore
+
+pub struct JoinRecord {
+    pub pieces: Vec<sleigh.Var>
+    pub size: u32
+    pub primitive: bool = true
+}
+
+pub fn Funcdata.register_join(mut f: Funcdata, move pieces: Vec<sleigh.Var>, size: u32,
+                              primitive: bool) -> sleigh.Var fails { Unsupported } {
+    if pieces.len() == 0 || size == 0 { fail Unsupported.JoinStorage }
+    let total = 0u64
+    for loc in pieces {
+        if loc.size == 0 || loc.space == JOIN_SPACE { fail Unsupported.JoinStorage }
+        total += loc.size.to_u64()
+    }
+    if pieces.len() > 1 && total != size.to_u64() { fail Unsupported.JoinStorage }
+    for i in 0u64..f.joins.len() {
+        if f.joins[i].size != size || f.joins[i].pieces.len() != pieces.len() || f.joins[i].primitive != primitive { continue }
+        let same = for j in 0u64..pieces.len() {
+            let a = f.joins[i].pieces[j]
+            let b = pieces[j]
+            if a.space != b.space || a.offset != b.offset || a.size != b.size { break false }
+        } else { true }
+        if same { return sleigh.Var { space: JOIN_SPACE, offset: i, size: size } }
+    }
+    let loc = sleigh.Var { space: JOIN_SPACE, offset: f.joins.len(), size: size }
+    f.joins.push(JoinRecord { pieces: move pieces, size: size, primitive: primitive })
+    loc
+}
+
+@derive(Copy)
+struct JoinPart { vn: u32, first: u64, end: u64 }
+
+fn Funcdata.join_part(mut f: Funcdata, key: u64, first: u64, end: u64) -> JoinPart {
+    let vn = if end == first + 1 {
+        let loc = f.joins[key].pieces[first]
+        f.new_storage(loc)
+    } else {
+        let bytes = 0u32
+        for j in first..end { bytes += f.joins[key].pieces[j].size }
+        f.new_unique(bytes)
+    }
+    JoinPart { vn: vn, first: first, end: end }
+}
+
+fn Funcdata.float_join(mut f: Funcdata, vn: u32, at: u32, read: bool) {
+    let key = f.vars[vn.to_u64()].offset
+    let loc = f.joins[key].pieces[0]
+    let pc = if at == NIL { f.blocks[0].start } else { f.ops[at.to_u64()].seq.pc }
+    let op = f.new_op(1, pc)
+    let physical = f.new_storage(loc)
+    f.op_set_opcode(op, CPUI_FLOAT_FLOAT2FLOAT)
+    if read {
+        f.op_set_output(op, vn)
+        f.op_set_input(op, physical, 0)
+        f.op_insert_before(op, at)
+    } else {
+        f.op_set_output(op, physical)
+        f.op_set_input(op, vn, 0)
+        if at == NIL { f.op_insert_begin(op, 0) } else { f.op_insert_after(op, at) }
+    }
+}
+
+fn Funcdata.split_join(mut f: Funcdata, id: u32, read: bool) fails { Unsupported } {
+    let v = f.vars[id.to_u64()]
+    let key = v.offset
+    let n = f.joins[key].pieces.len()
+    let pos = if read { f.lone_descend(id) } else { v.def }
+    if read && pos == NIL { fail Unsupported.MalformedOp }
+    if n == 1 { f.float_join(id, pos, read); return }
+    let pc = if pos == NIL { f.blocks[0].start } else { f.ops[pos.to_u64()].seq.pc }
+    let parts: Vec<JoinPart> = [JoinPart { vn: id, first: 0, end: n }]
+    while parts.len() < n {
+        let next: Vec<JoinPart> = []
+        for part in parts {
+            if part.end == part.first + 1 { next.push(part); continue }
+            let mid = (part.first + part.end) / 2
+            let hi = f.join_part(key, part.first, mid)
+            let lo = f.join_part(key, mid, part.end)
+            next.push(hi)
+            next.push(lo)
+        }
+        let j = 0u64
+        for part in parts {
+            let hi = next[j].vn
+            j += 1
+            if part.end == part.first + 1 { continue }
+            let lo = next[j].vn
+            j += 1
+            if read {
+                let op = f.new_op(2, pc)
+                f.op_set_opcode(op, CPUI_PIECE)
+                f.op_set_output(op, part.vn)
+                f.op_set_all_input(op, [hi, lo])
+                f.op_insert_before(op, pos)
+                if !f.joins[key].primitive { f.ops[op.to_u64()].flags |= OP_NOCOLLAPSE }
+                pos = op
+            } else {
+                let skip = f.vars[lo.to_u64()].size
+                for piece in [hi, lo] {
+                    let op = f.new_op(2, pc)
+                    f.op_set_opcode(op, CPUI_SUBPIECE)
+                    let amount = f.new_constant(4, skip.to_u64())
+                    f.op_set_output(op, piece)
+                    f.op_set_all_input(op, [part.vn, amount])
+                    if pos == NIL { f.op_insert_begin(op, 0) } else { f.op_insert_after(op, pos) }
+                    pos = op
+                    skip = 0
+                }
+            }
+            if f.joins[key].primitive {
+                f.vars[hi.to_u64()].flags |= VN_PRECISHI
+                f.vars[lo.to_u64()].flags |= VN_PRECISLO
+            }
+        }
+        parts = move next
+    }
+}
+
+fn Funcdata.process_joins(mut f: Funcdata, l: sleigh.Language) fails { Unsupported } {
+    if f.joins.len() == 0 { return }
+    for id in f.location_order() {
+        let v = f.vars[id.to_u64()]
+        if v.space != JOIN_SPACE { continue }
+        if v.offset >= f.joins.len() || f.joins[v.offset].size != v.size { fail Unsupported.JoinStorage }
+        let space = f.joins[v.offset].pieces[0].space
+        if v.is_free() { f.split_join(id, true)? }
+        if f.space_delay(l, space) == f.heritage_pass { f.split_join(id, false)? }
+    }
+}

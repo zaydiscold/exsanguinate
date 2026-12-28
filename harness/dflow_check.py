@@ -30,16 +30,36 @@ def build_judge():
     body = body.replace('#undef ADD', extra.read_text() + '\n#undef ADD')
     # The C++ space operand is a process pointer. Serialize the default RAM space as 1.
     changes = [
-        ("if (hold & 4) fd.opMarkCpoolTransformed(p);", ""),
-        ("auto v = fd.newUniqueOut(size, p);", """auto v = (hold & 16)
-            ? fd.newVarnodeOut(size, Address(space, hold >> 6), p) : fd.newUniqueOut(size, p);
-          if (hold & 32) v->setAddrForce();"""),
+        ("} else if (kind == 'J') {", """} else if (kind == 'D') {
+        unsigned id, kind, unit, count;
+        in >> id >> kind >> unit >> count;
+        auto types = fd.getArch()->types;
+        auto dt = (kind == 6 || kind == 7) ? types->getTypeChar(unit) : types->getBase(unit,TYPE_UINT);
+        if (kind == 2) dt = types->getTypeArray(count,dt);
+        if (kind == 3 || kind == 5) {
+          auto name = string("Record_") + to_string(unit) + "_" + to_string(count);
+          auto existing = types->findByName(name);
+          if (!existing) {
+            auto rec = types->getTypeStruct(name);
+            vector<TypeField> fields;
+            for (unsigned i=0;i<count;++i) fields.emplace_back(i*unit,i*unit,"f"+to_string(i),dt);
+            types->setFields(fields,rec,count*unit,unit,0);
+            existing = rec;
+          }
+          dt = existing;
+        }
+        if (kind == 4 || kind == 5 || kind == 7) dt = types->getTypePointer(8,dt,1);
+        vars.at(id)->updateType(dt);
+      } else if (kind == 'J') {"""),
+        ("auto v = fd.newUniqueOut(size, p);", """auto v = (hold & 32)
+            ? fd.newVarnodeOut(size, Address(space, hold >> 7), p) : fd.newUniqueOut(size, p);
+          if (hold & 64) v->setAddrForce();"""),
         ("if (kind == 'C') vars.push_back", """if (kind == 'R')
           vars.push_back(fd.setInputVarnode(fd.newVarnode(size, Address(space,offset))));
         else if (kind == 'C') vars.push_back"""),
         ("if (hold & 1) v->setAutoLiveHold();", """if (hold & 1) v->setAutoLiveHold();
-          if (hold & 4) v->setPrecisLo();
-          if (hold & 8) v->setPrecisHi();"""),
+          if (hold & 8) v->setPrecisLo();
+          if (hold & 16) v->setPrecisHi();"""),
         ("fd.opSetInput(p, vars.at(arg), i);", """if (i == 0 && (code == CPUI_LOAD || code == CPUI_STORE)) {
             if (vars.at(arg)->getOffset() != 1) throw runtime_error("unknown memory space");
             fd.opSetInput(p,fd.newVarnodeSpace(space),i);
@@ -227,8 +247,8 @@ def memory(name, i, rng):
     load = name == 'RuleDoubleLoad'
     if not load:
         value = g.inp(n + h)
-        pieces = [g.op(63, n, value, g.const(4, 0), hold=4 if i % 19 else 0),
-                  g.op(63, h, value, g.const(4, n), hold=8)]
+        pieces = [g.op(63, n, value, g.const(4, 0), hold=8 if i % 19 else 0),
+                  g.op(63, h, value, g.const(4, n), hold=16)]
     reads = {}
     trim = i % 3 == 2
     for j, k in enumerate(rng.choice([(0, 1), (1, 0)])):
@@ -271,8 +291,8 @@ def double_in(name, i, rng):
     g = Graph(*graph.get(form, ()))
     base = 65536 + 128 * i
     x = g.op(1 if miss else 19, w, g.inp(w, base), *([] if miss else [g.const(w, edge(rng, w, i))]))
-    l = g.op(63, n, x, g.const(4, 0), hold=4 if form != 'mark' and not miss else 0)
-    h = g.op(63, n, x, g.const(4, n), hold=8 if form != 'mark' and not miss else 0)
+    l = g.op(63, n, x, g.const(4, 0), hold=8 if form != 'mark' and not miss else 0)
+    h = g.op(63, n, x, g.const(4, n), hold=16 if form != 'mark' and not miss else 0)
     y = g.inp(w, base + 32)
     a = g.op(63, n, y, g.const(4, 0))
     b = g.op(63, n, y, g.const(4, n))
@@ -339,9 +359,9 @@ def double_in(name, i, rng):
             g.op(7, 0, g.const(8, 0))
         for part, addr in [(l, base), (h, base + n)]:
             if form == 'copy':
-                g.op(1, n, part, hold=(addr << 6) | 48)
+                g.op(1, n, part, hold=(addr << 7) | 96)
             else:
-                g.op(61, n, part, g.iop(effect), hold=(addr << 6) | 16)
+                g.op(61, n, part, g.iop(effect), hold=(addr << 7) | 32)
     if low is not None and (i % 2 or form == 'phi'):
         g.op(62, w, high, low, b=3 if form == 'phi' else 0)
     return g

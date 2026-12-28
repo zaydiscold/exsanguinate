@@ -22,18 +22,18 @@ Checked on 2026-12-28 by running both programs on the same input. Each command a
 | `dblocks` | 23,417 control flow graphs, 162 of them from the fixtures | 0 | `harness/dblocks_check.py --count 20500 --stress --fixtures --large` |
 | `drange` | 5,000,000 range and 5,000,000 float cases | 0 | `harness/drange_check.py range --count 5000000`, then `float` |
 | `drange` | 100,000 cases of 128-bit arithmetic | 12,504 | `harness/drange_check.py word --count 100000` |
-| `drules` | 46 simplification rules, 147,200 generated graphs | 0 | `harness/rule_check.py --build` |
-| `drulesb` | 60 more rules, 192,000 generated graphs | 0 | `harness/ruleb_check.py --build` |
-| `dflow` | 10 rules for partial registers, split floats and double loads, 36,000 graphs | 0 | `harness/dflow_check.py --build` |
-| `dflow` | `RuleDoubleStore`, 3,600 graphs | 3,410 | same |
+| `drules` | 53 simplification rules, 169,600 generated graphs | 0 | `harness/rule_check.py --build` |
+| `drulesb` | 62 more rules, 198,400 generated graphs | 0 | `harness/ruleb_check.py --build` |
+| `dflow` | 13 rules for partial registers, split floats and double-width values, 46,800 graphs | 0 | `harness/dflow_check.py --build` |
 | `dinfer` | 3 pointer rules, 7,800 graphs | 0 | `harness/dinfer_check.py --build` |
 | `dinfer` | Type inference, 20,800 snapshots | 0 | same |
 | `dcall` | Stack pointer tracking, 5,200 generated cases and 158 of 158 fixture functions | 0 | `harness/dcall_check.py` |
+| `dprint` | C text of 158 of 158 fixture functions, byte for byte, starting from Ghidra's own final state | 0 | `harness/dprint_check.py --fixtures` |
 | `demit` | 100,000 each of expressions, token streams and literals | 0 | `harness/demit_check.py expr --count 100000`, then `tokens`, `literal` |
 
-Each rule runs alone in these checks, on graphs built to make it fire, and most of the graphs do. `RuleDoubleStore` is unfinished. `RuleSignForm2` is ported too, but none of its test graphs make it fire yet, so it is not counted.
+Each rule runs alone in these checks, on graphs built to make it fire, and most of the graphs do. `RuleSignForm2` changes an operand and still reports that it did nothing, in Ghidra as here, so its check compares the changed operands. `RuleTransformCpool` is only checked with an empty constant pool.
 
-Of the 144 passes that do something in the [trace](run/passes.json), 96 now match Ghidra on their own: 94 of these rules, SSA construction and dead code removal. They account for 28,060 of the 29,839 traced steps (94%). That is not yet a 94% match of the trace, because the passes have not been joined and run in Ghidra's order.
+Of the 144 passes that do something in the [trace](run/passes.json), 101 now match Ghidra on their own: 99 of these rules, SSA construction and dead code removal. They account for 28,866 of the 29,839 traced steps (97%). That is not yet a 97% match of the trace, because the passes have not been joined and run in Ghidra's order.
 
 The 12,504 differences are one bug in Ghidra 12.0.3. Its `udiv128` writes one digit past the quotient when a four-digit number is divided by a one-digit number, which damages the numerator. The check computes each of those cases a third way, with the C compiler's own 128-bit division, and that agrees with the port every time. See [the package notes](../source/pkg/drange/API.md).
 
@@ -41,7 +41,7 @@ The 6 to 8 `dproto` rows list the same entries in another order. Ghidra sorts th
 
 Cost, on six graphs of 1,024 and 2,048 blocks: `dblocks` runs 964 million instructions and the C++ 1,509 million, 36% fewer, at the same peak memory (7.4 MB). The first version of the port needed 2.4 times as many as the C++, because it compared every open path with every other one.
 
-None of this prints C yet. `exsanguinate decomp` still uses the older small decompiler, and switches over when the whole pipeline matches.
+The C printer is exact when it is given Ghidra's final state. It has not yet been given ours. `exsanguinate decomp` still uses the older small decompiler, and switches over when the whole pipeline matches.
 
 ## Packages
 
