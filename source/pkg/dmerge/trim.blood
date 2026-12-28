@@ -1,0 +1,316 @@
+/// Ghidra merge.cc. Forced merges, edge copies and address interference.
+namespace dmerge
+
+@derive(Copy)
+pub struct BlockVarnode { pub index: u32, pub vn: u32 }
+
+pub fn find_front(list: Vec<BlockVarnode>, block: u32) -> u64 {
+    let lo = 0u64
+    let hi = list.len()
+    while lo < hi {
+        let mid = (lo+hi)/2
+        if list[mid].index < block { lo = mid+1 } else { hi = mid }
+    }
+    lo
+}
+
+fn Merge.new_copy(mut m: Merge, mut f: dcore.Funcdata, v: u32, pc: u64, trim: bool) -> u32 {
+    let op = f.new_op(1,pc)
+    if m.next_time != NIL { f.ops[op.to_u64()].seq.time = m.next_time; m.next_time += 1 }
+    f.op_set_opcode(op,dcore.CPUI_COPY)
+    let size = f.vars[v.to_u64()].size
+    let out = f.new_unique_out(size,op)
+    f.op_set_input(op,v,0)
+    let t = m.nodes[v.to_u64()].type_id
+    m.assign_high(f)
+    m.nodes[out.to_u64()].type_id = t
+    let h = m.high(v)
+    m.invalidate(h)
+    if trim { m.copy_trims.push(op); m.counts[22] += 1 }
+    op
+}
+
+fn Merge.redirect(mut m: Merge, mut f: dcore.Funcdata, op: u32, slot: u32, vn: u32) {
+    let old = m.high(f.input(op,slot))
+    let new = m.high(vn)
+    f.op_set_input(op,vn,slot)
+    m.invalidate(old); m.invalidate(new)
+}
+
+fn Merge.snip_reads(mut m: Merge, mut f: dcore.Funcdata, vn: u32, marked: Vec<u32>) {
+    if marked.is_empty() { return }
+    let def = f.vars[vn.to_u64()].def
+    let pc = if def == NIL { f.blocks[0].start } else { f.ops[def.to_u64()].seq.pc }
+    let copy = m.new_copy(mut f,vn,pc,true)
+    if def == NIL { f.op_insert_begin(copy,0) } else { f.op_insert_after(copy,def) }
+    let out = f.ops[copy.to_u64()].out
+    for op in marked {
+        let slot = f.get_slot(op,vn)
+        m.redirect(mut f,op,slot,out)
+        m.counts[23] += 1
+    }
+}
+
+fn overlaps(a: dcore.Varnode, b: dcore.Varnode) -> bool {
+    a.space == b.space && (if a.offset <= b.offset { b.offset-a.offset < a.size.to_u64() } else { a.offset-b.offset < b.size.to_u64() })
+}
+
+@overflow(wrap)
+fn Merge.interferes(m: Merge, f: dcore.Funcdata, v: u32, w: u32, op: u32, bound: u32) -> bool {
+    let x = f.vars[v.to_u64()]
+    let y = f.vars[w.to_u64()]
+    if v == w || bound == 0 || !overlaps(x,y) { return false }
+    let partial = x.offset != y.offset || x.size != y.size
+    let off = (x.offset-y.offset).to_i32()
+    if partial && partial_copy_shadow(f,v,w,off,m.big) { return false }
+    if bound == 2 {
+        if y.def == NIL { return x.def == NIL && v > w }
+        if x.def != NIL && f.ops[y.def.to_u64()].seq.order < f.ops[x.def.to_u64()].seq.order { return false }
+    } else if bound == 3 {
+        if (y.flags & dcore.VN_ADDRFORCE) == 0 || def_code(f,w) != dcore.CPUI_INDIRECT ||
+            f.vars[f.input(y.def,1).to_u64()].offset != op.to_u64() { return false }
+        let input = f.input(y.def,0)
+        return if partial { !partial_copy_shadow(f,v,input,off,m.big) } else { !copy_shadow(f,v,input) }
+    }
+    true
+}
+
+fn Merge.eliminate_intersect(mut m: Merge, mut f: dcore.Funcdata, v: u32, defs: Vec<BlockVarnode>) {
+    let marked: Vec<u32> = []
+    for op in f.descendants(v) {
+        let c = dcore.Cover.new()
+        c.add_def_point(f,v)
+        c.add_ref_point(f,op,v)
+        let hit = false
+        for span in c.spans {
+            let i = find_front(defs,span.block)
+            while i < defs.len() && defs[i].index == span.block {
+                let w = defs[i].vn
+                if m.interferes(f,v,w,op,c.contain_varnode_def(f,w)) { hit = true; break }
+                i += 1
+            }
+            if hit { break }
+        }
+        if hit { marked.push(op) }
+    }
+    m.snip_reads(mut f,v,marked)
+}
+
+fn Merge.unify_address(mut m: Merge, mut f: dcore.Funcdata, ids: Vec<u32>) fails { MergeError } {
+    let defs: Vec<BlockVarnode> = []
+    for v in ids {
+        let vn = f.vars[v.to_u64()]
+        if !has_cover(vn) || (vn.flags & dcore.VN_IMPLIED) != 0 { fail MergeError.InvalidMerge }
+        let b = if vn.def == NIL { 0u32 } else { f.ops[vn.def.to_u64()].parent }
+        defs.push(BlockVarnode { index: b, vn: v })
+    }
+    defs.sort_by { a,b => a.index.cmp(b.index) }
+    for v in ids { m.eliminate_intersect(mut f,v,defs) }
+    let base = ids[0]
+    let first = base
+    for i in 1u64..ids.len() {
+        let v = ids[i]
+        let x = f.vars[first.to_u64()]
+        let y = f.vars[v.to_u64()]
+        let h = m.high(v)
+        if same_addr(x,y) && x.size == y.size {
+            let a = m.high(first)
+            if !m.merge(f,a,h,false)? { fail MergeError.Intersection }
+            m.counts[24] += 1
+        } else {
+            first = v
+            let a = m.high(base)
+            m.group_with(h,(y.offset-f.vars[base.to_u64()].offset).to_i32(),a)?
+            m.counts[25] += 1
+        }
+    }
+}
+
+pub fn Merge.merge_addr_tied(mut m: Merge, mut f: dcore.Funcdata) fails { MergeError } {
+    let loc = f.location_order()
+    let i = 0u64
+    while i < loc.len() {
+        let x = f.vars[loc[i].to_u64()]
+        if x.is_free() || x.space == f.unique_space { i += 1; continue }
+        let end = x.offset + (x.size-1).to_u64()
+        let ids: Vec<u32> = []
+        let flags = 0u32
+        while i < loc.len() {
+            let v = loc[i]
+            let y = f.vars[v.to_u64()]
+            if y.space != x.space || y.offset > end { break }
+            i += 1
+            if y.is_free() { continue }
+            flags |= y.flags
+            end = std.num.max(end,y.offset+(y.size-1).to_u64())
+            ids.push(v)
+        }
+        if (flags & dcore.VN_ADDRTIED) != 0 { m.unify_address(mut f,ids)? }
+    }
+}
+
+fn Merge.trim_op_input(mut m: Merge, mut f: dcore.Funcdata, op: u32, slot: u32) {
+    let p = f.ops[op.to_u64()]
+    let block = if p.code == dcore.CPUI_MULTIEQUAL { f.blocks[p.parent.to_u64()].pred[slot.to_u64()] } else { NIL }
+    let pc = if block == NIL { p.seq.pc } else { f.blocks[block.to_u64()].stop }
+    let vn = f.input(op,slot)
+    let copy = m.new_copy(mut f,vn,pc,true)
+    let out = f.ops[copy.to_u64()].out
+    m.redirect(mut f,op,slot,out)
+    if block != NIL { f.op_insert_end(copy,block) } else { f.op_insert_before(copy,op) }
+    m.counts[26] += 1
+}
+
+fn Merge.trim_op_output(mut m: Merge, mut f: dcore.Funcdata, op: u32) {
+    let p = f.ops[op.to_u64()]
+    let copy = f.new_op(1,p.seq.pc)
+    if m.next_time != NIL { f.ops[copy.to_u64()].seq.time = m.next_time; m.next_time += 1 }
+    f.op_set_opcode(copy,dcore.CPUI_COPY)
+    let size = f.vars[p.out.to_u64()].size
+    let vn = f.new_unique_out(size,op)
+    f.op_set_output(copy,p.out)
+    f.op_set_input(copy,vn,0)
+    f.op_insert_after(copy,op)
+    m.assign_high(f)
+    m.nodes[vn.to_u64()].type_id = if op.to_u64() < m.def_facing.len() && m.def_facing[op.to_u64()] != NIL {
+        m.def_facing[op.to_u64()]
+    } else { m.nodes[p.out.to_u64()].type_id }
+    let h = m.high(p.out)
+    m.invalidate(h)
+    m.counts[27] += 1
+}
+
+fn Merge.marker_ok(mut m: Merge, f: dcore.Funcdata, op: u32, count: u32) -> bool {
+    let list: Vec<u32> = [m.high(f.ops[op.to_u64()].out)]
+    for i in 0u32..count {
+        let v = f.input(op,i)
+        if !has_cover(f.vars[v.to_u64()]) { return false }
+        let h = m.high(v)
+        for a in list { if m.intersection(f,a,h) { return false } }
+        list.push(h)
+    }
+    true
+}
+
+fn Merge.merge_op(mut m: Merge, mut f: dcore.Funcdata, op: u32) fails { MergeError } {
+    let p = f.ops[op.to_u64()]
+    let count = if p.code == dcore.CPUI_INDIRECT { 1u32 } else { p.n_ins }
+    let out = m.high(p.out)
+    for i in 0u32..count {
+        let h = m.high(f.input(op,i))
+        let ok = m.merge_test_required(f,out,h)
+        for j in 0u32..i {
+            if !ok { break }
+            let a = m.high(f.input(op,j))
+            ok = m.merge_test_required(f,a,h)
+        }
+        if !ok { m.trim_op_input(mut f,op,i) }
+    }
+    let next = 0u32
+    while !m.marker_ok(f,op,count) {
+        if next == count { m.trim_op_output(mut f,op); break }
+        m.trim_op_input(mut f,op,next)
+        next += 1
+    }
+    for i in 0u32..count {
+        let a = m.high(f.ops[op.to_u64()].out)
+        let b = m.high(f.input(op,i))
+        if !m.merge_test_required(f,a,b) || !m.merge(f,a,b,false)? { fail MergeError.InvalidMarker }
+        m.counts[28] += 1
+    }
+}
+
+fn Merge.snip_output_interference(mut m: Merge, mut f: dcore.Funcdata, ind: u32) -> bool {
+    let high = m.high(f.ops[ind.to_u64()].out)
+    let group = m.highs[high.to_u64()].piece.group
+    let op = f.vars[f.input(ind,1).to_u64()].offset.to_u32()
+    let refs: Vec<(u32,u32,u32)> = []
+    loop {
+        for i in 0u32..f.ops[op.to_u64()].n_ins {
+            let a = m.high(f.input(op,i))
+            if a == high || (a != NIL && group != NIL && m.highs[a.to_u64()].piece.group == group) { refs.push((a,op,i)) }
+        }
+        op = f.ops[op.to_u64()].prev
+        if op == NIL || f.ops[op.to_u64()].code != dcore.CPUI_INDIRECT { break }
+    }
+    refs.sort_by { a,b => a.0.cmp(b.0) }
+    let prev = NIL
+    let out = NIL
+    for ref in refs {
+        if prev != ref.0 {
+            let vn = f.input(ref.1,ref.2)
+            let pc = f.ops[ref.1.to_u64()].seq.pc
+            let copy = m.new_copy(mut f,vn,pc,true)
+            f.op_insert_before(copy,ref.1)
+            out = f.ops[copy.to_u64()].out
+            prev = ref.0
+        }
+        m.redirect(mut f,ref.1,ref.2,out)
+        m.counts[29] += 1
+    }
+    !refs.is_empty()
+}
+
+fn Merge.merge_indirect(mut m: Merge, mut f: dcore.Funcdata, op: u32) fails { MergeError } {
+    let v = f.ops[op.to_u64()].out
+    if (f.vars[v.to_u64()].flags & dcore.VN_ADDRFORCE) == 0 { m.merge_op(mut f,op)?; return }
+    let a = m.high(v)
+    let b = m.high(f.input(op,0))
+    if m.merge_test_required(f,a,b) && m.merge(f,b,a,false)? { m.counts[30] += 1; return }
+    if m.snip_output_interference(mut f,op) && m.merge_test_required(f,a,b) && m.merge(f,b,a,false)? { m.counts[31] += 1; return }
+    m.trim_op_input(mut f,op,0)
+    let c = m.high(f.input(op,0))
+    if !m.merge_test_required(f,a,c) || !m.merge(f,c,a,false)? { fail MergeError.InvalidMarker }
+    m.counts[32] += 1
+}
+
+pub fn Merge.merge_marker(mut m: Merge, mut f: dcore.Funcdata) fails { MergeError } {
+    let id = f.alive.first
+    while id != NIL {
+        let op = f.ops[id.to_u64()]
+        if (op.flags & (dcore.OP_MARKER | dcore.OP_INDIRECT_CREATION)) == dcore.OP_MARKER {
+            if op.code == dcore.CPUI_INDIRECT { m.merge_indirect(mut f,id)? } else { m.merge_op(mut f,id)? }
+        }
+        id = op.bank_next
+    }
+}
+
+fn Merge.gather_pieces(m: Merge, f: dcore.Funcdata, root: u32, op: u32, base: i32, mut parts: Vec<(u32,i32)>) {
+    for i in 0u32..2 {
+        let v = f.input(op,i)
+        let vn = f.vars[v.to_u64()]
+        let off = if m.big == (i == 1) { base+f.vars[f.input(op,1-i).to_u64()].size.to_i32() } else { base }
+        parts.push((v,off))
+        if (vn.flags & dcore.VN_MAPPED) != 0 && m.nodes[root.to_u64()].entry != m.nodes[v.to_u64()].entry { continue }
+        if def_code(f,v) != dcore.CPUI_PIECE || f.lone_descend(v) == NIL { continue }
+        let r = f.vars[root.to_u64()]
+        if (vn.flags & dcore.VN_ADDRTIED) != 0 && (vn.space != r.space || vn.offset != r.offset.wrapping_add(off.to_u64())) { continue }
+        m.gather_pieces(f,root,vn.def,off,mut parts)
+    }
+}
+
+pub fn Merge.group_partials(mut m: Merge, mut f: dcore.Funcdata) fails { MergeError } {
+    let roots = m.partial_roots.clone()
+    for op in roots {
+        let p = f.ops[op.to_u64()]
+        if (p.flags & dcore.OP_DEAD) != 0 || (p.addl & dcore.OA_CONCAT_ROOT) == 0 { continue }
+        let h = m.high(p.out)
+        if m.highs[h.to_u64()].inst.len() != 1 { continue }
+        let parts: Vec<(u32,i32)> = []
+        m.gather_pieces(f,p.out,op,0,mut parts)
+        let reject = for item in parts {
+            if (f.vars[item.0.to_u64()].flags & dcore.VN_PROTO_PARTIAL) == 0 || m.highs[m.high(item.0).to_u64()].inst.len() != 1 { break true }
+        } else { false }
+        for item in parts {
+            let a = m.high(item.0)
+            if reject { f.vars[item.0.to_u64()].flags &= ~dcore.VN_PROTO_PARTIAL; m.invalidate(a); m.counts[33] += 1 }
+            else { m.group_with(a,item.1,h)?; m.counts[34] += 1 }
+        }
+    }
+}
+
+pub fn Merge.merge_required(mut m: Merge, mut f: dcore.Funcdata) fails { MergeError } {
+    m.merge_addr_tied(mut f)?
+    m.group_partials(mut f)?
+    m.merge_marker(mut f)?
+}

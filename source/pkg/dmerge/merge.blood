@@ -1,0 +1,179 @@
+/// Ghidra merge.cc. Eligibility tests and speculative merge actions.
+namespace dmerge
+
+pub fn merge_test_basic(f: dcore.Funcdata, v: u32) -> bool {
+    if v == NIL { return false }
+    let vn = f.vars[v.to_u64()]
+    has_cover(vn) && (vn.flags & (dcore.VN_IMPLIED | dcore.VN_PROTO_PARTIAL | dcore.VN_SPACEBASE)) == 0
+}
+
+fn same_addr(x: dcore.Varnode, y: dcore.Varnode) -> bool { x.space == y.space && x.offset == y.offset }
+
+fn incompatible(x: u32, y: u32) -> bool {
+    if (x & dcore.VN_INPUT) != 0 {
+        if (y & dcore.VN_PERSIST) != 0 || ((y & dcore.VN_ADDRTIED) != 0 && (x & dcore.VN_ADDRTIED) == 0) { return true }
+    } else if (x & (dcore.VN_INDIRECT_CREATION | dcore.VN_ADDRTIED)) == dcore.VN_INDIRECT_CREATION { return true }
+    (x & dcore.VN_PROTO_PARTIAL) != 0 && (y & (dcore.VN_PROTO_PARTIAL | dcore.VN_INPUT | dcore.VN_ADDRTIED | dcore.VN_PERSIST)) != 0
+}
+
+pub fn Merge.merge_test_required(mut m: Merge, f: dcore.Funcdata, out: u32, input: u32) -> bool {
+    if out == input { return true }
+    m.update(f,out); m.update(f,input)
+    let a = out.to_u64()
+    let b = input.to_u64()
+    let x = m.highs[a].flags
+    let y = m.highs[b].flags
+    if (x & y & dcore.VN_TYPELOCK) != 0 && m.highs[a].type_id != m.highs[b].type_id { m.counts[4] += 1; return false }
+    if (x & y & dcore.VN_ADDRTIED) != 0 {
+        let v = m.first_with(f,out,dcore.VN_ADDRTIED)
+        let w = m.first_with(f,input,dcore.VN_ADDRTIED)
+        if !same_addr(f.vars[v.to_u64()],f.vars[w.to_u64()]) { m.counts[5] += 1; return false }
+    }
+    if incompatible(x,y) || incompatible(y,x) { m.counts[6] += 1; return false }
+    let p = m.highs[a].piece
+    let q = m.highs[b].piece
+    if p.group != NIL && q.group != NIL && (p.group == q.group ||
+        (p.size != m.groups[p.group.to_u64()].size && q.size != m.groups[q.group.to_u64()].size)) {
+        m.counts[7] += 1; return false
+    }
+    if m.highs[a].symbol != NIL && m.highs[b].symbol != NIL &&
+        (m.highs[a].symbol != m.highs[b].symbol || m.highs[a].symbol_offset != m.highs[b].symbol_offset) {
+        m.counts[8] += 1; return false
+    }
+    true
+}
+
+pub fn Merge.merge_test_adjacent(mut m: Merge, f: dcore.Funcdata, out: u32, input: u32) -> bool {
+    if !m.merge_test_required(f,out,input) { return false }
+    let a = out.to_u64()
+    let b = input.to_u64()
+    if (m.highs[a].flags & m.highs[b].flags & dcore.VN_NAMELOCK) != 0 { m.counts[9] += 1; return false }
+    if m.highs[a].type_id != m.highs[b].type_id { m.counts[10] += 1; return false }
+    for id in [out,input] {
+        let v = m.first_with(f,id,dcore.VN_INPUT)
+        if v != NIL && (f.vars[v.to_u64()].flags & (dcore.VN_DIRECTWRITE | dcore.VN_INDIRECTONLY)) == 0 { m.counts[11] += 1; return false }
+        if m.highs[id.to_u64()].isolated { m.counts[12] += 1; return false }
+    }
+    m.highs[a].piece.group == NIL || m.highs[b].piece.group == NIL
+}
+
+pub fn Merge.merge_test_speculative(mut m: Merge, f: dcore.Funcdata, a: u32, b: u32) -> bool {
+    if !m.merge_test_adjacent(f,a,b) { return false }
+    let flags = m.highs[a.to_u64()].flags | m.highs[b.to_u64()].flags
+    if (flags & (dcore.VN_PERSIST | dcore.VN_INPUT | dcore.VN_ADDRTIED)) != 0 { m.counts[13] += 1; return false }
+    true
+}
+
+pub fn Merge.merge(mut m: Merge, f: dcore.Funcdata, a: u32, b: u32, speculative: bool) -> bool fails { MergeError } {
+    if a == b { m.counts[14] += 1; return true }
+    if m.intersection(f,a,b) { return false }
+    m.combine(f,a,b,speculative)?
+    if speculative { m.counts[15] += 1 } else { m.counts[16] += 1 }
+    true
+}
+
+pub fn Merge.merge_opcode(mut m: Merge, f: dcore.Funcdata, code: u8) fails { MergeError } {
+    for block in f.blocks {
+        let id = block.first
+        while id != NIL {
+            let op = f.ops[id.to_u64()]
+            if op.code == code && merge_test_basic(f,op.out) {
+                for i in 0u32..op.n_ins {
+                    let v = f.input(id,i)
+                    if !merge_test_basic(f,v) { continue }
+                    let a = m.high(op.out)
+                    let b = m.high(v)
+                    if m.merge_test_required(f,a,b) && m.merge(f,a,b,false)? { m.counts[17] += 1 }
+                }
+            }
+            id = op.next
+        }
+    }
+}
+
+fn Merge.same_local(m: Merge, f: dcore.Funcdata, op: u32, slot: u32) -> bool {
+    if op.to_u64() < m.local_types.len() && m.local_types[op.to_u64()].len() > slot.to_u64()+1 {
+        return m.local_types[op.to_u64()][0] == m.local_types[op.to_u64()][slot.to_u64()+1]
+    }
+    let p = f.ops[op.to_u64()]
+    if (p.flags & dcore.OP_BOOLOUTPUT) != 0 { return p.code >= dcore.CPUI_BOOL_NEGATE && p.code <= dcore.CPUI_BOOL_OR }
+    if p.code == dcore.CPUI_LOAD || p.code == dcore.CPUI_PTRSUB || p.code == dcore.CPUI_PTRADD { return false }
+    if p.code >= dcore.CPUI_INT_LEFT && p.code <= dcore.CPUI_INT_SRIGHT { return slot == 0 }
+    true
+}
+
+pub fn Merge.merge_adjacent(mut m: Merge, f: dcore.Funcdata) fails { MergeError } {
+    let id = f.alive.first
+    while id != NIL {
+        let op = f.ops[id.to_u64()]
+        if (op.flags & dcore.OP_CALL) == 0 && merge_test_basic(f,op.out) {
+            let a = m.high(op.out)
+            for i in 0u32..op.n_ins {
+                let v = f.input(id,i)
+                if !m.same_local(f,id,i) || !merge_test_basic(f,v) || f.vars[v.to_u64()].size != f.vars[op.out.to_u64()].size { continue }
+                let b = m.high(v)
+                if m.merge_test_adjacent(f,a,b) && !m.intersection(f,b,a) && m.merge(f,a,b,true)? { m.counts[18] += 1 }
+            }
+        }
+        id = op.bank_next
+    }
+}
+
+fn Merge.compare_block(m: Merge, f: dcore.Funcdata, a: u32, b: u32) -> Ordering {
+    let x = f.vars[m.highs[a.to_u64()].inst[0].to_u64()]
+    let y = f.vars[m.highs[b.to_u64()].inst[0].to_u64()]
+    let order = m.highs[a.to_u64()].cover.compare_to(m.highs[b.to_u64()].cover)
+    let def = if x.def == NIL || y.def == NIL { (if x.def == NIL { 0u32 } else { 1u32 }).cmp(if y.def == NIL { 0 } else { 1 }) }
+        else { f.ops[x.def.to_u64()].seq.pc.cmp(f.ops[y.def.to_u64()].seq.pc) }
+    order.then(x.space.cmp(y.space)).then(x.offset.cmp(y.offset)).then(def)
+}
+
+pub fn Merge.merge_linear(mut m: Merge, f: dcore.Funcdata, move ids: Vec<u32>) fails { MergeError } {
+    if ids.len() < 2 { return }
+    for h in ids { m.update_cover(f,h) }
+    ids.sort_by { a,b => m.compare_block(f,a,b) }
+    let stack: Vec<u32> = []
+    for id in ids {
+        let done = false
+        for other in stack {
+            if m.merge_test_speculative(f,other,id) && m.merge(f,other,id,true)? { m.counts[19] += 1; done = true; break }
+        }
+        if !done { stack.push(id) }
+    }
+}
+
+pub fn Merge.merge_by_datatype(mut m: Merge, f: dcore.Funcdata) fails { MergeError } {
+    let seen = Vec.filled(m.highs.len(),false)
+    let buckets: Vec<Vec<u32>> = []
+    let lookup: Map<u32,u64> = Map.new()
+    for v in f.location_order() {
+        if f.vars[v.to_u64()].is_free() || !merge_test_basic(f,v) { continue }
+        let id = m.high(v)
+        if seen[id.to_u64()] { continue }
+        seen[id.to_u64()] = true
+        m.update(f,id)
+        let t = m.highs[id.to_u64()].type_id
+        let index = lookup.lookup(t) ?? buckets.len()
+        if index == buckets.len() { lookup.insert(t,index); buckets.push([]) }
+        buckets[index].push(id)
+    }
+    for bucket in buckets { m.merge_linear(f,bucket.clone())? }
+}
+
+pub fn Merge.merge_multi_entry(mut m: Merge, f: dcore.Funcdata, entries: Vec<Vec<u32>>) -> u32 fails { MergeError } {
+    let conflicts = 0u32
+    for list in entries {
+        if list.is_empty() { continue }
+        let a = m.high(list[0])
+        for v in list {
+            let b = m.high(v)
+            if a == b { continue }
+            if !m.merge_test_required(f,a,b) || !m.merge(f,a,b,false)? {
+                m.highs[b.to_u64()].unmerged = true
+                conflicts += 1
+                m.counts[20] += 1
+            } else { m.counts[21] += 1 }
+        }
+    }
+    conflicts
+}

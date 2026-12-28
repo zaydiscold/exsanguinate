@@ -1,0 +1,282 @@
+/// Ghidra coreaction.cc, funcdata_varnode.cc. Explicit, implied and indirect-only marks.
+namespace dmerge
+
+fn explicit(mut f: dcore.Funcdata, v: u32) {
+    f.vars[v.to_u64()].flags = (f.vars[v.to_u64()].flags & ~dcore.VN_IMPLIED) | dcore.VN_EXPLICT
+}
+
+fn piece_root(f: dcore.Funcdata, start: u32, big: bool) -> u32 {
+    let v = start
+    while (f.vars[v.to_u64()].flags & (dcore.VN_ADDRTIED | dcore.VN_PROTO_PARTIAL)) != 0 {
+        let best = NIL
+        for op in f.descendants(v) {
+            let p = f.ops[op.to_u64()]
+            if p.code != dcore.CPUI_PIECE { continue }
+            let slot = f.get_slot(op,v)
+            let off = if big == (slot == 1) { f.vars[f.input(op,1-slot).to_u64()].size.to_u64() } else { 0u64 }
+            let x = f.vars[p.out.to_u64()]
+            let y = f.vars[v.to_u64()]
+            if x.space == y.space && x.offset.wrapping_add(off) == y.offset &&
+                (best == NIL || p.parent < f.ops[best.to_u64()].parent ||
+                (p.parent == f.ops[best.to_u64()].parent && p.seq.order < f.ops[best.to_u64()].seq.order)) { best = op }
+        }
+        if best == NIL { break }
+        v = f.ops[best.to_u64()].out
+    }
+    v
+}
+
+fn Merge.base_explicit(m: Merge, f: dcore.Funcdata, v: u32) -> i32 {
+    let x = f.vars[v.to_u64()]
+    if !x.is_written() { return -1 }
+    let p = f.ops[x.def.to_u64()]
+    if (p.flags & dcore.OP_MARKER) != 0 { return -1 }
+    if (p.flags & dcore.OP_CALL) != 0 { return if p.code == dcore.CPUI_NEW && p.n_ins == 1 { -2 } else { -1 } }
+    if m.highs[m.high(v).to_u64()].inst.len() > 1 { return -1 }
+    if (x.flags & dcore.VN_ADDRTIED) != 0 {
+        if p.code == dcore.CPUI_SUBPIECE {
+            let y = f.vars[f.input(x.def,0).to_u64()]
+            if (y.flags & dcore.VN_ADDRTIED) != 0 && overlaps(x,y) {
+                let off = if m.big { y.offset.wrapping_add(y.size.to_u64()).wrapping_sub(x.offset).wrapping_sub(x.size.to_u64()) }
+                    else { x.offset.wrapping_sub(y.offset) }
+                if off == f.vars[f.input(x.def,1).to_u64()].offset { return -1 }
+            }
+        }
+        let use_id = f.lone_descend(v)
+        if use_id == NIL { return -1 }
+        let use_op = f.ops[use_id.to_u64()]
+        if use_op.code == dcore.CPUI_INT_ZEXT {
+            let y = f.vars[use_op.out.to_u64()]
+            if (y.flags & dcore.VN_ADDRTIED) == 0 || y.space != x.space || x.offset < y.offset || x.offset-y.offset+x.size.to_u64() > y.size.to_u64() { return -1 }
+        } else if use_op.code == dcore.CPUI_PIECE {
+            let root = piece_root(f,v,m.big)
+            if v == root || (f.ops[f.vars[root.to_u64()].def.to_u64()].addl & dcore.OA_CONCAT_ROOT) != 0 { return -1 }
+        } else { return -1 }
+    } else if (x.flags & (dcore.VN_MAPPED | dcore.VN_PROTO_PARTIAL)) != 0 ||
+        (p.code == dcore.CPUI_PIECE && (f.vars[f.input(x.def,0).to_u64()].flags & dcore.VN_PROTO_PARTIAL) != 0) { return -1 }
+    if x.has_no_descend() { return -1 }
+    let limit = m.max_ref
+    if p.code == dcore.CPUI_PTRSUB {
+        let y = f.vars[f.input(x.def,0).to_u64()]
+        if (y.flags & dcore.VN_SPACEBASE) != 0 && (y.is_constant() || y.is_input()) { limit = 1000000 }
+    }
+    let n = 0u32
+    for op in f.descendants(v) {
+        n += 1
+        if (f.ops[op.to_u64()].flags & dcore.OP_MARKER) != 0 || n > limit { return -1 }
+    }
+    n.to_i32()
+}
+
+fn constructor(mut f: dcore.Funcdata, v: u32) {
+    let def = f.vars[v.to_u64()].def
+    let first = NIL
+    for op in f.descendants(v) {
+        let p = f.ops[op.to_u64()]
+        if p.parent != f.ops[def.to_u64()].parent { continue }
+        if first == NIL || p.seq.order < f.ops[first.to_u64()].seq.order ||
+            (p.code == dcore.CPUI_CALLIND && f.vars[f.input(op,0).to_u64()].def == first) { first = op }
+    }
+    if first != NIL && (f.ops[first.to_u64()].flags & dcore.OP_CALL) != 0 && f.ops[first.to_u64()].out == NIL && f.input(first,1) == v {
+        f.ops[first.to_u64()].addl |= dcore.OA_SPECIAL_PRINT
+        f.ops[def.to_u64()].flags |= dcore.OP_NONPRINTING
+    }
+}
+
+fn multiplier(f: dcore.Funcdata, v: u32, marked: Vec<bool>, limit: u32) -> bool {
+    let stack: Vec<u32> = [v]
+    let n = 0u32
+    while !stack.is_empty() {
+        let last = stack.len()-1
+        let x = f.vars[stack[last].to_u64()]
+        stack.truncate(last)
+        if !x.is_written() || (x.flags & dcore.VN_EXPLICT) != 0 {
+            if (x.flags & dcore.VN_SPACEBASE) == 0 { n += 1 }
+            if n > limit { return true }
+            continue
+        }
+        let p = f.ops[x.def.to_u64()]
+        let first = if p.code == dcore.CPUI_LOAD { 1u32 } else if p.code == dcore.CPUI_SEGMENTOP { 2u32 } else { 0u32 }
+        let end = if p.code == dcore.CPUI_PTRADD { 1u32 } else { p.n_ins }
+        for i in first..end {
+            let child = f.input(x.def,i)
+            if marked[child.to_u64()] { return true }
+            stack.push(child)
+        }
+    }
+    false
+}
+
+pub fn Merge.mark_explicit(mut m: Merge, mut f: dcore.Funcdata) {
+    let multi: Vec<u32> = []
+    let marked = Vec.filled(f.vars.len(),false)
+    for v in f.definition_order() {
+        if f.vars[v.to_u64()].is_free() { continue }
+        let count = m.base_explicit(f,v)
+        if count < 0 {
+            explicit(mut f,v)
+            if count == -2 { constructor(mut f,v) }
+            m.counts[35] += 1
+        } else if count > 1 { multi.push(v); marked[v.to_u64()] = true }
+    }
+    let purge: Vec<u32> = []
+    for v in multi {
+        let op = f.vars[v.to_u64()].def
+        let p = f.ops[op.to_u64()]
+        if (p.flags & dcore.OP_BOOLOUTPUT) == 0 && p.code != dcore.CPUI_INT_ZEXT && p.code != dcore.CPUI_INT_SEXT && p.code != dcore.CPUI_PTRADD { continue }
+        for j in 0u32..std.num.min(2u32,p.n_ins) {
+            let w = f.input(op,j)
+            if !marked[w.to_u64()] { continue }
+            let q = f.ops[f.vars[w.to_u64()].def.to_u64()]
+            if (q.flags & dcore.OP_BOOLOUTPUT) == 0 && (p.code != dcore.CPUI_PTRADD || q.code == p.code) { purge.push(w) }
+        }
+    }
+    for v in purge { explicit(mut f,v); marked[v.to_u64()] = false }
+    for v in multi {
+        if marked[v.to_u64()] && multiplier(f,v,marked,m.max_dup) { explicit(mut f,v); m.counts[36] += 1 }
+    }
+    for i in 0u64..m.highs.len() { m.highs[i].dirty |= FLAGS }
+}
+
+fn normalized(code: u8) -> u8 {
+    if code == dcore.CPUI_PTRSUB || code == dcore.CPUI_PTRADD { dcore.CPUI_INT_ADD } else { code }
+}
+
+fn equivalent(f: dcore.Funcdata, a: u32, b: u32, depth: u32) -> bool {
+    if a == b { return true }
+    let x = f.vars[a.to_u64()]
+    let y = f.vars[b.to_u64()]
+    if x.size != y.size { return false }
+    if x.is_constant() && y.is_constant() { return x.offset == y.offset }
+    if depth == 0 || !x.is_written() || !y.is_written() { return false }
+    let p = f.ops[x.def.to_u64()]
+    let q = f.ops[y.def.to_u64()]
+    if p.code != q.code || p.n_ins != q.n_ins || (p.flags & (dcore.OP_CALL | dcore.OP_MARKER)) != 0 || p.code == dcore.CPUI_LOAD { return false }
+    for i in 0u32..p.n_ins {
+        if !equivalent(f,f.input(x.def,i),f.input(y.def,i),depth-1) { return false }
+    }
+    true
+}
+
+@overflow(wrap)
+pub fn possible_alias(f: dcore.Funcdata, a: u32, b: u32, depth: u32) -> bool {
+    if a == b { return true }
+    let x = f.vars[a.to_u64()]
+    let y = f.vars[b.to_u64()]
+    if x.is_constant() && y.is_constant() { return x.offset == y.offset }
+    for v in [a,b] {
+        let op = f.vars[v.to_u64()].def
+        let code = normalized(def_code(f,v))
+        if (code == dcore.CPUI_INT_ADD || code == dcore.CPUI_INT_XOR) && f.input(op,0) == (if v == a { b } else { a }) &&
+            f.vars[f.input(op,1).to_u64()].is_constant() { return false }
+    }
+    let code = normalized(def_code(f,a))
+    if depth == 0 || !x.is_written() || !y.is_written() || code != normalized(def_code(f,b)) { return true }
+    let l = f.input(x.def,0)
+    let r = f.input(y.def,0)
+    if code == dcore.CPUI_COPY || code == dcore.CPUI_INT_ZEXT || code == dcore.CPUI_INT_SEXT ||
+        code == dcore.CPUI_INT_2COMP || code == dcore.CPUI_INT_NEGATE { return possible_alias(f,l,r,depth-1) }
+    if code != dcore.CPUI_INT_ADD { return true }
+    let u = f.input(x.def,1)
+    let v = f.input(y.def,1)
+    let sx = if def_code(f,a) == dcore.CPUI_PTRADD { f.vars[f.input(x.def,2).to_u64()].offset } else { 1u64 }
+    let sy = if def_code(f,b) == dcore.CPUI_PTRADD { f.vars[f.input(y.def,2).to_u64()].offset } else { 1u64 }
+    if f.vars[u.to_u64()].is_constant() && f.vars[v.to_u64()].is_constant() {
+        if sx*f.vars[u.to_u64()].offset == sy*f.vars[v.to_u64()].offset { return possible_alias(f,l,r,depth-1) }
+        return !equivalent(f,l,r,2)
+    }
+    if sx != sy { return true }
+    if equivalent(f,l,r,2) { return possible_alias(f,u,v,depth-1) }
+    if equivalent(f,u,v,2) { return possible_alias(f,l,r,depth-1) }
+    if equivalent(f,l,v,2) { return possible_alias(f,u,r,depth-1) }
+    if equivalent(f,u,r,2) { return possible_alias(f,l,v,depth-1) }
+    true
+}
+
+fn Merge.can_imply(mut m: Merge, f: dcore.Funcdata, v: u32) -> bool {
+    let op = f.vars[v.to_u64()].def
+    if op == NIL { return false }
+    let p = f.ops[op.to_u64()]
+    if p.code == dcore.CPUI_LOAD || (p.flags & dcore.OP_CALL) != 0 {
+        let c = f.cover(v)
+        if p.code == dcore.CPUI_LOAD {
+            let store = f.by_code[dcore.CPUI_STORE.to_u64()].first
+            while store != NIL {
+                let s = f.ops[store.to_u64()]
+                if s.parent != NIL && c.contain(f,store,2) && f.vars[f.input(store,0).to_u64()].offset == f.vars[f.input(op,0).to_u64()].offset &&
+                    possible_alias(f,f.input(store,1),f.input(op,1),2) { m.counts[37] += 1; return false }
+                store = s.code_next
+            }
+        }
+        for call in m.calls { if c.contain(f,call,2) { m.counts[38] += 1; return false } }
+    }
+    let h = m.high(v)
+    for j in 0u32..p.n_ins {
+        let w = f.input(op,j)
+        if !f.vars[w.to_u64()].is_constant() && m.inflate_test(f,w,h) { return false }
+    }
+    true
+}
+
+pub fn Merge.mark_implied(mut m: Merge, mut f: dcore.Funcdata) {
+    let resolved = dcore.VN_EXPLICT | dcore.VN_IMPLIED
+    for root in f.location_order() {
+        if f.vars[root.to_u64()].is_free() || (f.vars[root.to_u64()].flags & resolved) != 0 { continue }
+        let stack: Vec<(u32,u32)> = [(root,f.vars[root.to_u64()].first_use)]
+        while !stack.is_empty() {
+            let i = stack.len()-1
+            let v = stack[i].0
+            let edge = stack[i].1
+            if edge != NIL {
+                let u = f.uses[edge.to_u64()]
+                stack[i] = (v,u.next)
+                let w = f.ops[u.op.to_u64()].out
+                if w != NIL && (f.vars[w.to_u64()].flags & resolved) == 0 { stack.push((w,f.vars[w.to_u64()].first_use)) }
+                continue
+            }
+            stack.truncate(i)
+            if m.can_imply(f,v) {
+                f.vars[v.to_u64()].flags |= dcore.VN_IMPLIED
+                m.counts[39] += 1
+                let op = f.vars[v.to_u64()].def
+                for j in 0u32..f.ops[op.to_u64()].n_ins {
+                    let w = f.input(op,j)
+                    if !has_cover(f.vars[w.to_u64()]) { continue }
+                    f.vars[w.to_u64()].flags |= dcore.VN_COVERDIRTY
+                    let h = m.high(w)
+                    m.invalidate(h)
+                }
+            } else { explicit(mut f,v) }
+            let id = m.high(v)
+            m.highs[id.to_u64()].dirty |= FLAGS
+        }
+    }
+}
+
+fn only_indirect(f: dcore.Funcdata, root: u32) -> bool {
+    let todo: Vec<u32> = [root]
+    let i = 0u64
+    while i < todo.len() {
+        for op in f.descendants(todo[i]) {
+            let p = f.ops[op.to_u64()]
+            if p.code == dcore.CPUI_INDIRECT {
+                if (p.flags & dcore.OP_INDIRECT_STORE) == 0 { continue }
+            } else if p.code != dcore.CPUI_MULTIEQUAL { return false }
+            let seen = for item in todo { if item == p.out { break true } } else { false }
+            if !seen { todo.push(p.out) }
+        }
+        i += 1
+    }
+    true
+}
+
+pub fn Merge.mark_indirect_only(mut m: Merge, mut f: dcore.Funcdata) {
+    for v in f.definition_order() {
+        if (f.vars[v.to_u64()].flags & (dcore.VN_INPUT | dcore.VN_DIRECTWRITE)) == dcore.VN_INPUT && only_indirect(f,v) {
+            f.vars[v.to_u64()].flags |= dcore.VN_INDIRECTONLY
+            let h = m.high(v)
+            m.highs[h.to_u64()].dirty |= FLAGS
+            m.counts[40] += 1
+        }
+    }
+}

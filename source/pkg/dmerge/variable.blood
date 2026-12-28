@@ -1,0 +1,354 @@
+/// Ghidra variable.cc and variable.hh. High variables, pieces and merge classes.
+namespace dmerge
+
+pub const NIL: u32 = 0xFFFF_FFFF
+const FLAGS: u32 = 1
+const NAME: u32 = 2
+const TYPE: u32 = 4
+const COVER: u32 = 8
+const EXTENDED: u32 = 16
+const INTERSECTIONS: u32 = 32
+const ALL: u32 = 63
+
+@derive(Show)
+pub enum MergeError { InvalidGroup, InvalidMerge, Intersection, InvalidMarker, InvalidRecord, InvalidType, Unmapped }
+
+@derive(Copy)
+pub struct Node {
+    pub high: u32 = NIL
+    pub merge_group: u32 = 0
+    pub type_id: u32 = NIL
+    pub symbol: u32 = NIL
+    pub symbol_offset: i32 = -1
+    pub isolated: bool = false
+    pub aggregate: bool = false
+    pub entry: u32 = NIL
+}
+
+@derive(Copy)
+pub struct VariablePiece {
+    pub group: u32 = NIL
+    pub offset: i32 = 0
+    pub size: i32 = 0
+}
+
+pub struct VariableGroup {
+    pub pieces: Vec<u32> = []
+    pub size: i32 = 0
+    pub symbol_offset: i32 = 0
+}
+
+pub struct HighVariable {
+    pub inst: Vec<u32> = []
+    pub classes: u32 = 1
+    pub dirty: u32 = ALL
+    pub flags: u32 = 0
+    pub name_rep: u32 = NIL
+    pub type_rep: u32 = NIL
+    pub type_id: u32 = NIL
+    pub finalized: bool = false
+    pub symbol: u32 = NIL
+    pub symbol_offset: i32 = -1
+    pub unmerged: bool = false
+    pub isolated: bool = false
+    pub piece: VariablePiece = VariablePiece {}
+    pub overlaps: Vec<u32> = []
+    pub internal: dcore.Cover = dcore.Cover.new()
+    pub cover: dcore.Cover = dcore.Cover.new()
+}
+
+pub struct Merge {
+    pub nodes: Vec<Node> = []
+    pub highs: Vec<HighVariable> = []
+    pub groups: Vec<VariableGroup> = []
+    pub big: bool = false
+    pub copy_trims: Vec<u32> = []
+    pub partial_roots: Vec<u32> = []
+    pub calls: Vec<u32> = []
+    pub guards: Vec<StoreGuard> = []
+    pub read_facing: Vec<u32> = []
+    pub def_facing: Vec<u32> = []
+    pub local_types: Vec<Vec<u32>> = []
+    pub type_order: Vec<u32> = []
+    pub next_time: u32 = NIL
+    pub partial_type: Vec<bool> = []
+    pub enum_type: Vec<bool> = []
+    pub stripped: Vec<u32> = []
+    pub cache: Map<u64, bool> = Map.new()
+    pub counts: Vec<u64> = Vec.filled(48, 0u64)
+    pub max_ref: u32 = 2
+    pub max_dup: u32 = 2
+}
+
+@derive(Copy)
+pub struct StoreGuard { pub op: u32, pub space: u32, pub first: u64, pub last: u64 }
+
+pub fn has_cover(v: dcore.Varnode) -> bool {
+    (v.flags & (dcore.VN_CONSTANT | dcore.VN_ANNOTATION | dcore.VN_INSERT)) == dcore.VN_INSERT
+}
+
+pub fn Merge.high(m: Merge, v: u32) -> u32 { if v == NIL { NIL } else { m.nodes[v.to_u64()].high } }
+
+pub fn Merge.set_types(mut m: Merge, types: dtypes.TypeFactory) {
+    let ids: Vec<u32> = []
+    m.type_order = Vec.filled(types.len(), 0u32)
+    m.stripped.clear()
+    m.enum_type.clear()
+    m.partial_type.clear()
+    for i in 0u64..types.len() {
+        ids.push(i.to_u32())
+        m.stripped.push(types.strip(i.to_u32()))
+        m.enum_type.push(types.get(i.to_u32()).has(dtypes.ENUM))
+        let meta = types.get(i.to_u32()).meta
+        m.partial_type.push(meta == .PartialUnion || meta == .PartialStruct)
+    }
+    ids.sort_by { a, b =>
+        let left = types.get(a).meta == .Bool
+        let right = types.get(b).meta == .Bool
+        if left != right { if left { .Greater } else { .Less } }
+        else { types.compare(a,b,10).cmp(0) }
+    }
+    let rank = 0u32
+    for i in 0u64..ids.len() {
+        if i > 0 && types.compare(ids[i-1],ids[i],10) != 0 { rank += 1 }
+        m.type_order[ids[i].to_u64()] = rank
+    }
+}
+
+pub fn Merge.assign_high(mut m: Merge, f: dcore.Funcdata) {
+    while m.nodes.len() < f.vars.len() { m.nodes.push(Node {}) }
+    while m.highs.len() < f.vars.len() {
+        let i = m.highs.len()
+        let n = m.nodes[i]
+        let v = f.vars[i]
+        let h = HighVariable { symbol: n.symbol, symbol_offset: n.symbol_offset, isolated: n.isolated,
+            piece: VariablePiece { size: v.size.to_i32() } }
+        if !v.gone && (v.flags & dcore.VN_ANNOTATION) == 0 {
+            h.inst.push(i.to_u32())
+            m.nodes[i].high = i.to_u32()
+        }
+        m.highs.push(move h)
+    }
+}
+
+fn better_name(f: dcore.Funcdata, a: u32, b: u32) -> bool {
+    let x = f.vars[a.to_u64()]
+    let y = f.vars[b.to_u64()]
+    if (x.flags & dcore.VN_NAMELOCK) != 0 { return false }
+    for mask in [dcore.VN_NAMELOCK,dcore.VN_UNAFFECTED,dcore.VN_PERSIST,dcore.VN_INPUT,dcore.VN_ADDRTIED,dcore.VN_PROTO_PARTIAL] {
+        if ((x.flags ^ y.flags) & mask) != 0 { return (y.flags & mask) != 0 }
+    }
+    if (x.space == f.unique_space) != (y.space == f.unique_space) { return x.space == f.unique_space }
+    y.is_written() && (!x.is_written() || f.ops[y.def.to_u64()].seq.time < f.ops[x.def.to_u64()].seq.time)
+}
+
+fn Merge.rank(m: Merge, id: u32) -> u32 { if id.to_u64() < m.type_order.len() { m.type_order[id.to_u64()] } else { id } }
+
+pub fn Merge.update(mut m: Merge, f: dcore.Funcdata, id: u32) {
+    let i = id.to_u64()
+    if (m.highs[i].dirty & (FLAGS | NAME | TYPE)) == 0 || m.highs[i].inst.is_empty() { return }
+    let rep = m.highs[i].inst[0]
+    let typ = rep
+    let fl = 0u32
+    for v in m.highs[i].inst {
+        let bits = f.vars[v.to_u64()].flags
+        fl |= bits
+        if better_name(f,rep,v) { rep = v }
+        let locked = (bits & dcore.VN_TYPELOCK) != 0
+        if locked != ((f.vars[typ.to_u64()].flags & dcore.VN_TYPELOCK) != 0) {
+            if locked { typ = v }
+        } else if m.rank(m.nodes[v.to_u64()].type_id) < m.rank(m.nodes[typ.to_u64()].type_id) { typ = v }
+    }
+    m.highs[i].flags = (fl & ~(dcore.VN_MARK | dcore.VN_DIRECTWRITE | dcore.VN_TYPELOCK)) |
+        (m.highs[i].flags & dcore.VN_MARK) | (f.vars[typ.to_u64()].flags & dcore.VN_TYPELOCK)
+    m.highs[i].name_rep = rep
+    m.highs[i].type_rep = typ
+    if !m.highs[i].finalized {
+        let t = m.nodes[typ.to_u64()].type_id
+        let keep_enum = m.highs[i].inst.len() == 1 && f.vars[typ.to_u64()].is_constant() &&
+            t.to_u64() < m.enum_type.len() && m.enum_type[t.to_u64()]
+        let keep_partial = m.highs[i].symbol != NIL && m.highs[i].symbol_offset != -1 &&
+            t.to_u64() < m.partial_type.len() && m.partial_type[t.to_u64()] && (for w in m.highs[i].inst {
+                if m.nodes[w.to_u64()].aggregate { break true }
+            } else { false })
+        m.highs[i].type_id = if !keep_enum && !keep_partial && t.to_u64() < m.stripped.len() { m.stripped[t.to_u64()] } else { t }
+    }
+    m.highs[i].dirty &= ~(FLAGS | NAME | TYPE)
+}
+
+pub fn Merge.first_with(m: Merge, f: dcore.Funcdata, id: u32, mask: u32) -> u32 {
+    for v in m.highs[id.to_u64()].inst { if (f.vars[v.to_u64()].flags & mask) != 0 { return v } }
+    NIL
+}
+
+pub fn Merge.has_name(m: Merge, f: dcore.Funcdata, id: u32) -> bool {
+    let indirect = true
+    for v in m.highs[id.to_u64()].inst {
+        let vn = f.vars[v.to_u64()]
+        if !has_cover(vn) || (vn.flags & dcore.VN_IMPLIED) != 0 { return false }
+        if (vn.flags & dcore.VN_INDIRECTONLY) == 0 { indirect = false }
+    }
+    if m.first_with(f,id,dcore.VN_UNAFFECTED) == NIL { return true }
+    let input = m.first_with(f,id,dcore.VN_INPUT)
+    let mask = dcore.VN_DIRECTWRITE | dcore.VN_SPACEBASE
+    input != NIL && !indirect && (f.vars[input.to_u64()].flags & mask) != mask
+}
+
+pub fn Merge.invalidate(mut m: Merge, id: u32) {
+    if id == NIL { return }
+    m.cache.clear()
+    m.highs[id.to_u64()].dirty |= COVER | EXTENDED | FLAGS | NAME | TYPE
+    let g = m.highs[id.to_u64()].piece.group
+    if g != NIL {
+        for other in m.groups[g.to_u64()].pieces { m.highs[other.to_u64()].dirty |= EXTENDED | INTERSECTIONS }
+    }
+}
+
+fn Merge.internal_cover(mut m: Merge, f: dcore.Funcdata, id: u32) {
+    let i = id.to_u64()
+    if (m.highs[i].dirty & COVER) == 0 { return }
+    let cover = dcore.Cover.new()
+    for v in m.highs[i].inst {
+        if has_cover(f.vars[v.to_u64()]) { cover.merge(f,f.cover(v)) }
+    }
+    m.highs[i].internal = move cover
+    m.highs[i].dirty &= ~COVER
+}
+
+pub fn Merge.update_cover(mut m: Merge, f: dcore.Funcdata, id: u32) {
+    let i = id.to_u64()
+    if (m.highs[i].dirty & (COVER | EXTENDED | INTERSECTIONS)) == 0 { return }
+    let p = m.highs[i].piece
+    let overlaps: Vec<u32> = []
+    if p.group != NIL {
+        for other in m.groups[p.group.to_u64()].pieces {
+            let q = m.highs[other.to_u64()].piece
+            if other != id && p.offset < q.offset + q.size && q.offset < p.offset + p.size { overlaps.push(other) }
+        }
+    }
+    m.internal_cover(f,id)
+    let c = dcore.Cover.new()
+    c.merge(f,m.highs[i].internal)
+    for other in overlaps { m.internal_cover(f,other); c.merge(f,m.highs[other.to_u64()].internal) }
+    m.highs[i].overlaps = move overlaps
+    m.highs[i].cover = move c
+    m.highs[i].dirty &= ~(EXTENDED | INTERSECTIONS)
+}
+
+fn Merge.adjust(mut m: Merge, group: u32, diff: i32) {
+    for id in m.groups[group.to_u64()].pieces { m.highs[id.to_u64()].piece.offset += diff }
+    m.groups[group.to_u64()].size += diff
+}
+
+fn Merge.add_piece(mut m: Merge, g: u32, id: u32, off: i32) fails { MergeError } {
+    let size = m.highs[id.to_u64()].piece.size
+    let pos = 0u64
+    for other in m.groups[g.to_u64()].pieces {
+        let q = m.highs[other.to_u64()].piece
+        if off == q.offset && size == q.size { fail MergeError.InvalidGroup }
+        if off < q.offset || (off == q.offset && size < q.size) { break }
+        pos += 1
+    }
+    m.highs[id.to_u64()].piece = VariablePiece { group: g, offset: off, size: size }
+    let end = m.groups[g.to_u64()].pieces.len()
+    m.groups[g.to_u64()].pieces.push(id)
+    while end > pos {
+        m.groups[g.to_u64()].pieces[end] = m.groups[g.to_u64()].pieces[end-1]
+        end -= 1
+    }
+    m.groups[g.to_u64()].pieces[pos] = id
+    m.groups[g.to_u64()].size = std.num.max(m.groups[g.to_u64()].size,off+size)
+    m.invalidate(id)
+}
+
+pub fn Merge.group_with(mut m: Merge, id: u32, off: i32, base: u32) fails { MergeError } {
+    let a = m.highs[id.to_u64()].piece
+    let b = m.highs[base.to_u64()].piece
+    if a.group == NIL {
+        let g = b.group
+        if g == NIL {
+            g = m.groups.len().to_u32()
+            m.groups.push(VariableGroup {})
+            m.add_piece(g,base,0)?
+        }
+        m.add_piece(g,id,off+b.offset)?
+    } else if b.group == NIL {
+        if a.offset < off { m.adjust(a.group,off-a.offset) }
+        m.add_piece(a.group,base,std.num.max(0,a.offset-off))?
+    } else if a.group != b.group {
+        m.adjust(a.group,b.offset+off-a.offset)
+        let others = m.groups[a.group.to_u64()].pieces.clone()
+        m.groups[a.group.to_u64()].pieces.clear()
+        for other in others {
+            let x = m.highs[other.to_u64()].piece.offset
+            m.add_piece(b.group,other,x)?
+        }
+    } else if a.offset != off+b.offset { fail MergeError.InvalidGroup }
+}
+
+fn Merge.merge_internal(mut m: Merge, f: dcore.Funcdata, left: u32, right: u32, speculative: bool) fails { MergeError } {
+    let a = left.to_u64()
+    let b = right.to_u64()
+    let shift = if speculative { m.highs[a].classes } else { 0u32 }
+    if !speculative && (m.highs[a].classes != 1 || m.highs[b].classes != 1) { fail MergeError.InvalidMerge }
+    if speculative { m.highs[a].classes += m.highs[b].classes }
+    if m.highs[b].symbol != NIL {
+        m.highs[a].symbol = m.highs[b].symbol
+        m.highs[a].symbol_offset = m.highs[b].symbol_offset
+        m.highs[a].isolated = m.highs[b].isolated
+    }
+    let inst: Vec<u32> = []
+    let i = 0u64
+    for v in m.highs[b].inst {
+        let y = f.vars[v.to_u64()]
+        while i < m.highs[a].inst.len() {
+            let old = m.highs[a].inst[i]
+            let x = f.vars[old.to_u64()]
+            if x.space > y.space || (x.space == y.space && x.offset > y.offset) { break }
+            inst.push(old)
+            i += 1
+        }
+        inst.push(v)
+        m.nodes[v.to_u64()].high = left
+        m.nodes[v.to_u64()].merge_group += shift
+    }
+    while i < m.highs[a].inst.len() { inst.push(m.highs[a].inst[i]); i += 1 }
+    m.highs[a].inst = move inst
+    m.highs[b].inst.clear()
+    let clean = ((m.highs[a].dirty | m.highs[b].dirty) & COVER) == 0
+    m.invalidate(left)
+    if clean {
+        let combined = dcore.Cover.new()
+        combined.merge(f,m.highs[a].internal)
+        combined.merge(f,m.highs[b].internal)
+        m.highs[a].internal = move combined
+        m.highs[a].dirty &= ~COVER
+    }
+}
+
+pub fn Merge.combine(mut m: Merge, f: dcore.Funcdata, left: u32, right: u32, speculative: bool) fails { MergeError } {
+    if left == right { return }
+    let a = m.highs[left.to_u64()].piece
+    let b = m.highs[right.to_u64()].piece
+    if b.group == NIL { m.merge_internal(f,left,right,speculative)?; return }
+    if a.group == NIL {
+        m.highs[left.to_u64()].piece = b
+        for i in 0u64..m.groups[b.group.to_u64()].pieces.len() {
+            if m.groups[b.group.to_u64()].pieces[i] == right { m.groups[b.group.to_u64()].pieces[i] = left }
+        }
+        m.merge_internal(f,left,right,speculative)?
+        return
+    }
+    if speculative || a.group == b.group { fail MergeError.InvalidGroup }
+    if a.offset > b.offset { m.adjust(b.group,a.offset-b.offset) } else { m.adjust(a.group,b.offset-a.offset) }
+    let others = m.groups[b.group.to_u64()].pieces.clone()
+    m.groups[b.group.to_u64()].pieces.clear()
+    for y in others {
+        let p = m.highs[y.to_u64()].piece
+        let found = for x in m.groups[a.group.to_u64()].pieces {
+            let q = m.highs[x.to_u64()].piece
+            if q.offset == p.offset && q.size == p.size { break x }
+        } else { NIL }
+        if found == NIL { m.add_piece(a.group,y,p.offset)? } else { m.merge_internal(f,found,y,false)? }
+    }
+}

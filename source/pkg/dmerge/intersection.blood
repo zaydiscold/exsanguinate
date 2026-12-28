@@ -1,0 +1,143 @@
+/// Ghidra varnode.cc, variable.cc and merge.cc. Shadowing and HighIntersectTest.
+namespace dmerge
+
+fn def_code(f: dcore.Funcdata, v: u32) -> u8 {
+    let op = f.vars[v.to_u64()].def
+    if op == NIL { 0 } else { f.ops[op.to_u64()].code }
+}
+
+fn original(f: dcore.Funcdata, start: u32) -> u32 {
+    let v = start
+    while def_code(f,v) == dcore.CPUI_COPY { v = f.input(f.vars[v.to_u64()].def,0) }
+    v
+}
+
+pub fn copy_shadow(f: dcore.Funcdata, a: u32, b: u32) -> bool { original(f,a) == original(f,b) }
+
+fn from_copy(f: dcore.Funcdata, start: u32, source: u32) -> bool {
+    let v = start
+    while v != source {
+        if def_code(f,v) != dcore.CPUI_COPY { return false }
+        v = f.input(f.vars[v.to_u64()].def,0)
+    }
+    true
+}
+
+fn sub_shadow(f: dcore.Funcdata, small: u32, whole: u32, byte: u32, recurse: bool) -> bool {
+    let v = f.vars[original(f,small).to_u64()]
+    if v.is_constant() {
+        let w = f.vars[original(f,whole).to_u64()]
+        return w.is_constant() && byte < 8 && ((w.offset >> (byte.to_u64()*8)) & dcore.calc_mask(v.size)) == v.offset
+    }
+    if !v.is_written() { return false }
+    let op = f.ops[v.def.to_u64()]
+    if op.code == dcore.CPUI_SUBPIECE {
+        let src = f.input(v.def,0)
+        return f.vars[f.input(v.def,1).to_u64()].offset == byte.to_u64() &&
+            f.vars[src.to_u64()].size == f.vars[whole.to_u64()].size && from_copy(f,src,whole)
+    }
+    if op.code != dcore.CPUI_MULTIEQUAL || recurse { return false }
+    let w = original(f,whole)
+    if def_code(f,w) != dcore.CPUI_MULTIEQUAL { return false }
+    let def = f.vars[w.to_u64()].def
+    if f.ops[def.to_u64()].parent != op.parent { return false }
+    for i in 0u32..op.n_ins {
+        if !sub_shadow(f,f.input(v.def,i),f.input(def,i),byte,true) { return false }
+    }
+    true
+}
+
+pub fn partial_copy_shadow(f: dcore.Funcdata, a: u32, b: u32, off: i32, big: bool) -> bool {
+    let diff = f.vars[b.to_u64()].size.to_i32()-f.vars[a.to_u64()].size.to_i32()
+    if diff < 0 { return partial_copy_shadow(f,b,a,-off,big) }
+    if diff == 0 || off < 0 || off > diff { return false }
+    let byte = (if big { diff-off } else { off }).to_u32()
+    if sub_shadow(f,a,b,byte,false) { return true }
+    let w = original(f,b)
+    while def_code(f,w) == dcore.CPUI_PIECE {
+        let op = f.vars[w.to_u64()].def
+        let part = f.input(op,1)
+        let size = f.vars[part.to_u64()].size
+        if byte >= size { byte -= size; part = f.input(op,0) }
+        else if byte + f.vars[a.to_u64()].size > size { return false }
+        if byte == 0 && f.vars[part.to_u64()].size == f.vars[a.to_u64()].size { return from_copy(f,part,a) }
+        w = original(f,part)
+    }
+    false
+}
+
+fn Merge.related(m: Merge, id: u32) -> Vec<u32> {
+    let ids: Vec<u32> = [id]
+    for other in m.highs[id.to_u64()].overlaps { ids.push(other) }
+    ids
+}
+
+fn Merge.block_intersection(m: Merge, f: dcore.Funcdata, a: u32, b: u32, block: u32) -> bool {
+    for x in m.related(a) {
+        let p = m.highs[x.to_u64()].piece
+        for y in m.related(b) {
+            let q = m.highs[y.to_u64()].piece
+            let off = p.offset-m.highs[a.to_u64()].piece.offset-q.offset+m.highs[b.to_u64()].piece.offset
+            if off >= q.size || -off >= p.size { continue }
+            for v in m.highs[x.to_u64()].inst {
+                let c = f.cover(v)
+                if c.intersect_by_block(f,m.highs[b.to_u64()].cover,block) < 2 { continue }
+                for w in m.highs[y.to_u64()].inst {
+                    let d = f.cover(w)
+                    if d.intersect_by_block(f,m.highs[a.to_u64()].cover,block) < 2 || c.intersect_by_block(f,d,block) < 2 { continue }
+                    if p.size == q.size {
+                        if !copy_shadow(f,v,w) { return true }
+                    } else if !partial_copy_shadow(f,v,w,off,m.big) { return true }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn Merge.crosses_call(m: Merge, f: dcore.Funcdata, tied: u32, other: u32) -> bool {
+    if (m.highs[tied.to_u64()].flags & dcore.VN_PERSIST) != 0 { return false }
+    let v = f.vars[m.first_with(f,tied,dcore.VN_ADDRTIED).to_u64()]
+    if (v.flags & dcore.VN_NOLOCALALIAS) != 0 { return false }
+    for op in m.calls { if m.highs[other.to_u64()].cover.contain(f,op,2) { return true } }
+    for g in m.guards {
+        if g.space == v.space && g.first <= v.offset && v.offset <= g.last &&
+            m.highs[other.to_u64()].cover.contain(f,g.op,2) { return true }
+    }
+    false
+}
+
+pub fn Merge.intersection(mut m: Merge, f: dcore.Funcdata, a: u32, b: u32) -> bool {
+    if a == b { return false }
+    let key = (std.num.min(a,b).to_u64() << 32) | std.num.max(a,b).to_u64()
+    if m.cache.lookup(key) is .Some(value) { m.counts[0] += 1; return value }
+    m.update(f,a); m.update(f,b)
+    m.update_cover(f,a); m.update_cover(f,b)
+    let hit = false
+    for block in m.highs[a.to_u64()].cover.intersect_list(f,m.highs[b.to_u64()].cover,2) {
+        if m.block_intersection(f,a,b,block) { m.counts[1] += 1; hit = true; break }
+    }
+    let at = (m.highs[a.to_u64()].flags & dcore.VN_ADDRTIED) != 0
+    let bt = (m.highs[b.to_u64()].flags & dcore.VN_ADDRTIED) != 0
+    if !hit && at != bt {
+        hit = if at { m.crosses_call(f,a,b) } else { m.crosses_call(f,b,a) }
+        if hit { m.counts[2] += 1 }
+    }
+    m.cache.insert(key,hit)
+    hit
+}
+
+pub fn Merge.inflate_test(mut m: Merge, f: dcore.Funcdata, v: u32, high: u32) -> bool {
+    let a = m.high(v)
+    if a == NIL { return false }
+    m.update_cover(f,high); m.update_cover(f,a)
+    for other in m.related(a) {
+        let off = m.highs[other.to_u64()].piece.offset-m.highs[a.to_u64()].piece.offset
+        for w in m.highs[other.to_u64()].inst {
+            if other == a { if copy_shadow(f,w,v) { continue } }
+            else if partial_copy_shadow(f,w,v,off,m.big) { continue }
+            if f.cover(w).intersect(f,m.highs[high.to_u64()].internal) == 2 { m.counts[3] += 1; return true }
+        }
+    }
+    false
+}

@@ -1,0 +1,302 @@
+/// Ghidra action.cc. Replay one action from a captured Funcdata.
+namespace dmerge
+
+struct Reader { line: str, at: u64 = 0 }
+
+@overflow(wrap)
+fn Reader.number(mut r: Reader) -> u64 fails { MergeError } {
+    let value = 0u64
+    let start = r.at
+    while r.at < r.line.len {
+        let c = r.line.byte(r.at)
+        if c == 32 { break }
+        if c < 48 || c > 57 { fail MergeError.InvalidRecord }
+        value = value*10+(c-48).to_u64()
+        r.at += 1
+    }
+    if start == r.at { fail MergeError.InvalidRecord }
+    r.at += 1
+    value
+}
+
+fn Reader.small(mut r: Reader) -> u32 fails { MergeError } { r.number()?.to_u32() }
+
+fn Reader.list(mut r: Reader) -> Vec<u32> fails { MergeError } {
+    let n = r.small()?
+    let v: Vec<u32> = []
+    for _ in 0u32..n { v.push(r.small()?) }
+    v
+}
+
+fn Reader.graph(mut r: Reader, mut f: dcore.Funcdata, mut m: Merge, stage: u32) fails { MergeError } {
+    f.unique_base = r.number()?
+    m.next_time = r.small()?
+    m.big = r.small()? != 0
+    m.max_ref = r.small()?
+    m.max_dup = r.small()?
+    let blocks = r.small()?
+    let layout: Vec<Vec<u32>> = []
+    for _ in 0u32..blocks {
+        let start = r.number()?
+        let stop = r.number()?
+        let b = f.new_block(start,stop)
+        f.blocks[b.to_u64()].idom = r.small()?
+        f.blocks[b.to_u64()].pred = r.list()?
+        layout.push(r.list()?)
+    }
+    for b in 0u64..f.blocks.len() {
+        let pred = f.blocks[b].pred.clone()
+        for p in pred { f.blocks[p.to_u64()].succ.push(b.to_u32()) }
+    }
+    let n = r.small()?
+    let uses: Vec<Vec<u32>> = []
+    for _ in 0u32..n {
+        let space = r.small()?
+        let off = r.number()?
+        let size = r.small()?
+        let v = f.new_varnode(size,space,off)
+        f.vars[v.to_u64()].flags = r.small()?
+        let typ = r.small()?
+        let entry = r.small()?
+        let sym = r.small()?
+        let isolated = r.small()? != 0
+        let aggregate = r.small()? != 0
+        let offbits = r.small()?
+        let delta = if offbits == NIL { -1i32 } else { offbits.to_i32() }
+        m.nodes.push(Node { aggregate: aggregate, symbol_offset: delta, type_id: typ, entry: entry, symbol: sym, isolated: isolated })
+        uses.push(r.list()?)
+    }
+    let count = r.small()?
+    let args: Vec<Vec<u32>> = []
+    for _ in 0u32..count {
+        let pc = r.number()?
+        let time = r.small()?
+        let code = r.small()?.to_u8()
+        let flags = r.small()?
+        let addl = r.small()?
+        let out = r.small()?
+        let inputs = r.list()?
+        let id = f.new_op(inputs.len().to_u32(),pc)
+        f.op_set_opcode(id,code)
+        f.ops[id.to_u64()].seq.time = time
+        f.ops[id.to_u64()].flags = flags | dcore.OP_DEAD
+        f.ops[id.to_u64()].addl = addl
+        if out != NIL { f.op_set_output(id,out) }
+        m.read_facing.push(r.small()?)
+        m.def_facing.push(r.small()?)
+        let local: Vec<u32> = []
+        if (stage == 0 || stage == 9) && out != NIL && (flags & dcore.OP_CALL) == 0 {
+            for _ in 0u64..(inputs.len()+1) { local.push(r.small()?) }
+        }
+        m.local_types.push(move local)
+        args.push(move inputs)
+    }
+    for v in 0u64..uses.len() {
+        for op in uses[v] {
+            if op >= count { fail MergeError.InvalidRecord }
+            let slot = for j in 0u64..args[op.to_u64()].len() {
+                if args[op.to_u64()][j] == v.to_u32() && f.input(op,j.to_u32()) == NIL { break j.to_u32() }
+            } else { NIL }
+            if slot == NIL { fail MergeError.InvalidRecord }
+            f.op_set_input(op,v.to_u32(),slot)
+        }
+    }
+    for b in 0u64..layout.len() {
+        for op in layout[b] { f.op_insert_end(op,b.to_u32()) }
+    }
+    if count != 0 {
+        f.alive.first = 0
+        f.alive.last = count-1
+        for i in 0u32..count {
+            f.ops[i.to_u64()].bank_prev = if i == 0 { NIL } else { i-1 }
+            f.ops[i.to_u64()].bank_next = if i+1 == count { NIL } else { i+1 }
+        }
+    }
+    m.calls = r.list()?
+    let guards = r.small()?
+    for _ in 0u32..guards {
+        let op = r.small()?
+        let space = r.small()?
+        let first = r.number()?
+        let last = r.number()?
+        m.guards.push(StoreGuard { op: op, space: space, first: first, last: last })
+    }
+    m.copy_trims = r.list()?
+    m.partial_roots = r.list()?
+}
+
+@overflow(wrap)
+fn Reader.variables(mut r: Reader, f: dcore.Funcdata, mut m: Merge) -> Vec<Vec<u32>> fails { MergeError } {
+    let count = r.small()?
+    let ids: Vec<u32> = []
+    if count > 0 { m.assign_high(f) }
+    for _ in 0u32..count {
+        let num = r.small()?
+        let classes = r.small()?
+        let sym = r.small()?
+        let off = r.small()?.to_i32()
+        let isolated = r.small()? != 0
+        let group = r.small()?
+        let pos = r.small()?.to_i32()
+        let h = NIL
+        for _ in 0u32..num {
+            let v = r.small()?
+            let cl = r.small()?
+            if h == NIL { h = v }
+            else {
+                m.highs[v.to_u64()].inst.clear()
+                m.highs[h.to_u64()].inst.push(v)
+            }
+            m.nodes[v.to_u64()].high = h
+            m.nodes[v.to_u64()].merge_group = cl
+        }
+        ids.push(h)
+        m.highs[h.to_u64()].classes = classes
+        m.highs[h.to_u64()].symbol = sym
+        m.highs[h.to_u64()].symbol_offset = off
+        m.highs[h.to_u64()].isolated = isolated
+        if group != NIL {
+            while m.groups.len() <= group.to_u64() { m.groups.push(VariableGroup {}) }
+            m.add_piece(group,h,pos)?
+        }
+    }
+    for id in ids {
+        let spans = r.small()?
+        if spans == NIL { continue }
+        for _ in 0u32..spans {
+            let block = r.small()?
+            let start = r.small()?
+            let stop = r.small()?
+            m.highs[id.to_u64()].internal.spans.push(dcore.CoverBlock { block: block, start: start, stop: stop })
+        }
+        m.highs[id.to_u64()].dirty &= ~COVER
+    }
+    let multi: Vec<Vec<u32>> = []
+    let n = r.small()?
+    for _ in 0u32..n { multi.push(r.list()?) }
+    let types = r.small()?
+    m.type_order = Vec.filled(types.to_u64(),0u32)
+    m.stripped = Vec.filled(types.to_u64(),0u32)
+    m.enum_type = Vec.filled(types.to_u64(),false)
+    m.partial_type = Vec.filled(types.to_u64(),false)
+    for _ in 0u32..types {
+        let id = r.small()?.to_u64()
+        m.type_order[id] = r.small()?
+        m.stripped[id] = r.small()?
+        m.enum_type[id] = r.small()? != 0
+        m.partial_type[id] = r.small()? != 0
+    }
+    multi
+}
+
+pub fn Merge.apply(mut m: Merge, mut f: dcore.Funcdata, stage: u32, entries: Vec<Vec<u32>>) fails { MergeError } {
+    match stage {
+        0 => { for n in 1u32..13 { m.apply(mut f,n,entries)? } },
+        1 => m.assign_high(f),
+        2 => m.merge_required(mut f)?,
+        3 => m.mark_explicit(mut f),
+        4 => m.mark_implied(mut f),
+        5 => { let _ = m.merge_multi_entry(f,entries)? },
+        6 => m.merge_opcode(f,dcore.CPUI_COPY)?,
+        7 => m.process_copy_trims(mut f)?,
+        8 => m.mark_indirect_only(mut f),
+        9 => m.merge_adjacent(f)?,
+        10 => m.merge_by_datatype(f)?,
+        11 => m.hide_shadows(mut f),
+        12 => m.mark_internal_copies(mut f)?,
+        _ => fail MergeError.InvalidRecord,
+    }
+}
+
+fn field(mut out: std.bytes.Bytes, id: u32) {
+    out.push_str(".")
+    out.push_u64(id.to_u64())
+}
+
+fn dump(mut m: Merge, f: dcore.Funcdata, mut out: std.bytes.Bytes) {
+    for i in 0u64..f.vars.len() {
+        let v = f.vars[i]
+        if v.gone || (v.flags & dcore.VN_ANNOTATION) != 0 { continue }
+        let h = m.high(i.to_u32())
+        let k = h.to_u64()
+        out.push_str(" V"); out.push_u64(i)
+        field(mut out,v.flags & (dcore.VN_EXPLICT | dcore.VN_IMPLIED | dcore.VN_INDIRECTONLY | dcore.VN_PROTO_PARTIAL))
+        if m.highs[k].inst[0] != i.to_u32() { continue }
+        m.update(f,h)
+        m.update_cover(f,h)
+        out.push_str(" H"); out.push_u64(m.highs[k].name_rep.to_u64())
+        field(mut out,m.highs[k].type_rep)
+        field(mut out,m.highs[k].type_id)
+        for w in m.highs[k].inst {
+            out.push_str(","); out.push_u64(w.to_u64())
+            field(mut out,m.nodes[w.to_u64()].merge_group)
+        }
+        for span in m.highs[k].cover.spans {
+            out.push_str("/"); out.push_u64(span.block.to_u64())
+            field(mut out,span.start); field(mut out,span.stop)
+        }
+        let p = m.highs[k].piece
+        if p.group != NIL {
+            out.push_str("+"); out.push_u64(p.offset.to_u64())
+            field(mut out,m.groups[p.group.to_u64()].size.to_u32())
+        }
+    }
+    for b in 0u64..f.blocks.len() {
+        out.push_str(" B"); out.push_u64(b)
+        let op = f.blocks[b].first
+        while op != NIL {
+            let p = f.ops[op.to_u64()]
+            out.push_str(" O"); out.push_u64(op.to_u64())
+            out.push_str("."); out.push_u64(p.seq.pc)
+            field(mut out,p.code.to_u32())
+            field(mut out,if (p.flags & dcore.OP_NONPRINTING) != 0 { 1 } else { 0 })
+            field(mut out,p.out)
+            if p.out != NIL {
+                let v = f.vars[p.out.to_u64()]
+                field(mut out,v.space)
+                out.push_str("."); out.push_u64(v.offset)
+                field(mut out,v.size)
+            }
+            for j in 0u32..p.n_ins {
+                out.push_str(","); out.push_u64(f.input(op,j).to_u64())
+            }
+            op = p.next
+        }
+    }
+    out.push_str("\n")
+}
+
+fn replay(line: str, mut out: std.bytes.Bytes, mut counts: Vec<u64>) fails { MergeError } {
+    let r = Reader { line: line.clone() }
+    let stage = r.small()?
+    let code = r.small()?
+    let unique = r.small()?
+    let f = dcore.Funcdata.new(0,code,unique)
+    let m = Merge {}
+    r.graph(mut f,mut m,stage)?
+    let entries = r.variables(f,mut m)?
+    if r.at != line.len+1 { fail MergeError.InvalidRecord }
+    m.apply(mut f,stage,entries)?
+    dump(mut m,f,mut out)
+    for i in 0u64..counts.len() { counts[i] += m.counts[i] }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio } {
+        try {
+            let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
+            let out = std.bytes.Bytes.new()
+            let counts = Vec.filled(48,0u64)
+            for line in input.lines() {
+                if line.is_empty() { continue }
+                try { replay(line,mut out,mut counts)? } catch { err => out.push_str("ERROR ${err}\n") }
+                if out.len() > 65536 { std.sys.Stdio.write_out(out)?; out.clear() }
+            }
+            out.push_str("COUNTS")
+            for value in counts { out.push_str(" "); out.push_u64(value) }
+            out.push_str("\n")
+            std.sys.Stdio.write_out(out)?
+            0
+        } catch { _ => 2 }
+    }
+}

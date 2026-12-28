@@ -1,0 +1,7 @@
+/// Ghidra variable.cc, merge.cc and varmap.cc.
+Package {
+    name: "dmerge"
+    src: "."
+    deps: [Dep { name: "dcore", caps: [.Fs, .Env, .Stdio] }, Dep { name: "dtypes", caps: [] }]
+    caps: [.Fs, .Env, .Stdio]
+}
