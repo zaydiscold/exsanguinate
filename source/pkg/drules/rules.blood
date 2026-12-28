@@ -1,0 +1,77 @@
+/// RuleEarlyRemoval and RuleTermOrder from ruleaction.cc.
+namespace drules
+
+pub fn lookup(name: str) -> Option<Rule> {
+    match name {
+        "RuleEarlyRemoval" => .Some(Rule.new(name, [], early_removal)),
+        "RuleTermOrder" => .Some(Rule.new(name, [11, 12, 19, 21, 22, 26, 27, 28, 32, 38, 39, 40, 41, 42, 47, 49], term_order)),
+        "RuleSelectCse" => .Some(Rule.new(name, [63, 31], select_cse)),
+        "RuleCollectTerms" => .Some(Rule.new(name, [19], collect_terms)),
+        "RulePullsubMulti" => .Some(Rule.new(name, [63], pull_multi)),
+        "RulePullsubIndirect" => .Some(Rule.new(name, [63], pull_indirect)),
+        "RulePushMulti" => .Some(Rule.new(name, [60], push_multi)),
+        "RuleSborrow" => .Some(Rule.new(name, [23], signed_overflow)),
+        "RuleScarry" => .Some(Rule.new(name, [22], signed_overflow)),
+        "RuleIntLessEqual" => .Some(Rule.new(name, [16, 14], int_less_equal)),
+        "RuleTrivialArith" => .Some(Rule.new(name, [12, 13, 15, 38, 39, 40, 11, 14, 16, 26, 27, 28, 41, 42, 43, 44], trivial_arith)),
+        "RuleTrivialBool" => .Some(Rule.new(name, [39, 40, 38], trivial_bool)),
+        "RuleTrivialShift" => .Some(Rule.new(name, [29, 30, 31], trivial_shift)),
+        "RuleSignShift" => .Some(Rule.new(name, [30], sign_shift)),
+        "RuleTestSign" => .Some(Rule.new(name, [31], sign_shift)),
+        "RuleIdentityEl" => .Some(Rule.new(name, [19, 26, 28, 38, 40, 32], identity)),
+        "RuleOrMask" => .Some(Rule.new(name, [28], or_mask)),
+        "RuleAndMask" => .Some(Rule.new(name, [27], and_mask)),
+        "RuleOrConsume" => .Some(Rule.new(name, [28, 26], or_consume)),
+        "RuleOrCollapse" => .Some(Rule.new(name, [28], or_collapse)),
+        "RuleAndOrLump" => .Some(Rule.new(name, [27, 28, 26], lump)),
+        "RuleShiftBitops" => .Some(Rule.new(name, [29, 30, 63, 32], shift_bitops)),
+        "RuleRightShiftAnd" => .Some(Rule.new(name, [30, 31], right_shift_and)),
+        "RuleNotDistribute" => .Some(Rule.new(name, [37], not_distribute)),
+        "RuleHighOrderAnd" => .Some(Rule.new(name, [27], high_order_and)),
+        "RuleAndDistribute" => .Some(Rule.new(name, [27], and_distribute)),
+        "RuleAndCommute" => .Some(Rule.new(name, [27], and_commute)),
+        "RuleAndPiece" => .Some(Rule.new(name, [27], and_piece)),
+        "RuleAndZext" => .Some(Rule.new(name, [27], and_zext)),
+        "RuleAndCompare" => .Some(Rule.new(name, [11, 12], and_compare)),
+        "RuleDoubleSub" => .Some(Rule.new(name, [63], double_sub)),
+        "RuleDoubleShift" => .Some(Rule.new(name, [29, 30, 32], double_shift)),
+        "RuleDoubleArithShift" => .Some(Rule.new(name, [31], double_arith)),
+        "RuleConcatShift" => .Some(Rule.new(name, [30, 31], concat_shift)),
+        "RuleLeftRight" => .Some(Rule.new(name, [30, 31], left_right)),
+        "RuleShiftCompare" => .Some(Rule.new(name, [11, 12], shift_compare)),
+        "RuleShift2Mult" => .Some(Rule.new(name, [29], shift_mult)),
+        "RuleShiftPiece" => .Some(Rule.new(name, [28, 26, 19], shift_piece)),
+        "RuleMultiCollapse" => .Some(Rule.new(name, [60], multi_collapse)),
+        "RuleIndirectCollapse" => .Some(Rule.new(name, [61], indirect_collapse)),
+        "Rule2Comp2Mult" => .Some(Rule.new(name, [24], normalize_arith)),
+        "RuleSub2Add" => .Some(Rule.new(name, [20], normalize_arith)),
+        "RuleCarryElim" => .Some(Rule.new(name, [21], normalize_arith)),
+        "RuleBxor2NotEqual" => .Some(Rule.new(name, [38], normalize_arith)),
+        "RuleLess2Zero" => .Some(Rule.new(name, [15], less_zero)),
+        "RuleLessEqual2Zero" => .Some(Rule.new(name, [16], less_zero)),
+        "RuleSLess2Zero" => .Some(Rule.new(name, [13], sless_zero)),
+        "RuleEqual2Zero" => .Some(Rule.new(name, [11, 12], equal_zero)),
+        "RuleEqual2Constant" => .Some(Rule.new(name, [11, 12], equal_constant)),
+        "RuleThreeWayCompare" => .Some(Rule.new(name, [13, 14, 11, 12], three_way)),
+        "RuleXorCollapse" => .Some(Rule.new(name, [11, 12], xor_collapse)),
+        "RuleAddMultCollapse" => .Some(Rule.new(name, [19, 32], lump)),
+        "RuleCollapseConstants" => .Some(Rule.new(name, [], collapse_constants)),
+        _ => .None,
+    }
+}
+
+fn early_removal(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
+    let p = f.ops[op.to_u64()]
+    if (p.flags & (dcore.OP_CALL | dcore.OP_INDIRECT_SOURCE)) != 0 || p.out == NIL { return .Ok(0) }
+    let v = f.vars[p.out.to_u64()]
+    if !v.has_no_descend() || (v.flags & (dcore.VN_AUTOLIVE_HOLD | dcore.VN_ADDRFORCE)) != 0 { return .Ok(0) }
+    if v.space != dcore.JOIN_SPACE && !f.dead_removal_allowed_seen(v.space) { return .Ok(0) }
+    f.op_destroy(op)
+    .Ok(1)
+}
+
+fn term_order(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
+    if !f.vars[f.input(op, 0).to_u64()].is_constant() || f.vars[f.input(op, 1).to_u64()].is_constant() { return .Ok(0) }
+    f.op_swap_input(op, 0, 1)
+    .Ok(1)
+}

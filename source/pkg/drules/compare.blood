@@ -1,0 +1,230 @@
+/// RuleLess2Zero through RuleThreeWayCompare and RuleCollapseConstants from ruleaction.cc.
+namespace drules
+
+fn less_zero(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
+    let left = arg(f, op, 0).is_constant()
+    let v = arg(f, op, if left { 0 } else { 1 })
+    if !v.is_constant() || (v.offset != 0 && v.offset != dcore.calc_mask(v.size)) { return .Ok(0) }
+    let le = code(f, op) == 16
+    if ((v.offset == 0) == left) == le { copy_const(mut f, op, 1, if le { 1 } else { 0 }) }
+    else { f.op_set_opcode(op, if le { 11 } else { 12 }) }
+    .Ok(1)
+}
+
+fn hi_bit(f: dcore.Funcdata, op: u32) -> u32 {
+    let c = code(f, op)
+    if c != 19 && c != 26 && c != 28 { return NIL }
+    let x = arg(f, op, 0)
+    let m = dcore.calc_mask(x.size)
+    let sign = m ^ (m >> 1)
+    let y = arg(f, op, 1)
+    if (x.nzmask != sign && (x.nzmask & sign) != 0) || (y.nzmask != sign && (y.nzmask & sign) != 0) { return NIL }
+    if x.nzmask == sign { f.input(op, 0) } else if y.nzmask == sign { f.input(op, 1) } else { NIL }
+}
+
+fn sless_zero(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
+    let side = if arg(f, op, 0).is_constant() { 1u32 } else { 0u32 }
+    let k = arg(f, op, 1 - side)
+    let v = arg(f, op, side)
+    if !v.is_written() || !constant(k, if side == 1 { dcore.calc_mask(k.size) } else { 0 }) { return .Ok(0) }
+    let hi = hi_bit(f, v.def)
+    if hi != NIL {
+        let size = f.vars[hi.to_u64()].size
+        f.op_set_input(op, hi, side)
+        f.op_set_opcode(op, if side == 1 { 11 } else { 12 })
+        if side == 1 { put(mut f, op, 0, size, 0) }
+        return .Ok(1)
+    }
+    let c = code(f, v.def)
+    if c != 63 && c != 25 && c != 27 && c != 62 && c != 29 { return .Ok(0) }
+    let id = f.input(v.def, 0)
+    let x = f.vars[id.to_u64()]
+    if x.is_free() { return .Ok(0) }
+    if c == 63 {
+        if x.size > 8 || v.size.to_u64() + arg(f, v.def, 1).offset != x.size.to_u64() { return .Ok(0) }
+    } else if c == 25 { side = 1 - side }
+    else if c == 27 {
+        let m = arg(f, v.def, 1)
+        if f.lone_descend(f.input(op, side)) == NIL || !m.is_constant() || ((m.offset >> ((8 * x.size.to_u64() - 1) & 63)) & 1) == 0 { return .Ok(0) }
+        f.op_set_input(op, id, side)
+        return .Ok(1)
+    } else if c == 29 {
+        if side != 1 || !constant(arg(f, v.def, 1), k.size.to_u64() * 8 - 1) ||
+            !x.is_written() || (f.ops[x.def.to_u64()].flags & dcore.OP_BOOLOUTPUT) == 0 { return .Ok(0) }
+        unary(mut f, op, 37, id)
+        return .Ok(1)
+    }
+    f.op_set_input(op, id, side)
+    put(mut f, op, 1 - side, x.size, if side == 1 { dcore.calc_mask(x.size) } else { 0 })
+    .Ok(1)
+}
+
+fn equal_zero(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
+    let side = if constant(arg(f, op, 0), 0) { 1u32 } else { 0u32 }
+    if !constant(arg(f, op, 1 - side), 0) { return .Ok(0) }
+    let d = arg(f, op, side).def
+    if code(f, d) != 19 { return .Ok(0) }
+    for id in f.descendants(f.input(op, side)) {
+        if (f.ops[id.to_u64()].flags & dcore.OP_BOOLOUTPUT) == 0 { return .Ok(0) }
+    }
+    let v = arg(f, d, 1)
+    let pos = f.input(d, 0)
+    let other = NIL
+    if v.is_constant() { other = f.new_constant(v.size, 0u64.wrapping_sub(v.offset) & dcore.calc_mask(v.size)) }
+    else {
+        let neg = arg(f, d, 0).def
+        if code(f, neg) == 32 { pos = f.input(d, 1) }
+        else if code(f, v.def) == 32 { neg = v.def }
+        else { return .Ok(0) }
+        other = f.input(neg, 0)
+        if !constant(arg(f, neg, 1), dcore.calc_mask(arg(f, neg, 0).size)) { return .Ok(0) }
+    }
+    if !known(f.vars[pos.to_u64()]) || !known(f.vars[other.to_u64()]) { return .Ok(0) }
+    f.op_set_input(op, pos, 0)
+    f.op_set_input(op, other, 1)
+    .Ok(1)
+}
+
+@overflow(wrap)
+fn equal_constant(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
+    let lhs = arg(f, op, 0)
+    let k = arg(f, op, 1)
+    if !k.is_constant() || !lhs.is_written() { return .Ok(0) }
+    let value = match code(f, lhs.def) {
+        19 => {
+            let y = arg(f, lhs.def, 1)
+            if !y.is_constant() { return .Ok(0) }
+            (k.offset - y.offset) & dcore.calc_mask(k.size)
+        },
+        32 => {
+            let y = arg(f, lhs.def, 1)
+            if !constant(y, dcore.calc_mask(y.size)) { return .Ok(0) }
+            (0 - k.offset) & y.offset
+        },
+        25 => ~k.offset & dcore.calc_mask(lhs.size),
+        _ => return .Ok(0),
+    }
+    let a = f.input(lhs.def, 0)
+    let x = f.vars[a.to_u64()]
+    if x.is_free() { return .Ok(0) }
+    for id in f.descendants(f.input(op, 0)) {
+        if id == op { continue }
+        let c = code(f, id)
+        if (c != 11 && c != 12) || !arg(f, id, 1).is_constant() { return .Ok(0) }
+    }
+    f.op_set_input(op, a, 0)
+    put(mut f, op, 1, x.size, value)
+    .Ok(1)
+}
+
+fn negative_one(v: dcore.Varnode) -> bool { constant(v, dcore.calc_mask(v.size)) }
+
+fn detect_three_way(f: dcore.Funcdata, op: u32) -> Option<(u32, bool)> {
+    let a = arg(f, op, 0).def
+    let b = arg(f, op, 1).def
+    let partial = false
+    if negative_one(arg(f, op, 1)) {
+        if code(f, a) != 19 { return .None }
+        b = arg(f, a, 1).def
+        a = arg(f, a, 0).def
+    } else if code(f, b) == 17 {
+        if code(f, a) == 19 {
+            if !negative_one(arg(f, a, 1)) { return .None }
+            a = arg(f, a, 0).def
+        } else { partial = true }
+    } else if code(f, b) == 19 && negative_one(arg(f, b, 1)) {
+        b = arg(f, b, 0).def
+    } else { return .None }
+    if code(f, a) != 17 || code(f, b) != 17 { return .None }
+    let lt = arg(f, a, 0).def
+    let le = arg(f, b, 0).def
+    let c = code(f, lt)
+    if c != 13 && c != 15 && c != 43 { let tmp = lt; lt = le; le = tmp; c = code(f, lt) }
+    if c != 13 && c != 15 && c != 43 { return .None }
+    let two = code(f, le) == c
+    if (two && c == 43) || (!two && code(f, le) != c + 1) { return .None }
+    let swap = false
+    for i in 0u32..2 {
+        if f.input(lt, i) == f.input(le, i) { continue }
+        let x = arg(f, lt, i)
+        let y = arg(f, le, i)
+        if !x.is_constant() || !y.is_constant() { return .None }
+        if two && x.offset != y.offset {
+            if y.offset.wrapping_add(1) == x.offset { swap = i == 1 }
+            else if x.offset.wrapping_add(1) == y.offset { swap = i == 0 }
+            else { return .None }
+            two = false
+        } else if i == 1 { return .None }
+    }
+    if two { return .None }
+    .Some((if swap { le } else { lt }, partial))
+}
+
+fn three_way(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
+    let slot = if arg(f, op, 0).is_constant() { 0u32 } else { 1u32 }
+    let v = arg(f, op, slot)
+    let d = arg(f, op, 1 - slot).def
+    if !v.is_constant() || code(f, d) != 19 { return .Ok(0) }
+    let form = if v.offset <= 2 { v.offset.to_u32() + 1 } else if negative_one(v) { 0u32 } else { return .Ok(0) }
+    let .Some(pair) = detect_three_way(f, d) else { return .Ok(0) }
+    if pair.1 {
+        if form == 0 { return .Ok(0) }
+        form -= 1
+    }
+    form = form * 8 + 4 * slot + (match code(f, op) { 14 => 1u32, 11 => 2u32, 12 => 3u32, _ => 0u32 })
+    let c = code(f, pair.0)
+    let x = f.input(pair.0, 0)
+    let y = f.input(pair.0, 1)
+    for id in [x, y] {
+        let vn = f.vars[id.to_u64()]
+        if !vn.is_constant() && vn.is_free() { return .Ok(0) }
+    }
+    let effect = match form {
+        1 | 21 | 4 | 16 => {
+            f.op_set_opcode(op, if form == 1 || form == 21 { 11 } else { 12 })
+            put(mut f, op, 0, 1, 0)
+            put(mut f, op, 1, 1, 0)
+            return .Ok(1)
+        },
+        2 | 5 | 6 | 12 => (c, y, x),
+        13 | 19 | 20 | 23 => (c + 1, y, x),
+        8 | 17 | 18 | 22 => (c, x, y),
+        0 | 3 | 7 | 9 => (c + 1, x, y),
+        10 | 14 => (if c == 43 { 41u8 } else { 11u8 }, y, x),
+        11 | 15 => (if c == 43 { 42u8 } else { 12u8 }, y, x),
+        _ => return .Ok(0),
+    }
+    f.op_set_opcode(op, effect.0)
+    f.op_set_input(op, effect.1, 0)
+    f.op_set_input(op, effect.2, 1)
+    .Ok(1)
+}
+
+fn collapse_value(f: dcore.Funcdata, op: u32) -> Option<u64> {
+    let p = f.ops[op.to_u64()]
+    if (p.flags & (dcore.OP_UNARY | dcore.OP_BINARY)) == 0 { return .None }
+    let x = arg(f, op, 0)
+    let y = if p.n_ins < 2 { 0u64 } else { arg(f, op, 1).offset }
+    let size = dst(f, op).size
+    let c = p.code.to_u64()
+    if c == 63 { return .Some(drange.pcode_right(x.offset, 8 * (y & 255)) & dcore.calc_mask(size)) }
+    if c == 72 { return .Some(x.offset.popcount()) }
+    if c == 73 && x.size > 8 { return .Some(x.offset.leading_zeros() + 8 * (x.size.to_u64() - 8)) }
+    if c < 41 || c > 59 { return sleigh.evaluate(c, size.to_u64(), std.num.min(x.size.to_u64(), 8u64), x.offset, y, 0) }
+    if c == 54 { return .Some(drange.FloatFormat.new(size.to_i64())?.op_int2float(x.offset, x.size.to_i64())) }
+    let format = drange.FloatFormat.new(x.size.to_i64())?
+    if c == 55 { return .Some(format.op_float2float(x.offset, drange.FloatFormat.new(size.to_i64())?)) }
+    if c == 56 { return .Some(format.op_trunc(x.offset, size.to_i64())) }
+    if p.n_ins == 2 { format.binary(c, x.offset, y) } else { format.unary(c, x.offset) }
+}
+
+fn collapse_constants(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
+    if !collapsible(f, op) { return .Ok(0) }
+    let .Some(value) = collapse_value(f, op) else {
+        f.ops[op.to_u64()].flags |= dcore.OP_NOCOLLAPSE
+        return .Ok(0)
+    }
+    let size = dst(f, op).size
+    copy_const(mut f, op, size, value)
+    .Ok(1)
+}

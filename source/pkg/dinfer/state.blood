@@ -1,0 +1,92 @@
+/// Ghidra varnode.hh, funcdata_op.cc and typeop.cc. Per-function type state.
+namespace dinfer
+
+const NIL: u32 = dcore.NIL
+
+@derive(Copy)
+pub struct Space {
+    pub word: u32 = 1
+    pub address_size: u32 = 8
+    pub contained: u32 = NIL
+    pub truncated: bool = false
+}
+
+pub struct Types {
+    pub factory: dtypes.TypeFactory
+    pub current: Vec<u32> = []
+    pub temp: Vec<u32> = []
+    pub spaces: Map<u32, Space> = Map.new()
+    pub bases: Map<u32, u32> = Map.new()
+    pub started: bool = true
+    pub passes: u32 = 0
+    pub exceeded: bool = false
+    pub return_type: u32 = NIL
+    pub return_locked: bool = false
+    pub symbols: Map<u32, (u32, i32)> = Map.new()
+    pub high: Map<u32, u32> = Map.new()
+    pub pool_types: Map<u32, u32> = Map.new()
+    pub calls: Map<u32, dtypes.Prototype> = Map.new()
+    pub resolutions: Map<u64, u32> = Map.new()
+    pub strategy: dtypes.CastStrategy = .C
+    pub funcptr_align: u32 = 0
+    pub locked_equates: Map<u32, bool> = Map.new()
+    pub readonly_strings: Map<(u32, u64), bool> = Map.new()
+    pub consumed: Map<u64, u32> = Map.new()
+    pub return_consumed: u32 = 0
+}
+
+pub fn Types.new(move factory: dtypes.TypeFactory) -> Types {
+    Types { factory: move factory }
+}
+
+pub fn Types.sync(mut t: Types, f: dcore.Funcdata) fails { dtypes.TypeError } {
+    while t.current.len() < f.vars.len() {
+        let width = f.vars[t.current.len()].size
+        let id = t.factory.get_base(width.to_i32(), .Unknown)?
+        t.current.push(id)
+        t.temp.push(id)
+    }
+}
+
+fn Types.meta(t: Types, vn: u32) -> dtypes.Meta {
+    t.factory.get(t.current[vn.to_u64()]).meta
+}
+
+fn Types.space(t: Types, f: dcore.Funcdata, op: u32) -> Space {
+    t.spaces.lookup(arg(f, op, 0).offset.to_u32()) ?? Space {}
+}
+
+fn arg(f: dcore.Funcdata, op: u32, slot: u32) -> dcore.Varnode {
+    f.vars[f.input(op, slot).to_u64()]
+}
+
+fn output(f: dcore.Funcdata, op: u32) -> u32 { f.ops[op.to_u64()].out }
+fn code(f: dcore.Funcdata, op: u32) -> u8 { if op == NIL { 0 } else { f.ops[op.to_u64()].code } }
+fn held(v: dcore.Varnode) -> bool { (v.flags & (dcore.VN_AUTOLIVE_HOLD | dcore.VN_ADDRFORCE)) != 0 }
+fn base(v: dcore.Varnode) -> bool { (v.flags & dcore.VN_SPACEBASE) != 0 }
+
+@overflow(wrap)
+fn signed(value: u64, width: u32) -> i64 {
+    let shift = (8 - std.num.min(8u32, width)) * 8
+    (value << shift).to_i64() >> shift.to_i64()
+}
+
+fn before(mut f: dcore.Funcdata, follow: u32, opc: u8, a: u32, b: u32, c: u32) -> u32 {
+    let pc = f.ops[follow.to_u64()].seq.pc
+    let op = f.new_op(if c == NIL { 2 } else { 3 }, pc)
+    f.op_set_opcode(op, opc)
+    let width = f.vars[a.to_u64()].size
+    let out = f.new_unique_out(width, op)
+    f.op_set_input(op, a, 0)
+    f.op_set_input(op, b, 1)
+    if c != NIL { f.op_set_input(op, c, 2) }
+    f.op_insert_before(op, follow)
+    out
+}
+
+fn through_parent(dt: dtypes.TypeFactory, id: u32) -> bool {
+    let p = dt.get(id)
+    p.kind == .PointerRel && !p.has(dtypes.HAS_STRIPPED) &&
+        (dt.get(p.component).meta != .Struct || dt.get(p.component).size == 0) &&
+        p.offset >= 0 && p.offset < dt.get(p.parent).size
+}

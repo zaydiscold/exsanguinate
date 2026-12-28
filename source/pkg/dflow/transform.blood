@@ -1,0 +1,114 @@
+/// TransformManager, TransformVar and TransformOp from transform.cc.
+namespace dflow
+
+@derive(Copy)
+struct TransformVar {
+    old: u32 = NIL
+    size: u32
+    offset: u64 = 0
+    result: u32 = NIL
+    def: u32 = NIL
+    iop: bool = false
+}
+
+struct TransformOp {
+    op: u32
+    c: u8
+    out: u32
+    inputs: Vec<u32>
+    result: u32 = NIL
+    remove: bool
+}
+
+struct TransformManager {
+    vars: Vec<TransformVar>
+    ops: Vec<TransformOp>
+    index: Vec<u32>
+    work: Vec<u32>
+    width: u32
+    low: u32
+    terminals: u32 = 0
+}
+
+fn TransformManager.new(f: dcore.Funcdata, width: u32, low: u32) -> TransformManager {
+    let t = TransformManager { vars: [], ops: [], index: [], work: [], width: width, low: low }
+    for _ in 0u64..f.vars.len() { t.index.push(NIL) }
+    t
+}
+
+fn TransformManager.add(mut t: TransformManager, x: TransformVar) -> u32 {
+    let id = t.vars.len().to_u32()
+    t.vars.push(x)
+    id
+}
+
+fn TransformManager.constant(mut t: TransformManager, size: u32, val: u64) -> u32 {
+    t.add(TransformVar { size: size, offset: val })
+}
+
+fn TransformManager.original(mut t: TransformManager, f: dcore.Funcdata, id: u32) -> u32 {
+    let v = f.vars[id.to_u64()]
+    if v.is_constant() { return t.constant(v.size, v.offset) }
+    if v.space == dcore.IOP_SPACE { return t.add(TransformVar { size: v.size, offset: v.offset, iop: true }) }
+    t.add(TransformVar { old: id, result: id, size: v.size })
+}
+
+fn TransformManager.plan(mut t: TransformManager, op: u32, c: u8, out: u32, move ins: Vec<u32>, remove: bool) -> u32 {
+    let j = t.ops.len().to_u32()
+    t.ops.push(TransformOp { op: op, c: c, out: out, inputs: move ins, remove: remove })
+    if out != NIL { t.vars[out.to_u64()].def = j } else { t.terminals += 1 }
+    j
+}
+
+fn TransformManager.apply(mut t: TransformManager, mut f: dcore.Funcdata) -> Result<u32, drules.Unsupported> {
+    for op in t.ops {
+        for x in op.inputs { if x == NIL { return .Err(.Record) } }
+        if op.out == NIL && op.inputs.len() > f.ops[op.op.to_u64()].n_ins.to_u64() { return .Err(.Record) }
+    }
+    for i in 0u64..t.ops.len() {
+        let old = t.ops[i].op
+        let p = f.ops[old.to_u64()]
+        let n = t.ops[i].inputs.len().to_u32()
+        let c = t.ops[i].c
+        let dest = t.ops[i].out
+        if dest == NIL {
+            t.ops[i].result = old
+            f.op_set_opcode(old, c)
+            while f.ops[old.to_u64()].n_ins > n {
+                let pos = f.ops[old.to_u64()].n_ins - 1
+                f.op_remove_input(old, pos)
+            }
+            for j in 0u32..n { f.op_unset_input(old, j) }
+        } else {
+            let op = f.new_op(n, p.seq.pc)
+            t.ops[i].result = op
+            f.op_set_opcode(op, c)
+            let x = t.vars[dest.to_u64()]
+            let result = NIL
+            if x.old != NIL && t.low != 0 && f.vars[x.old.to_u64()].space != f.unique_space {
+                let v = f.vars[x.old.to_u64()]
+                result = f.new_varnode_out(x.size, v.space, v.offset + x.offset, op)
+            } else { result = f.new_unique_out(x.size, op) }
+            t.vars[dest.to_u64()].result = result
+            if c == 60 { f.op_insert_begin(op, p.parent) } else { f.op_insert_before(op, old) }
+            if c == 61 && (p.flags & dcore.OP_INDIRECT_CREATION) != 0 {
+                f.ops[op.to_u64()].flags |= dcore.OP_INDIRECT_CREATION
+                f.vars[result.to_u64()].flags |= dcore.VN_INDIRECT_CREATION
+            }
+        }
+    }
+    for j in 0u64..t.vars.len() {
+        let x = t.vars[j]
+        if x.result == NIL {
+            t.vars[j].result = if x.iop { f.new_varnode(x.size, dcore.IOP_SPACE, x.offset) }
+                else { f.new_constant(x.size, x.offset) }
+        }
+    }
+    for op in t.ops {
+        if op.remove && (f.ops[op.op.to_u64()].flags & dcore.OP_DEAD) == 0 { f.op_destroy(op.op) }
+    }
+    for op in t.ops {
+        for i in 0u64..op.inputs.len() { f.op_set_input(op.result, t.vars[op.inputs[i].to_u64()].result, i.to_u32()) }
+    }
+    .Ok(1)
+}

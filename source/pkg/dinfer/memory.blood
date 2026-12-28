@@ -1,0 +1,64 @@
+/// Ghidra ruleaction.cc. RuleLoadVarnode and RuleStoreVarnode.
+namespace dinfer
+
+fn Types.correct_base(t: Types, v: dcore.Varnode, id: u32, space: u32) -> u32 {
+    if !base(v) { return NIL }
+    if v.is_constant() { return space }
+    if !v.is_input() { return NIL }
+    let target = t.bases.lookup(id) ?? NIL
+    let .Some(info) = t.spaces.lookup(target) else { return NIL }
+    if info.contained == space { target } else { NIL }
+}
+
+fn Types.check_spacebase(t: Types, f: dcore.Funcdata, op: u32) -> (u32, u64) {
+    let space = arg(f, op, 0).offset.to_u32()
+    let id = f.input(op, 1)
+    let v = f.vars[id.to_u64()]
+    if code(f, v.def) == dcore.CPUI_SEGMENTOP {
+        id = f.input(v.def, 2)
+        v = f.vars[id.to_u64()]
+        if v.is_constant() { return (NIL, 0) }
+    } else if v.is_constant() { return (space, v.offset) }
+    let target = t.correct_base(v, id, space)
+    if target != NIL { return (target, 0) }
+    if code(f, v.def) == dcore.CPUI_INT_ADD {
+        for i in 0u32..2 {
+            target = t.correct_base(arg(f, v.def, i), f.input(v.def, i), space)
+            if target != NIL {
+                let cv = arg(f, v.def, 1 - i)
+                if cv.is_constant() { return (target, cv.offset) }
+                break
+            }
+        }
+    }
+    (NIL, 0)
+}
+
+@overflow(wrap)
+pub fn Types.memory(t: Types, mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let (space, units) = t.check_spacebase(f, op)
+    if space == NIL { return .Ok(0) }
+    let info = t.spaces.lookup(space) ?? Space {}
+    let off = units * info.word.to_u64()
+    if code(f, op) == dcore.CPUI_LOAD {
+        let out = output(f, op)
+        let v = f.vars[out.to_u64()]
+        if (v.addl & dcore.VA_SPACEBASE_PLACEHOLDER) != 0 {
+            let use_op = f.lone_descend(out)
+            if code(f, use_op) == dcore.CPUI_CALL || code(f, use_op) == dcore.CPUI_CALLIND { return .Err(.Prototype) }
+            f.vars[out.to_u64()].addl &= ~dcore.VA_SPACEBASE_PLACEHOLDER
+        }
+        let src = f.new_varnode(v.size, space, off)
+        f.op_set_input(op, src, 0)
+        f.op_remove_input(op, 1)
+    } else {
+        if (f.ops[op.to_u64()].addl & dcore.OA_STORE_UNMAPPED) != 0 { return .Err(.AddressSpace) }
+        let width = arg(f, op, 2).size
+        let out = f.new_varnode_out(width, space, off, op)
+        f.vars[out.to_u64()].addl |= dcore.VA_STACK_STORE
+        f.op_remove_input(op, 1)
+        f.op_remove_input(op, 0)
+    }
+    f.op_set_opcode(op, dcore.CPUI_COPY)
+    .Ok(1)
+}

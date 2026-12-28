@@ -1,0 +1,218 @@
+/// Ghidra ruleaction.cc. Cleanup pool.
+namespace dinfer
+
+fn mult_neg_one(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let c = arg(f, op, 1)
+    if !c.is_constant() || c.offset != dcore.calc_mask(c.size) { return .Ok(0) }
+    f.op_set_opcode(op, 24)
+    f.op_remove_input(op, 1)
+    .Ok(1)
+}
+
+fn comp_sub(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let out = output(f, op)
+    let add = f.lone_descend(out)
+    if code(f, add) != 19 { return .Ok(0) }
+    if f.input(add, 0) == out {
+        let other = f.input(add, 1)
+        f.op_set_input(add, other, 0)
+    }
+    let src = f.input(op, 0)
+    f.op_set_input(add, src, 1)
+    f.op_set_opcode(add, 20)
+    f.op_destroy(op)
+    .Ok(1)
+}
+
+@overflow(wrap)
+fn Types.add_unsigned(mut t: Types, mut f: dcore.Funcdata, op: u32) -> u32 fails { dtypes.TypeError } {
+    let id = f.input(op, 1)
+    let c = arg(f, op, 1)
+    let ty = t.current[id.to_u64()]
+    if !c.is_constant() || t.meta(id) != .Uint || t.factory.get(ty).is_char_print() || t.locked_equates.contains(id) { return 0 }
+    let mask = dcore.calc_mask(c.size)
+    let shift = c.size * 6
+    let quarter = (mask >> shift) << shift
+    if (c.offset & quarter) != quarter { return 0 }
+    let neg = (0u64 - c.offset) & mask
+    if t.factory.get(ty).kind == .Enum {
+        let named = false
+        let complement = false
+        for item in t.factory.get(ty).values {
+            if item.value == neg { named = true }
+            if item.value == (~c.offset & mask) { complement = true }
+        }
+        if !named && complement { return 0 }
+    }
+    f.op_set_opcode(op, 20)
+    let replacement = f.new_constant(c.size, neg)
+    f.vars[replacement.to_u64()].flags |= c.flags & (dcore.VN_TYPELOCK | dcore.VN_NAMELOCK)
+    if t.symbols.lookup(id) is .Some(entry) { t.symbols.insert(replacement, entry) }
+    t.sync(f)?
+    t.current[replacement.to_u64()] = ty
+    f.op_set_input(op, replacement, 1)
+    1
+}
+
+fn Types.sub_right(mut t: Types, mut f: dcore.Funcdata, op: u32) -> u32 fails { dtypes.TypeError } {
+    if (f.ops[op.to_u64()].addl & dcore.OA_SPECIAL_PRINT) != 0 { return 0 }
+    let src = f.input(op, 0)
+    if t.meta(src).order() <= 7 { f.ops[op.to_u64()].addl |= dcore.OA_SPECIAL_PRINT; return 0 }
+    let c = arg(f, op, 1).offset
+    if c == 0 { return 0 }
+    let v = arg(f, op, 0)
+    let out = output(f, op)
+    let w = f.vars[out.to_u64()]
+    let big = t.factory.organization.big_endian
+    if (w.flags & v.flags & dcore.VN_ADDRTIED) != 0 && w.space == v.space {
+        let off = if big { v.size.to_u64() - w.size.to_u64() - c } else { c }
+        if w.offset == v.offset + off { return 0 }
+    }
+    let shift = c * 8
+    let opc = dcore.CPUI_INT_RIGHT
+    let use_op = f.lone_descend(out)
+    let dest = op
+    let kind = code(f, use_op)
+    if (kind == 30 || kind == 31) && arg(f, use_op, 1).is_constant() && w.size.to_u64() + c == v.size.to_u64() {
+        shift += arg(f, use_op, 1).offset
+        if shift >= v.size.to_u64() * 8 {
+            if kind == 30 { return 0 }
+            shift = v.size.to_u64() * 8 - 1
+        }
+        f.op_destroy(op)
+        dest = use_op
+        f.op_set_opcode(dest, 63)
+        opc = kind
+    }
+    let amt = f.new_constant(4, shift)
+    let value = before(mut f, dest, opc, src, amt, NIL)
+    let zero = f.new_constant(4, 0)
+    f.op_set_input(dest, value, 0)
+    f.op_set_input(dest, zero, 1)
+    t.sync(f)?
+    let ty = t.factory.get_base(v.size.to_i32(), if opc == 30 { .Uint } else { .Int })?
+    t.current[value.to_u64()] = ty
+    1
+}
+
+fn Types.float_cleanup(t: Types, mut f: dcore.Funcdata, op: u32) -> u32 {
+    if t.meta(output(f, op)) != .Float { return 0 }
+    let opc = float_sign(f, op)
+    if opc == dcore.CPUI_MAX { return 0 }
+    f.op_remove_input(op, 1)
+    f.op_set_opcode(op, opc)
+    1
+}
+
+fn and_comparisons(f: dcore.Funcdata, out: u32) -> bool {
+    for op in f.descendants(out) {
+        if code(f, op) != 27 || !arg(f, op, 1).is_constant() { return false }
+        let cmp = f.lone_descend(output(f, op))
+        if (code(f, cmp) != 11 && code(f, cmp) != 12) || !arg(f, cmp, 1).is_constant() { return false }
+    }
+    true
+}
+
+fn Types.expand_load(mut t: Types, mut f: dcore.Funcdata, op: u32) -> u32 fails { dtypes.TypeError } {
+    let out = output(f, op)
+    let size = f.vars[out.to_u64()].size
+    let root = f.input(op, 1)
+    let add = arg(f, op, 1).def
+    let offset: u64 = 0
+    if code(f, add) == 19 && arg(f, add, 1).is_constant() {
+        offset = arg(f, add, 1).offset
+        if offset > 16 || f.lone_descend(root) == NIL { return 0 }
+        root = f.input(add, 0)
+    } else { add = NIL }
+    if t.meta(root) != .Ptr { return 0 }
+    let el = t.factory.get(t.current[root.to_u64()]).component
+    let width = t.factory.get(el).size.to_u32()
+    let meta = t.factory.get(el).meta
+    if width <= size || width.to_u64() < size.to_u64() + offset || meta == .Unknown { return 0 }
+    let comparisons = and_comparisons(f, out)
+    let cut = if t.factory.organization.big_endian { (width - size).to_u64() - offset } else { offset }
+    if !comparisons {
+        let m = t.meta(out)
+        if (meta != .Int && meta != .Uint) || cut != 0 || (m != .Int && m != .Uint && m != .Unknown && m != .Bool) { return 0 }
+    }
+    let result = f.new_unique_out(width, op)
+    t.sync(f)?
+    t.current[result.to_u64()] = el
+    if add != NIL { f.op_set_input(op, root, 1); f.op_destroy(add) }
+    if comparisons {
+        if meta != .Int && meta != .Uint { el = t.factory.get_base(width.to_i32(), .Uint)? }
+        for use_op in f.descendants(out) {
+            let cmp = f.lone_descend(output(f, use_op))
+            f.op_set_input(use_op, result, 0)
+            let pair: [u32; 2] = [use_op, cmp]
+            for point in pair {
+                let val = arg(f, point, 1).offset << (8 * cut)
+                let c = f.new_constant(width, val)
+                t.sync(f)?
+                t.current[c.to_u64()] = el
+                f.op_set_input(point, c, 1)
+            }
+        }
+    } else {
+        let pc = f.ops[op.to_u64()].seq.pc
+        let sub = f.new_op(2, pc)
+        let zero = f.new_constant(4, 0)
+        f.op_set_opcode(sub, 63)
+        f.op_set_input(sub, result, 0)
+        f.op_set_input(sub, zero, 1)
+        f.op_set_output(sub, out)
+        f.op_insert_after(sub, op)
+    }
+    1
+}
+
+@overflow(wrap)
+fn Types.char_constant(mut t: Types, mut f: dcore.Funcdata, op: u32) -> u32 fails { dtypes.TypeError } {
+    let sb = t.factory.get(t.current[f.input(op, 0).to_u64()])
+    if sb.meta != .Ptr || t.factory.get(sb.component).meta != .Spacebase { return 0 }
+    let off = arg(f, op, 1)
+    let out = output(f, op)
+    let ty = t.current[out.to_u64()]
+    if !off.is_constant() || t.meta(out) != .Ptr || !t.factory.get(t.factory.get(ty).component).is_char_print() { return 0 }
+    let space = t.factory.get(sb.component).space
+    if !t.readonly_strings.contains((space, off.offset)) { return 0 }
+    let remove = (f.vars[out.to_u64()].flags & dcore.VN_ADDRFORCE) == 0
+    if remove {
+        for dec in f.descendants(out) {
+            if code(f, dec) != 65 || f.input(dec, 0) != out || !arg(f, dec, 1).is_constant() { remove = false; continue }
+            let v = arg(f, dec, 1)
+            let val = off.offset + v.offset * arg(f, dec, 2).offset
+            let c = f.new_constant(v.size, val)
+            t.sync(f)?
+            t.current[c.to_u64()] = ty
+            make_copy(mut f, dec)
+            f.op_set_input(dec, c, 0)
+        }
+    }
+    if remove { f.op_destroy(op) }
+    else {
+        let width = f.vars[out.to_u64()].size
+        let c = f.new_constant(width, off.offset)
+        t.sync(f)?
+        t.current[c.to_u64()] = ty
+        make_copy(mut f, op)
+        f.op_set_input(op, c, 0)
+    }
+    1
+}
+
+fn Types.extension_push(mut t: Types, mut f: dcore.Funcdata, op: u32) -> u32 fails { dtypes.TypeError } {
+    let v = arg(f, op, 0)
+    let out = output(f, op)
+    let w = f.vars[out.to_u64()]
+    let tied = dcore.VN_ADDRTIED | dcore.VN_ADDRFORCE
+    if v.is_constant() || (v.flags & tied) != 0 || (w.flags & (tied | dcore.VN_TYPELOCK | dcore.VN_NAMELOCK)) != 0 { return 0 }
+    if w.has_no_descend() || f.lone_descend(out) != NIL { return 0 }
+    for use_op in f.descendants(out) {
+        if code(f, use_op) == 65 { continue }
+        if code(f, use_op) != 19 || code(f, f.lone_descend(output(f, use_op))) != 65 ||
+            f.lone_descend(f.input(op, 0)) != NIL { return 0 }
+    }
+    t.duplicate_need(mut f, op)?
+    1
+}

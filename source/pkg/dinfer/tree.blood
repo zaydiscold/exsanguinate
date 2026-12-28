@@ -1,0 +1,314 @@
+/// Ghidra ruleaction.cc. RulePtrArith and AddTreeState.
+namespace dinfer
+
+fn Types.pointer_slot(t: Types, f: dcore.Funcdata, op: u32) -> u32 {
+    for i in 0u32..f.ops[op.to_u64()].n_ins {
+        if t.meta(f.input(op, i)) == .Ptr { return i }
+    }
+    NIL
+}
+
+fn Types.evaluate(t: Types, f: dcore.Funcdata, op: u32, slot: u32) -> u32 {
+    let ptr = arg(f, op, slot)
+    if ptr.is_free() && !ptr.is_constant() { return 0 }
+    let result: u32 = if t.meta(f.input(op, 1 - slot)) == .Ptr { 2 } else { 1 }
+    let out = output(f, op)
+    let v = f.vars[out.to_u64()]
+    if v.has_no_descend() || (base(v) && f.lone_descend(out) == NIL) { return 0 }
+    for use_op in f.descendants(out) {
+        let opc = code(f, use_op)
+        if opc == dcore.CPUI_INT_ADD {
+            let other = f.input(use_op, 1 - f.get_slot(use_op, out))
+            let w = f.vars[other.to_u64()]
+            if w.is_free() && !w.is_constant() { return 0 }
+            if t.meta(other) == .Ptr { result = 2 }
+        } else {
+            if (opc == dcore.CPUI_LOAD || opc == dcore.CPUI_STORE) && f.input(use_op, 1) == out &&
+                base(ptr) && (ptr.is_input() || ptr.is_constant()) && arg(f, op, 1 - slot).is_constant() { return 0 }
+            result = 2
+        }
+    }
+    result
+}
+
+struct AddTreeState {
+    op: u32
+    ptr: u32
+    width: u32
+    mask: u64
+    word: i64
+    target: u32
+    scale: i64
+    relative: bool
+    displacement: u64
+    multiples: Vec<(u32, i64)> = []
+    extra: Vec<u32> = []
+    sum: u64 = 0
+    remainder: u64 = 0
+    correction: u64 = 0
+    offset: u64 = 0
+    biggest: u64 = 0
+    distribute: u32 = NIL
+    used: bool = false
+    prevent: bool = false
+    valid: bool = true
+    subtype: bool = false
+}
+
+fn AddTreeState.clear(mut s: AddTreeState) {
+    s.sum = 0
+    s.remainder = s.displacement
+    s.correction = 0
+    s.offset = 0
+    s.biggest = 0
+    s.multiples.clear()
+    s.extra.clear()
+    s.distribute = NIL
+    s.used = false
+    s.valid = true
+    s.subtype = false
+}
+
+@overflow(wrap)
+fn AddTreeState.term(mut s: AddTreeState, f: dcore.Funcdata, dt: dtypes.TypeFactory, id: u32, coeff: u64) -> bool {
+    if id == s.ptr { return false }
+    let v = f.vars[id.to_u64()]
+    if v.is_constant() {
+        let val = v.offset * coeff
+        let n = signed(val, v.size)
+        if (if s.scale == 0 { n } else { n % s.scale }) != 0 {
+            let m = dt.get(s.target).meta
+            if coeff != 1 && (m == .Array || m == .Struct) { s.used = true }
+            s.remainder = (s.remainder + val) & s.mask
+            return true
+        }
+        if coeff != 1 { s.used = true }
+        s.sum = (s.sum + val) & s.mask
+        return false
+    }
+    let opc = code(f, v.def)
+    if opc == dcore.CPUI_INT_ADD { return s.span(f, dt, v.def, coeff) }
+    if opc == dcore.CPUI_COPY || v.is_free() { s.valid = false; return false }
+    if opc == dcore.CPUI_INT_MULT {
+        let a = arg(f, v.def, 0)
+        let b = arg(f, v.def, 1)
+        if a.is_free() { s.valid = false; return false }
+        if b.is_constant() {
+            let val = (b.offset * coeff) & s.mask
+            let n = signed(val, v.size)
+            if (if s.scale == 0 { n } else { n % s.scale }) == 0 {
+                if coeff != 1 { s.used = true }
+                s.multiples.push((f.input(v.def, 0), n))
+                return false
+            }
+            if s.scale != 0 && val >= s.scale.to_u64() { s.valid = false; return false }
+            if !s.prevent && code(f, a.def) == dcore.CPUI_INT_ADD {
+                if s.distribute == NIL { s.distribute = v.def }
+                return s.span(f, dt, a.def, val)
+            }
+            s.biggest = std.num.max(s.biggest, (if n < 0 { -n } else { n }).to_u32().to_u64())
+            return true
+        }
+    }
+    s.biggest = std.num.max(s.biggest, coeff)
+    true
+}
+
+fn AddTreeState.span(mut s: AddTreeState, f: dcore.Funcdata, dt: dtypes.TypeFactory, op: u32, coeff: u64) -> bool {
+    let a = s.term(f, dt, f.input(op, 0), coeff)
+    if !s.valid { return false }
+    let b = s.term(f, dt, f.input(op, 1), coeff)
+    if s.relative && (s.sum != 0 || s.remainder >= s.scale.to_u64() || !s.multiples.is_empty()) { s.valid = false }
+    if !s.valid { return false }
+    if a && b { return true }
+    if a { s.extra.push(f.input(op, 0)) }
+    if b { s.extra.push(f.input(op, 1)) }
+    false
+}
+
+fn AddTreeState.distance(s: AddTreeState, part: dtypes.ArrayedComponent) -> i64 {
+    let dist = if part.offset < 0 { -part.offset } else { part.offset }
+    if s.biggest != 1 && s.biggest != part.element_size.to_u64() { dist += 4096 }
+    dist
+}
+
+fn AddTreeState.matching(s: AddTreeState, mut dt: dtypes.TypeFactory, off: i64) -> Option<i64> fails { dtypes.TypeError } {
+    if s.biggest != 0 {
+        let back = dt.nearest_arrayed_component_backward(s.target, off)?
+        if back is .Some(b) {
+            if (s.biggest == 1 || b.element_size.to_u64() == s.biggest) &&
+                b.offset >= 0 && b.offset < dt.get(b.type_id).size.to_i64() / s.word { return .Some(b.offset) }
+        }
+        let next = dt.nearest_arrayed_component_forward(s.target, off)?
+        if next is .Some(a) {
+            if back is .Some(b) { if s.distance(b) <= s.distance(a) { return .Some(b.offset) } }
+            return .Some(a.offset)
+        }
+        if back is .Some(b) { return .Some(b.offset) }
+    }
+    let child = dt.get_sub_type(s.target, off)?
+    if child.type_id == NIL { .None } else { .Some(child.offset) }
+}
+
+@overflow(wrap)
+fn AddTreeState.calculate(mut s: AddTreeState, mut dt: dtypes.TypeFactory, ct: u32) fails { dtypes.TypeError } {
+    let total = (s.sum + s.remainder) & s.mask
+    let meta = dt.get(s.target).meta
+    s.offset = total
+    if s.scale != 0 && total >= s.scale.to_u64() {
+        let rem = signed(total, s.width) % s.scale
+        if rem >= 0 { s.offset = rem.to_u64() }
+        else if meta != .Struct || s.biggest == 0 || s.sum != 0 { s.offset = (rem + s.scale).to_u64() }
+    }
+    s.correction = s.remainder
+    s.sum = (total - s.offset) & s.mask
+    if s.extra.is_empty() {
+        if s.sum == 0 && s.multiples.is_empty() { s.valid = false }
+    } else if meta == .Struct || meta == .Spacebase {
+        let off = (if meta == .Struct { signed(s.offset, s.width) } else { s.offset.to_i64() }) * s.word
+        let part = s.matching(mut dt, off)?
+        if part is .None && (meta == .Spacebase || off < 0 || off >= dt.get(s.target).size.to_i64()) {
+            s.valid = false
+            return
+        }
+        let extra = ((part ?? 0) / s.word).to_u64()
+        s.offset = (s.offset - extra) & s.mask
+        s.correction = (s.correction - extra) & s.mask
+        if s.relative && s.offset == s.displacement && !through_parent(dt, ct) { s.valid = false }
+        s.subtype = true
+    } else if meta == .Array {
+        s.subtype = true
+        s.correction = (s.correction - s.offset) & s.mask
+        s.offset = 0
+    } else { s.valid = false }
+    s.offset = (s.offset - s.displacement) & s.mask
+    s.correction = (s.correction - s.displacement) & s.mask
+}
+
+fn combine(mut f: dcore.Funcdata, op: u32, vn: u32, prior: u32) -> u32 {
+    if prior == NIL { vn } else { before(mut f, op, dcore.CPUI_INT_ADD, vn, prior, NIL) }
+}
+
+@overflow(wrap)
+fn AddTreeState.build(s: AddTreeState, mut f: dcore.Funcdata) {
+    let n = if s.scale == 0 { 0u64 } else { (signed(s.sum, s.width) / s.scale).to_u64() & s.mask }
+    let index = if n == 0 { NIL } else { f.new_constant(s.width, n) }
+    for (vn, coeff) in s.multiples {
+        let k = if s.scale == 0 { 0u64 } else { (coeff / s.scale).to_u64() & s.mask }
+        let term = vn
+        if k != 1 {
+            let c = f.new_constant(s.width, k)
+            term = before(mut f, s.op, dcore.CPUI_INT_MULT, vn, c, NIL)
+        }
+        index = combine(mut f, s.op, term, index)
+    }
+    let corr = s.correction
+    let extra = NIL
+    for vn in s.extra {
+        if f.vars[vn.to_u64()].is_constant() { corr -= f.vars[vn.to_u64()].offset }
+        else { extra = combine(mut f, s.op, vn, extra) }
+    }
+    if (corr & s.mask) != 0 {
+        let c = f.new_constant(s.width, (0u64 - corr) & s.mask)
+        extra = combine(mut f, s.op, c, extra)
+    }
+    let result = s.ptr
+    if index != NIL {
+        let scale = f.new_constant(s.width, s.scale.to_u64())
+        result = before(mut f, s.op, dcore.CPUI_PTRADD, result, index, scale)
+    }
+    if s.subtype {
+        let off = f.new_constant(s.width, s.offset)
+        result = before(mut f, s.op, dcore.CPUI_PTRSUB, result, off, NIL)
+        let def = f.vars[result.to_u64()].def
+        if s.scale != 0 { f.ops[def.to_u64()].addl |= dcore.OA_STOP_TYPE_PROPAGATION }
+    }
+    if extra != NIL { result = before(mut f, s.op, dcore.CPUI_INT_ADD, result, extra, NIL) }
+    if result == s.ptr { return }
+    let def = f.vars[result.to_u64()].def
+    let out = output(f, s.op)
+    f.op_set_output(def, out)
+    f.op_destroy(s.op)
+}
+
+@overflow(wrap)
+fn distribute(mut f: dcore.Funcdata, op: u32) -> bool {
+    let add = arg(f, op, 0).def
+    let factor = arg(f, op, 1)
+    for i in 0u32..2 {
+        let v = arg(f, add, i)
+        if v.is_free() && !v.is_constant() { return false }
+    }
+    for i in 0u32..2 {
+        let v = arg(f, add, i)
+        let width = v.size
+        let id = f.input(add, i)
+        let n = if v.is_constant() {
+            f.new_constant(width, (factor.offset * v.offset) & dcore.calc_mask(width))
+        } else {
+            let c = f.new_constant(width, factor.offset)
+            before(mut f, op, dcore.CPUI_INT_MULT, id, c, NIL)
+        }
+        f.op_set_input(op, n, i)
+        if code(f, v.def) == dcore.CPUI_INT_MULT && arg(f, v.def, 1).is_constant() && !arg(f, v.def, 0).is_free() {
+            let val = (arg(f, v.def, 1).offset * factor.offset) & dcore.calc_mask(width)
+            let c = f.new_constant(width, val)
+            let src = f.input(v.def, 0)
+            let def = f.vars[n.to_u64()].def
+            f.op_set_input(def, c, 1)
+            f.op_set_input(def, src, 0)
+        }
+    }
+    f.op_set_opcode(op, dcore.CPUI_INT_ADD)
+    true
+}
+
+@overflow(wrap)
+pub fn Types.ptr_arith(mut t: Types, mut f: dcore.Funcdata, op: u32) -> u32 fails { dtypes.TypeError } {
+    let slot = t.pointer_slot(f, op)
+    if !t.started || slot == NIL || t.evaluate(f, op, slot) != 2 { return 0 }
+    let ptr = f.input(op, slot)
+    let prior = arg(f, op, slot).def
+    if code(f, prior) == dcore.CPUI_INT_ADD {
+        let first = t.pointer_slot(f, prior)
+        if first != NIL && t.evaluate(f, prior, first) == 1 { return 0 }
+    }
+    let ct = t.current[ptr.to_u64()]
+    let width = arg(f, op, slot).size
+    let mask = dcore.calc_mask(width)
+    let word = t.factory.get(ct).word_size.to_i64()
+    let relative = t.factory.get(ct).kind == .PointerRel && !t.factory.get(ct).has(dtypes.HAS_STRIPPED)
+    loop {
+        let target = if relative { t.factory.get(ct).parent } else { t.factory.get(ct).component }
+        let size = t.factory.get(target).align_size.to_i64()
+        if size > 0 && size <= word {
+            if size == word && t.meta(output(f, op)) == .Ptr {
+                if slot == 1 { f.op_swap_input(op, 0, 1) }
+                let c = f.new_constant(width, 1)
+                f.op_insert_input(op, c, 2)
+                f.op_set_opcode(op, dcore.CPUI_PTRADD)
+                return 1
+            }
+        } else {
+            let scale = if t.factory.get(target).has(dtypes.VARIABLE_LENGTH) { 0i64 } else { size / word }
+            let disp = if relative { (t.factory.get(ct).offset.to_i64() / word).to_u64() & mask } else { 0u64 }
+            let s = AddTreeState { op: op, ptr: ptr, width: width, mask: mask, word: word, target: target,
+                scale: scale, relative: relative, displacement: disp }
+            let changed = false
+            loop {
+                s.clear()
+                let _ = s.span(f, t.factory, op, 1)
+                if !s.valid { break }
+                if s.distribute != NIL && !s.used { s.prevent = true; continue }
+                s.calculate(mut t.factory, ct)?
+                if !s.valid { break }
+                if s.distribute == NIL { s.build(mut f); return 1 }
+                if !distribute(mut f, s.distribute) { return 1 }
+                changed = true
+            }
+            if changed { return 1 }
+        }
+        if !relative { return 0 }
+        relative = false
+    }
+}

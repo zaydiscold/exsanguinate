@@ -1,0 +1,25 @@
+/// Ghidra coreaction.cc universalAction and ruleaction.cc.
+namespace dinfer
+
+pub fn Types.apply_rule(mut t: Types, mut f: dcore.Funcdata, name: str, op: u32) -> u32 fails { drules.Unsupported, dtypes.TypeError } {
+    match name {
+        "RulePtrArith" => t.ptr_arith(mut f, op)?,
+        "RuleLoadVarnode" | "RuleStoreVarnode" => match t.memory(mut f, op) {
+            .Ok(n) => n, .Err(e) => fail e,
+        },
+        _ => fail drules.Unsupported.UnknownRule,
+    }
+}
+
+fn plain_memory(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let t = Types.new(dtypes.TypeFactory.new(dtypes.DataOrganization {}))
+    t.memory(mut f, op)
+}
+
+pub fn lookup(name: str) -> Option<drules.Rule> {
+    match name {
+        "RuleLoadVarnode" => .Some(drules.Rule.new(name, [2], plain_memory)),
+        "RuleStoreVarnode" => .Some(drules.Rule.new(name, [3], plain_memory)),
+        _ => .None,
+    }
+}

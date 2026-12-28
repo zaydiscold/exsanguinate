@@ -1,0 +1,102 @@
+/// ActionStackPtrFlow from coreaction.cc.
+namespace dcall
+
+@derive(Copy)
+pub struct StackFlow {
+    pub stack_space: u32
+    pub pointer: sleigh.Var
+    pub called_extra_pop: i32
+    pub finished: bool = false
+    pub warning: StackWarning = StackWarning.None
+}
+
+fn stack_relative(f: dcore.Funcdata, base: u32, id: u32) -> Option<u64> {
+    if base == id { return .Some(0) }
+    let v = f.vars[id.to_u64()]
+    if !v.is_written() { return .None }
+    if f.ops[v.def.to_u64()].code != dcore.CPUI_INT_ADD || f.input(v.def, 0) != base { return .None }
+    let constant = f.vars[f.input(v.def, 1).to_u64()]
+    if constant.is_constant() { .Some(constant.offset) } else { .None }
+}
+
+@overflow(wrap)
+fn repair_load(mut f: dcore.Funcdata, stack: u32, base: u32, load: u32, offset: u64) -> bool {
+    let size = f.vars[f.ops[load.to_u64()].out.to_u64()].size.to_u64()
+    let block = f.ops[load.to_u64()].parent
+    let cursor = f.ops[load.to_u64()].prev
+    let visited = std.Set.new<u32>()
+    loop {
+        if cursor == dcore.NIL {
+            if !visited.insert(block) || f.blocks[block.to_u64()].pred.len() != 1 { return false }
+            block = f.blocks[block.to_u64()].pred[0]
+            cursor = f.blocks[block.to_u64()].last
+            continue
+        }
+        let op = cursor
+        let p = f.ops[op.to_u64()]
+        cursor = p.prev
+        if (p.flags & dcore.OP_CALL) != 0 { return false }
+        if p.code == dcore.CPUI_STORE {
+            let .Some(store_offset) = stack_relative(f, base, f.input(op, 1)) else { return false }
+            let src = f.input(op, 2)
+            let value = f.vars[src.to_u64()]
+            if store_offset == offset && value.size.to_u64() == size {
+                let replacement = if value.is_constant() {
+                    f.new_constant(value.size, value.offset)
+                } else if value.is_free() { return false } else { src }
+                f.op_remove_input(load, 1)
+                f.op_set_opcode(load, dcore.CPUI_COPY)
+                f.op_set_input(load, replacement, 0)
+                return true
+            }
+            if store_offset <= offset + (size - 1) && store_offset + (value.size.to_u64() - 1) >= offset {
+                return false
+            }
+        } else if p.out != dcore.NIL && f.vars[p.out.to_u64()].space == stack {
+            return false
+        }
+    }
+}
+
+fn check_clog(mut f: dcore.Funcdata, stack: u32, nodes: Vec<u32>) -> bool {
+    if nodes.is_empty() || !f.vars[nodes[0].to_u64()].is_input() { return false }
+    let base = nodes[0]
+    let repaired = false
+    for i in 1u64..nodes.len() {
+        let out = f.vars[nodes[i].to_u64()]
+        if !out.is_written() || f.ops[out.def.to_u64()].code != dcore.CPUI_INT_ADD { continue }
+        let left = f.input(out.def, 0)
+        let right = f.input(out.def, 1)
+        if !f.vars[right.to_u64()].is_written() { continue }
+        let delta = if stack_relative(f, base, left).is_some() { right }
+            else if stack_relative(f, base, right).is_some() { left }
+            else { continue }
+        let v = f.vars[delta.to_u64()]
+        if !v.is_written() { continue }
+        let load = v.def
+        if f.ops[load.to_u64()].code == dcore.CPUI_INT_MULT {
+            let factor = f.vars[f.input(load, 1).to_u64()]
+            if !factor.is_constant() || factor.offset != dcore.calc_mask(factor.size) { continue }
+            let value = f.vars[f.input(load, 0).to_u64()]
+            if !value.is_written() { continue }
+            load = value.def
+        }
+        if f.ops[load.to_u64()].code != dcore.CPUI_LOAD { continue }
+        let .Some(offset) = stack_relative(f, base, f.input(load, 1)) else { continue }
+        if repair_load(mut f, stack, base, load, offset) { repaired = true }
+    }
+    repaired
+}
+
+pub fn action_stack_ptr_flow(mut f: dcore.Funcdata, mut flow: StackFlow, mut calls: Vec<StackCall>) -> u32 {
+    if flow.finished { return 0 }
+    if flow.stack_space != dcore.NIL && flow.pointer.space != dcore.NIL {
+        let nodes = stack_nodes(f, flow.pointer)
+        if check_clog(mut f, flow.stack_space, nodes) { return 1 }
+        if flow.called_extra_pop == EXTRA_POP_UNKNOWN {
+            flow.warning = analyze_extra_pop(mut f, nodes, mut calls)
+        }
+    }
+    flow.finished = true
+    0
+}

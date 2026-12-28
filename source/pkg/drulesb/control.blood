@@ -1,0 +1,171 @@
+/// RuleSwitchSingle, RuleConditionalMove and CloneBlockOps from ruleaction.cc and funcdata_block.cc.
+namespace drulesb
+
+priv fn switch_single(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let blk = f.ops[op.to_u64()].parent
+    if f.blocks[blk.to_u64()].succ.len() != 1 { return .Ok(0) }
+    for i in 0u64..f.tables.len() {
+        if f.tables[i].op != op { continue }
+        if f.tables[i].addresses.is_empty() || !f.tables[i].labelled { return .Ok(0) }
+        let addr = f.tables[i].addresses[0]
+        let space = f.code_space
+        let refvn = f.new_varnode(1, space, addr)
+        f.vars[refvn.to_u64()].flags |= dcore.VN_ANNOTATION
+        f.op_set_opcode(op, dcore.CPUI_BRANCH)
+        f.op_set_input(op, refvn, 0)
+        let _ = f.tables.remove(i) ?? return .Err(.Record)
+        return .Ok(1)
+    }
+    .Ok(0)
+}
+
+priv fn check_boolean(f: dcore.Funcdata, v: u32) -> u32 {
+    let d = node(f, v).def
+    if bool_output(f, d) { return v }
+    if code(f, d) == dcore.CPUI_COPY {
+        let k = arg(f, d, 0)
+        if k.is_constant() && k.offset <= 1 { return f.input(d, 0) }
+    }
+    NIL
+}
+
+priv fn root_block(f: dcore.Funcdata, blk: u32) -> u32 {
+    let i = blk.to_u64()
+    if f.blocks[i].succ.len() != 1 { return blk }
+    if f.blocks[i].pred.len() != 1 { return NIL }
+    f.blocks[i].pred[0]
+}
+
+priv fn gather(f: dcore.Funcdata, id: u32, root: u32, branch: u32, mut ops: Vec<u32>) -> bool {
+    let v = node(f, id)
+    if v.is_constant() { return true }
+    if v.is_free() || (v.flags & dcore.VN_ADDRTIED) != 0 { return false }
+    if root == branch || !v.is_written() || f.ops[v.def.to_u64()].parent != branch { return true }
+    ops.push(v.def)
+    let pos = 0u64
+    while pos < ops.len() {
+        let d = ops[pos]
+        pos += 1
+        let p = f.ops[d.to_u64()]
+        if (p.flags & dcore.OP_SPECIAL) != 0 { return false }
+        for i in 0u32..p.n_ins {
+            let x = f.input(d, i)
+            let a = node(f, x)
+            if a.is_free() && !a.is_constant() { return false }
+            if a.is_written() && f.ops[a.def.to_u64()].parent == branch {
+                if (a.flags & dcore.VN_ADDRTIED) != 0 || f.lone_descend(x) != d || ops.len() >= 4 { return false }
+                ops.push(a.def)
+            }
+        }
+    }
+    ops.sort_by { a, b => f.ops[a.to_u64()].seq.order.cmp(f.ops[b.to_u64()].seq.order) }
+    true
+}
+
+const CLONE_OP: u32 = dcore.OP_STARTBASIC | dcore.OP_NOCOLLAPSE | dcore.OP_STARTMARK | dcore.OP_NONPRINTING |
+    dcore.OP_HALT | dcore.OP_BADINSTRUCTION | dcore.OP_UNIMPLEMENTED | dcore.OP_NORETURN | dcore.OP_MISSING |
+    dcore.OP_INDIRECT_CREATION | dcore.OP_INDIRECT_STORE | dcore.OA_NO_INDIRECT_COLLAPSE | dcore.OP_CALCULATED_BOOL | dcore.OP_PTRFLOW
+const CLONE_ADDL: u32 = dcore.OA_SPECIAL_PROP | dcore.OA_SPECIAL_PRINT | dcore.OA_INCIDENTAL_COPY |
+    dcore.OA_IS_CPOOL_TRANSFORMED | dcore.OA_STOP_TYPE_PROPAGATION | dcore.OA_STORE_UNMAPPED
+const CLONE_VAR: u32 = dcore.VN_EXTERNREF | dcore.VN_VOLATIL | dcore.VN_INCIDENTAL_COPY | dcore.VN_READONLY |
+    dcore.VN_PERSIST | dcore.VN_ADDRTIED | dcore.VN_ADDRFORCE | dcore.VN_NOLOCALALIAS | dcore.VN_SPACEBASE |
+    dcore.VN_INDIRECT_CREATION | dcore.VN_RETURN_ADDRESS | dcore.VN_PRECISLO | dcore.VN_PRECISHI
+
+priv fn construct(mut f: dcore.Funcdata, v: u32, anchor: u32, ops: Vec<u32>) -> u32 {
+    if ops.is_empty() { return v }
+    let copies: Vec<u32> = []
+    for d in ops {
+        let p = f.ops[d.to_u64()]
+        let dup = f.new_op(p.n_ins, p.seq.pc)
+        f.op_set_opcode(dup, p.code)
+        f.ops[dup.to_u64()].flags |= p.flags & CLONE_OP
+        f.ops[dup.to_u64()].addl |= p.addl & CLONE_ADDL
+        let old = node(f, p.out)
+        let x = f.new_varnode_out(old.size, old.space, old.offset, dup)
+        f.vars[x.to_u64()].flags |= old.flags & CLONE_VAR
+        f.vars[x.to_u64()].addl |= old.addl & (dcore.VA_WRITEMASK | dcore.VA_PTRFLOW | dcore.VA_STACK_STORE)
+        f.op_insert_before(dup, anchor)
+        copies.push(dup)
+    }
+    for i in 0u64..ops.len() {
+        let count = f.ops[ops[i].to_u64()].n_ins
+        for j in 0u32..count {
+            let x = f.input(ops[i], j)
+            let d = node(f, x).def
+            for k in 0u64..ops.len() {
+                if ops[k] == d { x = out(f, copies[k]); break }
+            }
+            f.op_set_input(copies[i], x, j)
+        }
+    }
+    out(f, copies[copies.len() - 1])
+}
+
+priv fn conditional_move(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let p = f.ops[op.to_u64()]
+    let b = p.parent.to_u64()
+    if p.n_ins != 2 || f.blocks[b].pred.len() != 2 { return .Ok(0) }
+    let x = check_boolean(f, f.input(op, 0))
+    let y = check_boolean(f, f.input(op, 1))
+    if x == NIL || y == NIL { return .Ok(0) }
+    let left = f.blocks[b].pred[0]
+    let other = f.blocks[b].pred[1]
+    let root = root_block(f, left)
+    if root == NIL || root != root_block(f, other) || f.blocks[root.to_u64()].succ.len() != 2 { return .Ok(0) }
+    let br = f.blocks[root.to_u64()].last
+    if code(f, br) != dcore.CPUI_CBRANCH { return .Ok(0) }
+    let a: Vec<u32> = []
+    let z: Vec<u32> = []
+    if !gather(f, x, root, left, mut a) || !gather(f, y, root, other, mut z) { return .Ok(0) }
+    let t = f.blocks[root.to_u64()].succ[1]
+    let path = if root != left { t == left } else { t != other }
+    if (f.ops[br.to_u64()].flags & dcore.OP_BOOLEAN_FLIP) != 0 { path = !path }
+    let cond = f.input(br, 1)
+    let u = node(f, x)
+    let v = node(f, y)
+    if !u.is_constant() && !v.is_constant() {
+        if left != root && other != root { return .Ok(0) }
+        let first = left == root
+        let base = if first { x } else { y }
+        let select = path == first
+        if cond != base {
+            let neg = node(f, cond).def
+            if code(f, neg) != dcore.CPUI_BOOL_NEGATE || f.input(neg, 0) != base { return .Ok(0) }
+            select = !select
+        }
+        f.op_uninsert(op)
+        f.op_set_opcode(op, if select { dcore.CPUI_BOOL_OR } else { dcore.CPUI_BOOL_AND })
+        f.op_insert_begin(op, p.parent)
+        let l = construct(mut f, x, op, a)
+        let r = construct(mut f, y, op, z)
+        f.op_set_input(op, if first { l } else { r }, 0)
+        f.op_set_input(op, if first { r } else { l }, 1)
+        return .Ok(1)
+    }
+    f.op_uninsert(op)
+    if u.is_constant() && v.is_constant() {
+        let n = size(f, op)
+        f.op_remove_input(op, 1)
+        if u.offset == v.offset {
+            f.op_set_opcode(op, dcore.CPUI_COPY)
+            set_const(mut f, op, 0, n, u.offset)
+            f.op_insert_begin(op, p.parent)
+        } else {
+            let neg = (u.offset == 0) == path
+            f.op_set_opcode(op, if n != 1 { dcore.CPUI_INT_ZEXT } else if neg { dcore.CPUI_BOOL_NEGATE } else { dcore.CPUI_COPY })
+            f.op_insert_begin(op, p.parent)
+            if n != 1 && neg { cond = before(mut f, op, dcore.CPUI_BOOL_NEGATE, 1, cond, NIL) }
+            f.op_set_input(op, cond, 0)
+        }
+    } else {
+        let first = u.is_constant()
+        let truth = if first { u.offset != 0 } else { v.offset != 0 }
+        f.op_set_opcode(op, if truth { dcore.CPUI_BOOL_OR } else { dcore.CPUI_BOOL_AND })
+        f.op_insert_begin(op, p.parent)
+        if (path != truth) == first { cond = before(mut f, op, dcore.CPUI_BOOL_NEGATE, 1, cond, NIL) }
+        let body = if first { construct(mut f, y, op, z) } else { construct(mut f, x, op, a) }
+        f.op_set_input(op, cond, 0)
+        f.op_set_input(op, body, 1)
+    }
+    .Ok(1)
+}

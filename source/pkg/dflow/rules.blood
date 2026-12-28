@@ -1,0 +1,78 @@
+/// Single-rule entry points from subflow.cc.
+namespace dflow
+
+const NIL: u32 = 0xFFFF_FFFF
+
+pub fn main() -> u8 { provide { std.sys.SystemStdio } { judge_main(lookup) } }
+
+pub fn lookup(name: str) -> Option<drules.Rule> {
+    match name {
+        "RuleSubvarZext" => .Some(drules.Rule.new(name, [17], subvar)),
+        "RuleSubvarSext" => .Some(drules.Rule.new(name, [18], subvar)),
+        "RuleSubvarAnd" => .Some(drules.Rule.new(name, [27], subvar)),
+        "RuleSubvarSubpiece" => .Some(drules.Rule.new(name, [63], subvar)),
+        "RuleSubvarCompZero" => .Some(drules.Rule.new(name, [12,11], subvar)),
+        "RuleSubvarShift" => .Some(drules.Rule.new(name, [30], subvar)),
+        "RuleDumptyHumpLate" => .Some(drules.Rule.new(name, [63], dumpty)),
+        "RuleSplitFlow" => .Some(drules.Rule.new(name, [63], split_flow)),
+        "RuleSubfloatConvert" => .Some(drules.Rule.new(name, [55], subfloat)),
+        "RuleDoubleOut" => .Some(drules.Rule.new(name, [62], double_out)),
+        "RuleDoubleLoad" => .Some(drules.Rule.new(name, [62], double_load)),
+        "RuleDoubleStore" => .Some(drules.Rule.new(name, [3], double_store)),
+        "RuleDoubleIn" => .Some(drules.Rule.new(name, [63], double_in)),
+        _ => .None,
+    }
+}
+
+fn arg(f: dcore.Funcdata, op: u32, i: u32) -> dcore.Varnode { f.vars[f.input(op, i).to_u64()] }
+fn output(f: dcore.Funcdata, op: u32) -> dcore.Varnode { f.vars[f.ops[op.to_u64()].out.to_u64()] }
+fn code(f: dcore.Funcdata, op: u32) -> u8 { if op == NIL { 0 } else { f.ops[op.to_u64()].code } }
+fn shl(x: u64, n: u64) -> u64 { if n >= 64 { 0 } else { x << n } }
+fn shr(x: u64, n: u64) -> u64 { if n >= 64 { 0 } else { x >> n } }
+
+fn subvar(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let p = f.ops[op.to_u64()]
+    let root = f.input(op, 0)
+    let v = f.vars[root.to_u64()]
+    let out = output(f, op)
+    let mask = dcore.calc_mask(v.size)
+    let aggressive = false
+    let big = false
+    if p.code == 17 || p.code == 18 {
+        root = p.out
+        aggressive = p.code == 17 && (v.addl & dcore.VA_PTRFLOW) != 0
+    } else {
+        let k = arg(f, op, 1)
+        if !k.is_constant() { return .Ok(0) }
+        if p.code == 63 {
+            if k.offset > 8 || out.size.to_u64() + k.offset > 8 { return .Ok(0) }
+            mask = dcore.calc_mask(out.size) << (8 * k.offset)
+            aggressive = (out.addl & dcore.VA_PTRFLOW) != 0
+            if !aggressive && (v.consume & ~mask) != 0 { return .Ok(0) }
+            big = out.size >= 8 && v.is_input() && f.lone_descend(root) == op
+        } else if p.code == 27 {
+            if out.consume != k.offset || (out.consume & 1) == 0 { return .Ok(0) }
+            if out.consume == 1 { mask = 1 } else {
+                mask >>= 8
+                while mask != 0 && mask != out.consume { mask >>= 8 }
+            }
+        } else if p.code == 30 {
+            if v.size != 1 || shr(v.nzmask, k.offset) != 1 { return .Ok(0) }
+            mask = 1u64 << k.offset
+        } else {
+            mask = v.nzmask
+            if mask == 0 || (mask >> mask.trailing_zeros()) != 1 || (k.offset != mask && k.offset != 0) { return .Ok(0) }
+            if v.is_written() {
+                if f.ops[v.def.to_u64()].n_ins == 0 { return .Ok(0) }
+                let c = code(f, v.def)
+                if c == 27 || c == 28 || c == 30 {
+                    let a = arg(f, v.def, 0)
+                    let m = a.consume & a.nzmask & dcore.calc_mask(a.size)
+                    if a.is_constant() || (m & 255) == 255 || (m & 65280) == 65280 { return .Ok(0) }
+                }
+            }
+        }
+        if !aggressive && out.has_no_descend() { return .Ok(0) }
+    }
+    trace_subvariable(mut f, root, mask, aggressive, p.code == 18, big)
+}

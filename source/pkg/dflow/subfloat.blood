@@ -1,0 +1,134 @@
+/// SubfloatFlow from subflow.cc.
+namespace dflow
+
+fn float_path(c: u8) -> bool { c == 1 || c == 60 || (c >= 47 && c <= 53) || (c >= 57 && c <= 59) }
+
+fn max_precision(f: dcore.Funcdata, root: u32) -> u32 {
+    let work: Vec<u32> = [root]
+    let seen: Vec<bool> = []
+    for _ in 0u64..f.ops.len() { seen.push(false) }
+    let best = 0u32
+    while !work.is_empty() {
+        let id = work.pop() ?? NIL
+        let v = f.vars[id.to_u64()]
+        let c = code(f, v.def)
+        if c >= 47 && c <= 50 { continue }
+        if float_path(c) {
+            if seen[v.def.to_u64()] { continue }
+            seen[v.def.to_u64()] = true
+            for i in 0u32..f.ops[v.def.to_u64()].n_ins { work.push(f.input(v.def, i)) }
+        } else {
+            let width = v.size
+            if c == 54 || c == 55 {
+                let a = arg(f, v.def, 0)
+                if a.size < width { width = a.size }
+            }
+            if width > best { best = width }
+        }
+    }
+    best
+}
+
+fn exceeds(f: dcore.Funcdata, op: u32, precision: u32) -> bool {
+    max_precision(f, f.input(op, 0)) > precision && max_precision(f, f.input(op, 1)) > precision
+}
+
+fn TransformManager.floating(mut t: TransformManager, f: dcore.Funcdata, vn: u32) -> u32 {
+    if vn == NIL { return NIL }
+    let old = t.index[vn.to_u64()]
+    if old != NIL { return old }
+    let v = f.vars[vn.to_u64()]
+    let size = t.width
+    if v.is_constant() {
+        let fmt = drange.FloatFormat.new(size.to_i64()) ?? return NIL
+        let src = drange.FloatFormat.new(v.size.to_i64()) ?? return NIL
+        return t.constant(size, fmt.convert_encoding(v.offset, src))
+    }
+    if v.is_free() || (v.size != size && (v.is_input() || (v.flags & (dcore.VN_TYPELOCK | dcore.VN_ADDRFORCE)) != 0)) { return NIL }
+    let id = t.add(TransformVar { old: vn, size: size, result: if v.size == size { vn } else { NIL } })
+    t.index[vn.to_u64()] = id
+    if v.size != size { t.work.push(id) }
+    id
+}
+
+fn TransformManager.float_op(mut t: TransformManager, f: dcore.Funcdata, op: u32, r: u32) -> u32 {
+    let j = t.vars[r.to_u64()].def
+    if j != NIL { return j }
+    let p = f.ops[op.to_u64()]
+    let ins: Vec<u32> = []
+    for _ in 0u32..p.n_ins { ins.push(NIL) }
+    t.plan(op, p.code, r, move ins, true)
+}
+
+fn TransformManager.float_back(mut t: TransformManager, f: dcore.Funcdata, op: u32, r: u32) -> bool {
+    let c = code(f, op)
+    if float_path(c) {
+        if c >= 47 && c <= 50 && exceeds(f, op, t.width) { return false }
+        let j = t.float_op(f, op, r).to_u64()
+        for i in 0u32..f.ops[op.to_u64()].n_ins {
+            if t.ops[j].inputs[i.to_u64()] != NIL { continue }
+            let x = t.floating(f, f.input(op, i))
+            if x == NIL { return false }
+            t.ops[j].inputs[i.to_u64()] = x
+        }
+    } else if c == 54 || c == 55 {
+        let a = arg(f, op, 0)
+        if a.is_free() && !a.is_constant() { return false }
+        let x = NIL
+        if c == 55 && a.is_constant() && a.size != t.width { x = t.floating(f, f.input(op, 0)) }
+        else { x = t.original(f, f.input(op, 0)) }
+        if x == NIL { return false }
+        if c == 55 && (a.is_constant() || a.size == t.width) { c = 1 }
+        let _ = t.plan(op, c, r, [x], true)
+    } else { return false }
+    true
+}
+
+fn TransformManager.float_forward(mut t: TransformManager, f: dcore.Funcdata, op: u32, r: u32) -> bool {
+    let p = f.ops[op.to_u64()]
+    if p.out != NIL && t.index[p.out.to_u64()] != NIL { return true }
+    let c = p.code
+    let slot = f.get_slot(op, t.vars[r.to_u64()].old)
+    if float_path(c) {
+        if c >= 47 && c <= 50 && exceeds(f, op, t.width) { return false }
+        let dest = t.floating(f, p.out)
+        if dest == NIL { return false }
+        let j = t.float_op(f, op, dest)
+        t.ops[j.to_u64()].inputs[slot.to_u64()] = r
+    } else if c == 55 || c == 56 || c == 46 {
+        if c == 55 {
+            let size = output(f, op).size
+            if size < t.width { return false }
+            if size == t.width { c = 1 }
+        }
+        let _ = t.plan(op, c, NIL, [r], false)
+    } else if c >= 41 && c <= 44 {
+        if exceeds(f, op, t.width) { return false }
+        let y = t.floating(f, f.input(op, 1 - slot))
+        if y == NIL { return false }
+        if slot == 0 { let _ = t.plan(op, c, NIL, [r, y], false) }
+        else if t.vars[y.to_u64()].result != NIL || t.vars[y.to_u64()].old == NIL {
+            let _ = t.plan(op, c, NIL, [y, r], false)
+        }
+    } else { return false }
+    true
+}
+
+fn subfloat(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let a = arg(f, op, 0).size
+    let b = output(f, op).size
+    let size = if b > a { a } else { b }
+    if size != 4 && size != 8 { return .Ok(0) }
+    let vn = if b > a { f.ops[op.to_u64()].out } else { f.input(op, 0) }
+    let t = TransformManager.new(f, size, 0)
+    if t.floating(f, vn) == NIL { return .Ok(0) }
+    while !t.work.is_empty() {
+        let r = t.work.pop() ?? NIL
+        let id = t.vars[r.to_u64()].old
+        if !t.float_back(f, f.vars[id.to_u64()].def, r) { return .Ok(0) }
+        let uses = f.descendants(id)
+        for use in uses { if !t.float_forward(f, use, r) { return .Ok(0) } }
+    }
+    if t.terminals == 0 { return .Ok(0) }
+    t.apply(mut f)
+}

@@ -1,0 +1,231 @@
+/// Subpiece rules from Ghidra ruleaction.cc.
+namespace drulesb
+
+priv fn sub_zext(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let v = f.input(op, 0)
+    let shift = node(f, v).def
+    let d = shift
+    let shifted = code(f, shift) == dcore.CPUI_INT_RIGHT
+    if shifted {
+        if !arg(f, shift, 1).is_constant() || f.lone_descend(v) != op || f.lone_descend(f.input(shift, 0)) != shift { return .Ok(0) }
+        d = arg(f, shift, 0).def
+    }
+    if code(f, d) != dcore.CPUI_SUBPIECE { return .Ok(0) }
+    let x = f.input(d, 0)
+    let n = size(f, op)
+    if node(f, x).is_free() || node(f, x).size != n || (!shifted && n > 8) { return .Ok(0) }
+    let off = arg(f, d, 1).offset * 8
+    let bits = mask(size(f, d))
+    if shifted || off != 0 {
+        if f.lone_descend(v) != op { return .Ok(0) }
+        let c = arg(f, shift, 1)
+        let sa = if shifted { c.offset } else { 0u64 }
+        bits >>= sa & 63
+        let tmp = f.new_unique(n)
+        f.op_set_input(op, tmp, 0)
+        f.op_set_input(shift, x, 0)
+        f.op_set_opcode(shift, dcore.CPUI_INT_RIGHT)
+        set_const(mut f, shift, 1, c.size, off + sa)
+        f.op_set_output(shift, tmp)
+    } else { f.op_set_input(op, x, 0) }
+    let m = f.new_constant(n, bits)
+    f.op_set_opcode(op, dcore.CPUI_INT_AND)
+    f.op_insert_input(op, m, 1)
+    .Ok(1)
+}
+
+priv fn dumpty_hump(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let d = arg(f, op, 0).def
+    if code(f, d) != dcore.CPUI_PIECE { return .Ok(0) }
+    let off = arg(f, op, 1).offset
+    let n = size(f, op)
+    let lo = arg(f, d, 1).size.to_u64()
+    let x = f.input(d, 1)
+    if off < lo {
+        if off + n.to_u64() > lo { return .Ok(0) }
+    } else { x = f.input(d, 0); off -= lo }
+    let v = node(f, x)
+    if v.is_free() && !v.is_constant() { return .Ok(0) }
+    if off == 0 && n == v.size { unary(mut f, op, dcore.CPUI_COPY, x) }
+    else { f.op_set_input(op, x, 0); set_const(mut f, op, 1, 4, off) }
+    .Ok(1)
+}
+
+priv fn sub_ext_comm(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let d = arg(f, op, 0).def
+    let c = code(f, d)
+    if !is_ext(c) { return .Ok(0) }
+    let x = f.input(d, 0)
+    let v = node(f, x)
+    if v.is_free() { return .Ok(0) }
+    let cut = arg(f, op, 1)
+    let off = cut.offset.to_u32()
+    let n = size(f, op)
+    if off + n <= v.size {
+        if v.size == n { unary(mut f, op, dcore.CPUI_COPY, x) }
+        else { f.op_set_input(op, x, 0) }
+    } else {
+        if off >= v.size { return .Ok(0) }
+        if off != 0 {
+            let k = f.new_constant(cut.size, cut.offset)
+            x = before(mut f, op, dcore.CPUI_SUBPIECE, v.size - off, x, k)
+        }
+        unary(mut f, op, c, x)
+    }
+    .Ok(1)
+}
+
+priv fn sub_cancel(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let base = arg(f, op, 0)
+    let d = base.def
+    let c = code(f, d)
+    if !is_ext(c) && c != dcore.CPUI_INT_AND { return .Ok(0) }
+    let x = f.input(d, 0)
+    let v = node(f, x)
+    let n = size(f, op)
+    let off = arg(f, op, 1).offset
+    if c == dcore.CPUI_INT_AND {
+        if off != 0 || !is_val(arg(f, d, 1), mask(n)) || v.is_free() { return .Ok(0) }
+        f.op_set_input(op, x, 0)
+        return .Ok(1)
+    }
+    if off == 0 {
+        if v.is_free() {
+            if !v.is_constant() || base.size <= 8 || n != v.size { return .Ok(0) }
+            x = f.new_constant(n, v.offset)
+        }
+        if n == v.size { c = dcore.CPUI_COPY } else if n < v.size { c = dcore.CPUI_SUBPIECE }
+    } else {
+        if c != dcore.CPUI_INT_ZEXT || v.size.to_u64() > off { return .Ok(0) }
+        c = dcore.CPUI_COPY
+        x = f.new_constant(n, 0)
+    }
+    if c == dcore.CPUI_SUBPIECE { f.op_set_input(op, x, 0) } else { unary(mut f, op, c, x) }
+    .Ok(1)
+}
+
+priv fn sub_normal(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let d = arg(f, op, 0).def
+    let c = code(f, d)
+    if !right(c) || !arg(f, d, 1).is_constant() || precise(node(f, out(f, op))) { return .Ok(0) }
+    let x = f.input(d, 0)
+    if node(f, x).is_free() { return .Ok(0) }
+    let n = node(f, x).size
+    let w = size(f, op)
+    let sa = arg(f, d, 1).offset.to_u32()
+    let off = arg(f, op, 1).offset.to_u32()
+    let k = sa / 8
+    if sa + 8 * (off + w) < 8 * n && sa % 8 != 0 { return .Ok(0) }
+    if k + off + w > n {
+        if sa % 8 == 0 && k + off < n {
+            let trunc = n - off - k
+            if (trunc & (trunc - 1)) == 0 {
+                let tmp = subpiece(mut f, op, trunc, x, off + k)
+                unary(mut f, op, if c == dcore.CPUI_INT_SRIGHT { dcore.CPUI_INT_SEXT } else { dcore.CPUI_INT_ZEXT }, tmp)
+                return .Ok(1)
+            }
+        }
+        k = n - off - w
+    }
+    off += k
+    sa -= k * 8
+    if sa == 0 {
+        f.op_set_input(op, x, 0)
+        set_const(mut f, op, 1, 4, off.to_u64())
+    } else {
+        if sa >= w * 8 { sa = w * 8; if c == dcore.CPUI_INT_SRIGHT { sa -= 1 } }
+        let tmp = subpiece(mut f, op, w, x, off)
+        f.op_set_input(op, tmp, 0)
+        set_const(mut f, op, 1, 4, sa.to_u64())
+        f.op_set_opcode(op, c)
+    }
+    .Ok(1)
+}
+
+priv fn cancel_extensions(mut f: dcore.Funcdata, d: u32, op: u32, a: u32, b: u32) -> Result<u32, drules.Unsupported> {
+    if f.lone_descend(out(f, d)) != op { return .Ok(0) }
+    let x = node(f, a)
+    let y = node(f, b)
+    if (x.size >= y.size && x.is_free()) || (x.size <= y.size && y.is_free()) { return .Ok(0) }
+    let n = if x.size > y.size { x.size } else { y.size }
+    let left = a
+    let other = b
+    if x.size != y.size {
+        let v = f.input(d, if x.size < y.size { 0 } else { 1 })
+        if f.lone_descend(v) != d { return .Ok(0) }
+        let old = node(f, v)
+        if old.space != f.unique_space { return .Err(.AddressSpace) }
+        f.op_unset_output(old.def)
+        let short = f.new_varnode_out(n, old.space, old.offset, old.def)
+        if x.size < y.size { left = short } else { other = short }
+    }
+    f.op_unset_output(d)
+    let tmp = f.new_unique_out(n, d)
+    f.op_set_input(d, left, 0)
+    f.op_set_input(d, other, 1)
+    f.op_set_input(op, tmp, 0)
+    .Ok(1)
+}
+
+priv fn sub_commute(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let base = f.input(op, 0)
+    let d = node(f, base).def
+    let c = code(f, d)
+    let off = arg(f, op, 1).offset
+    let dst = out(f, op)
+    let w = node(f, dst).size
+    let n = node(f, base).size
+    if precise(node(f, dst)) { return .Ok(0) }
+    match c {
+        29 => {
+            let inner = code(f, arg(f, d, 0).def)
+            if off != 0 || (inner != dcore.CPUI_INT_ZEXT && inner != dcore.CPUI_PIECE) { return .Ok(0) }
+        },
+        33 | 34 | 35 | 36 => {
+            let ext = if c == 33 || c == 35 { dcore.CPUI_INT_ZEXT } else { dcore.CPUI_INT_SEXT }
+            let l = arg(f, d, 0).def
+            if off != 0 || code(f, l) != ext { return .Ok(0) }
+            let x = f.input(l, 0)
+            let r = arg(f, d, 1)
+            if r.is_written() {
+                if code(f, r.def) != ext { return .Ok(0) }
+                let y = f.input(r.def, 0)
+                if node(f, x).size > w || node(f, y).size > w { return cancel_extensions(mut f, d, op, x, y) }
+            } else {
+                if !r.is_constant() || node(f, x).size > w { return .Ok(0) }
+                let val = r.offset & mask(w)
+                if ext == dcore.CPUI_INT_SEXT { val = drange.sign_extend(val, w.to_i64(), n.to_i64()) }
+                if val != r.offset { return .Ok(0) }
+            }
+        },
+        19 | 32 => {
+            if off != 0 || (c == 19 && (arg(f, d, 0).flags & dcore.VN_SPACEBASE) != 0) { return .Ok(0) }
+        },
+        25 | 26 | 27 | 28 => {},
+        _ => return .Ok(0),
+    }
+    if f.lone_descend(base) != op { return .Ok(0) }
+    let next = f.lone_descend(dst)
+    if off == 0 && code(f, next) == dcore.CPUI_INT_ZEXT && size(f, next) == n { return .Ok(0) }
+    let last = NIL
+    let tmp = NIL
+    let p = f.ops[op.to_u64()].seq.pc
+    let count = f.ops[d.to_u64()].n_ins
+    for i in 0u32..count {
+        if c == dcore.CPUI_INT_LEFT && i == 1 { continue }
+        let v = f.input(d, i)
+        if v != last {
+            let sub = f.new_op(2, p)
+            f.op_set_opcode(sub, dcore.CPUI_SUBPIECE)
+            tmp = f.new_unique_out(w, sub)
+            f.op_set_input(d, tmp, i)
+            f.op_set_input(sub, v, 0)
+            set_const(mut f, sub, 1, 4, off)
+            f.op_insert_before(sub, d)
+        } else { f.op_set_input(d, tmp, i) }
+        last = v
+    }
+    f.op_set_output(d, dst)
+    f.op_destroy(op)
+    .Ok(1)
+}

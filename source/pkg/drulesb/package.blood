@@ -1,0 +1,11 @@
+/// Simplification rules from Ghidra ruleaction.cc.
+Package {
+    name: "drulesb"
+    src: "."
+    deps: [
+        Dep { name: "dcore", caps: [.Fs, .Env, .Stdio] },
+        Dep { name: "drules", caps: [.Fs, .Env, .Stdio] },
+        Dep { name: "drange", caps: [.Env, .Stdio] }
+    ]
+    caps: [.Fs, .Env, .Stdio]
+}

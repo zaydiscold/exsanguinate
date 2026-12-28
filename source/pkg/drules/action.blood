@@ -1,0 +1,241 @@
+/// Action, ActionGroup, ActionRestartGroup and ActionPool from action.cc.
+namespace drules
+
+pub const REPEAT: u32 = 4
+pub const ONCE: u32 = 8
+pub const ONE_CHANGE: u32 = 16
+pub const BREAK_START: u32 = 1
+pub const TEMP_START: u32 = 2
+pub const BREAK_ACTION: u32 = 4
+pub const TEMP_ACTION: u32 = 8
+const NIL: u32 = 0xFFFF_FFFF
+
+@derive(Show, Eq, Copy)
+pub enum Unsupported { Record, UnknownRule, NonConvergent, MissingRestart, Types, Prototype, AddressSpace }
+
+@derive(Eq, Copy)
+pub enum Status { Start, StartHit, Repeat, Mid, End, ActionHit }
+
+@derive(Copy)
+pub struct Stats {
+    pub tests: u32 = 0
+    pub applied: u32 = 0
+    pub breaks: u32 = 0
+}
+
+fn Stats.break_action(mut s: Stats) -> bool {
+    if (s.breaks & (BREAK_ACTION | TEMP_ACTION)) == 0 { return false }
+    s.breaks &= ~TEMP_ACTION
+    true
+}
+
+pub struct Rule {
+    pub name: str
+    pub codes: Vec<u8>
+    pub apply: fn(mut dcore.Funcdata, u32) -> Result<u32, Unsupported>
+    pub disabled: bool = false
+    pub stats: Stats
+}
+
+pub fn Rule.new(name: str, move codes: Vec<u8>, apply: fn(mut dcore.Funcdata, u32) -> Result<u32, Unsupported>) -> Rule {
+    Rule { name: name.clone(), codes: move codes, apply: apply, stats: Stats {} }
+}
+
+pub struct ActionPool {
+    pub rules: Vec<Rule>
+    perop: Vec<Vec<u32>>
+    order: Vec<u32>
+    pos: u64 = 0
+    index: u64 = 0
+    pub trace: bool = false
+    pub events: std.bytes.Bytes
+}
+
+pub fn ActionPool.new() -> ActionPool {
+    let p = ActionPool { rules: [], perop: [], order: [], events: std.bytes.Bytes.new() }
+    for _ in 0u8..dcore.CPUI_MAX { p.perop.push([]) }
+    p
+}
+
+pub fn ActionPool.add_rule(mut p: ActionPool, move r: Rule) {
+    let id = p.rules.len().to_u32()
+    if r.codes.is_empty() {
+        for c in 0u64..p.perop.len() { p.perop[c].push(id) }
+    } else {
+        for c in r.codes { p.perop[c.to_u64()].push(id) }
+    }
+    p.rules.push(move r)
+}
+
+fn compare(f: dcore.Funcdata, a: u32, b: u32) -> Ordering {
+    let x = f.ops[a.to_u64()].seq
+    let y = f.ops[b.to_u64()].seq
+    x.pc.cmp(y.pc).then(x.time.cmp(y.time))
+}
+
+fn ActionPool.insert_new(mut p: ActionPool, f: dcore.Funcdata, from: u64) {
+    for i in from..f.ops.len() {
+        let id = i.to_u32()
+        if f.ops[i].gone || compare(f, id, p.order[p.pos]) != .Greater { continue }
+        let j = p.order.len()
+        p.order.push(id)
+        while j > p.pos + 1 && compare(f, id, p.order[j - 1]) == .Less {
+            p.order[j] = p.order[j - 1]
+            j -= 1
+        }
+        p.order[j] = id
+    }
+}
+
+fn ActionPool.apply(mut p: ActionPool, mut f: dcore.Funcdata, resume: bool, mut count: u32) -> bool fails { Unsupported } {
+    if !resume {
+        p.pos = 0
+        p.index = 0
+        p.order.clear()
+        for i in 0u64..f.ops.len() { if !f.ops[i].gone { p.order.push(i.to_u32()) } }
+        p.order.sort_by { a, b => compare(f, a, b) }
+    }
+    while p.pos < p.order.len() {
+        let id = p.order[p.pos]
+        let i = id.to_u64()
+        if (f.ops[i].flags & dcore.OP_DEAD) != 0 {
+            f.op_dead_and_gone(id)
+        } else {
+            let code = f.ops[i].code.to_u64()
+            while p.index < p.perop[code].len() {
+                let r = p.perop[code][p.index].to_u64()
+                p.index += 1
+                if p.rules[r].disabled { continue }
+                p.rules[r].stats.tests += 1
+                let run = p.rules[r].apply
+                let before = f.ops.len()
+                let res = match run(mut f, id) { .Ok(n) => n, .Err(e) => fail e }
+                if f.ops.len() != before { p.insert_new(f, before) }
+                if res > 0 {
+                    p.rules[r].stats.applied += 1
+                    count += res
+                    if p.trace {
+                        if p.rules[r].stats.applied > 4096 { fail Unsupported.NonConvergent }
+                        p.events.push_str("A${f.ops[i].seq.time}:$res")
+                        dump(f, mut p.events)
+                        p.events.push_str("|")
+                    }
+                    if p.rules[r].stats.break_action() { return false }
+                    if (f.ops[i].flags & dcore.OP_DEAD) != 0 { break }
+                }
+                if code != f.ops[i].code.to_u64() {
+                    code = f.ops[i].code.to_u64()
+                    p.index = 0
+                }
+            }
+        }
+        p.pos += 1
+        p.index = 0
+    }
+    true
+}
+
+@derive(Eq, Copy)
+pub enum Kind { Pool, Group, RestartGroup, Leaf }
+
+pub struct Control {
+    pub restart_pending: bool = false
+    pub recovering_table: bool = false
+    pub exceeded: bool = false
+    pub clear: Option<fn(mut dcore.Funcdata) -> ()> = .None
+}
+
+pub struct Action {
+    pub kind: Kind
+    pub flags: u32
+    pub status: Status = .Start
+    pub stats: Stats
+    pub count: u32 = 0
+    last: u32 = 0
+    pub pool: ActionPool
+    pub children: Vec<Action>
+    pub run: Option<fn(mut dcore.Funcdata, mut Control) -> Result<u32, Unsupported>> = .None
+    cursor: u64 = 0
+    pub max_restarts: u32 = 0
+    pub restarts: u32 = 0
+}
+
+pub fn Action.new(kind: Kind, flags: u32) -> Action {
+    Action { kind: kind, flags: flags, stats: Stats {}, pool: ActionPool.new(), children: [] }
+}
+
+pub fn Action.reset(mut a: Action) {
+    a.status = .Start
+    a.restarts = 0
+    for i in 0u64..a.children.len() { a.children[i].reset() }
+}
+
+fn Action.group(mut a: Action, mut f: dcore.Funcdata, mut ctl: Control) -> bool fails { Unsupported } {
+    if a.restarts == NIL { return true }
+    loop {
+        if a.status != .Mid { a.cursor = 0 }
+        while a.cursor < a.children.len() {
+            let pos = a.cursor
+            let n = a.children[pos].perform(mut f, mut ctl)?
+            if n < 0 { return false }
+            a.cursor += 1
+            if n > 0 {
+                a.count += n.to_u32()
+                if a.stats.break_action() { return false }
+            }
+        }
+        if a.kind != .RestartGroup { return true }
+        if !ctl.restart_pending && !f.restart_pending { a.restarts = NIL; return true }
+        if ctl.recovering_table { return true }
+        a.restarts += 1
+        if a.restarts > a.max_restarts {
+            ctl.exceeded = true
+            a.restarts = NIL
+            return true
+        }
+        let clear = ctl.clear ?? fail Unsupported.MissingRestart
+        clear(mut f)
+        ctl.restart_pending = false
+        f.restart_pending = false
+        for j in 0u64..a.children.len() { a.children[j].reset() }
+        a.status = .Start
+    }
+}
+
+pub fn Action.perform(mut a: Action, mut f: dcore.Funcdata, mut ctl: Control) -> i64 fails { Unsupported } {
+    loop {
+        if a.status == .End { return 0 }
+        if a.status == .Start {
+            a.count = 0
+            if (a.stats.breaks & (BREAK_START | TEMP_START)) != 0 {
+                a.stats.breaks &= ~TEMP_START
+                a.status = .StartHit
+                return -1
+            }
+            a.stats.tests += 1
+        }
+        if a.status != .ActionHit {
+            let mid = a.status == .Mid
+            if !mid { a.last = a.count }
+            let done = match a.kind {
+                .Pool => a.pool.apply(mut f, mid, mut a.count)?,
+                .Group | .RestartGroup => a.group(mut f, mut ctl)?,
+                .Leaf => {
+                    let run = a.run ?? fail Unsupported.UnknownRule
+                    let n = match run(mut f, mut ctl) { .Ok(n) => n, .Err(e) => fail e }
+                    a.count += n
+                    true
+                },
+            }
+            if !done { a.status = .Mid; return -1 }
+            if a.last < a.count {
+                a.stats.applied += 1
+                if a.stats.break_action() { a.status = .ActionHit; return -1 }
+            }
+        }
+        a.status = .Repeat
+        if a.last >= a.count || (a.flags & REPEAT) == 0 { break }
+    }
+    a.status = if (a.flags & ONCE) != 0 || ((a.flags & ONE_CHANGE) != 0 && a.count > 0) { .End } else { .Start }
+    a.count.to_i64()
+}

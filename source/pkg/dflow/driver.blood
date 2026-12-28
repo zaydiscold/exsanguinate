@@ -1,0 +1,136 @@
+/// Extended single-rule action.cc driver based on drules/driver.blood.
+/// R denotes RAM storage. Output bits 4 and 8 carry precision marks from earlier rules.
+namespace dflow
+
+struct Reader { fields: Vec<str>, at: u64 = 1 }
+
+fn Reader.number(mut r: Reader) -> u64 fails { drules.Unsupported } {
+    if r.at >= r.fields.len() { fail drules.Unsupported.Record }
+    let v = std.num.parse_u64(r.fields[r.at]) ?? fail drules.Unsupported.Record
+    r.at += 1
+    v
+}
+
+fn Reader.small(mut r: Reader) -> u32 fails { drules.Unsupported } {
+    let n = r.number()?
+    if n > 0xFFFF_FFFF { fail drules.Unsupported.Record }
+    n.to_u32()
+}
+
+fn Reader.graph(mut r: Reader, mode: u32) -> dcore.Funcdata fails { drules.Unsupported } {
+    let f = dcore.Funcdata.new(0, 1, 2)
+    if (mode & 4) == 0 { f.heritage_pass = 1 }
+    let n = r.small()?
+    let edges = r.small()?
+    if n == 0 || n > 1024 { fail drules.Unsupported.Record }
+    for b in 0u64..n.to_u64() { let _ = f.new_block(b * 256, b * 256 + 255) }
+    for _ in 0u32..edges {
+        let a = r.small()?
+        let b = r.small()?
+        if a >= n || b >= n { fail drules.Unsupported.Record }
+        f.add_edge(a, b)
+    }
+    f.dominators()
+    let vars: Vec<u32> = []
+    let masks = false
+    while r.at < r.fields.len() {
+        let tag = r.at
+        r.at += 1
+        match r.fields[tag] {
+            "J" => {
+                let index = r.number()?
+                if index >= f.ops.len() { fail drules.Unsupported.Record }
+                vars.push(f.new_varnode(8, dcore.IOP_SPACE, index))
+            },
+            "C" | "I" | "F" | "R" => {
+                let size = r.small()?
+                let offset = r.number()?
+                let v = if r.fields[tag] == "C" { f.new_constant(size, offset) } else { f.new_varnode(size, if r.fields[tag] == "R" { 1 } else { 2 }, offset) }
+                if r.fields[tag] == "I" || r.fields[tag] == "R" { v = f.set_input_varnode(v) }
+                vars.push(v)
+            },
+            "O" => {
+                let b = r.small()?
+                let pc = r.number()?
+                let code = r.small()?
+                let size = r.small()?
+                let hold = r.small()?
+                let count = r.small()?
+                if b >= n || code == 0 || code >= dcore.CPUI_MAX.to_u32() || code == 45 || count > 1024 { fail drules.Unsupported.Record }
+                let op = f.new_op(count, pc)
+                f.op_set_opcode(op, code.to_u8())
+                if (hold & 2) != 0 { f.ops[op.to_u64()].flags |= dcore.OP_BOOLEAN_FLIP }
+                for j in 0u32..count {
+                    let index = r.number()?
+                    if index >= vars.len() { fail drules.Unsupported.Record }
+                    f.op_set_input(op, vars[index], j)
+                }
+                if size > 0 {
+                    let v = if (hold & 16) != 0 { f.new_varnode_out(size, 1, (hold >> 6).to_u64(), op) } else { f.new_unique_out(size, op) }
+                    if (hold & 16) != 0 { f.vars[v.to_u64()].flags |= dcore.VN_ADDRTIED | dcore.VN_PERSIST }
+                    if (hold & 32) != 0 { f.vars[v.to_u64()].flags |= dcore.VN_ADDRFORCE }
+                    if (hold & 1) != 0 { f.vars[v.to_u64()].flags |= dcore.VN_AUTOLIVE_HOLD }
+                    if (hold & 4) != 0 { f.vars[v.to_u64()].flags |= dcore.VN_PRECISLO }
+                    if (hold & 8) != 0 { f.vars[v.to_u64()].flags |= dcore.VN_PRECISHI }
+                    vars.push(v)
+                }
+                f.op_insert_end(op, b)
+            },
+            "M" => {
+                for v in vars {
+                    f.vars[v.to_u64()].nzmask = r.number()?
+                    f.vars[v.to_u64()].consume = r.number()?
+                }
+                masks = true
+                if r.at != r.fields.len() { fail drules.Unsupported.Record }
+            },
+            _ => fail drules.Unsupported.Record,
+        }
+    }
+    if (mode & 3) != 0 && !masks { fail drules.Unsupported.Record }
+    move f
+}
+
+pub fn judge_case(line: str, find: fn(str) -> Option<drules.Rule>, mut out: std.bytes.Bytes) fails { drules.Unsupported } {
+    let r = Reader { fields: line.split(" ") }
+    let rule = find(r.fields[0]) ?? fail drules.Unsupported.UnknownRule
+    let mode = r.small()?
+    let brk = r.small()?
+    let f = r.graph(mode)?
+    let a = drules.Action.new(.Pool, drules.REPEAT)
+    rule.stats.breaks = brk & 12
+    a.stats.breaks = brk >> 4
+    a.pool.add_rule(move rule)
+    a.pool.trace = true
+    let ctl = drules.Control {}
+    let res = a.perform(mut f, mut ctl)?
+    while res < 0 {
+        a.pool.events.push_str("P|")
+        res = a.perform(mut f, mut ctl)?
+    }
+    out.push_bytes(a.pool.events.view_of())
+    let s = a.pool.rules[0].stats
+    out.push_str("Z$res:${s.tests}:${s.applied}:${a.stats.tests}:${a.stats.applied}")
+    drules.dump(f, mut out)
+    out.push_str("\n")
+}
+
+pub fn judge_main(find: fn(str) -> Option<drules.Rule>) -> u8 needs { std.sys.Stdio } {
+    try {
+        let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
+        let out = std.bytes.Bytes.new()
+        for line in input.lines() {
+            if line.is_empty() { continue }
+            if line.starts_with("RuleDouble") || line.starts_with("ActionConditionalExe") {
+                judge_case(line, find, mut out)?
+            } else { drules.judge_case(line, find, mut out)? }
+            if out.len() > 65536 { std.sys.Stdio.write_out(out)?; out.clear() }
+        }
+        std.sys.Stdio.write_out(out)?
+        0
+    } catch {
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln(kind.message()); 2 },
+        std.Malformed { .. } => 2,
+        err => { std.sys.Stdio.eprintln("${err}"); 1 },
+    }
+}

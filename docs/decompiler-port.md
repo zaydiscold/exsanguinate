@@ -22,7 +22,18 @@ Checked on 2026-12-28 by running both programs on the same input. Each command a
 | `dblocks` | 23,417 control flow graphs, 162 of them from the fixtures | 0 | `harness/dblocks_check.py --count 20500 --stress --fixtures --large` |
 | `drange` | 5,000,000 range and 5,000,000 float cases | 0 | `harness/drange_check.py range --count 5000000`, then `float` |
 | `drange` | 100,000 cases of 128-bit arithmetic | 12,504 | `harness/drange_check.py word --count 100000` |
+| `drules` | 46 simplification rules, 147,200 generated graphs | 0 | `harness/rule_check.py --build` |
+| `drulesb` | 60 more rules, 192,000 generated graphs | 0 | `harness/ruleb_check.py --build` |
+| `dflow` | 10 rules for partial registers, split floats and double loads, 36,000 graphs | 0 | `harness/dflow_check.py --build` |
+| `dflow` | `RuleDoubleStore`, 3,600 graphs | 3,410 | same |
+| `dinfer` | 3 pointer rules, 7,800 graphs | 0 | `harness/dinfer_check.py --build` |
+| `dinfer` | Type inference, 20,800 snapshots | 0 | same |
+| `dcall` | Stack pointer tracking, 5,200 generated cases and 158 of 158 fixture functions | 0 | `harness/dcall_check.py` |
 | `demit` | 100,000 each of expressions, token streams and literals | 0 | `harness/demit_check.py expr --count 100000`, then `tokens`, `literal` |
+
+Each rule runs alone in these checks, on graphs built to make it fire, and most of the graphs do. `RuleDoubleStore` is unfinished. `RuleSignForm2` is ported too, but none of its test graphs make it fire yet, so it is not counted.
+
+Of the 144 passes that do something in the [trace](run/passes.json), 96 now match Ghidra on their own: 94 of these rules, SSA construction and dead code removal. They account for 28,060 of the 29,839 traced steps (94%). That is not yet a 94% match of the trace, because the passes have not been joined and run in Ghidra's order.
 
 The 12,504 differences are one bug in Ghidra 12.0.3. Its `udiv128` writes one digit past the quotient when a four-digit number is divided by a one-digit number, which damages the numerator. The check computes each of those cases a third way, with the C compiler's own 128-bit division, and that agrees with the port every time. See [the package notes](../source/pkg/drange/API.md).
 

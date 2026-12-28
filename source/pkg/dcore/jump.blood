@@ -4,6 +4,8 @@ namespace dcore
 pub struct JumpTable {
     pub op: u32
     pub addresses: Vec<u64>
+    pub labelled: bool = false
+    pub consume: u64 = std.u64.MAX
 }
 
 fn same_loc(a: Varnode, b: Varnode) -> bool {

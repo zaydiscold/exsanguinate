@@ -1,0 +1,12 @@
+/// Ghidra typeop.cc, coreaction.cc and ruleaction.cc.
+Package {
+    name: "dinfer"
+    src: "."
+    deps: [
+        Dep { name: "dcore", caps: [.Fs, .Env, .Stdio] },
+        Dep { name: "drules", caps: [.Fs, .Env, .Stdio] },
+        Dep { name: "dtypes", caps: [] },
+        Dep { name: "dproto", caps: [.Fs, .Env, .Stdio] },
+    ]
+    caps: [.Fs, .Env, .Stdio]
+}

@@ -1,0 +1,83 @@
+/// Cross-check the bank and graph invariants of op.hh, varnode.hh and block.hh.
+namespace dcore
+
+fn Funcdata.verify_list(f: Funcdata, list: OpList, bank: u32, mut seen: Vec<bool>) fails { Unsupported } {
+    let id = list.first
+    let prev = NIL
+    while id != NIL {
+        let i = id.to_u64()
+        if i >= f.ops.len() || seen[i] { fail Unsupported.BankOrder }
+        seen[i] = true
+        let p = f.ops[i]
+        if p.gone { fail Unsupported.BankOrder }
+        prev = if bank < CPUI_MAX.to_u32() {
+            if p.code.to_u32() != bank || p.code_prev != prev { fail Unsupported.BankOrder }
+            id = p.code_next
+            i.to_u32()
+        } else {
+            if p.bank_prev != prev || ((p.flags & OP_DEAD) != 0) != (bank == NIL) { fail Unsupported.BankOrder }
+            id = p.bank_next
+            i.to_u32()
+        }
+    }
+    if prev != list.last { fail Unsupported.BankOrder }
+}
+
+pub fn Funcdata.verify(f: Funcdata) fails { Unsupported } {
+    let bank = std.Vec.filled(f.ops.len(), false)
+    let codes = std.Vec.filled(f.ops.len(), false)
+    let block = std.Vec.filled(f.ops.len(), false)
+    let used = std.Vec.filled(f.inputs.len(), false)
+    f.verify_list(f.alive, CPUI_MAX.to_u32(), mut bank)?
+    f.verify_list(f.dead, NIL, mut bank)?
+    for k in 0u64..f.by_code.len() { f.verify_list(f.by_code[k], k.to_u32(), mut codes)? }
+    for b in 0u64..f.blocks.len() {
+        let prev = NIL
+        let id = f.blocks[b].first
+        let order = 0u32
+        while id != NIL {
+            let i = id.to_u64()
+            if i >= f.ops.len() || block[i] { fail Unsupported.BlockOrder }
+            block[i] = true
+            let p = f.ops[i]
+            if p.parent.to_u64() != b || p.prev != prev || order >= p.seq.order { fail Unsupported.BlockOrder }
+            order = p.seq.order
+            prev = id
+            id = p.next
+        }
+        if prev != f.blocks[b].last { fail Unsupported.BlockOrder }
+    }
+    for i in 0u64..f.vars.len() {
+        let v = f.vars[i]
+        if v.def != NIL && f.ops[v.def.to_u64()].out.to_u64() != i { fail Unsupported.DefUse }
+        if v.gone && (v.def != NIL || !v.has_no_descend()) { fail Unsupported.DefUse }
+        let edge = v.first_use
+        let last = NIL
+        while edge != NIL {
+            let item = f.uses[edge.to_u64()]
+            let op = item.op.to_u64()
+            if op >= f.ops.len() || f.ops[op].gone { fail Unsupported.DefUse }
+            let matched = for slot in 0u32..f.ops[op].n_ins {
+                let at = (f.input_starts[op] + slot).to_u64()
+                if !used[at] && f.inputs[at].to_u64() == i {
+                    used[at] = true
+                    break true
+                }
+            } else { false }
+            if !matched { fail Unsupported.DefUse }
+            last = edge
+            edge = item.next
+        }
+        if last != v.last_use { fail Unsupported.DefUse }
+    }
+    for i in 0u64..f.ops.len() {
+        let p = f.ops[i]
+        if p.gone == bank[i] || (!p.gone && p.code != 0) != codes[i] { fail Unsupported.BankOrder }
+        if block[i] != ((p.flags & OP_DEAD) == 0) { fail Unsupported.BlockOrder }
+        if p.out != NIL && f.vars[p.out.to_u64()].def.to_u64() != i { fail Unsupported.DefUse }
+        for slot in 0u32..p.n_ins {
+            let at = (f.input_starts[i] + slot).to_u64()
+            if used[at] != (f.inputs[at] != NIL) { fail Unsupported.DefUse }
+        }
+    }
+}

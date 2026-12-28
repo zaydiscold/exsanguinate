@@ -1,0 +1,270 @@
+/// Tests for heritage.cc, cover.cc, block.cc and op.cc.
+namespace dcore
+
+priv fn valid(f: Funcdata) -> bool {
+    try { f.verify()?; true } catch { _ => false }
+}
+
+priv fn assignment(mut f: Funcdata, block: u32, value: u64, loc: sleigh.Var) -> u32 {
+    let pc = f.blocks[block.to_u64()].start
+    let op = f.new_op(1, pc)
+    f.op_set_opcode(op, CPUI_COPY)
+    let c = f.new_constant(loc.size, value)
+    f.op_set_input(op, c, 0)
+    let dst = f.new_varnode_out(loc.size, loc.space, loc.offset, op)
+    f.op_insert_end(op, block)
+    dst
+}
+
+test "midpoint insertion preserves order when both bounds are odd" {
+    let f = Funcdata.new(0, 1, 2)
+    let b = f.new_block(0, 0)
+    let x = f.new_op(0, 0)
+    let y = f.new_op(0, 0)
+    let z = f.new_op(0, 0)
+    f.op_insert_end(x, b)
+    f.op_insert_end(y, b)
+    f.ops[x.to_u64()].seq.order = 3
+    f.ops[y.to_u64()].seq.order = 5
+    f.op_insert_before(z, y)
+    assert f.ops[x.to_u64()].seq.order < f.ops[z.to_u64()].seq.order
+    assert f.ops[z.to_u64()].seq.order < f.ops[y.to_u64()].seq.order
+    assert f.ops[z.to_u64()].seq.time == z
+    assert valid(f)
+}
+
+test "dominance frontier and renaming follow the incoming edge slots of a diamond" {
+    let f = Funcdata.new(0, 1, 2)
+    for pc in 0u64..4 { let _ = f.new_block(pc, pc) }
+    f.add_edge(0, 2)
+    f.add_edge(0, 1)
+    f.add_edge(2, 3)
+    f.add_edge(1, 3)
+    f.dominators()
+    assert f.blocks[3].idom == 0
+    let loc = sleigh.Var { space: 3, offset: 4, size: 4 }
+    let a = assignment(mut f, 1, 2, loc)
+    let b = assignment(mut f, 2, 4, loc)
+    let use_op = f.new_op(1, 3)
+    f.op_set_opcode(use_op, CPUI_RETURN)
+    let read = f.new_storage(loc)
+    f.op_set_input(use_op, read, 0)
+    f.op_insert_end(use_op, 3)
+    let tree = DomTree.build(f)
+    let nodes = RangeNodes { reads: [read], inputs: [], writes: [a, b] }
+    let r = Region { loc: loc, id: 0, big: false, addr_size: 4 }
+    let ok = try { f.place_range(tree, [], r, mut nodes, false)?; true } catch { _ => false }
+    assert ok
+    f.rename(tree, 1)
+    let phi = f.blocks[3].first
+    assert f.ops[phi.to_u64()].code == CPUI_MULTIEQUAL
+    assert f.input(phi, 0) == b && f.input(phi, 1) == a
+    let dst = f.ops[phi.to_u64()].out
+    assert f.input(use_op, 0) == dst && f.vars[read.to_u64()].gone
+    let left = f.cover(a)
+    let right = f.cover(b)
+    let both = f.cover(dst)
+    assert left.get(1).stop == COVER_END && left.get(2).empty()
+    assert right.get(2).stop == COVER_END && right.get(1).empty()
+    assert left.intersect(f, right) == 1
+    assert left.intersect(f, both) == 1
+    assert both.contain_varnode_def(f, dst) == 2
+    assert both.contain(f, use_op, 1) && !both.contain(f, use_op, 2)
+    action_nonzero_mask(mut f)
+    assert f.vars[dst.to_u64()].nzmask == 6
+    assert valid(f)
+}
+
+test "call reads the prior register value when its own INDIRECT precedes it" {
+    let f = Funcdata.new(0, 1, 2)
+    let block = f.new_block(0, 2)
+    let loc = sleigh.Var { space: 3, offset: 8, size: 4 }
+    let r = Region { loc: loc, id: 0, big: false, addr_size: 4 }
+    let prior = assignment(mut f, block, 7, loc)
+    f.activate(prior, r)
+    let op = f.new_op(2, 1)
+    f.op_set_opcode(op, CPUI_CALL)
+    let target = f.new_varnode(8, FSPEC_SPACE, 0)
+    f.op_set_input(op, target, 0)
+    let arg = f.new_storage(loc)
+    f.activate(arg, r)
+    f.op_set_input(op, arg, 1)
+    f.op_insert_end(op, block)
+    let ind = f.new_indirect(op, loc, 0)
+    let src = f.input(ind, 0)
+    let dst = f.ops[ind.to_u64()].out
+    f.activate(src, r)
+    f.activate(dst, r)
+    let ret = f.new_op(1, 2)
+    f.op_set_opcode(ret, CPUI_RETURN)
+    let value = f.new_storage(loc)
+    f.activate(value, r)
+    f.op_set_input(ret, value, 0)
+    f.op_insert_end(ret, block)
+    let tree = DomTree.build(f)
+    f.rename(tree, 1)
+    assert f.input(op, 1) == prior && f.input(ind, 0) == prior
+    assert f.input(ret, 0) == dst
+    assert f.descendants(prior) == [ind, op]
+    assert f.cover_index(ind) == f.cover_index(op)
+    let before = f.cover(prior)
+    let after = f.cover(dst)
+    assert before.intersect(f, after) == 1
+    assert before.contain_varnode_def(f, dst) == 3
+    assert valid(f)
+}
+
+test "indexed stack loads force the reaching write and remove the temporary sink" {
+    let f = Funcdata.new(0, 1, 2)
+    let block = f.new_block(0, 2)
+    let loc = sleigh.Var { space: STACK_SPACE, offset: 16, size: 4 }
+    let r = Region { loc: loc, id: 0, big: false, addr_size: 4 }
+    let prior = assignment(mut f, block, 42, loc)
+    f.activate(prior, r)
+    f.stack_pointer = sleigh.Var { space: 3, offset: 4, size: 4 }
+    let sp = f.new_varnode(4, 3, 4)
+    let _ = f.set_input_varnode(sp)
+    let index = f.new_varnode(4, 3, 8)
+    let _ = f.set_input_varnode(index)
+    let add = f.new_op(2, 1)
+    f.op_set_opcode(add, CPUI_INT_ADD)
+    f.op_set_all_input(add, [sp, index])
+    let addr = f.new_unique_out(4, add)
+    f.op_insert_end(add, block)
+    let load = f.new_op(2, 2)
+    f.op_set_opcode(load, CPUI_LOAD)
+    let ram = f.new_constant(8, 1)
+    f.op_set_all_input(load, [ram, addr])
+    let _ = f.new_unique_out(4, load)
+    f.op_insert_end(load, block)
+    let _ = f.discover_indexed_stack()
+    assert f.load_guards.len() == 1 && f.load_guards[0].guarded(loc)
+    let writes: Vec<u32> = []
+    f.guard_memory(r, mut writes)
+    assert f.load_copies.len() == 1
+    let sink = f.load_copies[0]
+    let tree = DomTree.build(f)
+    f.rename(tree, 1)
+    f.finish_load_guards()
+    assert (f.vars[prior.to_u64()].flags & VN_ADDRFORCE) != 0
+    assert f.ops[sink.to_u64()].parent == NIL && f.load_copies.len() == 0
+    assert f.load_guards[0].maximum == 0xfff
+    assert valid(f)
+}
+
+test "loop masks reach a fixed point through the back edge" {
+    let f = Funcdata.new(0, 1, 2)
+    let first = f.new_block(0, 0)
+    let loop_id = f.new_block(1, 2)
+    f.add_edge(first, loop_id)
+    f.add_edge(loop_id, loop_id)
+    let loc = sleigh.Var { space: 3, offset: 4, size: 1 }
+    let start = assignment(mut f, first, 1, loc)
+    let phi = f.new_op(2, 1)
+    f.op_set_opcode(phi, CPUI_MULTIEQUAL)
+    let merged = f.new_varnode_out(1, 3, 4, phi)
+    f.op_insert_begin(phi, loop_id)
+    let shl = f.new_op(2, 2)
+    f.op_set_opcode(shl, CPUI_INT_LEFT)
+    let shifted = f.new_varnode_out(1, 3, 4, shl)
+    let c = f.new_constant(1, 1)
+    f.op_set_all_input(shl, [merged, c])
+    f.op_insert_end(shl, loop_id)
+    f.op_set_all_input(phi, [start, shifted])
+    action_nonzero_mask(mut f)
+    assert f.vars[merged.to_u64()].nzmask == 255
+    assert f.vars[shifted.to_u64()].nzmask == 254
+    let cover = f.cover(shifted)
+    assert cover.get(loop_id).stop == phi
+    assert cover.get(first).empty() && cover.contain(f, shl, 1)
+    assert valid(f)
+}
+
+test "unreachable predecessors lose exactly their phi slots" {
+    let f = Funcdata.new(0, 1, 2)
+    for pc in 0u64..3 { let _ = f.new_block(pc, pc) }
+    f.add_edge(1, 2)
+    f.add_edge(0, 2)
+    f.add_edge(1, 2)
+    let loc = sleigh.Var { space: 3, size: 4, offset: 16 }
+    let live = assignment(mut f, 0, 6, loc)
+    let dead = assignment(mut f, 1, 8, loc)
+    let phi = f.new_op(3, 2)
+    f.op_set_opcode(phi, CPUI_MULTIEQUAL)
+    f.op_set_all_input(phi, [dead, live, dead])
+    let _ = f.new_varnode_out(4, 3, 16, phi)
+    f.op_insert_begin(phi, 2)
+    action_unreachable(mut f)
+    assert f.blocks.len() == 2 && f.blocks[1].pred == [0u32]
+    assert f.ops[phi.to_u64()].code == CPUI_COPY && f.input(phi, 0) == live
+    assert f.vars[dead.to_u64()].gone && f.vars[dead.to_u64()].has_no_descend()
+    assert valid(f)
+}
+
+test "the stack return is translated to the caller and preserves bytes on both sides" {
+    let f = Funcdata.new(0, 1, 2)
+    f.stack_pointer = sleigh.Var { space: 3, offset: 4, size: 4 }
+    let b = f.new_block(0, 1)
+    let result = sleigh.Var { space: STACK_SPACE, offset: 2, size: 4 }
+    f.symbols.push(FunctionSymbol { addr: 8, name: "callee", inputs: [], output: .Some(result), locked: true })
+    let op = f.new_op(1, 1)
+    f.op_set_opcode(op, CPUI_CALL)
+    let target = f.new_varnode(8, FSPEC_SPACE, 0)
+    f.op_set_input(op, target, 0)
+    f.op_insert_end(op, b)
+    f.calls.push(CallSpec { op: op, entry: 8, symbol: 0, stack_offset: .Some(16u64) })
+    let loc = sleigh.Var { space: STACK_SPACE, offset: 16, size: 8 }
+    let r = Region { loc: loc, id: 0, big: false, addr_size: 4 }
+    let writes: Vec<u32> = []
+    f.guard_calls(r, [0u32], mut writes)
+    assert writes.len() == 1
+    let call_out = f.vars[f.ops[op.to_u64()].out.to_u64()]
+    assert call_out.offset == 18 && call_out.size == 4
+    let joined = f.vars[writes[0].to_u64()]
+    assert joined.offset == 16 && joined.size == 8
+    assert f.ops[joined.def.to_u64()].code == CPUI_PIECE
+    let tree = DomTree.build(f)
+    f.rename(tree, 1)
+    assert valid(f)
+}
+
+test "consume propagation touches the requested bits of each PIECE and sign extension" {
+    let f = Funcdata.new(0, 1, 2)
+    let b = f.new_block(0, 3)
+    let x = f.new_varnode(1, 3, 4)
+    let y = f.new_varnode(1, 3, 5)
+    let _ = f.set_input_varnode(x)
+    let _ = f.set_input_varnode(y)
+    let ext = f.new_op(1, 1)
+    f.op_set_opcode(ext, CPUI_INT_SEXT)
+    let wide = f.new_unique_out(2, ext)
+    f.op_set_input(ext, x, 0)
+    f.op_insert_end(ext, b)
+    let join = f.new_op(2, 2)
+    f.op_set_opcode(join, CPUI_PIECE)
+    let value = f.new_unique_out(3, join)
+    f.op_set_all_input(join, [wide, y])
+    f.op_insert_end(join, b)
+    for i in 0u64..f.vars.len() { f.vars[i].consume = 0 }
+    let work: Vec<u32> = []
+    f.push_consumed(mut work, value, 0x800107)
+    while work.len() != 0 { f.propagate_consumed(mut work) }
+    assert f.vars[x.to_u64()].consume == 0x81
+    assert f.vars[y.to_u64()].consume == 7
+    assert valid(f)
+}
+
+test "heritage and dead removal queries respect disjoint ranges and the recorded delay" {
+    let f = Funcdata.new(0, 1, 2)
+    let loc = sleigh.Var { space: STACK_SPACE, offset: 16, size: 4 }
+    f.heritage_ranges.push(LocationPass { loc: loc, pass: 1 })
+    let vn = f.new_varnode(1, STACK_SPACE, 19)
+    assert f.is_heritaged(vn)
+    assert f.heritage_pass_of(STACK_SPACE, 20) == NIL && f.heritage_pass_of(1, 16) == NIL
+    f.set_deadcode_delay(STACK_SPACE, 2)
+    f.heritage_pass = 2
+    assert !f.dead_removal_allowed_seen(STACK_SPACE) && f.seen_dead.len() == 0
+    f.heritage_pass += 1
+    assert f.dead_removal_allowed_seen(STACK_SPACE)
+    assert f.dead_removal_allowed_seen(STACK_SPACE) && f.seen_dead.len() == 1
+}

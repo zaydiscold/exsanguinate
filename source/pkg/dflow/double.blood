@@ -1,0 +1,228 @@
+/// SplitVarnode and RuleDoubleIn from double.cc.
+namespace dflow
+
+@derive(Copy)
+struct SplitVarnode {
+    whole: u32 = NIL
+    lo: u32 = NIL
+    hi: u32 = NIL
+    size: u32
+    constant: bool = false
+    value: u64 = 0
+    point: u32 = NIL
+}
+
+fn def(f: dcore.Funcdata, x: u32) -> u32 { if x == NIL { NIL } else { f.vars[x.to_u64()].def } }
+fn out_id(f: dcore.Funcdata, op: u32) -> u32 { f.ops[op.to_u64()].out }
+fn parent(f: dcore.Funcdata, op: u32) -> u32 { f.ops[op.to_u64()].parent }
+fn other(f: dcore.Funcdata, op: u32, x: u32) -> u32 {
+    if f.input(op, 0) == x { f.input(op, 1) } else if f.input(op, 1) == x { f.input(op, 0) } else { NIL }
+}
+fn dominates(f: dcore.Funcdata, a: u32, b: u32) -> bool {
+    let cur = b
+    while cur != NIL {
+        if cur == a { return true }
+        cur = f.blocks[cur.to_u64()].idom
+    }
+    false
+}
+
+fn earlier(f: dcore.Funcdata, a: u32, b: u32) -> bool {
+    if parent(f, a) == parent(f, b) { before(f, a, b) } else { dominates(f, parent(f, a), parent(f, b)) }
+}
+
+fn join_point(f: dcore.Funcdata, lo: u32, hi: u32) -> u32 {
+    if hi == NIL { return NIL }
+    let block = if def(f, lo) == NIL { 0u32 } else { parent(f, def(f, lo)) }
+    let pos = NIL
+    let uses = f.descendants(lo)
+    for op in uses {
+        if code(f, op) == 62 && f.input(op, 0) == hi && parent(f, op) == block && (pos == NIL || before(f, op, pos)) { pos = op }
+    }
+    pos
+}
+
+fn split_source(f: dcore.Funcdata, lo: u32, hi: u32, size: u32) -> u32 {
+    if hi == NIL { return NIL }
+    let a = def(f, lo)
+    let b = def(f, hi)
+    if code(f, a) == 1 { a = arg(f, a, 0).def }
+    if code(f, b) == 1 { b = arg(f, b, 0).def }
+    if code(f, a) != 63 || code(f, b) != 63 || arg(f, a, 1).offset != 0 || f.input(a, 0) != f.input(b, 0) { return NIL }
+    if arg(f, a, 0).size != size || arg(f, b, 1).offset + f.vars[hi.to_u64()].size.to_u64() != size.to_u64() { return NIL }
+    f.input(a, 0)
+}
+
+fn pair(f: dcore.Funcdata, lo: u32, hi: u32, size: u32) -> SplitVarnode {
+    let s = SplitVarnode { lo: lo, hi: hi, size: size }
+    if f.vars[lo.to_u64()].is_constant() && (hi == NIL || f.vars[hi.to_u64()].is_constant()) {
+        s.constant = true
+        s.value = f.vars[lo.to_u64()].offset
+        if hi != NIL { s.value |= shl(f.vars[hi.to_u64()].offset, 8 * f.vars[lo.to_u64()].size.to_u64()) }
+    }
+    s
+}
+
+fn SplitVarnode.prepare(mut s: SplitVarnode, f: dcore.Funcdata, op: u32, block: u32) -> bool {
+    if s.constant { return s.size <= 8 && block == NIL }
+    if s.whole == NIL {
+        if s.lo == NIL || f.vars[s.lo.to_u64()].is_free() || (s.hi != NIL && f.vars[s.hi.to_u64()].is_free()) { return false }
+        s.whole = split_source(f, s.lo, s.hi, s.size)
+        if s.whole == NIL {
+            let concat = join_point(f, s.lo, s.hi)
+            if concat != NIL { s.whole = out_id(f, concat) }
+        }
+    }
+    if s.whole != NIL { s.point = def(f, s.whole) }
+    else {
+        s.point = def(f, s.lo)
+        if s.hi != NIL {
+            let h = def(f, s.hi)
+            if (h == NIL) != (s.point == NIL) { return false }
+            if h != NIL && h != s.point {
+                if earlier(f, s.point, h) { s.point = h }
+                else if !earlier(f, h, s.point) { return false }
+            }
+        }
+    }
+    if s.point == NIL { return true }
+    if block != NIL { return dominates(f, parent(f, s.point), block) }
+    s.point == op || earlier(f, s.point, op)
+}
+
+fn SplitVarnode.mark(s: SplitVarnode, mut f: dcore.Funcdata) {
+    if s.lo != NIL { f.vars[s.lo.to_u64()].flags |= dcore.VN_PRECISLO }
+    if s.hi != NIL { f.vars[s.hi.to_u64()].flags |= dcore.VN_PRECISHI }
+}
+
+fn SplitVarnode.create(s: SplitVarnode, mut f: dcore.Funcdata) -> u32 {
+    if s.constant { return f.new_constant(s.size, s.value) }
+    s.mark(mut f)
+    if s.whole != NIL { return s.whole }
+    let pc = if s.point == NIL { f.blocks[0].start } else { f.ops[s.point.to_u64()].seq.pc }
+    let op = f.new_op(if s.hi == NIL { 1 } else { 2 }, pc)
+    let x = f.new_unique_out(s.size, op)
+    if s.hi == NIL {
+        f.op_set_opcode(op, 17)
+        f.op_set_input(op, s.lo, 0)
+    } else {
+        f.op_set_opcode(op, 62)
+        f.op_set_input(op, s.hi, 0)
+        f.op_set_input(op, s.lo, 1)
+    }
+    if s.point == NIL { f.op_insert_begin(op, 0) } else { f.op_insert_after(op, s.point) }
+    x
+}
+
+fn as_subpiece(mut f: dcore.Funcdata, op: u32, wide: u32, offset: u64) {
+    let p = f.ops[op.to_u64()]
+    let effect = if p.code == 61 { arg(f, op, 1).offset.to_u32() } else { NIL }
+    if p.code == 60 || effect != NIL { f.op_uninsert(op) }
+    f.op_set_opcode(op, 63)
+    let k = f.new_constant(4, offset)
+    while f.ops[op.to_u64()].n_ins > 2 { f.op_remove_input(op, 2) }
+    f.op_set_input(op, wide, 0)
+    if p.n_ins == 1 { f.op_insert_input(op, k, 1) } else { f.op_set_input(op, k, 1) }
+    if p.code == 60 { f.op_insert_begin(op, p.parent) }
+    if effect != NIL { f.op_insert_after(op, effect) }
+}
+
+fn SplitVarnode.binary(s: SplitVarnode, mut f: dcore.Funcdata, lo: u32, hi: u32, rhs: SplitVarnode, c: u8) -> bool {
+    let dest = SplitVarnode { lo: out_id(f, lo), hi: out_id(f, hi), size: s.size }
+    let pos = join_point(f, dest.lo, dest.hi)
+    let reuse = pos != NIL
+    if !reuse {
+        if parent(f, lo) != parent(f, hi) { return false }
+        pos = if before(f, lo, hi) { lo } else { hi }
+    }
+    let left = s
+    let right = rhs
+    if !left.prepare(f, pos, NIL) || !right.prepare(f, pos, NIL) { return false }
+    dest.mark(mut f)
+    let wide = if reuse { out_id(f, pos) } else { f.new_unique(s.size) }
+    let x = left.create(mut f)
+    let y = right.create(mut f)
+    let pc = f.ops[pos.to_u64()].seq.pc
+    let op = if reuse { pos } else { f.new_op(2, pc) }
+    f.op_set_opcode(op, c)
+    f.op_set_input(op, x, 0)
+    f.op_set_input(op, y, 1)
+    if !reuse {
+        f.op_set_output(op, wide)
+        f.op_insert_before(op, pos)
+        let off = output(f, lo).size.to_u64()
+        as_subpiece(mut f, lo, wide, 0)
+        as_subpiece(mut f, hi, wide, off)
+    }
+    true
+}
+
+fn SplitVarnode.apply(s: SplitVarnode, mut f: dcore.Funcdata) -> bool {
+    for vn in [s.hi, s.lo] {
+        if vn == NIL { continue }
+        let high = vn == s.hi
+        let uses = f.descendants(vn)
+        for op in uses {
+            let c = code(f, op)
+            if !high && (c == 11 || c == 12 || c == 15 || c == 16) && s.three_way(mut f, op) { return true }
+            if high && c >= 13 && c <= 16 && s.less_constant(mut f, op) { return true }
+            if s.lo == NIL || s.hi == NIL { continue }
+            if high && (c == 11 || c == 12 || c == 27) && s.equal_form(mut f, op) { return true }
+            if !high && c >= 26 && c <= 28 && s.logical(mut f, op) { return true }
+            if ((high && (c == 30 || c == 31)) || (!high && c == 29)) && s.shift_form(mut f, op) { return true }
+            if high && c == 19 && s.sum_form(mut f, op) { return true }
+            if high && c == 32 && s.mult_form(mut f, op) { return true }
+            if high && c == 60 && s.phi_form(mut f, op) { return true }
+            if high && (c == 1 || c == 61) && s.storage_form(mut f, op) { return true }
+        }
+    }
+    false
+}
+
+fn double_in(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let out = output(f, op)
+    let whole = f.input(op, 0)
+    let v = f.vars[whole.to_u64()]
+    let uses = f.descendants(whole)
+    if (out.flags & dcore.VN_PRECISLO) == 0 {
+        if precise(out) || arg(f, op, 1).offset != out.size.to_u64() || out.size * 2 != v.size { return .Ok(0) }
+        if (v.flags & dcore.VN_TYPELOCK) != 0 { return .Err(.Types) }
+        if !arithmetic(code(f, v.def)) { return .Ok(0) }
+        for other_op in uses {
+            if code(f, other_op) == 63 && arg(f, other_op, 1).offset == 0 && output(f, other_op).size == out.size {
+                let lo = out_id(f, other_op)
+                let hi = out_id(f, op)
+                f.vars[lo.to_u64()].flags |= dcore.VN_PRECISLO
+                f.vars[hi.to_u64()].flags |= dcore.VN_PRECISHI
+                return .Ok(1)
+            }
+        }
+        return .Ok(0)
+    }
+    let s = SplitVarnode { whole: whole, size: v.size }
+    for use in uses {
+        if code(f, use) != 63 { continue }
+        let x = output(f, use)
+        let off = arg(f, use, 1).offset
+        if (x.flags & dcore.VN_PRECISHI) != 0 && off + x.size.to_u64() == v.size.to_u64() { s.hi = out_id(f, use) }
+        else if (x.flags & dcore.VN_PRECISLO) != 0 && off == 0 { s.lo = out_id(f, use) }
+    }
+    if s.hi != NIL && s.lo != NIL && f.vars[s.hi.to_u64()].size + f.vars[s.lo.to_u64()].size != v.size { return .Ok(0) }
+    if s.apply(mut f) { return .Ok(1) }
+    if s.hi != NIL && s.lo != NIL {
+        let lows = f.descendants(s.lo)
+        let highs = f.descendants(s.hi)
+        for l in lows {
+            if code(f, l) != 1 { continue }
+            let low = output(f, l)
+            for h in highs {
+                if code(f, h) != 1 || parent(f, l) != parent(f, h) { continue }
+                let high = output(f, h)
+                if low.space != high.space || low.offset + low.size.to_u64() != high.offset { continue }
+                let copy = SplitVarnode { whole: whole, lo: out_id(f, l), hi: out_id(f, h), size: v.size }
+                if copy.apply(mut f) { return .Ok(1) }
+            }
+        }
+    }
+    .Ok(0)
+}

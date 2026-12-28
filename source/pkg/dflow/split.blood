@@ -1,0 +1,196 @@
+/// SplitFlow and RuleDumptyHumpLate from subflow.cc, opDestroyRecursive from funcdata_op.cc.
+namespace dflow
+
+fn precise(v: dcore.Varnode) -> bool { (v.flags & (dcore.VN_PRECISLO | dcore.VN_PRECISHI)) != 0 }
+fn live(v: dcore.Varnode) -> bool { (v.flags & (dcore.VN_AUTOLIVE_HOLD | dcore.VN_ADDRFORCE)) != 0 }
+
+fn destroy_recursive(mut f: dcore.Funcdata, root: u32) {
+    let queue: Vec<u32> = [root]
+    let i = 0u64
+    while i < queue.len() {
+        let op = queue[i]
+        i += 1
+        for j in 0u32..f.ops[op.to_u64()].n_ins {
+            let v = arg(f, op, j)
+            if !v.is_written() || live(v) || f.lone_descend(f.input(op, j)) == NIL { continue }
+            if (f.ops[v.def.to_u64()].flags & (dcore.OP_CALL | dcore.OP_INDIRECT_SOURCE)) == 0 { queue.push(v.def) }
+        }
+        f.op_destroy(op)
+    }
+}
+
+fn dumpty(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let start = f.input(op, 0)
+    let vn = start
+    let out = output(f, op)
+    let trunc = arg(f, op, 1).offset
+    let remove = arg(f, op, 0).def
+    loop {
+        let piece = f.vars[vn.to_u64()].def
+        if code(f, piece) != 62 { break }
+        let low = arg(f, piece, 1).size.to_u64()
+        let pos = if trunc >= low { trunc - low } else { trunc }
+        let next = f.input(piece, if trunc >= low { 0 } else { 1 })
+        let size = f.vars[next.to_u64()].size
+        if pos + out.size.to_u64() > size.to_u64() { break }
+        vn = next
+        trunc = pos
+        if size == out.size { break }
+    }
+    if vn == start { return .Ok(0) }
+    let d = f.vars[vn.to_u64()].def
+    if code(f, d) == 1 { vn = f.input(d, 0) }
+    if out.size != f.vars[vn.to_u64()].size {
+        if arg(f, op, 1).offset != trunc {
+            let k = f.new_constant(4, trunc)
+            f.op_set_input(op, k, 1)
+        }
+        f.op_set_input(op, vn, 0)
+    } else if live(out) { unary(mut f, op, 1, vn) } else {
+        remove = op
+        let old = f.ops[op.to_u64()].out
+        f.total_replace(old, vn)
+    }
+    let dead = output(f, remove)
+    if dead.has_no_descend() && !live(dead) { destroy_recursive(mut f, remove) }
+    .Ok(1)
+}
+
+fn TransformManager.split(mut t: TransformManager, f: dcore.Funcdata, id: u32) -> u32 {
+    if id == NIL { return NIL }
+    let old = t.index[id.to_u64()]
+    if old != NIL { return old }
+    let v = f.vars[id.to_u64()]
+    if (v.flags & dcore.VN_TYPELOCK) != 0 || v.is_input() || (v.is_free() && !v.is_constant()) { return NIL }
+    let r = t.vars.len().to_u32()
+    t.index[id.to_u64()] = r
+    let hi = t.width - t.low
+    let lo = t.low
+    if v.is_constant() {
+        let _ = t.constant(lo, v.offset & dcore.calc_mask(lo))
+        let _ = t.constant(hi, shr(v.offset, 8 * lo.to_u64()) & dcore.calc_mask(hi))
+    } else {
+        let _ = t.add(TransformVar { old: id, size: lo })
+        let _ = t.add(TransformVar { old: id, size: hi, offset: lo.to_u64() })
+        t.work.push(r)
+    }
+    r
+}
+
+fn splittable(c: u8) -> bool { c == 1 || c == 60 || c == 61 || c == 26 || c == 27 || c == 28 }
+
+fn TransformManager.both(mut t: TransformManager, f: dcore.Funcdata, op: u32) -> bool {
+    let p = f.ops[op.to_u64()]
+    let r = t.split(f, p.out)
+    if r == NIL { return false }
+    if t.vars[r.to_u64()].def != NIL { return true }
+    let lo: Vec<u32> = []
+    let hi: Vec<u32> = []
+    for j in 0u32..p.n_ins {
+        let vn = f.input(op, j)
+        if j == 1 && p.code == 61 {
+            lo.push(t.original(f, vn))
+            hi.push(t.original(f, vn))
+        } else {
+            let x = t.split(f, vn)
+            if x == NIL { return false }
+            lo.push(x)
+            hi.push(x + 1)
+        }
+    }
+    let _ = t.plan(op, p.code, r, move lo, true)
+    let _ = t.plan(op, p.code, r + 1, move hi, true)
+    true
+}
+
+fn TransformManager.source(mut t: TransformManager, f: dcore.Funcdata, op: u32, r: u32) -> bool {
+    let c = code(f, op)
+    if splittable(c) { return t.both(f, op) }
+    let a = arg(f, op, 0)
+    let low = t.low
+    let high = t.width - low
+    let x = NIL
+    let y = NIL
+    if c == 62 && a.size == high && arg(f, op, 1).size == low {
+        x = t.original(f, f.input(op, 1))
+        y = t.original(f, f.input(op, 0))
+    } else if c == 17 && a.size == low && output(f, op).size == t.width {
+        x = t.original(f, f.input(op, 0))
+        y = t.constant(high, 0)
+    } else if c == 29 && code(f, a.def) == 17 {
+        let k = arg(f, op, 1)
+        let b = arg(f, a.def, 0)
+        if !k.is_constant() || k.offset != low.to_u64() * 8 || b.size != high || b.is_free() { return false }
+        x = t.constant(low, 0)
+        y = t.original(f, f.input(a.def, 0))
+    } else { return false }
+    let _ = t.plan(op, 1, r, [x], true)
+    let _ = t.plan(op, 1, r + 1, [y], true)
+    true
+}
+
+fn TransformManager.sink(mut t: TransformManager, f: dcore.Funcdata, op: u32, r: u32) -> bool {
+    let c = code(f, op)
+    if splittable(c) { return t.both(f, op) }
+    if c != 63 && c != 29 && c != 30 && c != 31 { return false }
+    let k = arg(f, op, 1)
+    if !k.is_constant() { return false }
+    let low = t.low
+    let high = t.width - low
+    if c == 63 {
+        let out = output(f, op)
+        if precise(out) { return false }
+        if k.offset == 0 && out.size == low { let _ = t.plan(op, 1, NIL, [r], false) }
+        else if k.offset == low.to_u64() && out.size == high { let _ = t.plan(op, 1, NIL, [r + 1], false) }
+        else { return false }
+    } else {
+        let min = (if c == 29 { high } else { low }).to_u64() * 8
+        if k.offset < min { return false }
+        let ext = if c == 31 { 18u8 } else { 17u8 }
+        if c != 29 && k.offset == min { let _ = t.plan(op, ext, NIL, [r + 1], false) }
+        else {
+            let size = t.width
+            let temp = t.add(TransformVar { size: size })
+            let amount = t.constant(k.size, if c == 29 { k.offset } else { k.offset - min })
+            let _ = t.plan(op, c, NIL, [temp, amount], false)
+            let _ = t.plan(op, ext, temp, [if c == 29 { r } else { r + 1 }], false)
+        }
+    }
+    true
+}
+
+fn split_flow(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let lo = arg(f, op, 1).offset
+    let v = arg(f, op, 0)
+    if lo == 0 || !v.is_written() || precise(v) || lo + output(f, op).size.to_u64() != v.size.to_u64() { return .Ok(0) }
+    let d = v.def
+    let steps = 0u64
+    while code(f, d) == 61 {
+        if steps >= f.ops.len() { return .Ok(0) }
+        steps += 1
+        d = arg(f, d, 0).def
+    }
+    let piece = NIL
+    if code(f, d) == 62 && d != v.def { piece = d }
+    else if code(f, d) == 60 {
+        for i in 0u32..f.ops[d.to_u64()].n_ins {
+            let x = arg(f, d, i).def
+            if code(f, x) == 62 { piece = x; break }
+        }
+    }
+    if piece == NIL || arg(f, piece, 1).size.to_u64() != lo { return .Ok(0) }
+    let t = TransformManager.new(f, v.size, lo.to_u32())
+    if t.split(f, f.input(op, 0)) == NIL { return .Ok(0) }
+    while !t.work.is_empty() {
+        let r = t.work.pop() ?? NIL
+        let vn = t.vars[r.to_u64()].old
+        if !t.source(f, f.vars[vn.to_u64()].def, r) { return .Ok(0) }
+        let uses = f.descendants(vn)
+        for use in uses {
+            let out = f.ops[use.to_u64()].out
+            if out != NIL && t.index[out.to_u64()] != NIL { continue }
+            if !t.sink(f, use, r) { return .Ok(0) }
+        }
+    }
+    t.apply(mut f)
+}

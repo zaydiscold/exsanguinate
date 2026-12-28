@@ -84,16 +84,35 @@ pub fn action_nonzero_mask(mut f: Funcdata) {
         f.vars[i].nzmask = if (v.flags & VN_SPACEBASE) != 0 { m & ~255u64 } else { m }
     }
     let work: Vec<u32> = []
-    for b in 0u64..f.blocks.len() {
-        let id = f.blocks[b].first
-        while id != NIL {
-            let p = f.ops[id.to_u64()]
-            if p.out != NIL {
-                let m = f.nz_mask_local(id, true)
-                f.vars[p.out.to_u64()].nzmask = m
-                if p.code == CPUI_MULTIEQUAL { work.push(id) }
+    let stack: Vec<(u32, u32)> = []
+    let marked = std.Vec.filled(f.ops.len(), false)
+    let id = f.alive.first
+    while id != NIL {
+        let p = f.ops[id.to_u64()]
+        if p.code == CPUI_MULTIEQUAL { work.push(id) }
+        if !marked[id.to_u64()] {
+            marked[id.to_u64()] = true
+            stack.push((id, 0u32))
+        }
+        id = p.bank_next
+        while stack.len() > 0 {
+            let top = stack.len() - 1
+            let (op, slot) = stack[top]
+            let node = f.ops[op.to_u64()]
+            if slot == node.n_ins {
+                if node.out != NIL {
+                    let mask = f.nz_mask_local(op, true)
+                    f.vars[node.out.to_u64()].nzmask = mask
+                }
+                stack.truncate(top)
+                continue
             }
-            id = p.next
+            stack[top] = (op, slot + 1)
+            if node.code == CPUI_MULTIEQUAL && f.blocks[node.parent.to_u64()].pred[slot.to_u64()] >= node.parent { continue }
+            let v = f.vars[f.input(op, slot).to_u64()]
+            if v.def == NIL || marked[v.def.to_u64()] { continue }
+            marked[v.def.to_u64()] = true
+            stack.push((v.def, 0u32))
         }
     }
     while work.len() > 0 {

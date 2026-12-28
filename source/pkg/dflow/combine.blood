@@ -1,0 +1,68 @@
+/// RuleDoubleOut from double.cc. combineInputVarnodes from funcdata_varnode.cc.
+namespace dflow
+
+fn arithmetic(c: u8) -> bool {
+    (c >= 19 && c <= 24) || (c >= 32 && c <= 36) || (c >= 41 && c <= 59) || c == 65 || c == 66
+}
+
+fn combine_inputs(mut f: dcore.Funcdata, hi: u32, lo: u32) {
+    let a = f.vars[hi.to_u64()]
+    let b = f.vars[lo.to_u64()]
+    let pieces: Vec<u32> = []
+    let uses = f.descendants(hi)
+    for op in uses {
+        if code(f, op) == 62 && f.input(op, 0) == hi && f.input(op, 1) == lo {
+            pieces.push(op)
+            f.op_remove_input(op, 1)
+            f.op_unset_input(op, 0)
+        }
+    }
+    let subs: Vec<u32> = []
+    for x in [hi, lo] {
+        let v = f.vars[x.to_u64()]
+        if !v.has_no_descend() {
+            let pc = f.blocks[0].start
+            let op = f.new_op(2, pc)
+            let k = f.new_constant(4, if x == hi { b.size.to_u64() } else { 0 })
+            f.op_set_opcode(op, 63)
+            f.op_set_input(op, k, 1)
+            let y = f.new_varnode_out(v.size, v.space, v.offset, op)
+            f.op_insert_begin(op, 0)
+            f.total_replace(x, y)
+            subs.push(op)
+        }
+        f.vars[x.to_u64()].gone = true
+    }
+    let joined = f.new_varnode(a.size + b.size, b.space, b.offset)
+    let wide = f.set_input_varnode(joined)
+    for op in pieces {
+        f.op_set_input(op, wide, 0)
+        f.op_set_opcode(op, 1)
+    }
+    for op in subs { f.op_set_input(op, wide, 0) }
+}
+
+fn double_out(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let a = arg(f, op, 0)
+    let b = arg(f, op, 1)
+    if !a.is_input() || !b.is_input() || (a.flags & b.flags & dcore.VN_PERSIST) == 0 { return .Ok(0) }
+    let hi = f.input(op, 0)
+    let lo = f.input(op, 1)
+    if (a.flags & dcore.VN_PRECISHI) == 0 || (b.flags & dcore.VN_PRECISLO) == 0 {
+        if a.size != b.size { return .Ok(0) }
+        if (output(f, op).flags & dcore.VN_TYPELOCK) != 0 { return .Err(.Types) }
+        let uses = f.descendants(f.ops[op.to_u64()].out)
+        for use in uses {
+            if arithmetic(code(f, use)) {
+                f.vars[hi.to_u64()].flags |= dcore.VN_PRECISHI
+                f.vars[lo.to_u64()].flags |= dcore.VN_PRECISLO
+                return .Ok(1)
+            }
+        }
+        return .Ok(0)
+    }
+    if (a.flags & b.flags & dcore.VN_ADDRTIED) == 0 || a.space != b.space || b.offset >= a.offset ||
+        b.offset.wrapping_add(b.size.to_u64()) != a.offset { return .Ok(0) }
+    combine_inputs(mut f, hi, lo)
+    .Ok(1)
+}

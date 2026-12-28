@@ -5,6 +5,7 @@ namespace dcore
 pub enum Unsupported {
     NoCode, MissingBytes, Decode, RelativeTarget, JumpTable, NoTarget, InvalidSpec,
     UnknownRegister, MissingPrototype, PartialOverlap, JoinStorage, MalformedOp,
+    BankOrder, BlockOrder, DefUse,
 }
 
 @derive(Copy)
@@ -35,6 +36,8 @@ pub struct CallSpec {
     pub entry: u64
     pub symbol: u32
     pub placeholder: u32 = NIL
+    pub stack_offset: Option<u64> = .None
+    pub input_recovered: bool = false
 }
 
 pub fn Funcdata.find_symbol(f: Funcdata, addr: u64) -> u32 {
@@ -239,6 +242,7 @@ fn Funcdata.split_basic(mut f: Funcdata, flow: FlowInfo) fails { Unsupported } {
 }
 
 pub fn action_start(mut f: Funcdata, l: sleigh.Language, mut e: sleigh.Engine) fails { Unsupported } {
+    f.big = l.big
     let flow = FlowInfo.new(f.entry)
     f.expand_flow(l, mut e, mut flow)?
     f.inline_calls(l, mut e, mut flow)?
@@ -252,16 +256,16 @@ fn FlowInfo.new(entry: u64) -> FlowInfo { FlowInfo { visited: Map.new(), pending
 fn Funcdata.expand_flow(mut f: Funcdata, l: sleigh.Language, mut e: sleigh.Engine, mut flow: FlowInfo) fails { Unsupported } {
     let index = 0u64
     loop {
-    while flow.pending.len() > 0 {
-        let last = flow.pending.len() - 1
-        let pc = flow.pending[last]
-        flow.pending.truncate(last)
-        f.decode_run(l, mut e, mut flow, pc)?
-    }
-    if index >= flow.indirect.len() { break }
-    let id = flow.indirect[index]
-    index += 1
-    f.recover_table(l, e, id, mut flow)?
+        while flow.pending.len() > 0 {
+            let last = flow.pending.len() - 1
+            let pc = flow.pending[last]
+            flow.pending.truncate(last)
+            f.decode_run(l, mut e, mut flow, pc)?
+        }
+        if index >= flow.indirect.len() { break }
+        let id = flow.indirect[index]
+        index += 1
+        f.recover_table(l, e, id, mut flow)?
     }
 }
 

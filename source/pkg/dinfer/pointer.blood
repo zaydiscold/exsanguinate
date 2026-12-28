@@ -1,0 +1,270 @@
+/// Ghidra ruleaction.cc and funcdata_op.cc. Pointer rewrites.
+namespace dinfer
+
+@overflow(wrap)
+fn Types.struct_zero(mut t: Types, mut f: dcore.Funcdata, op: u32) -> u32 fails { dtypes.TypeError } {
+    let ptr = f.input(op, 1)
+    if !t.started || t.meta(ptr) != .Ptr { return 0 }
+    let size = if code(f, op) == 2 { f.vars[output(f, op).to_u64()].size } else { arg(f, op, 2).size }
+    let width = arg(f, op, 1).size
+    let ct = t.current[ptr.to_u64()]
+    let rel = through_parent(t.factory, ct)
+    let target = if rel { t.factory.get(ct).parent } else { t.factory.get(ct).component }
+    let extent = t.factory.get(target).size.to_u32()
+    if extent < size { return 0 }
+    let delta: u64 = 0
+    if t.factory.get(target).meta == .Struct {
+        let off = if rel { t.factory.get(ct).offset.to_i64() } else { 0i64 }
+        if off >= extent.to_i64() { return 0 }
+        let sub = t.factory.get_sub_type(target, off)?
+        if sub.type_id == NIL || t.factory.get(sub.type_id).size.to_u32() < size { return 0 }
+        delta = sub.offset.to_u64() / t.factory.get(ct).word_size.to_u64()
+    } else if !rel && t.factory.get(target).meta == .Array {
+        if extent == size && t.factory.get(target).count != 1 { return 0 }
+    } else { return 0 }
+    let c = f.new_constant(width, (0u64 - delta) & dcore.calc_mask(width))
+    let res = before(mut f, op, 66, ptr, c, NIL)
+    let def = f.vars[res.to_u64()].def
+    f.ops[def.to_u64()].addl |= dcore.OA_STOP_TYPE_PROPAGATION
+    if delta != 0 {
+        let d = f.new_constant(width, delta)
+        res = before(mut f, op, 19, res, d, NIL)
+    }
+    f.op_set_input(op, res, 1)
+    1
+}
+
+fn Types.duplicate_need(mut t: Types, mut f: dcore.Funcdata, op: u32) fails { dtypes.TypeError } {
+    let p = f.ops[op.to_u64()]
+    let old = f.vars[p.out.to_u64()]
+    let ty = t.current[p.out.to_u64()]
+    for use_op in f.descendants(p.out) {
+        let slot = f.get_slot(use_op, p.out)
+        let new_op = f.new_op(p.n_ins, p.seq.pc)
+        let out = if (old.flags & dcore.VN_ADDRTIED) != 0 || old.space == f.unique_space {
+            f.new_unique_out(old.size, new_op)
+        } else { f.new_varnode_out(old.size, old.space, old.offset, new_op) }
+        f.op_set_opcode(new_op, p.code)
+        for i in 0u32..p.n_ins {
+            let src = f.input(op, i)
+            f.op_set_input(new_op, src, i)
+        }
+        f.op_set_input(use_op, out, slot)
+        f.op_insert_before(new_op, use_op)
+        t.sync(f)?
+        t.current[out.to_u64()] = ty
+    }
+    f.op_destroy(op)
+}
+
+fn Types.push_ptr(mut t: Types, mut f: dcore.Funcdata, op: u32) -> u32 fails { dtypes.TypeError } {
+    let slot = t.pointer_slot(f, op)
+    if !t.started || slot == NIL || t.evaluate(f, op, slot) != 1 { return 0 }
+    let ptr = f.input(op, slot)
+    let term = f.input(op, 1 - slot)
+    let out = output(f, op)
+    let duplicate: Vec<u32> = []
+    if f.lone_descend(out) == NIL {
+        let id = term
+        while f.lone_descend(id) != NIL && !held(f.vars[id.to_u64()]) {
+            let def = f.vars[id.to_u64()].def
+            match code(f, def) {
+                17 | 18 | 24 => duplicate.push(def),
+                32 => { if arg(f, def, 1).is_constant() { duplicate.push(def) } },
+                _ => break,
+            }
+            id = f.input(def, 0)
+        }
+    }
+    for use_op in f.descendants(out) {
+        let other = f.input(use_op, 1 - f.get_slot(use_op, out))
+        let pc = f.ops[use_op.to_u64()].seq.pc
+        let new_op = f.new_op(2, pc)
+        f.op_set_opcode(new_op, 19)
+        let width = f.vars[other.to_u64()].size
+        let v = f.new_unique_out(width, new_op)
+        f.op_set_input(use_op, ptr, 0)
+        f.op_set_input(use_op, v, 1)
+        f.op_set_input(new_op, other, 0)
+        f.op_set_input(new_op, term, 1)
+        f.op_insert_before(new_op, use_op)
+    }
+    if !held(f.vars[out.to_u64()]) { f.op_destroy(op) }
+    for def in duplicate { t.duplicate_need(mut f, def)? }
+    1
+}
+
+@overflow(wrap)
+fn Types.undo_add(mut t: Types, mut f: dcore.Funcdata, op: u32, finalize: bool) fails { dtypes.TypeError } {
+    let scale = f.input(op, 2)
+    let mult = arg(f, op, 2).offset.to_i32().to_i64().to_u64()
+    let index = f.input(op, 1)
+    let v = arg(f, op, 1)
+    f.op_remove_input(op, 2)
+    f.op_set_opcode(op, 19)
+    if mult == 1 { return }
+    let result = if v.is_constant() { f.new_constant(v.size, (mult * v.offset) & dcore.calc_mask(v.size)) }
+        else { before(mut f, op, 32, index, scale, NIL) }
+    if finalize {
+        t.sync(f)?
+        let ty = t.current[if v.is_constant() { index.to_u64() } else { scale.to_u64() }]
+        t.current[result.to_u64()] = ty
+        if !v.is_constant() { f.vars[result.to_u64()].flags |= dcore.VN_IMPLIED }
+    }
+    f.op_set_input(op, result, 1)
+}
+
+@overflow(wrap)
+fn Types.ptradd_undo(mut t: Types, mut f: dcore.Funcdata, op: u32) -> u32 fails { dtypes.TypeError } {
+    if !t.started { return 0 }
+    let ty = t.factory.get(t.current[f.input(op, 0).to_u64()])
+    if ty.meta == .Ptr && t.factory.get(ty.component).align_size == arg(f, op, 2).offset.to_i32() * ty.word_size.to_i32() {
+        let v = arg(f, op, 1)
+        if !v.is_constant() || v.offset != 0 { return 0 }
+    }
+    t.undo_add(mut f, op, false)?
+    1
+}
+
+@overflow(wrap)
+fn constant_back(f: dcore.Funcdata, id: u32, depth: u32) -> (i64, i64) {
+    let v = f.vars[id.to_u64()]
+    if v.is_constant() { return (v.offset.to_i64(), 0) }
+    if depth == 0 { return (0, 0) }
+    if code(f, v.def) == 19 {
+        let (x, a) = constant_back(f, f.input(v.def, 0), depth - 1)
+        let (y, b) = constant_back(f, f.input(v.def, 1), depth - 1)
+        return (x + y, std.num.max(a, b))
+    }
+    if code(f, v.def) == 32 && arg(f, v.def, 1).is_constant() {
+        let (_, k) = constant_back(f, f.input(v.def, 0), depth - 1)
+        return (0, arg(f, v.def, 1).offset.to_i64() * std.num.max(1i64, k))
+    }
+    (0, 0)
+}
+
+@overflow(wrap)
+fn extra_offset(f: dcore.Funcdata, root: u32) -> (i64, i64) {
+    let id = root
+    let extra: i64 = 0
+    let mult: i64 = 0
+    loop {
+        let op = f.lone_descend(id)
+        match code(f, op) {
+            19 => {
+                let (x, k) = constant_back(f, f.input(op, 1 - f.get_slot(op, id)), 8)
+                extra += x
+                mult = std.num.max(mult, k)
+            },
+            66 => { extra += arg(f, op, 1).offset.to_i64() },
+            65 => {
+                if f.input(op, 0) != id { break }
+                let k = arg(f, op, 2).offset.to_i64()
+                let v = arg(f, op, 1)
+                if v.is_constant() { extra += k * v.offset.to_i64() }
+                let (_, inner) = constant_back(f, f.input(op, 1), 8)
+                if inner != 0 { k *= inner }
+                mult = std.num.max(mult, k)
+            },
+            _ => break,
+        }
+        id = output(f, op)
+    }
+    (signed(extra.to_u64(), f.vars[id.to_u64()].size), mult)
+}
+
+@overflow(wrap)
+fn Types.matching_sub(mut t: Types, ct: u32, off: i64, extra: i64, multiplier: i64) -> bool fails { dtypes.TypeError } {
+    let p = t.factory.get(ct)
+    if p.meta != .Ptr { return false }
+    let word = p.word_size.to_i64()
+    let delta = extra * word
+    let bytes = off * word
+    if p.kind == .PointerRel && !p.has(dtypes.HAS_STRIPPED) {
+        let total = (bytes + delta + p.offset.to_i64()).to_i32()
+        return total >= 0 && total <= t.factory.get(p.parent).size
+    }
+    let target = p.component
+    let m = t.factory.get(target).meta
+    if m == .Array || m == .Struct {
+        if multiplier * word >= t.factory.get(target).align_size.to_i64() { return false }
+        if m == .Array { return off == 0 }
+    } else if m != .Spacebase { return false }
+    let part = t.factory.get_sub_type(target, bytes)?
+    if part.type_id == NIL {
+        let size = t.factory.get(target).size.to_i64()
+        let total = delta + part.offset
+        return m == .Struct && (size == 0 || (total >= 0 && total < size))
+    }
+    if part.offset != 0 { return false }
+    let child = part.type_id
+    if t.factory.get(child).meta == .Array || (delta >= 0 && delta < t.factory.get(child).size.to_i64()) { return true }
+    if delta < 0 { return t.factory.nearest_arrayed_component_forward(child, delta)? is .Some(_) }
+    t.factory.nearest_arrayed_component_backward(child, delta)? is .Some(_)
+}
+
+fn make_copy(mut f: dcore.Funcdata, op: u32) {
+    while f.ops[op.to_u64()].n_ins > 1 {
+        let slot = f.ops[op.to_u64()].n_ins - 1
+        f.op_remove_input(op, slot)
+    }
+    f.op_set_opcode(op, 1)
+}
+
+@overflow(wrap)
+fn remove_local(mut f: dcore.Funcdata, op: u32, slot: u32, depth: u32) -> u64 {
+    let id = f.input(op, slot)
+    let def = arg(f, op, slot).def
+    if depth == 0 || f.lone_descend(id) != op || code(f, def) != 19 { return 0 }
+    let v = arg(f, def, 1)
+    if v.is_constant() { make_copy(mut f, def); return v.offset }
+    let x = remove_local(mut f, def, 0, depth - 1)
+    x + remove_local(mut f, def, 1, depth - 1)
+}
+
+@overflow(wrap)
+fn Types.ptrsub_undo(mut t: Types, mut f: dcore.Funcdata, op: u32) -> u32 fails { dtypes.TypeError } {
+    if !t.started { return 0 }
+    let id = output(f, op)
+    let (extra, k) = extra_offset(f, id)
+    let ty = t.current[f.input(op, 0).to_u64()]
+    let cv = arg(f, op, 1)
+    if t.matching_sub(ty, cv.offset.to_i64(), extra, k)? { return 0 }
+    f.op_set_opcode(op, 19)
+    f.ops[op.to_u64()].addl &= ~dcore.OA_STOP_TYPE_PROPAGATION
+    let delta: u64 = 0
+    loop {
+        let use_op = f.lone_descend(id)
+        match code(f, use_op) {
+            19 => {
+                let slot = f.get_slot(use_op, id)
+                if slot == 0 && arg(f, use_op, 1).is_constant() {
+                    delta += arg(f, use_op, 1).offset
+                    make_copy(mut f, use_op)
+                } else { delta += remove_local(mut f, use_op, 1 - slot, 8) }
+            },
+            66 => {
+                delta += arg(f, use_op, 1).offset
+                f.ops[use_op.to_u64()].addl &= ~dcore.OA_STOP_TYPE_PROPAGATION
+                make_copy(mut f, use_op)
+            },
+            65 => {
+                if f.input(use_op, 0) != id { break }
+                if arg(f, use_op, 1).is_constant() {
+                    delta += arg(f, use_op, 1).offset * arg(f, use_op, 2).offset
+                    make_copy(mut f, use_op)
+                } else {
+                    t.undo_add(mut f, use_op, false)?
+                    delta += remove_local(mut f, use_op, 1, 8)
+                }
+            },
+            _ => break,
+        }
+        id = output(f, use_op)
+    }
+    if delta != 0 {
+        let c = f.new_constant(cv.size, (cv.offset + delta) & dcore.calc_mask(cv.size))
+        f.op_set_input(op, c, 1)
+    }
+    1
+}

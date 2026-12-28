@@ -101,7 +101,6 @@ pub fn Funcdata.new_indirect(mut f: Funcdata, target: u32, loc: sleigh.Var, flag
 
 fn Funcdata.guard_calls(mut f: Funcdata, r: Region, calls: Vec<u32>, mut writes: Vec<u32>) {
     if r.loc.space == f.unique_space { return }
-    let effect = f.effect(r.loc)
     for index in calls {
         let site = f.calls[index.to_u64()]
         let p = f.ops[site.op.to_u64()]
@@ -109,20 +108,35 @@ fn Funcdata.guard_calls(mut f: Funcdata, r: Region, calls: Vec<u32>, mut writes:
             let out = f.vars[p.out.to_u64()]
             if out.space == r.loc.space && out.size == r.loc.size && out.offset == r.loc.offset { continue }
         }
+        let translated = r
+        let can_register = true
+        if r.loc.space == STACK_SPACE {
+            if site.stack_offset is .Some(off) {
+                translated.loc.offset = r.loc.offset.wrapping_sub(off) & calc_mask(f.stack_pointer.size)
+                if f.guard_stack_result(site, r, off, mut writes) { continue }
+            } else { can_register = false }
+        }
+        let effect = f.effect(translated.loc)
         let open = site.symbol == NIL || !f.symbols[site.symbol.to_u64()].locked
         let possible = false
         let handled = false
-        if open {
-            if f.candidate(r, Effect.Output) is .Some(loc) {
+        if open && can_register {
+            if f.candidate(translated, Effect.Output) is .Some(loc) {
+                let caller = loc
+                caller.offset = r.loc.offset + (loc.offset - translated.loc.offset)
                 if loc.size < r.loc.size {
-                    let dst = f.overlap_output(r, site.op, loc)
+                    let dst = f.overlap_output(r, site.op, caller)
                     writes.push(dst)
                     handled = true
                 } else { possible = true }
             }
         }
-        if open || f.symbols[site.symbol.to_u64()].varargs {
-            if f.candidate(r, Effect.Input) is .Some(loc) { f.add_trial(r, site.op, loc) }
+        if can_register && (open || f.symbols[site.symbol.to_u64()].varargs) {
+            if f.candidate(translated, Effect.Input) is .Some(loc) {
+                let caller = loc
+                caller.offset = r.loc.offset + (loc.offset - translated.loc.offset)
+                f.add_trial(r, site.op, caller)
+            }
         }
         if handled || effect == Effect.Unaffected { continue }
         let flags = if effect == Effect.Killed || (possible && f.kill_outputs) { OP_INDIRECT_CREATION } else { 0u32 }
@@ -173,7 +187,7 @@ fn Funcdata.guard_returns(mut f: Funcdata, r: Region) {
 }
 
 fn Funcdata.guard_memory(mut f: Funcdata, r: Region, mut writes: Vec<u32>) {
-    if r.loc.space != f.code_space && r.loc.space != STACK_SPACE { return }
+    if r.loc.space == f.unique_space { return }
     let id = f.by_code[CPUI_STORE.to_u64()].first
     while id != NIL {
         let p = f.ops[id.to_u64()]
@@ -191,13 +205,12 @@ fn Funcdata.guard_memory(mut f: Funcdata, r: Region, mut writes: Vec<u32>) {
         id = p.code_next
     }
     if r.loc.space == STACK_SPACE {
-        id = f.by_code[CPUI_LOAD.to_u64()].first
-        while id != NIL {
-            let p = f.ops[id.to_u64()]
-            if (p.flags & (OP_DEAD | OP_SPACEBASE_PTR)) == OP_SPACEBASE_PTR {
-                let _ = f.guard_copy(r, id, 0)
-            }
-            id = p.code_next
+        for j in 0u64..f.load_guards.len() {
+            let guard = f.load_guards[j]
+            let p = f.ops[guard.op.to_u64()]
+            if p.parent == NIL || p.code != CPUI_LOAD || !guard.guarded(r.loc) { continue }
+            let sink = f.guard_copy(r, guard.op, 0)
+            f.load_copies.push(f.vars[sink.to_u64()].def)
         }
     }
 }

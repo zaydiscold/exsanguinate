@@ -1,0 +1,7 @@
+Package {
+    name: "dcall"
+    src: "."
+    caps: [.Fs, .Env, .Stdio]
+    deps: [Dep { name: "dcore", caps: [.Fs, .Env, .Stdio] }, Dep { name: "dproto", caps: [.Fs, .Env, .Stdio] },
+        Dep { name: "sleigh", caps: [] }]
+}

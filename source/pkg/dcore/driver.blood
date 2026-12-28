@@ -15,20 +15,31 @@ fn run_dump(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { st
     action_constbase(mut f)
     action_prototype_types(mut f, l.big)
     action_varnode_props(mut f, l, e)
+    let exercise = args.len() > 4 && args[4] == "exercise"
+    if exercise { f.verify()? }
     let out = std.bytes.Bytes.new()
     f.print_raw(l, mut out)
     if args.len() > 4 && args[4] != "raw" {
         out.push_str("===heritage===\n")
         action_heritage(mut f, l)?
+        if exercise { f.verify()? }
         f.print_raw(l, mut out)
     }
-    if args.len() > 4 && args[4] == "deadcode" {
+    if exercise || (args.len() > 4 && args[4] == "deadcode") {
         out.push_str("===deadcode===\n")
         action_direct_write(mut f, l.big, true)
         action_active_param(mut f, l.big)
         action_return_recovery(mut f, l.big)
         action_dead_code(mut f, l)
         f.print_raw(l, mut out)
+    }
+    if exercise {
+        f.verify()?
+        for _ in 0u32..2 {
+            action_nonzero_mask(mut f)
+            action_heritage(mut f, l)?
+            f.verify()?
+        }
     }
     std.sys.Stdio.write_out(out)?
     0
@@ -62,6 +73,14 @@ fn configure(mut f: Funcdata, l: sleigh.Language, mut e: sleigh.Engine, args: Ve
                 let val = number(a[2])?.to_u32()
                 let ok = if a.len() == 3 { e.set_default(l, a[1], val) } else { e.set_region(l, a[1], val, number(a[3])?, number(a[4])?) }
                 if !ok { fail Unsupported.InvalidSpec }
+            },
+            "dead_delay" => {
+                let space = if a[1] == "stack" { STACK_SPACE } else {
+                    for j in 0u64..l.spaces.len() {
+                        if l.spaces[j].name == a[1] { break j.to_u32() }
+                    } else { fail Unsupported.InvalidSpec }
+                }
+                f.set_deadcode_delay(space, number(a[2])?.to_u32())
             },
             "track" => {
                 let t = Tracked { loc: register(l, a[1])?, value: number(a[2])? }

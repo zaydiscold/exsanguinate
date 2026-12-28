@@ -1,0 +1,222 @@
+/// Comparison and boolean rewrites from ruleaction.cc and BooleanMatch from expression.cc.
+namespace drulesb
+
+priv fn known(v: dcore.Varnode) -> bool { (v.flags & (dcore.VN_INSERT | dcore.VN_CONSTANT | dcore.VN_ANNOTATION)) != 0 }
+priv fn negative(val: u64, n: u32) -> bool { (val & (128u64 << ((n.to_u64() * 8 - 8) & 63))) != 0 }
+priv fn boolean(f: dcore.Funcdata, v: u32) -> bool {
+    let d = node(f, v).def
+    d != NIL && (f.ops[d.to_u64()].flags & (dcore.OP_CALCULATED_BOOL | dcore.OP_BOOLOUTPUT)) != 0
+}
+
+priv fn zext_compare(mut f: dcore.Funcdata, op: u32, signed: bool) -> Result<u32, drules.Unsupported> {
+    let slot = if code(f, arg(f, op, 1).def) == dcore.CPUI_INT_ZEXT { 1u32 } else { 0u32 }
+    let v = f.input(op, slot)
+    let d = node(f, v).def
+    let c = arg(f, op, 1 - slot)
+    if code(f, d) != dcore.CPUI_INT_ZEXT || !c.is_constant() || !known(arg(f, d, 0)) { return .Ok(0) }
+    let x = f.input(d, 0)
+    let n = node(f, x).size
+    let bits = n.to_u64() * 8
+    if signed { bits -= 1 } else if f.lone_descend(v) != op { return .Ok(0) }
+    if c.offset >> (bits & 63) != 0 { return .Ok(0) }
+    f.op_set_input(op, x, slot)
+    set_const(mut f, op, 1 - slot, n, c.offset)
+    if signed { let less = code(f, op) + 2; f.op_set_opcode(op, less) }
+    .Ok(1)
+}
+
+priv fn zext_eliminate(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    zext_compare(mut f, op, false)
+}
+priv fn zext_sless(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    zext_compare(mut f, op, true)
+}
+priv fn sless_to_less(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let v = arg(f, op, 0)
+    if negative(v.nzmask, v.size) || negative(arg(f, op, 1).nzmask, v.size) { return .Ok(0) }
+    let less = code(f, op) + 2
+    f.op_set_opcode(op, less)
+    .Ok(1)
+}
+
+priv fn bit_undistribute(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let a = arg(f, op, 0).def
+    let b = arg(f, op, 1).def
+    let c = code(f, a)
+    if c != code(f, b) || (!is_ext(c) && c != dcore.CPUI_INT_LEFT && !right(c)) { return .Ok(0) }
+    let x = f.input(a, 0)
+    let y = f.input(b, 0)
+    let n = node(f, x).size
+    if node(f, x).is_free() || node(f, y).is_free() { return .Ok(0) }
+    if is_ext(c) {
+        if n != node(f, y).size { return .Ok(0) }
+        f.op_remove_input(op, 1)
+    } else {
+        let sa = f.input(a, 1)
+        let v = node(f, sa)
+        if v.is_constant() && is_val(arg(f, b, 1), v.offset) { sa = f.new_constant(v.size, v.offset) }
+        else if sa != f.input(b, 1) || v.is_free() { return .Ok(0) }
+        f.op_set_input(op, sa, 1)
+    }
+    let logic = code(f, op)
+    let tmp = before(mut f, op, logic, n, x, y)
+    f.op_set_opcode(op, c)
+    f.op_set_input(op, tmp, 0)
+    .Ok(1)
+}
+
+priv fn same(f: dcore.Funcdata, a: u32, b: u32) -> bool {
+    a == b || (node(f, a).is_constant() && is_val(node(f, b), node(f, a).offset))
+}
+
+@overflow(wrap)
+priv fn complement(f: dcore.Funcdata, a: u32, b: u32) -> bool {
+    let c = code(f, a)
+    if c != 13 && c != 15 { return false }
+    let slot = if arg(f, a, 1).is_constant() { 1u32 } else { 0u32 }
+    let x = arg(f, a, slot)
+    let y = arg(f, b, 1 - slot)
+    if !x.is_constant() || !y.is_constant() || !same(f, f.input(a, 1 - slot), f.input(b, slot)) { return false }
+    let lo = if slot == 0 { x.offset } else { y.offset }
+    let hi = if slot == 0 { y.offset } else { x.offset }
+    lo + 1 == hi && (if c == 15 { hi != 0 } else { !negative(hi, x.size) || negative(lo, x.size) })
+}
+
+// +1 denotes identical conditions, -1 denotes complements, zero is uncorrelated.
+priv fn evaluate(f: dcore.Funcdata, x: u32, y: u32, depth: u32) -> i32 {
+    if x == y { return 1 }
+    let a = node(f, x).def
+    let b = node(f, y).def
+    let p = code(f, a)
+    let q = code(f, b)
+    if p == 37 { return -evaluate(f, f.input(a, 0), y, depth) }
+    if q == 37 { return -evaluate(f, x, f.input(b, 0), depth) }
+    if a == NIL || b == NIL || (f.ops[a.to_u64()].flags & f.ops[b.to_u64()].flags & dcore.OP_BOOLOUTPUT) == 0 { return 0 }
+    if depth != 0 && p >= 38 && p <= 40 {
+        if q < 38 || q > 40 || (p != q && (p == 38 || q == 38)) { return 0 }
+        let i = 0u32
+        let l = evaluate(f, f.input(a, 0), f.input(b, 0), depth - 1)
+        if l == 0 { i = 1; l = evaluate(f, f.input(a, 0), f.input(b, 1), depth - 1) }
+        if l == 0 { return 0 }
+        let r = evaluate(f, f.input(a, 1), f.input(b, 1 - i), depth - 1)
+        if p == 38 { return l * r }
+        if p == q && l == 1 && r == 1 { return 1 }
+        if p != q && l == -1 && r == -1 { return -1 }
+        return 0
+    }
+    if p == q {
+        for i in 0u32..f.ops[a.to_u64()].n_ins {
+            if !same(f, f.input(a, i), f.input(b, i)) { return if complement(f, a, b) { -1 } else { 0 } }
+        }
+        return 1
+    }
+    let i = if reorder(q) { 1u32 } else { 0u32 }
+    if p == flip(q) && same(f, f.input(a, 0), f.input(b, i)) && same(f, f.input(a, 1), f.input(b, 1 - i)) { -1 } else { 0 }
+}
+
+priv fn bool_pair(mut f: dcore.Funcdata, op: u32, dedup: bool) -> Result<u32, drules.Unsupported> {
+    let a = arg(f, op, 0).def
+    let b = arg(f, op, 1).def
+    let p = code(f, a)
+    let q = code(f, b)
+    let c = code(f, op)
+    if (p != 39 && p != 40) || (q != 39 && q != 40) { return .Ok(0) }
+    for i in 0u32..2 { if arg(f, a, i).is_free() || arg(f, b, i).is_free() { return .Ok(0) } }
+    for i in 0u32..2 {
+        for j in 0u32..2 {
+            let x = f.input(a, i)
+            let y = f.input(b, j)
+            let m = evaluate(f, x, y, 1)
+            if m == 0 { continue }
+            let final = p
+            if dedup {
+                if m < 0 {
+                    if p == q && c == p {
+                        let k = f.new_constant(1, if c == 39 { 0 } else { 1 })
+                        unary(mut f, op, dcore.CPUI_COPY, k)
+                        return .Ok(1)
+                    }
+                    if c != 40 || p == q { return .Ok(0) }
+                    if p != 40 { x = y }
+                    final = 40
+                } else if p != q { return .Ok(0) }
+            } else {
+                if (m < 0) != (p != q) { return .Ok(0) }
+                let equal = (c == dcore.CPUI_INT_EQUAL) != (p != q)
+                final = if equal { dcore.CPUI_BOOL_OR } else { dcore.CPUI_BOOL_AND }
+                if (p == 40) != equal { x = before(mut f, op, dcore.CPUI_BOOL_NEGATE, 1, x, NIL) }
+            }
+            let l = f.input(a, 1 - i)
+            let r = f.input(b, 1 - j)
+            let tmp = before(mut f, op, c, 1, l, r)
+            binary(mut f, op, final, x, tmp)
+            return .Ok(1)
+        }
+    }
+    .Ok(0)
+}
+
+priv fn boolean_dedup(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    bool_pair(mut f, op, true)
+}
+priv fn boolean_undistribute(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    bool_pair(mut f, op, false)
+}
+
+priv fn boolean_negate(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let x = f.input(op, 0)
+    let k = arg(f, op, 1)
+    if !k.is_constant() || k.offset > 1 || !boolean(f, x) { return .Ok(0) }
+    let neg = (code(f, op) == dcore.CPUI_INT_NOTEQUAL) != (k.offset == 0)
+    unary(mut f, op, if neg { dcore.CPUI_BOOL_NEGATE } else { dcore.CPUI_COPY }, x)
+    .Ok(1)
+}
+
+priv fn logic2_bool(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let y = arg(f, op, 1)
+    if !boolean(f, f.input(op, 0)) || !(boolean(f, f.input(op, 1)) || (y.is_constant() && y.offset <= 1)) { return .Ok(0) }
+    let c = code(f, op) + 12
+    f.op_set_opcode(op, c)
+    .Ok(1)
+}
+
+priv fn bool_zext(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let x = f.input(op, 0)
+    let z = out(f, op)
+    let m = f.lone_descend(z)
+    if !boolean(f, x) || code(f, m) != dcore.CPUI_INT_MULT { return .Ok(0) }
+    let k = arg(f, m, 1)
+    if !is_val(k, mask(k.size)) { return .Ok(0) }
+    let n = size(f, m)
+    let d = f.lone_descend(out(f, m))
+    let c = code(f, d)
+    if d == NIL { return .Ok(0) }
+    match c {
+        19 => {
+            if !is_val(arg(f, d, 1), 1) { return .Ok(0) }
+            let v = before(mut f, op, dcore.CPUI_BOOL_NEGATE, 1, x, NIL)
+            f.op_set_input(op, v, 0)
+            unary(mut f, d, dcore.CPUI_COPY, z)
+        },
+        11 | 12 => {
+            let y = arg(f, d, 1)
+            if !y.is_constant() || (y.offset != k.offset && y.offset != 0) { return .Ok(0) }
+            f.op_set_input(d, x, 0)
+            set_const(mut f, d, 1, 1, if y.offset == k.offset { 1 } else { 0 })
+        },
+        26 | 27 | 28 => {
+            let m2 = arg(f, d, if arg(f, d, 0).def == m { 1 } else { 0 }).def
+            if code(f, m2) != dcore.CPUI_INT_MULT || !is_val(arg(f, m2, 1), mask(n)) { return .Ok(0) }
+            let z2 = arg(f, m2, 0).def
+            if code(f, z2) != dcore.CPUI_INT_ZEXT { return .Ok(0) }
+            let y = f.input(z2, 0)
+            if !boolean(f, y) { return .Ok(0) }
+            let tmp = before(mut f, d, c + 12, 1, x, y)
+            let wide = before(mut f, d, dcore.CPUI_INT_ZEXT, n, tmp, NIL)
+            let coeff = f.new_constant(n, mask(n))
+            binary(mut f, d, dcore.CPUI_INT_MULT, wide, coeff)
+        },
+        _ => return .Ok(0),
+    }
+    .Ok(1)
+}

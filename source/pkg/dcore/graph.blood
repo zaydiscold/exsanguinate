@@ -62,6 +62,14 @@ pub fn action_unreachable(mut f: Funcdata) {
         ordered.push(BlockBasic { index: i.to_u32(), start: f.blocks[b].start, stop: f.blocks[b].stop,
             first: f.blocks[b].first, last: f.blocks[b].last, pred: [], succ: [] })
     }
+    if post.len() != f.blocks.len() {
+        f.trim_dead_edges(ids)
+        for i in 0u64..post.len() {
+            let old = post[post.len() - 1 - i].to_u64()
+            ordered[i].first = f.blocks[old].first
+            ordered[i].last = f.blocks[old].last
+        }
+    }
     for b in 0u64..f.blocks.len() {
         let index = ids[b]
         let op = f.blocks[b].first
@@ -79,4 +87,67 @@ pub fn action_unreachable(mut f: Funcdata) {
     f.entry_block = 0
     f.blocks = move ordered
     f.dominators()
+}
+
+/// Remove unreachable predecessor slots before disconnecting their defining ops.
+fn Funcdata.trim_dead_edges(mut f: Funcdata, ids: Vec<u32>) {
+    for b in 0u64..f.blocks.len() {
+        if ids[b] == NIL { continue }
+        let op = f.blocks[b].first
+        while op != NIL {
+            let p = f.ops[op.to_u64()]
+            if p.code == CPUI_MULTIEQUAL {
+                let count = f.blocks[b].pred.len()
+                for j in 0u64..count {
+                    let slot = count - j - 1
+                    if ids[f.blocks[b].pred[slot].to_u64()] == NIL { f.op_remove_input(op, slot.to_u32()) }
+                }
+                if f.ops[op.to_u64()].n_ins == 0 {
+                    let loc = f.vars[p.out.to_u64()].storage()
+                    let vn = f.new_storage(loc)
+                    let input = f.set_input_varnode(vn)
+                    f.op_insert_input(op, input, 0)
+                }
+                if f.ops[op.to_u64()].n_ins == 1 { f.op_set_opcode(op, CPUI_COPY) }
+            }
+            op = p.next
+        }
+    }
+    for b in 0u64..f.blocks.len() {
+        if ids[b] != NIL { continue }
+        let op = f.blocks[b].first
+        while op != NIL {
+            let p = f.ops[op.to_u64()]
+            if p.out != NIL { f.stranded_uses(p.out, ids) }
+            op = p.next
+        }
+    }
+}
+
+fn Funcdata.stranded_uses(mut f: Funcdata, id: u32, ids: Vec<u32>) {
+    let size = f.vars[id.to_u64()].size
+    for op in f.descendants(id) {
+        let p = f.ops[op.to_u64()]
+        if p.parent == NIL || ids[p.parent.to_u64()] == NIL { continue }
+        let slot = f.get_slot(op, id)
+        let value = f.new_constant(size, 0xBADDEF)
+        if p.code == CPUI_MULTIEQUAL || p.code == CPUI_INDIRECT {
+            let b = p.parent.to_u64()
+            let pred = if p.code == CPUI_INDIRECT { p.parent } else {
+                let j = 0u32
+                for prev in f.blocks[b].pred {
+                    if ids[prev.to_u64()] == NIL { continue }
+                    if j == slot { break prev }
+                    j += 1
+                } else { p.parent }
+            }
+            let pc = if p.code == CPUI_INDIRECT { p.seq.pc } else { f.blocks[pred.to_u64()].start }
+            let copy = f.new_op(1, pc)
+            f.op_set_opcode(copy, CPUI_COPY)
+            f.op_set_input(copy, value, 0)
+            value = f.new_unique_out(size, copy)
+            if p.code == CPUI_INDIRECT { f.op_insert_before(copy, op) } else { f.op_insert_end(copy, pred) }
+        }
+        f.op_set_input(op, value, slot)
+    }
 }

@@ -1,0 +1,316 @@
+/// Signed overflow, trivial arithmetic and bit identities from ruleaction.cc.
+/// AddExpression from expression.cc and replaceLessequal from funcdata_op.cc.
+namespace drules
+
+struct Sum { terms: Vec<(u32, u64)>, value: u64 = 0 }
+
+@overflow(wrap)
+fn Sum.gather(mut sum: Sum, f: dcore.Funcdata, id: u32, coeff: u64, depth: u32) {
+    let v = f.vars[id.to_u64()]
+    let m = dcore.calc_mask(v.size)
+    if v.is_constant() { sum.value = (sum.value + v.offset * coeff) & m; return }
+    let c = code(f, v.def)
+    if c == 19 {
+        let step = if arg(f, v.def, 1).is_constant() { 0u32 } else { 1u32 }
+        if step <= depth {
+            sum.gather(f, f.input(v.def, 0), coeff, depth - step)
+            sum.gather(f, f.input(v.def, 1), coeff, depth - step)
+            return
+        }
+    } else if c == 32 && arg(f, v.def, 1).is_constant() {
+        sum.gather(f, f.input(v.def, 0), (coeff * arg(f, v.def, 1).offset) & m, depth)
+        return
+    }
+    sum.terms.push((id, coeff))
+}
+
+fn sum_equal(f: dcore.Funcdata, a: u32, b: u32, add: bool, root: u32) -> bool {
+    let x = Sum { terms: [] }
+    let y = Sum { terms: [] }
+    let v = f.vars[b.to_u64()]
+    let depth = if f.vars[a.to_u64()].is_constant() || v.is_constant() { 1u32 } else { 0u32 }
+    x.gather(f, a, 1, depth)
+    x.gather(f, b, if add { 1 } else { dcore.calc_mask(v.size) }, depth)
+    y.gather(f, root, 1, 1)
+    let n = x.terms.len()
+    if x.value != y.value || n != y.terms.len() || n == 0 || n > 2 { return false }
+    for j in 0u64..n {
+        let ok = true
+        for i in 0u64..n {
+            let l = x.terms[i]
+            let r = y.terms[i ^ j]
+            if l.1 != r.1 || !equivalent(f, l.0, r.0) { ok = false; break }
+        }
+        if ok { return true }
+    }
+    false
+}
+
+@overflow(wrap)
+fn signed_overflow(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
+    let add = code(f, op) == 22
+    let out = f.ops[op.to_u64()].out
+    let a = f.input(op, 0)
+    let b = f.input(op, 1)
+    if constant(arg(f, op, 1), 0) || (add && constant(arg(f, op, 0), 0)) {
+        copy_const(mut f, op, 1, 0)
+        return .Ok(1)
+    }
+    if add && !arg(f, op, 1).is_constant() {
+        let v = arg(f, op, 0)
+        let mask = dcore.calc_mask(v.size)
+        if !v.is_constant() || v.offset == (mask ^ (mask >> 1)) { return .Ok(0) }
+        b = a
+        a = f.input(op, 1)
+    }
+    for cmp in f.descendants(out) {
+        let c = code(f, cmp)
+        if c != 11 && c != 12 { continue }
+        let sign = arg(f, cmp, if f.input(cmp, 0) == out { 1 } else { 0 }).def
+        if code(f, sign) != 13 { continue }
+        let side = if constant(arg(f, sign, 0), 0) { 0u32 } else if constant(arg(f, sign, 1), 0) { 1u32 } else { continue }
+        let root = f.input(sign, 1 - side)
+        if !f.vars[root.to_u64()].is_written() || !sum_equal(f, a, b, add, root) { continue }
+        if add {
+            let v = f.vars[b.to_u64()]
+            b = f.new_constant(v.size, (0 - v.offset) & dcore.calc_mask(v.size))
+        }
+        let slot = if c == 12 { 1 - side } else { side }
+        f.op_set_opcode(cmp, if c == 12 { 13 } else { 14 })
+        f.op_set_input(cmp, a, slot)
+        f.op_set_input(cmp, b, 1 - slot)
+        return .Ok(1)
+    }
+    .Ok(0)
+}
+
+@overflow(wrap)
+fn int_less_equal(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
+    let side = if arg(f, op, 0).is_constant() { 0u32 } else { 1u32 }
+    let v = arg(f, op, side)
+    if !v.is_constant() { return .Ok(0) }
+    let x = drange.sign_extend_bit(v.offset, v.size.to_u64() * 8 - 1)
+    let y = if side == 0 { x - 1 } else { x + 1 }
+    if code(f, op) == 14 {
+        if (x < 0 && y > 0) || (x > 0 && y < 0) { return .Ok(0) }
+        f.op_set_opcode(op, 13)
+    } else {
+        if (side == 0 && x == 0) || (side == 1 && x == -1) { return .Ok(0) }
+        f.op_set_opcode(op, 15)
+    }
+    put(mut f, op, side, v.size, y.to_u64() & dcore.calc_mask(v.size))
+    .Ok(1)
+}
+
+fn trivial_arith(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
+    let p = f.ops[op.to_u64()]
+    if p.n_ins != 2 { return .Ok(0) }
+    let a = f.input(op, 0)
+    if a != f.input(op, 1) && !cse_match(f, arg(f, op, 0).def, arg(f, op, 1).def) { return .Ok(0) }
+    let size = dst(f, op).size
+    match p.code {
+        12 | 13 | 15 | 38 | 42 | 43 => copy_const(mut f, op, 1, 0),
+        11 | 14 | 16 | 41 | 44 => copy_const(mut f, op, 1, 1),
+        26 => copy_const(mut f, op, size, 0),
+        27 | 28 | 39 | 40 => unary(mut f, op, 1, a),
+        _ => return .Ok(0),
+    }
+    .Ok(1)
+}
+
+fn trivial_bool(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
+    let v = arg(f, op, 1)
+    if !v.is_constant() { return .Ok(0) }
+    let a = f.input(op, 0)
+    let c = code(f, op)
+    if c == 39 && v.offset != 1 { copy_const(mut f, op, 1, 0) }
+    else if c == 40 && v.offset == 1 { copy_const(mut f, op, 1, 1) }
+    else { unary(mut f, op, if c == 38 && v.offset == 1 { 37 } else { 1 }, a) }
+    .Ok(1)
+}
+
+fn trivial_shift(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
+    let v = arg(f, op, 1)
+    let size = arg(f, op, 0).size
+    if !v.is_constant() { return .Ok(0) }
+    if v.offset != 0 {
+        if v.offset < 8 * size.to_u64() || code(f, op) == 31 { return .Ok(0) }
+        put(mut f, op, 0, size, 0)
+    }
+    f.op_remove_input(op, 1)
+    f.op_set_opcode(op, 1)
+    .Ok(1)
+}
+
+fn sign_shift(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
+    let p = f.ops[op.to_u64()]
+    let src = f.input(op, 0)
+    let x = arg(f, op, 0)
+    if x.is_free() || !constant(arg(f, op, 1), x.size.to_u64() * 8 - 1) { return .Ok(0) }
+    let mask = dcore.calc_mask(x.size)
+    let result = 0u32
+    for cmp in f.descendants(p.out) {
+        let c = code(f, cmp)
+        let comparison = (c == 11 || c == 12) && arg(f, cmp, 1).is_constant()
+        if p.code == 30 {
+            if !comparison && c != 19 && c != 32 { continue }
+            let shift = f.input(op, 1)
+            let id = f.new_op(2, p.seq.pc)
+            f.op_set_opcode(id, 31)
+            let v = f.new_unique_out(x.size, id)
+            f.op_set_input(op, v, 0)
+            put(mut f, op, 1, x.size, mask)
+            f.op_set_opcode(op, 32)
+            f.op_set_input(id, src, 0)
+            f.op_set_input(id, shift, 1)
+            f.op_insert_before(id, op)
+            return .Ok(1)
+        }
+        if !comparison { continue }
+        let val = arg(f, cmp, 1).offset
+        if val != 0 && val != dcore.calc_mask(arg(f, cmp, 0).size) { continue }
+        let positive = (val == 0) == (c == 11)
+        let side = if positive { 1u32 } else { 0u32 }
+        f.op_set_input(cmp, src, side)
+        put(mut f, cmp, 1 - side, x.size, 0)
+        f.op_set_opcode(cmp, if positive { 14 } else { 13 })
+        result = 1
+    }
+    .Ok(result)
+}
+
+fn identity(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
+    let v = arg(f, op, 1)
+    let mult = code(f, op) == 32
+    if !v.is_constant() || (v.offset != 0 && !(mult && v.offset == 1)) { return .Ok(0) }
+    f.op_set_opcode(op, 1)
+    f.op_remove_input(op, if mult && v.offset == 0 { 0 } else { 1 })
+    .Ok(1)
+}
+
+fn mask_rule(mut f: dcore.Funcdata, op: u32, kind: u8) -> Result<u32, Unsupported> {
+    let v = dst(f, op)
+    if v.size > 8 { return .Ok(0) }
+    let a = f.input(op, 0)
+    let b = f.input(op, 1)
+    let x = arg(f, op, 0)
+    let y = arg(f, op, 1)
+    let full = dcore.calc_mask(v.size)
+    if kind == 0 {
+        if !y.is_constant() || (y.offset & full) != full { return .Ok(0) }
+        f.op_set_opcode(op, 1)
+        f.op_set_input(op, b, 0)
+        f.op_remove_input(op, 1)
+    } else if kind == 1 {
+        let m = x.nzmask & y.nzmask
+        if (m & v.consume) == 0 { copy_const(mut f, op, v.size, 0) }
+        else if m == x.nzmask && y.is_constant() && known(x) { unary(mut f, op, 1, a) }
+        else { return .Ok(0) }
+    } else if kind == 2 {
+        if (x.nzmask & v.consume) == 0 { f.op_remove_input(op, 0) }
+        else if (y.nzmask & v.consume) == 0 { f.op_remove_input(op, 1) }
+        else { return .Ok(0) }
+        f.op_set_opcode(op, 1)
+    } else {
+        if !y.is_constant() || (x.nzmask | y.offset) != y.offset { return .Ok(0) }
+        f.op_set_opcode(op, 1)
+        f.op_remove_input(op, 0)
+    }
+    .Ok(1)
+}
+
+fn or_mask(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> { mask_rule(mut f, op, 0) }
+fn and_mask(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> { mask_rule(mut f, op, 1) }
+fn or_consume(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> { mask_rule(mut f, op, 2) }
+fn or_collapse(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> { mask_rule(mut f, op, 3) }
+
+@overflow(wrap)
+fn lump(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
+    let c = code(f, op)
+    let x = arg(f, op, 0)
+    let y = arg(f, op, 1)
+    if !y.is_constant() || code(f, x.def) != c { return .Ok(0) }
+    let b = arg(f, x.def, 1)
+    if !b.is_constant() {
+        if c != 19 { return .Ok(0) }
+        for i in 0u32..2 {
+            let other = f.input(x.def, i)
+            let add = arg(f, x.def, 1 - i).def
+            if f.vars[other.to_u64()].is_free() || code(f, add) != 19 { continue }
+            let base = arg(f, add, 0)
+            let k = arg(f, add, 1)
+            if !k.is_constant() || !base.is_input() || (base.flags & dcore.VN_SPACEBASE) == 0 { continue }
+            let ptr = f.input(add, 0)
+            let val = f.new_constant(y.size, (k.offset + y.offset) & dcore.calc_mask(y.size))
+            let sum = before(mut f, op, 19, y.size, ptr, val)
+            f.op_set_input(op, sum, 0)
+            f.op_set_input(op, other, 1)
+            return .Ok(1)
+        }
+        return .Ok(0)
+    }
+    let base = f.input(x.def, 0)
+    let v = f.vars[base.to_u64()]
+    if v.is_free() { return .Ok(0) }
+    let val = match c {
+        27 => y.offset & b.offset,
+        28 => y.offset | b.offset,
+        26 => y.offset ^ b.offset,
+        19 => (y.offset + b.offset) & dcore.calc_mask(y.size),
+        _ => (y.offset * b.offset) & dcore.calc_mask(y.size),
+    }
+    f.op_set_input(op, base, 0)
+    put(mut f, op, 1, if c == 19 || c == 32 { y.size } else { v.size }, val)
+    .Ok(1)
+}
+
+@overflow(wrap)
+fn normalize_arith(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
+    let p = f.ops[op.to_u64()]
+    let size = arg(f, op, 0).size
+    if p.code == 24 {
+        f.op_set_opcode(op, 32)
+        let neg = f.new_constant(size, dcore.calc_mask(size))
+        f.op_insert_input(op, neg, 1)
+    } else if p.code == 20 {
+        let vn = f.input(op, 1)
+        let width = arg(f, op, 1).size
+        let id = f.new_op(2, p.seq.pc)
+        f.op_set_opcode(id, 32)
+        let out = f.new_unique_out(width, id)
+        f.op_set_input(op, out, 1)
+        f.op_set_input(id, vn, 0)
+        put(mut f, id, 1, width, dcore.calc_mask(width))
+        f.op_set_opcode(op, 19)
+        f.op_insert_before(id, op)
+    } else if p.code == 21 {
+        let x = f.input(op, 0)
+        let y = arg(f, op, 1)
+        if !y.is_constant() || arg(f, op, 0).is_free() { return .Ok(0) }
+        if y.offset == 0 { copy_const(mut f, op, 1, 0) }
+        else {
+            f.op_set_opcode(op, 16)
+            f.op_set_input(op, x, 1)
+            put(mut f, op, 0, size, (0 - y.offset) & dcore.calc_mask(y.size))
+        }
+    } else { f.op_set_opcode(op, 12) }
+    .Ok(1)
+}
+
+fn xor_collapse(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
+    let x = arg(f, op, 0).def
+    let y = arg(f, op, 1)
+    if !y.is_constant() || code(f, x) != 26 || f.lone_descend(f.input(op, 0)) == NIL || arg(f, x, 0).is_free() { return .Ok(0) }
+    let base = f.input(x, 0)
+    let c = arg(f, x, 1)
+    if !c.is_constant() {
+        if y.offset != 0 || c.is_free() { return .Ok(0) }
+        let other = f.input(x, 1)
+        f.op_set_input(op, other, 1)
+    } else {
+        if c.offset == 0 { return .Ok(0) }
+        put(mut f, op, 1, y.size, y.offset ^ c.offset)
+    }
+    f.op_set_input(op, base, 0)
+    .Ok(1)
+}

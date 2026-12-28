@@ -1,0 +1,266 @@
+/// Comparison, range and bit-count rules from ruleaction.cc.
+namespace drulesb
+
+priv fn equal_inputs(f: dcore.Funcdata, a: u32, b: u32) -> bool {
+    if a == b { return true }
+    let x = node(f, a)
+    let y = node(f, b)
+    x.size == y.size && x.space == y.space && x.offset == y.offset && x.def == y.def && x.is_input() == y.is_input()
+}
+
+priv fn combine_less(mut f: dcore.Funcdata, op: u32, strict: bool, floating: bool) -> Result<u32, drules.Unsupported> {
+    let less = arg(f, op, 0).def
+    let eq = arg(f, op, 1).def
+    let match_code = if floating { 43u8 } else if strict { 14u8 } else { 13u8 }
+    let p = code(f, less)
+    if p != match_code && p != match_code + (if floating { 1u8 } else { 2u8 }) {
+        let tmp = less
+        less = eq
+        eq = tmp
+    }
+    let c = code(f, less)
+    let q = code(f, eq)
+    if floating {
+        if strict {
+            if c != 44 || q != 42 { return .Ok(0) }
+        } else if c != 43 || q != 41 { return .Ok(0) }
+    } else {
+        if (c != match_code && c != match_code + 2) || (q != 12 && (strict || q != 11)) { return .Ok(0) }
+    }
+    let x = f.input(less, 0)
+    let y = f.input(less, 1)
+    if floating {
+        let slot = if node(f, x).is_constant() { 1u32 } else { 0u32 }
+        let v = f.input(less, slot)
+        let k = f.input(less, 1 - slot)
+        let j = f.get_slot(eq, v)
+        if node(f, v).is_free() || j == NIL || !same(f, k, f.input(eq, 1 - j)) { return .Ok(0) }
+        if !node(f, k).is_constant() && node(f, k).is_free() { return .Ok(0) }
+    } else {
+        if !known(node(f, x)) || !known(node(f, y)) { return .Ok(0) }
+        let l = f.input(eq, 0)
+        let r = f.input(eq, 1)
+        if !(equal_inputs(f, x, l) && equal_inputs(f, y, r)) && !(equal_inputs(f, x, r) && equal_inputs(f, y, l)) { return .Ok(0) }
+    }
+    if !strict && q == 12 {
+        let v = out(f, eq)
+        unary(mut f, op, dcore.CPUI_COPY, v)
+    } else { binary(mut f, op, if strict { c - 1 } else { c + 1 }, x, y) }
+    .Ok(1)
+}
+
+priv fn less_equal(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    combine_less(mut f, op, false, false)
+}
+priv fn less_not_equal(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    combine_less(mut f, op, true, false)
+}
+priv fn float_range(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let strict = code(f, op) == dcore.CPUI_BOOL_AND
+    combine_less(mut f, op, strict, true)
+}
+priv fn less_one(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let k = arg(f, op, 1)
+    if !is_val(k, if code(f, op) == dcore.CPUI_INT_LESS { 1 } else { 0 }) { return .Ok(0) }
+    f.op_set_opcode(op, dcore.CPUI_INT_EQUAL)
+    if k.offset != 0 { set_const(mut f, op, 1, k.size, 0) }
+    .Ok(1)
+}
+
+priv fn pull(f: dcore.Funcdata, d: u32, mut range: drange.CircleRange) -> u32 {
+    if d == NIL { return NIL }
+    let p = f.ops[d.to_u64()]
+    let inputs: Vec<drange.RangeInput> = []
+    for i in 0u32..p.n_ins {
+        let id = f.input(d, i)
+        let v = node(f, id)
+        inputs.push(drange.RangeInput { id, size: v.size.to_i64(), constant: if v.is_constant() { .Some(v.offset) } else { .None },
+            nz_mask: v.nzmask, has_symbol: false })
+    }
+    let result = range.pull_back(p.code.to_u64(), inputs, size(f, d).to_i64(), false) ?? return NIL
+    result.input
+}
+
+priv fn range_meld(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let a = arg(f, op, 0).def
+    let b = arg(f, op, 1).def
+    if a == NIL || b == NIL || (f.ops[a.to_u64()].flags & f.ops[b.to_u64()].flags & dcore.OP_BOOLOUTPUT) == 0 { return .Ok(0) }
+    let l = drange.CircleRange.boolean(true)
+    let r = drange.CircleRange.boolean(true)
+    let x = pull(f, a, mut l)
+    let y = pull(f, b, mut r)
+    if x == NIL || y == NIL { return .Ok(0) }
+    if code(f, a) == dcore.CPUI_BOOL_NEGATE { x = pull(f, node(f, x).def, mut l) }
+    if code(f, b) == dcore.CPUI_BOOL_NEGATE { y = pull(f, node(f, y).def, mut r) }
+    if x == NIL || y == NIL { return .Ok(0) }
+    if !drules.equivalent(f, x, y) {
+        let u = node(f, x)
+        let v = node(f, y)
+        if u.size == v.size { return .Ok(0) }
+        if u.size < v.size && v.is_written() { y = pull(f, v.def, mut r) }
+        else if u.is_written() { x = pull(f, u.def, mut l) }
+        if x != y { return .Ok(0) }
+    }
+    if !known(node(f, x)) { return .Ok(0) }
+    let res = if code(f, op) == dcore.CPUI_BOOL_AND { l.intersect(r) } else { l.circle_union(r) }
+    if res != 0 { return .Ok(0) }
+    let cmp = l.translate2_op()
+    match cmp {
+        .Compare { op: opc, constant, slot } => {
+            let n = node(f, x).size
+            f.op_set_opcode(op, opc.to_u8())
+            f.op_set_input(op, x, 1 - slot.to_u32())
+            set_const(mut f, op, slot.to_u32(), n, constant)
+        },
+        .Unrepresentable => return .Ok(0),
+        .Always | .Never => {
+            let k = f.new_constant(1, if cmp is .Always { 1 } else { 0 })
+            unary(mut f, op, dcore.CPUI_COPY, k)
+        },
+    }
+    .Ok(1)
+}
+
+priv fn piece2_sext(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    if sign_source(f, f.input(op, 0)) != f.input(op, 1) { return .Ok(0) }
+    f.op_remove_input(op, 0)
+    f.op_set_opcode(op, dcore.CPUI_INT_SEXT)
+    .Ok(1)
+}
+
+// Some(NIL) represents a constant bit equal to one.
+priv fn boolean_result(f: dcore.Funcdata, start: u32, bit: u64) -> Option<u32> {
+    let id = start
+    let pos = bit
+    let m = 1u64 << bit
+    for _ in 0u64..f.vars.len() {
+        let v = node(f, id)
+        if v.is_constant() && (v.offset & m) != 0 { return .Some(NIL) }
+        if !v.is_written() { return .None }
+        if pos == 0 && v.size == 1 && v.nzmask == m { return .Some(id) }
+        let d = v.def
+        id = f.input(d, 0)
+        match code(f, d) {
+            27 => { if !arg(f, d, 1).is_constant() { return .None } },
+            26 | 28 => {
+                let l = (arg(f, d, 0).nzmask & m) != 0
+                let r = (arg(f, d, 1).nzmask & m) != 0
+                if l == r { return .None }
+                if r { id = f.input(d, 1) }
+            },
+            17 | 18 => { if pos >= node(f, id).size.to_u64() * 8 { return .None } },
+            63 => {
+                let sa = arg(f, d, 1).offset * 8
+                pos += sa
+                m <<= sa & 63
+            },
+            62 => {
+                let sa = arg(f, d, 1).size.to_u64() * 8
+                if pos >= sa { pos -= sa; m >>= sa & 63 } else { id = f.input(d, 1) }
+            },
+            29 | 30 | 31 => {
+                let k = arg(f, d, 1)
+                if !k.is_constant() { return .None }
+                if code(f, d) == 29 {
+                    if k.offset > pos { return .None }
+                    pos -= k.offset
+                    m >>= k.offset & 63
+                } else {
+                    if k.offset >= node(f, id).size.to_u64() * 8 { return .None }
+                    pos += k.offset
+                    if pos >= node(f, id).size.to_u64() * 8 { return .None }
+                    m <<= k.offset & 63
+                }
+            },
+            _ => return .None,
+        }
+    }
+    .None
+}
+
+priv fn popcount_bool_xor(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let x = f.input(op, 0)
+    let v = node(f, x)
+    let count = drange.popcount(v.nzmask)
+    if !v.is_written() || count < 1 || count > 2 { return .Ok(0) }
+    let uses = f.descendants(out(f, op))
+    for u in uses {
+        if code(f, u) != dcore.CPUI_INT_AND || arg(f, u, 1).size != 1 || !is_val(arg(f, u, 1), 1) { continue }
+        let a = boolean_result(f, x, drange.leastsigbit_set(v.nzmask).to_u64()) ?? continue
+        if count == 1 {
+            if a == NIL { continue }
+            unary(mut f, u, dcore.CPUI_COPY, a)
+        } else {
+            let b = boolean_result(f, x, drange.mostsigbit_set(v.nzmask).to_u64()) ?? continue
+            if a == NIL && b == NIL { continue }
+            if a == NIL { a = f.new_constant(1, 1) }
+            if b == NIL { b = f.new_constant(1, 1) }
+            binary(mut f, u, dcore.CPUI_INT_XOR, a, b)
+        }
+        return .Ok(1)
+    }
+    .Ok(0)
+}
+
+priv fn xor_swap(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    for i in 0u32..2 {
+        let d = arg(f, op, i).def
+        if code(f, d) != dcore.CPUI_INT_XOR { continue }
+        let j = f.get_slot(d, f.input(op, 1 - i))
+        if j == NIL || arg(f, d, 1 - j).is_free() { continue }
+        let x = f.input(d, 1 - j)
+        unary(mut f, op, dcore.CPUI_COPY, x)
+        return .Ok(1)
+    }
+    .Ok(0)
+}
+
+priv fn lzcount_shift_bool(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let x = f.input(op, 0)
+    let n = node(f, x).size
+    let maxval = n.to_u64() * 8
+    if drange.popcount(maxval) != 1 { return .Ok(0) }
+    let uses = f.descendants(out(f, op))
+    for u in uses {
+        if !right(code(f, u)) { continue }
+        let k = arg(f, u, 1)
+        if !k.is_constant() || maxval >> (k.offset & 63) != 1 { continue }
+        let zero = f.new_constant(n, 0)
+        let eq = before(mut f, u, dcore.CPUI_INT_EQUAL, 1, x, zero)
+        let c = if size(f, u) == 1 { dcore.CPUI_COPY } else { dcore.CPUI_INT_ZEXT }
+        unary(mut f, u, c, eq)
+        return .Ok(1)
+    }
+    .Ok(0)
+}
+
+priv fn or_compare(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let uses = f.descendants(out(f, op))
+    if uses.is_empty() { return .Ok(0) }
+    for u in uses {
+        let c = code(f, u)
+        if (c != 11 && c != 12) || !is_val(arg(f, u, 1), 0) { return .Ok(0) }
+    }
+    let x = f.input(op, 0)
+    let y = f.input(op, 1)
+    if node(f, x).is_free() || node(f, y).is_free() { return .Ok(0) }
+    for u in uses {
+        let c = code(f, u)
+        let nx = node(f, x).size
+        let ny = node(f, y).size
+        let zx = f.new_constant(nx, 0)
+        let zy = f.new_constant(ny, 0)
+        let l = before(mut f, u, c, 1, x, zx)
+        let r = before(mut f, u, c, 1, y, zy)
+        binary(mut f, u, if c == 11 { dcore.CPUI_BOOL_AND } else { dcore.CPUI_BOOL_OR }, l, r)
+    }
+    .Ok(1)
+}
+
+priv fn negate_negate(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let d = arg(f, op, 0).def
+    if code(f, d) != dcore.CPUI_INT_NEGATE || arg(f, d, 0).is_free() { return .Ok(0) }
+    let x = f.input(d, 0)
+    unary(mut f, op, dcore.CPUI_COPY, x)
+    .Ok(1)
+}

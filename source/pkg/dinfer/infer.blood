@@ -1,0 +1,242 @@
+/// Ghidra coreaction.cc ActionInferTypes and varnode.cc getLocalType.
+namespace dinfer
+
+fn active(v: dcore.Varnode) -> bool {
+    !v.gone && (v.flags & dcore.VN_ANNOTATION) == 0 && (v.is_written() || !v.has_no_descend())
+}
+
+fn locked(v: dcore.Varnode) -> bool { (v.flags & dcore.VN_TYPELOCK) != 0 }
+
+pub fn Types.build_localtypes(mut t: Types, mut f: dcore.Funcdata, order: [u32]) fails { dtypes.TypeError } {
+    for id in order {
+        let k = id.to_u64()
+        let v = f.vars[k]
+        if !active(v) { continue }
+        if locked(v) { t.temp[k] = t.current[k]; continue }
+        if t.symbols.lookup(id) is .Some(entry) {
+            let (parent, off) = entry
+            let piece = t.exact_piece(parent, off, v.size.to_i32())?
+            if piece != NIL && t.factory.get(piece).meta != .Unknown { t.temp[k] = piece; continue }
+        }
+        let best = NIL
+        if v.def != NIL {
+            best = t.local(f, v.def, -1)?
+            if (f.ops[v.def.to_u64()].addl & dcore.OA_STOP_TYPE_PROPAGATION) != 0 {
+                f.vars[k].addl |= dcore.VA_STOP_UPPROPAGATION
+                t.temp[k] = best
+                continue
+            }
+        }
+        for op in f.descendants(id) {
+            let next = t.local(f, op, f.get_slot(op, id).to_i32())?
+            if best == NIL || t.factory.compare(next, best, 10) < 0 { best = next }
+        }
+        t.temp[k] = best
+    }
+}
+
+pub fn Types.write_back(mut t: Types, f: dcore.Funcdata, order: [u32]) -> bool {
+    let change = false
+    for id in order {
+        let k = id.to_u64()
+        let v = f.vars[k]
+        if active(v) && !locked(v) && t.current[k] != t.temp[k] {
+            t.current[k] = t.temp[k]
+            change = true
+        }
+    }
+    change
+}
+
+fn Types.resolve(t: Types, f: dcore.Funcdata, op: u32, slot: i32, ct: u32) -> u32 fails { dtypes.TypeError } {
+    let dt = t.factory.get(ct)
+    if !dt.has(dtypes.NEEDS_RESOLUTION) { return ct }
+    if t.resolutions.lookup(flow_key(op, slot)) is .Some(res) { return res }
+    let opc = code(f, op)
+    if dt.meta == .Array || dt.meta == .Struct {
+        if opc == 1 || opc == 61 {
+            let other = if slot == 0 { output(f, op) } else { f.input(op, 0) }
+            if locked(f.vars[other.to_u64()]) && t.current[other.to_u64()] == ct { return ct }
+        } else if (opc == 2 && slot == -1) || (opc == 3 && slot == 2) {
+            let ptr = f.input(op, 1)
+            if locked(f.vars[ptr.to_u64()]) && t.meta(ptr) == .Ptr &&
+                t.factory.get(t.current[ptr.to_u64()]).component == ct { return ct }
+        } else if t.calls.get_view(op) is .Some(proto) {
+            if (slot < 0 && proto.output == ct) ||
+                (slot > 0 && slot.to_u64() <= proto.inputs.len() && proto.inputs[slot.to_u64() - 1] == ct) { return ct }
+        }
+        return t.factory.get_depend(ct, 0)
+    }
+    if (f.ops[op.to_u64()].flags & dcore.OP_MARKER) != 0 { return ct }
+    if dt.meta == .Ptr {
+        if slot < 0 || t.factory.get(dt.component).meta != .Union { return ct }
+        let size = t.factory.get(dt.component).size.to_u64()
+        if opc == 65 && arg(f, op, 2).offset >= size { return ct }
+        if opc == 19 {
+            let other = arg(f, op, 1 - slot.to_u32())
+            if other.is_constant() && other.offset >= size { return ct }
+            if code(f, other.def) == 32 {
+                let c = arg(f, other.def, 1)
+                if c.is_constant() && c.offset >= size { return ct }
+            }
+        }
+    }
+    if opc == 1 && slot >= 0 && !locked(f.vars[output(f, op).to_u64()]) { return ct }
+    fail dtypes.TypeError.MissingFlowResolver
+}
+
+@derive(Copy)
+struct PropagationState {
+    id: u32
+    use_id: u32
+    op: u32 = NIL
+    src: i32 = -1
+    dst: i32 = 0
+}
+
+fn PropagationState.advance(mut s: PropagationState, f: dcore.Funcdata) {
+    if s.use_id != NIL {
+        let edge = f.uses[s.use_id.to_u64()]
+        s.use_id = edge.next
+        s.op = edge.op
+        s.dst = if output(f, s.op) == NIL { 0 } else { -1 }
+        s.src = f.get_slot(s.op, s.id).to_i32()
+    } else {
+        s.op = if s.src < 0 { NIL } else { f.vars[s.id.to_u64()].def }
+        s.src = -1
+        s.dst = 0
+    }
+}
+
+fn start(f: dcore.Funcdata, id: u32) -> PropagationState {
+    let s = PropagationState { id: id, use_id: f.vars[id.to_u64()].first_use, src: 0 }
+    s.advance(f)
+    s
+}
+
+fn Types.edge(mut t: Types, f: dcore.Funcdata, s: PropagationState) -> u32 fails { dtypes.TypeError } {
+    if s.src == s.dst { return NIL }
+    let id = node(f, s.op, s.dst)
+    if id == NIL { return NIL }
+    let v = f.vars[id.to_u64()]
+    if locked(v) || (v.flags & dcore.VN_ANNOTATION) != 0 { return NIL }
+    if s.dst >= 0 && (v.addl & dcore.VA_STOP_UPPROPAGATION) != 0 { return NIL }
+    let ct = t.resolve(f, s.op, s.src, t.temp[s.id.to_u64()])?
+    if t.factory.get(ct).meta == .Bool && v.nzmask > 1 { return NIL }
+    let next = t.propagate_type(f, s.op, s.src, s.dst, ct)?
+    if next == NIL || t.factory.compare(next, t.temp[id.to_u64()], 10) >= 0 { return NIL }
+    t.temp[id.to_u64()] = next
+    id
+}
+
+pub fn Types.propagate_one_type(mut t: Types, f: dcore.Funcdata, root: u32, mut marked: Vec<bool>) fails { dtypes.TypeError } {
+    let stack: Vec<PropagationState> = [start(f, root)]
+    marked[root.to_u64()] = true
+    while !stack.is_empty() {
+        let top = stack.len() - 1
+        let s = stack[top]
+        if s.op == NIL {
+            marked[s.id.to_u64()] = false
+            stack.truncate(top)
+            continue
+        }
+        let child = t.edge(f, s)?
+        s.dst += 1
+        if s.dst >= f.ops[s.op.to_u64()].n_ins.to_i32() { s.advance(f) }
+        stack[top] = s
+        if child != NIL && !marked[child.to_u64()] {
+            marked[child.to_u64()] = true
+            stack.push(start(f, child))
+        }
+    }
+}
+
+pub fn Types.propagate_ref(mut t: Types, f: dcore.Funcdata, vn: u32, space: u32, off: u64,
+    order: [u32], mut marked: Vec<bool>) fails { dtypes.TypeError } {
+    let ptr = t.temp[vn.to_u64()]
+    if t.factory.get(ptr).meta != .Ptr { return }
+    let ct = t.factory.get(ptr).component
+    let m = t.factory.get(ct).meta
+    if m == .Spacebase || m == .Unknown { return }
+    let size = t.factory.get(ct).size.to_u64()
+    for id in order {
+        let v = f.vars[id.to_u64()]
+        if v.space != space || v.offset < off || !active(v) || locked(v) || t.symbols.contains(id) { continue }
+        let delta = v.offset - off
+        if delta >= size || delta + v.size.to_u64() > size { continue }
+        let part = t.exact_piece(ct, delta.to_i32(), v.size.to_i32())?
+        if part != NIL && t.factory.compare(part, t.temp[id.to_u64()], 10) < 0 {
+            t.temp[id.to_u64()] = part
+            t.propagate_one_type(f, id, mut marked)?
+        }
+    }
+}
+
+@overflow(wrap)
+pub fn Types.propagate_spacebase_ref(mut t: Types, f: dcore.Funcdata, vn: u32, order: [u32], mut marked: Vec<bool>) fails { dtypes.TypeError } {
+    if t.meta(vn) != .Ptr { return }
+    let sb = t.factory.get(t.current[vn.to_u64()]).component
+    if t.factory.get(sb).meta != .Spacebase { return }
+    let space = t.factory.get(sb).space
+    let info = t.spaces.lookup(space) ?? Space {}
+    for op in f.descendants(vn) {
+        let off: u64 = 0
+        match code(f, op) {
+            1 => (),
+            19 | 65 | 66 => {
+                let v = arg(f, op, 1)
+                if !v.is_constant() { continue }
+                off = v.offset
+                if code(f, op) == 65 { off *= arg(f, op, 2).offset }
+            },
+            _ => continue,
+        }
+        let addr = (off * info.word.to_u64()) & dcore.calc_mask(info.address_size)
+        t.propagate_ref(f, output(f, op), space, addr, order, mut marked)?
+    }
+}
+
+pub fn Types.propagate_across_returns(mut t: Types, f: dcore.Funcdata, mut marked: Vec<bool>) fails { dtypes.TypeError } {
+    if t.return_locked { return }
+    let op = f.by_code[dcore.CPUI_RETURN.to_u64()].first
+    let returns: Vec<u32> = []
+    let best = NIL
+    let width: u32 = 0
+    while op != NIL {
+        let p = f.ops[op.to_u64()]
+        let skip = dcore.OP_DEAD | dcore.OP_HALT | dcore.OP_BADINSTRUCTION | dcore.OP_UNIMPLEMENTED | dcore.OP_NORETURN | dcore.OP_MISSING
+        if p.n_ins > 1 && (p.flags & skip) == 0 {
+            let vn = f.input(op, 1)
+            let ct = t.temp[vn.to_u64()]
+            returns.push(vn)
+            if best == NIL || t.factory.compare(ct, best, 10) < 0 { best = ct; width = f.vars[vn.to_u64()].size }
+        }
+        op = p.code_next
+    }
+    for id in returns {
+        let v = f.vars[id.to_u64()]
+        if v.size != width || (t.factory.get(best).meta == .Bool && v.nzmask > 1) || t.temp[id.to_u64()] == best { continue }
+        t.temp[id.to_u64()] = best
+        t.propagate_one_type(f, id, mut marked)?
+    }
+}
+
+pub fn Types.infer(mut t: Types, mut f: dcore.Funcdata) -> bool fails { dtypes.TypeError } {
+    if !t.started { return false }
+    if t.passes >= 7 { t.exceeded = true; return false }
+    t.sync(f)?
+    let order = f.location_order()
+    let marks = Vec.filled(f.vars.len(), false)
+    t.build_localtypes(mut f, order)?
+    for vn in order {
+        if active(f.vars[vn.to_u64()]) { t.propagate_one_type(f, vn, mut marks)? }
+    }
+    t.propagate_across_returns(f, mut marks)?
+    for vn in order {
+        if f.vars[vn.to_u64()].is_input() && base(f.vars[vn.to_u64()]) && t.bases.contains(vn) {
+            t.propagate_spacebase_ref(f, vn, order, mut marks)?
+        }
+    }
+    if t.write_back(f, order) { t.passes += 1; return true }
+    false
+}

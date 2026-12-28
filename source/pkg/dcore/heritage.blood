@@ -1,7 +1,7 @@
 /// TaskList, Heritage::placeMultiequals, renameRecurse and heritage from heritage.cc.
 namespace dcore
 
-fn Funcdata.space_delay(f: Funcdata, l: sleigh.Language, space: u32) -> u32 {
+pub fn Funcdata.space_delay(f: Funcdata, l: sleigh.Language, space: u32) -> u32 {
     if space == STACK_SPACE {
         if f.stack_pointer.space == NIL { return 1 }
         return l.spaces[f.stack_pointer.space.to_u64()].delay + 1
@@ -102,35 +102,51 @@ fn Funcdata.place_multiequals(mut f: Funcdata, l: sleigh.Language, tree: DomTree
     let ids = f.heritage_ids(l)
     let calls = f.call_order()
     let i = 0u64
+    let j = 0u64
+    let history: Vec<LocationPass> = []
     let group = 0u32
-    while i < ids.len() {
-        let first = f.vars[ids[i].to_u64()]
-        let limit = first.offset
+    while i < ids.len() || j < f.heritage_ranges.len() {
+        let from = i
+        let previous = j
+        let (rec, end, past) = f.scan_range(ids, i, j)?
+        i = end
+        j = past
+        let loc = rec.loc
+        let old = previous < j && contains(f.heritage_ranges[previous].loc, loc)
+        if from == i { history.push(rec); continue }
         let nodes = RangeNodes.new()
-        let old = false
-        loop {
-            let v = f.vars[ids[i].to_u64()]
-            let end = v.offset.wrapping_add(v.size.to_u64())
-            if end < v.offset { fail Unsupported.PartialOverlap }
-            if end > limit { limit = end }
-            if v.group != NIL { old = true }
-            nodes.collect(f, ids[i])
-            i += 1
-            if i == ids.len() { break }
-            let next = f.vars[ids[i].to_u64()]
-            if next.space != first.space || next.offset >= limit { break }
+        let remove: Vec<u32> = []
+        let guard = !old
+        for k in from..i {
+            let id = ids[k]
+            let v = f.vars[id.to_u64()]
+            if v.is_written() && (f.ops[v.def.to_u64()].flags & (OP_MARKER | OP_RETURN_COPY)) != 0 {
+                if v.size < loc.size { remove.push(id); continue }
+                guard = false
+            }
+            nodes.collect(f, id)
         }
-        let loc = sleigh.Var { space: first.space, offset: first.offset, size: (limit - first.offset).to_u32() }
+        if old && nodes.reads.len() == 0 { history.push(rec); continue }
+        if previous < j && nodes.reads.len() != 0 { f.note_revisit(l, loc.space) }
         let big = if loc.space == STACK_SPACE { l.big } else { l.spaces[loc.space.to_u64()].big }
         let r = Region { loc: loc, id: group, big: big, addr_size: f.address_size(l, loc.space) }
         let cuts = nodes.refinement(f, loc)
         if cuts.len() == 0 {
-            f.place_range(tree, calls, r, mut nodes, old)?
+            history.push(rec)
+            for id in remove { f.revisit_marker(id, r) }
+            f.place_range(tree, calls, r, mut nodes, !guard)?
             group += 1
         } else {
-            group = f.refine_range(tree, calls, r, nodes, old, cuts)?
+            let pos = 0u64
+            while pos < loc.size.to_u64() {
+                let part = sleigh.Var { space: loc.space, offset: loc.offset + pos, size: cuts[pos] }
+                history.push(LocationPass { loc: part, pass: rec.pass })
+                pos += part.size.to_u64()
+            }
+            group = f.refine_range(tree, calls, r, nodes, !guard, cuts)?
         }
     }
+    f.heritage_ranges = move history
     group.to_u64()
 }
 
@@ -233,9 +249,17 @@ fn Funcdata.rename(mut f: Funcdata, tree: DomTree, count: u64) {
 
 pub fn action_heritage(mut f: Funcdata, l: sleigh.Language) fails { Unsupported } {
     if f.blocks.len() == 0 { fail Unsupported.NoCode }
+    if f.heritage_pass == 0 { f.init_delays(l) }
     f.process_joins(l)?
+    let free: Vec<u32> = []
+    if f.stack_pointer.space != NIL && f.heritage_pass == f.space_delay(l, STACK_SPACE) {
+        f.clear_placeholders()
+        if f.discover_indexed_stack() { free = f.protect_free_stores() }
+    }
     let tree = DomTree.build(f)
     let count = f.place_multiequals(l, tree)?
     f.rename(tree, count)
+    if free.len() != 0 { f.recheck_free_stores(free) }
+    f.finish_load_guards()
     f.heritage_pass += 1
 }

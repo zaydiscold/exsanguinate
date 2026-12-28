@@ -1,0 +1,64 @@
+/// RuleTransformCpool and RuleSwitchSingle state outside the raw trace in ruleaction.cc.
+namespace drulesb
+
+priv fn pool_op(mut f: dcore.Funcdata) -> u32 {
+    let op = f.new_op(3, 0)
+    f.op_set_opcode(op, dcore.CPUI_CPOOLREF)
+    let _ = f.new_unique_out(2, op)
+    for i in 0u32..3 { set_const(mut f, op, i, 4, i.to_u64()) }
+    op
+}
+
+priv fn typed_value(mut f: dcore.Funcdata, n: u32, bits: u64, type_id: u32) -> u32 {
+    assert type_id == 7
+    let v = f.new_constant(n, bits)
+    f.vars[v.to_u64()].flags |= dcore.VN_TYPELOCK
+    v
+}
+
+test "primitive pool references require a type provider and mask values to the destination" {
+    let f = dcore.Funcdata.new(0, 1, 2)
+    let op = pool_op(mut f)
+    let rec = PoolRecord { tag: 0, value: 0xA0B0C0, type_id: 7 }
+    let .Err(.Types) = transform_record(mut f, op, .Some(rec), .None) else { assert false; return }
+    assert code(f, op) == dcore.CPUI_CPOOLREF
+    assert f.ops[op.to_u64()].n_ins == 3
+    let .Ok(1) = transform_record(mut f, op, .Some(rec), .Some(typed_value)) else { assert false; return }
+    assert code(f, op) == dcore.CPUI_COPY
+    assert f.ops[op.to_u64()].n_ins == 1
+    assert is_val(arg(f, op, 0), 0xB0C0)
+    assert (arg(f, op, 0).flags & dcore.VN_TYPELOCK) != 0
+}
+
+test "instance_of appends its tag once and marks the result boolean" {
+    let f = dcore.Funcdata.new(0, 1, 2)
+    for tag in 1u32..8 {
+        let op = pool_op(mut f)
+        let rec = PoolRecord { tag }
+        let .Ok(1) = transform_record(mut f, op, .Some(rec), .None) else { assert false; return }
+        let .Ok(0) = transform_record(mut f, op, .Some(rec), .None) else { assert false; return }
+        assert f.ops[op.to_u64()].n_ins == 4
+        assert is_val(arg(f, op, 3), tag.to_u64())
+        assert boolean(f, out(f, op)) == (tag == 6)
+    }
+}
+
+test "single exit switch waits for labels and removes only the matching table" {
+    let f = dcore.Funcdata.new(0, 1, 2)
+    let blk = f.new_block(0, 255)
+    let next = f.new_block(256, 511)
+    f.add_edge(blk, next)
+    let op = f.new_op(1, 0)
+    f.op_set_opcode(op, dcore.CPUI_BRANCHIND)
+    set_const(mut f, op, 0, 8, 256)
+    f.op_insert_end(op, blk)
+    f.tables.push(dcore.JumpTable { op: NIL, addresses: [512] })
+    f.tables.push(dcore.JumpTable { op, addresses: [256, 256] })
+    let .Ok(0) = switch_single(mut f, op) else { assert false; return }
+    assert f.tables.len() == 2
+    f.tables[1].labelled = true
+    let .Ok(1) = switch_single(mut f, op) else { assert false; return }
+    assert f.tables.len() == 1
+    assert f.tables[0].op == NIL
+    assert (arg(f, op, 0).flags & dcore.VN_ANNOTATION) != 0
+}

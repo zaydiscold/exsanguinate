@@ -1,0 +1,150 @@
+/// RuleDoubleLoad, RuleDoubleStore and SplitVarnode::adjacentOffsets from double.cc.
+namespace dflow
+
+fn adjacent(f: dcore.Funcdata, lo: u32, hi: u32, size: u64) -> bool {
+    let a = arg(f, lo, 1)
+    let b = arg(f, hi, 1)
+    if a.is_free() || code(f, b.def) != 19 { return false }
+    let delta = arg(f, b.def, 1)
+    if !delta.is_constant() { return false }
+    if f.input(b.def, 0) == f.input(lo, 1) { return delta.offset == size }
+    if code(f, a.def) != 19 || f.input(a.def, 0) != f.input(b.def, 0) { return false }
+    let base = arg(f, a.def, 1)
+    base.is_constant() && base.offset.wrapping_add(size) == delta.offset
+}
+
+fn before(f: dcore.Funcdata, a: u32, b: u32) -> bool {
+    let id = f.ops[a.to_u64()].next
+    while id != NIL {
+        if id == b { return true }
+        id = f.ops[id.to_u64()].next
+    }
+    false
+}
+
+fn no_conflict(f: dcore.Funcdata, lo: u32, hi: u32, size: u32, mut indirects: Vec<u32>) -> u32 {
+    let space = arg(f, lo, 0).offset
+    if space != arg(f, hi, 0).offset || f.ops[lo.to_u64()].parent != f.ops[hi.to_u64()].parent { return NIL }
+    if !adjacent(f, lo, hi, size.to_u64()) { return NIL }
+    let first = if before(f, lo, hi) { lo } else { hi }
+    let last = if first == lo { hi } else { lo }
+    let id = first
+    if code(f, first) == 3 {
+        while code(f, f.ops[id.to_u64()].prev) == 61 { id = f.ops[id.to_u64()].prev }
+    }
+    while id != last {
+        let p = f.ops[id.to_u64()]
+        if id != first {
+            match p.code {
+                3 => { if arg(f, id, 0).offset == space { return NIL } },
+                4 | 5 | 6 | 7 | 8 | 9 | 10 => { return NIL },
+                61 => {
+                    let effect = arg(f, id, 1).offset
+                    if effect == first.to_u64() || effect == last.to_u64() { indirects.push(id) }
+                    else if output(f, id).space.to_u64() == space { return NIL }
+                },
+                _ => { if p.out != NIL && output(f, id).space.to_u64() == space { return NIL } },
+            }
+        }
+        id = p.next
+    }
+    last
+}
+
+fn double_load(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let a = arg(f, op, 0)
+    let b = arg(f, op, 1)
+    let hi = a.def
+    let lo = b.def
+    if code(f, lo) != 2 { return .Ok(0) }
+    if code(f, hi) == 63 {
+        if arg(f, hi, 1).offset != 0 { return .Ok(0) }
+        hi = arg(f, hi, 0).def
+    }
+    if code(f, hi) != 2 { return .Ok(0) }
+    let indirects: Vec<u32> = []
+    let latest = no_conflict(f, lo, hi, b.size, mut indirects)
+    if latest == NIL { return .Ok(0) }
+    let pc = f.ops[latest.to_u64()].seq.pc
+    let load = f.new_op(2, pc)
+    let out = f.new_unique_out(a.size + b.size, load)
+    let sp = arg(f, lo, 0).offset
+    let space = f.new_constant(8, sp)
+    let ptr = f.input(lo, 1)
+    f.op_set_opcode(load, 2)
+    f.op_set_input(load, space, 0)
+    f.op_set_input(load, ptr, 1)
+    f.op_insert_after(load, latest)
+    unary(mut f, op, 1, out)
+    .Ok(1)
+}
+
+fn indirect_ok(f: dcore.Funcdata, first: u32, last: u32, indirects: Vec<u32>) -> bool {
+    for id in indirects {
+        let uses = f.descendants(f.ops[id.to_u64()].out)
+        for use in uses {
+            if f.ops[use.to_u64()].parent != f.ops[first.to_u64()].parent { continue }
+            if before(f, use, first) || before(f, last, use) { continue }
+            if code(f, use) != 61 || arg(f, use, 1).offset != last.to_u64() || uses.len() != 1 { return false }
+        }
+    }
+    true
+}
+
+fn reassign(mut f: dcore.Funcdata, store: u32, indirects: Vec<u32>) {
+    for i in 0u64..indirects.len() {
+        let op = indirects[i]
+        let d = arg(f, op, 0).def
+        for j in 0u64..i {
+            if d == indirects[j] {
+                let x = f.input(d, 0)
+                f.op_set_input(op, x, 0)
+                f.op_destroy(d)
+                break
+            }
+        }
+    }
+    for op in indirects {
+        if (f.ops[op.to_u64()].flags & dcore.OP_DEAD) != 0 { continue }
+        f.op_uninsert(op)
+        f.op_insert_before(op, store)
+        let x = f.new_varnode(8, dcore.IOP_SPACE, store.to_u64())
+        f.op_set_input(op, x, 1)
+    }
+}
+
+fn double_store(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let lo = arg(f, op, 2)
+    if (lo.flags & dcore.VN_PRECISLO) == 0 || code(f, lo.def) != 63 || arg(f, lo.def, 1).offset != 0 { return .Ok(0) }
+    let whole = f.input(lo.def, 0)
+    let v = f.vars[whole.to_u64()]
+    if v.is_free() { return .Ok(0) }
+    let pieces = f.descendants(whole)
+    for sub in pieces {
+        if sub == lo.def || code(f, sub) != 63 || arg(f, sub, 1).offset != lo.size.to_u64() { continue }
+        let hi = output(f, sub)
+        if (hi.flags & dcore.VN_PRECISHI) == 0 || hi.size + lo.size != v.size { continue }
+        let uses = f.descendants(f.ops[sub.to_u64()].out)
+        for other in uses {
+            if code(f, other) != 3 || f.input(other, 2) != f.ops[sub.to_u64()].out { continue }
+            let indirects: Vec<u32> = []
+            let last = no_conflict(f, op, other, lo.size, mut indirects)
+            if last == NIL || !indirect_ok(f, if last == op { other } else { op }, last, indirects) { continue }
+            let pc = f.ops[last.to_u64()].seq.pc
+            let store = f.new_op(3, pc)
+            let sp = arg(f, op, 0).offset
+            let space = f.new_constant(8, sp)
+            let ptr = f.input(op, 1)
+            f.op_set_opcode(store, 3)
+            f.op_set_input(store, space, 0)
+            f.op_set_input(store, ptr, 1)
+            f.op_set_input(store, whole, 2)
+            f.op_insert_after(store, last)
+            f.op_destroy(op)
+            f.op_destroy(other)
+            reassign(mut f, store, indirects)
+            return .Ok(1)
+        }
+    }
+    .Ok(0)
+}

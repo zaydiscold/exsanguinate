@@ -1,0 +1,214 @@
+/// SubvariableFlow from subflow.cc. Keep the trace private until every edge accepts it.
+namespace dflow
+
+@derive(Copy)
+struct Replacement {
+    vn: u32 = NIL
+    mask: u64 = 0
+    value: u64 = 0
+    def: u32 = NIL
+    result: u32 = NIL
+}
+
+struct ReplaceOp {
+    op: u32
+    code: u8
+    out: u32
+    inputs: Vec<u32>
+    result: u32 = NIL
+}
+
+@derive(Copy, Eq)
+enum Kind { Copy, Parameter, Compare, Extension, Float, Push }
+
+@derive(Copy)
+struct Patch { kind: Kind, op: u32, a: u32, b: u32 }
+
+struct SubvariableFlow {
+    size: u32
+    bits: u64
+    aggressive: bool
+    sext: bool
+    returns: bool = false
+    pulls: u32 = 0
+    index: Vec<u32>
+    vars: Vec<Replacement>
+    ops: Vec<ReplaceOp>
+    work: Vec<u32>
+    patches: Vec<Patch>
+    error: Option<drules.Unsupported> = .None
+}
+
+fn SubvariableFlow.add(mut s: SubvariableFlow, r: Replacement) -> u32 {
+    let id = s.vars.len().to_u32()
+    s.vars.push(r)
+    id
+}
+
+fn SubvariableFlow.link(mut s: SubvariableFlow, f: dcore.Funcdata, id: u32, m: u64) -> u32 {
+    if id == NIL || m == 0 { return NIL }
+    let v = f.vars[id.to_u64()]
+    let old = s.index[id.to_u64()]
+    if old != NIL { return if s.vars[old.to_u64()].mask == m { old } else { NIL } }
+    if v.is_constant() {
+        let value = v.offset & m
+        if s.sext {
+            let ext = if (value & (1u64 << (s.bits - 1))) == 0 { value } else { value | ~m }
+            if (ext & dcore.calc_mask(v.size)) != v.offset { return NIL }
+        }
+        return s.add(Replacement { vn: id, mask: m, value: value >> m.trailing_zeros() })
+    }
+    if v.is_free() || ((v.flags & dcore.VN_ADDRFORCE) != 0 && v.size != s.size) { return NIL }
+    if s.sext {
+        if v.size != s.size && ((!s.aggressive && v.is_input()) || (v.flags & dcore.VN_PERSIST) != 0) { return NIL }
+    } else {
+        if s.bits >= 8 && !s.aggressive && (v.consume & ~m) != 0 { return NIL }
+        if v.is_input() && (s.bits < 8 || (m & 1) == 0) { return NIL }
+    }
+    if (s.sext || s.bits >= 8) && (v.flags & dcore.VN_TYPELOCK) != 0 && v.size != s.size {
+        s.error = .Some(.Types)
+        return NIL
+    }
+    let r = s.add(Replacement { vn: id, mask: m })
+    s.index[id.to_u64()] = r
+    if v.size == s.size && (m == dcore.calc_mask(s.size) ||
+        (m == 1 && v.is_written() && (f.ops[v.def.to_u64()].flags & dcore.OP_BOOLOUTPUT) != 0)) {
+        s.vars[r.to_u64()].result = id
+    } else { s.work.push(r) }
+    r
+}
+
+fn SubvariableFlow.define(mut s: SubvariableFlow, id: u32, op: u32, c: u8, n: u32) -> u32 {
+    let old = s.vars[id.to_u64()].def
+    if old != NIL { return old }
+    let r = s.ops.len().to_u32()
+    let ins: Vec<u32> = []
+    for _ in 0u32..n { ins.push(NIL) }
+    s.ops.push(ReplaceOp { op: op, code: c, out: id, inputs: move ins })
+    s.vars[id.to_u64()].def = r
+    r
+}
+
+fn SubvariableFlow.patch(mut s: SubvariableFlow, k: Kind, op: u32, a: u32, b: u32, pull: bool) {
+    s.patches.push(Patch { kind: k, op: op, a: a, b: b })
+    if pull { s.pulls += 1 }
+}
+
+fn forced(f: dcore.Funcdata, op: u32, m: u64) -> u32 {
+    let slot = if arg(f, op, 1).is_constant() { 1u32 } else { 0u32 }
+    let k = arg(f, op, slot)
+    if !k.is_constant() { return NIL }
+    if (k.offset & m) == (if code(f, op) == 27 { 0 } else { m }) { slot } else { NIL }
+}
+
+fn zero_extended(f: dcore.Funcdata, v: dcore.Varnode, size: u32) -> bool {
+    if size >= v.size { return false }
+    if v.size <= 8 { return (v.nzmask & ~dcore.calc_mask(size)) == 0 }
+    code(f, v.def) == 17 && arg(f, v.def, 0).size <= size
+}
+
+fn SubvariableFlow.div_ok(s: SubvariableFlow, f: dcore.Funcdata, op: u32, m: u64) -> bool {
+    (m & 1) != 0 && (s.bits & 7) == 0 && zero_extended(f, arg(f, op, 0), s.size) && zero_extended(f, arg(f, op, 1), s.size)
+}
+
+fn SubvariableFlow.call(mut s: SubvariableFlow, f: dcore.Funcdata, op: u32) -> bool {
+    for spec in f.calls { if spec.op == op { s.error = .Some(.Prototype); break } }
+    false
+}
+
+fn SubvariableFlow.backward(mut s: SubvariableFlow, f: dcore.Funcdata, id: u32) -> bool {
+    let v = s.vars[id.to_u64()]
+    let op = f.vars[v.vn.to_u64()].def
+    if op == NIL { return true }
+    let p = f.ops[op.to_u64()]
+    if p.n_ins == 0 { return false }
+    let a = arg(f, op, 0)
+    let m = v.mask
+    let c = p.code
+    let n = p.n_ins
+    let first = 0u32
+    let left = m
+    let literal = false
+    let zero = false
+    if s.sext && c != 1 && c != 60 && c != 25 && c != 26 && c != 27 && c != 28 && c != 17 && c != 18 && c != 31 && c != 7 && c != 8 { return false }
+    match c {
+        1 | 60 | 25 | 26 => {},
+        27 | 28 => {
+            if !s.sext {
+                let slot = forced(f, op, m)
+                if slot != NIL { first = slot; c = 1; n = 1 }
+            }
+        },
+        17 | 18 => {
+            if s.sext && c == 18 {
+                if s.size != a.size { return false }
+            } else if s.sext || (m & ~dcore.calc_mask(a.size)) != 0 {
+                if (m & 1) == 0 || s.size <= a.size { return false }
+                s.patch(.Push, op, id, 0, false)
+                return true
+            }
+            c = 1
+        },
+        19 => {
+            if (m & 1) == 0 { return false }
+            if m == 1 { c = 26 }
+        },
+        29 | 30 | 31 => {
+            let b = arg(f, op, 1)
+            if !b.is_constant() { return false }
+            let sa = b.offset
+            if s.sext { literal = true } else if c == 29 {
+                left = shr(m, sa)
+                if left == 0 { zero = true }
+                else if (left << sa) != m {
+                    if (m & 1) == 0 { return false }
+                    left = m
+                    literal = true
+                }
+            } else {
+                if sa >= 64 { return false }
+                left = (m << sa) & dcore.calc_mask(a.size)
+                if left == 0 && c == 30 { zero = true }
+                else if (left >> sa) != m { return false }
+            }
+            if !literal { c = 1; n = 1 }
+        },
+        32 => {
+            let sa = m.trailing_zeros()
+            if sa != 0 {
+                let nz = arg(f, op, 1).nzmask
+                if nz == 0 || nz.trailing_zeros() < sa { return false }
+                left = m >> sa
+            } else if m == 1 { c = 27 }
+        },
+        33 | 35 => { if !s.div_ok(f, op, m) { return false } },
+        63 => { left = shl(m, arg(f, op, 1).offset * 8); c = 1; n = 1 },
+        62 => {
+            let size = arg(f, op, 1).size
+            if (m & ~dcore.calc_mask(size)) == 0 { first = 1 } else {
+                let sa = size.to_u64() * 8
+                left = shr(m, sa)
+                if shl(left, sa) != m { return false }
+            }
+            c = 1
+            n = 1
+        },
+        7 | 8 => { return s.call(f, op) },
+        11 | 12 | 13 | 14 | 15 | 16 | 21 | 22 | 23 | 37 | 38 | 39 | 40 | 41 | 42 | 44 | 46 => {
+            if (m & 1) != 0 { return false }
+            zero = true
+            c = 1
+            n = 1
+        },
+        _ => { return false },
+    }
+    let r = s.define(id, op, c, n).to_u64()
+    for i in 0u32..n {
+        let x = if zero { s.add(Replacement {}) }
+            else if literal && i == 1 { s.add(Replacement { value: arg(f, op, 1).offset }) }
+            else { s.link(f, f.input(op, first + i), if i == 0 { left } else { m }) }
+        if x == NIL { return false }
+        s.ops[r].inputs[i.to_u64()] = x
+    }
+    true
+}

@@ -1,0 +1,199 @@
+/// Equal1Form, Equal2Form, Equal3Form, LessConstForm and LessThreeWay from double.cc.
+namespace dflow
+
+fn flipped(f: dcore.Funcdata, op: u32) -> bool { (f.ops[op.to_u64()].flags & dcore.OP_BOOLEAN_FLIP) != 0 }
+
+fn path(f: dcore.Funcdata, branch: u32, yes: bool) -> u32 {
+    let b = parent(f, branch).to_u64()
+    if f.blocks[b].succ.len() != 2 { return NIL }
+    f.blocks[b].succ[if yes != flipped(f, branch) { 1u64 } else { 0 }]
+}
+
+fn empty_test(f: dcore.Funcdata, branch: u32) -> bool {
+    let b = parent(f, branch).to_u64()
+    if f.blocks[b].pred.len() != 1 { return false }
+    let d = arg(f, branch, 1).def
+    let id = f.blocks[b].first
+    while id != NIL {
+        if id != branch && id != d { return false }
+        id = f.ops[id.to_u64()].next
+    }
+    true
+}
+
+fn SplitVarnode.compare_op(s: SplitVarnode, mut f: dcore.Funcdata, op: u32, rhs: SplitVarnode, c: u8, swap: bool) -> bool {
+    let left = s
+    let right = rhs
+    if !left.prepare(f, op, NIL) || !right.prepare(f, op, NIL) { return false }
+    let x = left.create(mut f)
+    let y = right.create(mut f)
+    let cmp = op
+    if code(f, op) == 5 {
+        let d = arg(f, op, 1).def
+        let pc = f.ops[(if d == NIL { op } else { d }).to_u64()].seq.pc
+        cmp = f.new_op(2, pc)
+        let bit = f.new_unique_out(1, cmp)
+        f.op_insert_before(cmp, op)
+        f.op_set_input(op, bit, 1)
+    }
+    f.op_set_opcode(cmp, c)
+    f.op_set_input(cmp, if swap { y } else { x }, 0)
+    f.op_set_input(cmp, if swap { x } else { y }, 1)
+    true
+}
+
+fn SplitVarnode.less_constant(s: SplitVarnode, mut f: dcore.Funcdata, op: u32) -> bool {
+    let c = code(f, op)
+    let swap = f.input(op, 1) == s.hi
+    let k = arg(f, op, if swap { 0 } else { 1 })
+    if !k.is_constant() || s.size > 8 || code(f, f.lone_descend(out_id(f, op))) != 5 { return false }
+    let n = s.size - f.vars[s.hi.to_u64()].size
+    let value = shl(k.offset, n.to_u64() * 8)
+    if (c == 14 || c == 16) != swap { value |= dcore.calc_mask(n) }
+    s.compare_op(mut f, op, SplitVarnode { size: s.size, constant: true, value: value }, c, swap)
+}
+
+fn SplitVarnode.equal_form(s: SplitVarnode, mut f: dcore.Funcdata, op: u32) -> bool {
+    let c = code(f, op)
+    let x = other(f, op, s.hi)
+    if c == 27 {
+        if x != s.lo { return false }
+        let cmp = f.lone_descend(out_id(f, op))
+        let eq = code(f, cmp)
+        if eq != 11 && eq != 12 { return false }
+        let k = arg(f, cmp, 1)
+        if !k.is_constant() || k.offset != dcore.calc_mask(f.vars[s.lo.to_u64()].size) { return false }
+        return s.compare_op(mut f, cmp, SplitVarnode { size: s.size, constant: true, value: dcore.calc_mask(s.size) }, eq, false)
+    }
+    let uses = f.descendants(out_id(f, op))
+    let lows = f.descendants(s.lo)
+    for low in lows {
+        let lc = code(f, low)
+        if lc != 11 && lc != 12 { continue }
+        let rhs = pair(f, other(f, low, s.lo), x, s.size)
+        let branches = f.descendants(out_id(f, low))
+        for h in uses {
+            if code(f, h) != 5 { continue }
+            for l in branches {
+                if code(f, l) != 5 || path(f, h, c == 12) != path(f, l, lc == 12) { continue }
+                for high in [true, false] {
+                    let first = if high { h } else { l }
+                    let second = if high { l } else { h }
+                    let eq = if high { c } else { lc }
+                    if path(f, first, eq == 11) != parent(f, second) || !empty_test(f, second) { continue }
+                    if s.compare_op(mut f, first, rhs, eq, false) {
+                        let k = f.new_constant(1, if (if high { lc } else { c }) == 11 { 1 } else { 0 })
+                        f.op_set_input(second, k, 1)
+                        return true
+                    }
+                }
+            }
+        }
+    }
+    for use in uses {
+        if code(f, use) != (if c == 11 { 39 } else { 40 }) { continue }
+        let low = def(f, other(f, use, out_id(f, op)))
+        if code(f, low) != c { continue }
+        let y = other(f, low, s.lo)
+        if y == NIL { continue }
+        let rhs = pair(f, y, x, s.size)
+        if s.compare_op(mut f, use, rhs, c, false) { return true }
+    }
+    false
+}
+
+fn SplitVarnode.three_way(s: SplitVarnode, mut f: dcore.Funcdata, op: u32) -> bool {
+    let low = f.lone_descend(out_id(f, op))
+    if code(f, low) != 5 || !empty_test(f, low) { return false }
+    let mb = f.blocks[parent(f, low).to_u64()].pred[0]
+    let mid = f.blocks[mb.to_u64()].last
+    if code(f, mid) != 5 || !empty_test(f, mid) { return false }
+    let hb = f.blocks[mb.to_u64()].pred[0]
+    let high = f.blocks[hb.to_u64()].last
+    if code(f, high) != 5 { return false }
+    let h = arg(f, high, 1).def
+    let m = arg(f, mid, 1).def
+    let hc = code(f, h)
+    let mc = code(f, m)
+    let lc = code(f, op)
+    if hc < 13 || hc > 16 || mc < 11 || mc > 16 || (mc >= 13 && (mc <= 14) != (hc <= 14)) { return false }
+    let a = f.input(h, 0)
+    let b = f.input(h, 1)
+    let x = f.input(m, 0)
+    let y = f.input(m, 1)
+    let u = f.input(op, 0)
+    let v = f.input(op, 1)
+    let hf = hc == 14 || hc == 16
+    let mf = mc == 12 || mc == 13 || mc == 15
+    let lf = lc == 16
+    let le = false
+    let rhs = SplitVarnode { size: s.size }
+    let swap = false
+    if f.vars[a.to_u64()].is_constant() || f.vars[b.to_u64()].is_constant() {
+        if s.size > 8 { return false }
+        let n = f.vars[s.lo.to_u64()].size
+        let mask = dcore.calc_mask(n)
+        let reverse = f.vars[a.to_u64()].is_constant()
+        let hval = f.vars[(if reverse { a } else { b }).to_u64()].offset
+        if (if reverse { b } else { a }) != s.whole { return false }
+        swap = path(f, high, reverse) != mb
+        if hf != (reverse != swap) { hval = if swap { hval.wrapping_sub(1) } else { hval.wrapping_add(1) } }
+        hf = reverse != swap
+        hval = (hval & dcore.calc_mask(s.size)) >> (8 * n.to_u64())
+        if f.vars[x.to_u64()].is_constant() { let tmp = x; x = y; y = tmp }
+        let k = f.vars[y.to_u64()]
+        if !k.is_constant() { return false }
+        let mval = k.offset
+        let mle = mc == 14 || mc == 16
+        if arg(f, m, 0).is_constant() { mle = !mle }
+        if k.size == s.size {
+            if x != s.whole || mc < 13 || (mval & mask) != (if mle { mask } else { 0 }) { return false }
+            mval >>= 8 * n.to_u64()
+        } else if x != s.hi { return false }
+        if mval != hval {
+            if mc < 13 { return false }
+            mval = (if mle { mval.wrapping_add(1) } else { mval.wrapping_sub(1) }) & mask
+            if mval != hval { return false }
+            mf = !mf
+        }
+        let val = 1u64
+        if lc < 13 {
+            if u != s.lo || !arg(f, op, 1).is_constant() || arg(f, op, 1).offset != 0 { return false }
+            lf = lc == 12
+        } else {
+            lf = arg(f, op, 0).is_constant()
+            let oid = other(f, op, s.lo)
+            if oid == NIL { return false }
+            let k2 = f.vars[oid.to_u64()]
+            if !k2.is_constant() { return false }
+            val = k2.offset
+            if (lc == 16) != lf { val = val.wrapping_add(1) & mask }
+        }
+        if swap { lf = !lf; val = val.wrapping_sub(1) & mask }
+        rhs.constant = true
+        rhs.value = (hval << (8 * n.to_u64())) | val
+    } else {
+        if lc < 15 || !((a == x && b == y) || (a == y && b == x)) { return false }
+        if hf { let tmp = a; a = b; b = tmp }
+        if lf { let tmp = u; u = v; v = tmp }
+        if a != s.hi && b != s.hi { return false }
+        swap = b == s.hi
+        if (if swap { v } else { u }) != s.lo {
+            let tmp = u
+            u = v
+            v = tmp
+            if (if swap { v } else { u }) != s.lo { return false }
+            le = true
+            lf = !lf
+        }
+        rhs = pair(f, if swap { u } else { v }, if swap { a } else { b }, s.size)
+    }
+    if path(f, high, hf) != mb || path(f, mid, !mf) != parent(f, low) ||
+        path(f, high, !hf) != path(f, low, !lf) || path(f, mid, mf) != path(f, low, lf) { return false }
+    let result = if hc <= 14 { 13u8 } else { 15u8 }
+    if le != hf { result += 1 }
+    if !s.compare_op(mut f, high, rhs, result, swap != hf) { return false }
+    let k = f.new_constant(1, if mf { 1 } else { 0 })
+    f.op_set_input(mid, k, 1)
+    true
+}

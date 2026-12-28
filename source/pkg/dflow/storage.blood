@@ -1,0 +1,101 @@
+/// PhiForm, IndirectForm and CopyForceForm from double.cc.
+namespace dflow
+
+fn SplitVarnode.phi_form(s: SplitVarnode, mut f: dcore.Funcdata, h: u32) -> bool {
+    if output(f, h).has_no_descend() { return false }
+    let b = parent(f, h)
+    let n = f.ops[h.to_u64()].n_ins
+    if f.blocks[b.to_u64()].pred.len() != n.to_u64() { return false }
+    let slot = f.get_slot(h, s.hi)
+    let uses = f.descendants(s.lo)
+    for l in uses {
+        if code(f, l) != 60 || parent(f, l) != b || f.input(l, slot) != s.lo { continue }
+        let inputs: Vec<SplitVarnode> = []
+        for j in 0u32..n {
+            let p = pair(f, f.input(l, j), f.input(h, j), s.size)
+            if !p.prepare(f, NIL, f.blocks[b.to_u64()].pred[j.to_u64()]) { return false }
+            inputs.push(p)
+        }
+        let pos = if before(f, l, h) { l } else { h }
+        let pc = f.ops[pos.to_u64()].seq.pc
+        let dest = SplitVarnode { size: s.size, lo: out_id(f, l), hi: out_id(f, h) }
+        dest.mark(mut f)
+        let wide = f.new_unique(s.size)
+        let values: Vec<u32> = []
+        for p in inputs { values.push(p.create(mut f)) }
+        let op = f.new_op(n, pc)
+        f.op_set_opcode(op, 60)
+        f.op_set_output(op, wide)
+        for j in 0u32..n { f.op_set_input(op, values[j.to_u64()], j) }
+        f.op_insert_before(op, pos)
+        let offset = output(f, l).size.to_u64()
+        as_subpiece(mut f, l, wide, 0)
+        as_subpiece(mut f, h, wide, offset)
+        return true
+    }
+    false
+}
+
+fn SplitVarnode.storage_form(s: SplitVarnode, mut f: dcore.Funcdata, h: u32) -> bool {
+    let hi = output(f, h)
+    let c = code(f, h)
+    if hi.space == f.unique_space { return false }
+    if c == 1 && ((hi.flags & dcore.VN_ADDRFORCE) == 0 || !hi.has_no_descend()) { return false }
+    let uses = f.descendants(s.lo)
+    for l in uses {
+        if code(f, l) != c { continue }
+        let lo = output(f, l)
+        if (hi.flags & lo.flags & dcore.VN_ADDRTIED) == 0 || lo.space != hi.space || lo.offset + lo.size.to_u64() != hi.offset { continue }
+        if c == 61 {
+            let x = arg(f, h, 1)
+            let y = arg(f, l, 1)
+            if x.space != dcore.IOP_SPACE || y.space != dcore.IOP_SPACE || x.offset != y.offset || x.offset >= f.ops.len() { continue }
+            let effect = x.offset.to_u32()
+            let src = s
+            if (f.ops[x.offset].flags & dcore.OP_DEAD) != 0 || !src.prepare(f, effect, NIL) { continue }
+            let pc = f.ops[x.offset].seq.pc
+            let op = f.new_op(2, pc)
+            let wide = f.new_varnode_out(s.size, lo.space, lo.offset, op)
+            let in_vn = src.create(mut f)
+            let ref = f.new_varnode(x.size, x.space, x.offset)
+            f.op_set_opcode(op, 61)
+            f.op_set_input(op, in_vn, 0)
+            f.op_set_input(op, ref, 1)
+            f.op_insert_before(op, effect)
+            as_subpiece(mut f, l, wide, 0)
+            as_subpiece(mut f, h, wide, lo.size.to_u64())
+        } else {
+            if parent(f, l) != parent(f, h) || (lo.flags & dcore.VN_ADDRFORCE) == 0 || !lo.has_no_descend() { continue }
+            let ret = (f.ops[h.to_u64()].flags & dcore.OP_RETURN_COPY) != 0
+            let src = s.whole
+            let v = f.vars[src.to_u64()]
+            if ret {
+                if f.lone_descend(s.lo) == NIL || f.lone_descend(s.hi) == NIL { continue }
+                if v.space != lo.space || v.offset != lo.offset {
+                    let a = def(f, s.lo)
+                    let b = def(f, s.hi)
+                    if code(f, a) != 1 || code(f, b) != 1 || parent(f, a) != parent(f, b) { continue }
+                    let pos = if before(f, a, b) { b } else { a }
+                    let at = f.ops[pos.to_u64()].seq.pc
+                    let copy = f.new_op(1, at)
+                    f.op_set_opcode(copy, 1)
+                    f.op_set_input(copy, src, 0)
+                    src = f.new_varnode_out(s.size, lo.space, lo.offset, copy)
+                    f.op_insert_before(copy, pos)
+                }
+            }
+            let pc = f.ops[h.to_u64()].seq.pc
+            let op = f.new_op(1, pc)
+            f.op_set_opcode(op, 1)
+            let out = f.new_varnode_out(s.size, lo.space, lo.offset, op)
+            f.vars[out.to_u64()].flags |= dcore.VN_ADDRFORCE
+            if ret { f.ops[op.to_u64()].flags |= dcore.OP_RETURN_COPY }
+            f.op_set_input(op, src, 0)
+            f.op_insert_before(op, h)
+            f.op_destroy(h)
+            f.op_destroy(l)
+        }
+        return true
+    }
+    false
+}

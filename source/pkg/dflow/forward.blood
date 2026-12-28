@@ -1,0 +1,188 @@
+/// SubvariableFlow::traceForward and traceForwardSext from subflow.cc.
+namespace dflow
+
+fn preferred(size: u32) -> u32 { if size < 4 { 4 } else if size < 8 { 8 } else { size + 1 } }
+
+fn SubvariableFlow.return_pull(mut s: SubvariableFlow, f: dcore.Funcdata, id: u32, op: u32, slot: u32) -> bool {
+    let r = s.vars[id.to_u64()]
+    if slot == 0 || (!s.aggressive && (f.vars[r.vn.to_u64()].consume & ~r.mask) != 0) { return false }
+    if !s.returns {
+        let ret = f.by_code[10].first
+        while ret != NIL {
+            let p = f.ops[ret.to_u64()]
+            if (p.flags & dcore.OP_HALT) == 0 {
+                if slot >= p.n_ins { return false }
+                let vn = f.input(ret, slot)
+                let other = s.link(f, vn, r.mask)
+                if other == NIL { return false }
+                if ret != op && f.vars[vn.to_u64()].is_constant() { s.patch(.Parameter, ret, other, slot, true) }
+            }
+            ret = p.code_next
+        }
+        s.returns = true
+    }
+    s.patch(.Parameter, op, id, slot, true)
+    true
+}
+
+fn SubvariableFlow.compare(mut s: SubvariableFlow, f: dcore.Funcdata, id: u32, op: u32, slot: u32) -> bool {
+    let r = s.vars[id.to_u64()]
+    let v = f.vars[r.vn.to_u64()]
+    let b = arg(f, op, 1 - slot)
+    let c = code(f, op)
+    if !s.sext {
+        if c == 13 || c == 14 { return false }
+        if s.bits == 1 && (c == 11 || c == 12) {
+            if !b.is_constant() || v.nzmask != r.mask || (b.offset != 0 && b.offset != r.mask) { return false }
+            let x = id
+            if (b.offset == 0) == (c == 11) {
+                x = s.add(Replacement { mask: 1 })
+                let j = s.define(x, op, 37, 1)
+                s.ops[j.to_u64()].inputs[0] = id
+            }
+            s.patch(.Copy, op, x, 0, true)
+            return true
+        }
+        if !s.aggressive && (v.nzmask & ~r.mask) != 0 { return false }
+        if b.is_constant() {
+            if (b.offset & ~r.mask) != 0 { return false }
+        } else if !s.aggressive && (b.nzmask & ~r.mask) != 0 { return false }
+    }
+    let x = s.link(f, f.input(op, 1 - slot), r.mask)
+    if x == NIL { return false }
+    if slot == 0 { s.patch(.Compare, op, id, x, true) } else { s.patch(.Compare, op, x, id, true) }
+    true
+}
+
+fn SubvariableFlow.forward(mut s: SubvariableFlow, f: dcore.Funcdata, id: u32) -> bool {
+    let r = s.vars[id.to_u64()]
+    let v = f.vars[r.vn.to_u64()]
+    let m = r.mask
+    let uses = f.descendants(r.vn)
+    for op in uses {
+        let p = f.ops[op.to_u64()]
+        if p.out != NIL && s.index[p.out.to_u64()] != NIL && (p.flags & dcore.OP_CALL) == 0 { continue }
+        let slot = f.get_slot(op, r.vn)
+        let c = p.code
+        let next = m
+        let n = p.n_ins
+        match c {
+            1 | 60 | 25 | 26 | 27 | 28 => {
+                if !s.sext && (c == 27 || c == 28) {
+                    let b = arg(f, op, 1)
+                    if c == 27 && b.is_constant() && b.offset == m {
+                        let out = output(f, op)
+                        if out.size == s.size && (m & 1) != 0 {
+                            s.patch(.Copy, op, id, 0, true)
+                            continue
+                        }
+                        if !s.aggressive && (out.consume & ~m) != 0 {
+                            s.patch(.Extension, op, id, m.trailing_zeros().to_u32(), false)
+                            continue
+                        }
+                    }
+                    if forced(f, op, m) != NIL {
+                        if v.is_input() { return false }
+                        continue
+                    }
+                }
+            },
+            17 | 18 => {
+                if s.sext && c == 17 { return false }
+                c = 1
+            },
+            19 | 32 | 33 | 35 => {
+                if s.sext || (m & 1) == 0 { return false }
+                if c == 32 {
+                    let nz = arg(f, op, 1 - slot).nzmask
+                    let sa = nz.trailing_zeros() & ~7u64
+                    if nz == 0 || s.bits + sa > 8 * v.size.to_u64() { return false }
+                    next = shl(m, sa)
+                } else if c != 19 && !s.div_ok(f, op, m) { return false }
+            },
+            29 | 30 | 31 | 63 => {
+                let b = arg(f, op, 1)
+                let out = output(f, op)
+                let width = out.size.to_u64() * 8
+                if s.sext {
+                    if c == 63 {
+                        if b.offset != 0 || out.size > s.size { return false }
+                        s.patch(if out.size == s.size { Kind.Copy } else { Kind.Parameter }, op, id, 0, true)
+                        continue
+                    }
+                    if c != 31 || !b.is_constant() { return false }
+                } else if slot == 1 && c != 63 {
+                    if (m & 1) == 0 || s.bits < 8 { return false }
+                    s.patch(.Parameter, op, id, slot, true)
+                    continue
+                } else {
+                    if !b.is_constant() { return false }
+                    let sa = if c == 63 { b.offset * 8 } else { b.offset }
+                    if c == 29 && sa >= 64 { return false }
+                    next = if c == 29 { shl(m, sa) } else { shr(m, sa) }
+                    if c == 29 || c == 63 { next &= dcore.calc_mask(out.size) }
+                    if next == 0 {
+                        if c == 31 || v.is_input() { return false }
+                        continue
+                    }
+                    if c == 29 {
+                        if (next >> sa) != m { return false }
+                    } else if (next << sa) != m {
+                        if c != 63 || (m & 1) == 0 || s.size.to_u64() <= b.offset + out.size.to_u64() { return false }
+                        s.patch(.Parameter, op, id, 0, true)
+                        continue
+                    }
+                    if c != 29 && out.size == s.size && (next & 1) != 0 && (c == 63 || v.nzmask == m) {
+                        s.patch(.Copy, op, id, 0, true)
+                        continue
+                    }
+                    if c != 63 && ((if c == 29 { m } else { next }) & 1) != 0 && sa + s.bits == width && (out.consume & ~next) != 0 {
+                        s.patch(.Extension, op, id, if c == 29 { sa.to_u32() } else { 0 }, false)
+                        continue
+                    }
+                    c = 1
+                    n = 1
+                    slot = 0
+                }
+            },
+            62 => {
+                if s.sext { return false }
+                if slot == 0 { next = shl(m, arg(f, op, 1).size.to_u64() * 8) }
+                c = 1
+                n = 1
+                slot = 0
+            },
+            11 | 12 | 13 | 14 | 15 | 16 => {
+                if !s.compare(f, id, op, slot) { return false }
+                continue
+            },
+            7 | 8 => { return s.call(f, op) },
+            10 => {
+                if !s.return_pull(f, id, op, slot) { return false }
+                continue
+            },
+            6 => {
+                if (m & 1) == 0 || (v.consume & ~m) != 0 { return false }
+                s.patch(.Parameter, op, id, 0, true)
+                continue
+            },
+            5 | 37 | 38 | 39 | 40 => {
+                if s.sext || m != 1 || (c == 5 && slot != 1) || (c != 5 && v.is_input()) { return false }
+                s.patch(.Parameter, op, id, slot, false)
+                continue
+            },
+            54 => {
+                if s.sext || (m & 1) == 0 || (v.nzmask & ~m) != 0 || v.size == s.size { return false }
+                let pull = code(f, v.def) != 17 || v.size != preferred(s.size) || f.lone_descend(r.vn) != op
+                s.patch(.Float, op, id, 0, pull)
+                continue
+            },
+            _ => { return false },
+        }
+        let dest = s.link(f, p.out, next)
+        if dest == NIL { return false }
+        let j = s.define(dest, op, c, n)
+        s.ops[j.to_u64()].inputs[slot.to_u64()] = id
+    }
+    true
+}

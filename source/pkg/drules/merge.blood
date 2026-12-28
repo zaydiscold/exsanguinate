@@ -1,0 +1,274 @@
+/// RulePullsubMulti, RulePullsubIndirect, RulePushMulti, RuleMultiCollapse,
+/// RuleIndirectCollapse from ruleaction.cc and cseFindInBlock from funcdata_op.cc.
+namespace drules
+
+fn subpiece(mut f: dcore.Funcdata, base: u32, size: u32, shift: u64) -> Result<u32, Unsupported> {
+    let v = f.vars[base.to_u64()]
+    if v.is_written() {
+        for id in f.descendants(base) {
+            if code(f, id) != 63 || f.ops[id.to_u64()].parent != f.ops[v.def.to_u64()].parent { continue }
+            if f.input(id, 0) == base && dst(f, id).size == size && arg(f, id, 1).offset == shift {
+                return .Ok(f.ops[id.to_u64()].out)
+            }
+        }
+    }
+    if !v.is_written() && !v.is_input() { return .Err(.Record) }
+    if v.space == dcore.JOIN_SPACE { return .Err(.AddressSpace) }
+    let pc = if v.is_input() { f.blocks[0].start } else { f.ops[v.def.to_u64()].seq.pc }
+    let id = f.new_op(2, pc)
+    f.op_set_opcode(id, 63)
+    let small = f.new_varnode_out(size, v.space, v.offset.wrapping_add(if f.big { v.size.to_u64() - shift - size.to_u64() } else { shift }), id)
+    f.op_set_input(id, base, 0)
+    put(mut f, id, 1, 4, shift)
+    if v.is_input() { f.op_insert_begin(id, 0) } else { f.op_insert_after(id, v.def) }
+    .Ok(small)
+}
+
+fn pull_sub(mut f: dcore.Funcdata, op: u32, indirect: bool) -> Result<u32, Unsupported> {
+    let base = f.input(op, 0)
+    let v = f.vars[base.to_u64()]
+    if code(f, v.def) != (if indirect { 61u8 } else { 60u8 }) { return .Ok(0) }
+    let p = f.ops[v.def.to_u64()]
+    let target = NIL
+    if indirect {
+        let ref = arg(f, v.def, 1)
+        if v.size > 8 || ref.space != dcore.IOP_SPACE || (v.flags & dcore.VN_ADDRFORCE) != 0 { return .Ok(0) }
+        target = ref.offset.to_u32()
+        if (f.ops[ref.offset].flags & dcore.OP_DEAD) != 0 { return .Ok(0) }
+    } else {
+        for pred in f.blocks[p.parent.to_u64()].pred { if pred >= p.parent { return .Ok(0) } }
+    }
+    let uses = f.descendants(base)
+    let lo = v.size.to_u64()
+    let hi = 0u64
+    for id in uses {
+        if code(f, id) != 63 { return .Ok(0) }
+        let off = arg(f, id, 1).offset
+        lo = std.num.min(lo, off)
+        hi = std.num.max(hi, off + dst(f, id).size.to_u64())
+    }
+    if lo >= hi || hi - lo >= v.size.to_u64() || lo > 8 { return .Ok(0) }
+    let width = (hi - lo).to_u32()
+    if width < 8 && width != 1 && width != 2 && width != 4 { return .Ok(0) }
+    if (dst(f, op).flags & (dcore.VN_PRECISLO | dcore.VN_PRECISHI)) != 0 { return .Ok(0) }
+    let mask = ~drange.pcode_left(dcore.calc_mask(width), 8 * lo)
+    let n = if indirect { 1u32 } else { p.n_ins }
+    for i in 0u32..n {
+        let x = arg(f, v.def, i)
+        if (mask & x.consume) == 0 { continue }
+        let c = code(f, x.def)
+        if !indirect && lo == 0 && (c == 17 || c == 18) && arg(f, x.def, 0).size == width { continue }
+        return .Ok(0)
+    }
+    if v.space == dcore.JOIN_SPACE { return .Err(.AddressSpace) }
+    let creation = indirect && (p.flags & dcore.OP_INDIRECT_CREATION) != 0
+    let parts: Vec<u32> = []
+    let shift = if indirect { arg(f, op, 1).offset } else { lo }
+    if creation {
+        let zero = f.new_constant(width, 0)
+        if (arg(f, v.def, 0).flags & dcore.VN_INDIRECT_CREATION) != 0 { f.vars[zero.to_u64()].flags |= dcore.VN_INDIRECT_CREATION }
+        parts.push(zero)
+    } else {
+        for i in 0u32..n {
+            let src = f.input(v.def, i)
+            match subpiece(mut f, src, width, shift) { .Ok(id) => parts.push(id), .Err(e) => return .Err(e) }
+        }
+    }
+    let pc = if creation { f.ops[target.to_u64()].seq.pc } else { p.seq.pc }
+    let id = f.new_op(p.n_ins, pc)
+    let out = f.new_varnode_out(width, v.space, v.offset.wrapping_add(if f.big { v.size.to_u64() - hi } else { lo }), id)
+    f.op_set_opcode(id, p.code)
+    for i in 0u32..n { f.op_set_input(id, parts[i.to_u64()], i) }
+    if indirect {
+        let ref = f.new_varnode(8, dcore.IOP_SPACE, target.to_u64())
+        f.op_set_input(id, ref, 1)
+        if creation {
+            f.ops[id.to_u64()].flags |= dcore.OP_INDIRECT_CREATION
+            f.vars[out.to_u64()].flags |= dcore.VN_INDIRECT_CREATION
+        }
+        f.op_insert_before(id, if creation { target } else { v.def })
+    } else { f.op_insert_begin(id, p.parent) }
+    for use in uses {
+        let offset = arg(f, use, 1).offset
+        f.op_set_input(use, out, 0)
+        if dst(f, use).size == width { f.op_set_opcode(use, 1); f.op_remove_input(use, 1) }
+        else if lo != 0 { put(mut f, use, 1, 4, offset - lo) }
+    }
+    .Ok(1)
+}
+
+fn pull_multi(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> { pull_sub(mut f, op, false) }
+fn pull_indirect(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> { pull_sub(mut f, op, true) }
+
+fn cse_find(f: dcore.Funcdata, op: u32, vn: u32, phi: u32) -> u32 {
+    let p = f.ops[phi.to_u64()]
+    let earliest = NIL
+    for id in f.descendants(p.out) {
+        let u = f.ops[id.to_u64()]
+        if u.parent == p.parent { earliest = std.num.min(earliest, u.seq.order) }
+    }
+    for id in f.descendants(vn) {
+        let q = f.ops[id.to_u64()]
+        if id == op || q.parent != p.parent || q.seq.order > earliest || q.out == NIL { continue }
+        if equivalent(f, f.ops[op.to_u64()].out, q.out) { return id }
+    }
+    NIL
+}
+
+fn substitute(f: dcore.Funcdata, a: u32, b: u32, phi: u32) -> u32 {
+    for id in f.descendants(a) {
+        if f.ops[id.to_u64()].parent == f.ops[phi.to_u64()].parent && code(f, id) == 60 &&
+            f.input(id, 0) == a && f.input(id, 1) == b { return id }
+    }
+    if a == b || !equivalent(f, a, b) { return NIL }
+    let x = f.vars[a.to_u64()].def
+    let y = f.vars[b.to_u64()].def
+    if x == NIL || y == NIL { return NIL }
+    for i in 0u32..f.ops[x.to_u64()].n_ins {
+        let vn = f.input(x, i)
+        if !f.vars[vn.to_u64()].is_constant() && vn == f.input(y, i) { return cse_find(f, x, vn, phi) }
+    }
+    NIL
+}
+
+fn push_multi(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
+    let p = f.ops[op.to_u64()]
+    if p.n_ins != 2 { return .Ok(0) }
+    let a = f.input(op, 0)
+    let b = f.input(op, 1)
+    let x = f.vars[a.to_u64()]
+    let y = f.vars[b.to_u64()]
+    if !x.is_written() || !y.is_written() || ((x.flags | y.flags) & dcore.VN_SPACEBASE) != 0 { return .Ok(0) }
+    let .Some(pair) = equality_level(f, a, b) else { return .Ok(0) }
+    let c = code(f, x.def)
+    if c == 63 { return .Ok(0) }
+    let sub = if pair.0 == NIL { NIL } else { substitute(f, pair.0, pair.1, op) }
+    if c == 1 {
+        if sub == NIL { return .Ok(0) }
+        let out = f.ops[sub.to_u64()].out
+        f.total_replace(p.out, out)
+        f.op_destroy(op)
+        return .Ok(1)
+    }
+    if f.lone_descend(a) != op || f.lone_descend(b) != op { return .Ok(0) }
+    f.op_set_output(x.def, p.out)
+    f.op_uninsert(x.def)
+    if pair.0 != NIL {
+        let slot = f.get_slot(x.def, pair.0)
+        if sub == NIL {
+            let u = f.vars[pair.0.to_u64()]
+            let v = f.vars[pair.1.to_u64()]
+            sub = f.new_op(2, p.seq.pc)
+            f.op_set_opcode(sub, 60)
+            if u.space == v.space && u.offset == v.offset && (u.flags & dcore.VN_ADDRTIED) == 0 {
+                let _ = f.new_varnode_out(u.size, u.space, u.offset, sub)
+            } else { let _ = f.new_unique_out(u.size, sub) }
+            f.op_set_input(sub, pair.0, 0)
+            f.op_set_input(sub, pair.1, 1)
+            f.op_insert_begin(sub, p.parent)
+        }
+        let out = f.ops[sub.to_u64()].out
+        f.op_set_input(x.def, out, slot)
+        f.op_insert_after(x.def, sub)
+    } else { f.op_insert_begin(x.def, p.parent) }
+    f.op_destroy(op)
+    f.op_destroy(y.def)
+    .Ok(1)
+}
+
+fn multi_collapse(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
+    let p = f.ops[op.to_u64()]
+    let seen: Vec<u32> = [p.out]
+    let queue: Vec<u32> = []
+    let base = NIL
+    for i in 0u32..p.n_ins {
+        let v = arg(f, op, i)
+        if !known(v) { return .Ok(0) }
+        let id = f.input(op, i)
+        if base == NIL && code(f, v.def) != 60 { base = id }
+        queue.push(id)
+    }
+    let functional = false
+    let nofunc = false
+    let j = 0u64
+    while j < queue.len() {
+        let id = queue[j]
+        j += 1
+        if seen.contains(id) || base == id { continue }
+        let def = f.vars[id.to_u64()].def
+        if base == NIL { base = id; nofunc = def == NIL || code(f, def) == 60 }
+        else if !nofunc && equivalent(f, base, id) { functional = true }
+        else if code(f, def) == 60 {
+            seen.push(id)
+            for i in 0u32..f.ops[def.to_u64()].n_ins { queue.push(f.input(def, i)) }
+        } else { return .Ok(0) }
+    }
+    if base == NIL { return .Err(.Record) }
+    for v in seen {
+        let phi = f.vars[v.to_u64()].def
+        let replacement = base
+        if functional {
+            let root = f.vars[base.to_u64()].def
+            if root == NIL { return .Err(.Record) }
+            let q = f.ops[root.to_u64()]
+            let sub = NIL
+            for i in 0u32..q.n_ins {
+                if !arg(f, root, i).is_constant() { sub = cse_find(f, root, f.input(root, i), phi); break }
+            }
+            if sub == NIL {
+                let block = f.ops[phi.to_u64()].parent
+                let inputs: Vec<u32> = []
+                for i in 0u32..q.n_ins { inputs.push(f.input(root, i)) }
+                f.op_set_all_input(phi, inputs)
+                f.op_set_opcode(phi, q.code)
+                f.op_uninsert(phi)
+                f.op_insert_begin(phi, block)
+                continue
+            }
+            replacement = f.ops[sub.to_u64()].out
+        }
+        f.total_replace(v, replacement)
+        f.op_destroy(phi)
+    }
+    .Ok(1)
+}
+
+fn indirect_collapse(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
+    let ref = arg(f, op, 1)
+    if ref.space != dcore.IOP_SPACE { return .Ok(0) }
+    let q = f.ops[ref.offset]
+    let p = f.ops[op.to_u64()]
+    let v = dst(f, op)
+    if (q.flags & dcore.OP_DEAD) == 0 {
+        if q.code == 1 {
+            let x = f.vars[q.out.to_u64()]
+            if x.space == v.space && x.offset < v.offset.wrapping_add(v.size.to_u64()) && v.offset < x.offset.wrapping_add(x.size.to_u64()) {
+                if x.offset > v.offset || x.offset.wrapping_add(x.size.to_u64()) < v.offset.wrapping_add(v.size.to_u64()) { return .Ok(0) }
+                let delta = v.offset - x.offset
+                let trunc = if f.big { (x.size - v.size).to_u64() - delta } else { delta }
+                f.op_uninsert(op)
+                f.op_set_input(op, q.out, 0)
+                if x.size == v.size { f.op_remove_input(op, 1); f.op_set_opcode(op, 1) }
+                else { put(mut f, op, 1, 4, trunc); f.op_set_opcode(op, 63) }
+                f.op_insert_after(op, ref.offset.to_u32())
+                return .Ok(1)
+            }
+        } else if (v.flags & dcore.VN_NOLOCALALIAS) != 0 {
+            if (p.flags & dcore.OP_INDIRECT_CREATION) != 0 || (p.addl & dcore.OA_NO_INDIRECT_COLLAPSE) != 0 { return .Ok(0) }
+        } else if (q.flags & dcore.OP_SPACEBASE_PTR) != 0 {
+            if q.code == 3 {
+                let unguarded = false
+                for guard in f.store_guards {
+                    if guard.op != ref.offset.to_u32() { continue }
+                    unguarded = !guard.guarded(sleigh.Var { space: v.space, offset: v.offset, size: v.size })
+                    break
+                }
+                if !unguarded { return .Ok(0) }
+            }
+        } else { return .Ok(0) }
+    }
+    let input = f.input(op, 0)
+    f.total_replace(p.out, input)
+    f.op_destroy(op)
+    .Ok(1)
+}

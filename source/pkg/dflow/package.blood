@@ -1,0 +1,7 @@
+/// Whole-value rewrites from subflow.cc, transform.cc, double.cc and condexe.cc.
+Package {
+    name: "dflow"
+    src: "."
+    deps: [Dep { name: "drange", caps: [.Env, .Stdio] }, Dep { name: "drules", caps: [.Fs, .Env, .Stdio] }, Dep { name: "dcore", caps: [.Fs, .Env, .Stdio] }]
+    caps: [.Fs, .Env, .Stdio]
+}

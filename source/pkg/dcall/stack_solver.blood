@@ -1,0 +1,171 @@
+/// StackSolver and ActionStackPtrFlow::analyzeExtraPop from coreaction.cc.
+namespace dcall
+
+pub const EXTRA_POP_UNKNOWN: i32 = dproto.EXTRAPOP_UNKNOWN
+const UNSOLVED: i32 = 65535
+
+@derive(Copy)
+pub struct StackCall {
+    pub op: u32
+    pub extra_pop: i32
+    pub effective_extra_pop: i32 = EXTRA_POP_UNKNOWN
+}
+
+@derive(Copy, Eq)
+pub enum StackWarning { None, MissingInput, Unsolved }
+
+@derive(Copy)
+struct StackEqn { lhs: u32, rhs: u32, difference: i32 }
+
+struct StackSolver {
+    vars: Vec<u32>
+    companion: Vec<u32>
+    equations: Vec<StackEqn>
+    guesses: Vec<StackEqn>
+    solution: Vec<i32>
+}
+
+fn stack_nodes(f: dcore.Funcdata, loc: sleigh.Var) -> Vec<u32> {
+    let result: Vec<u32> = []
+    for id in f.location_order() {
+        let v = f.vars[id.to_u64()]
+        if v.space == loc.space && v.offset == loc.offset && v.size == loc.size { result.push(id) }
+    }
+    result
+}
+
+fn iop_call(f: dcore.Funcdata, op: u32, calls: Vec<StackCall>) -> u32 {
+    let reference = f.vars[f.input(op, 1).to_u64()]
+    if reference.space != dcore.IOP_SPACE { return dcore.NIL }
+    for i in 0u64..calls.len() {
+        if calls[i].op.to_u64() == reference.offset { return i.to_u32() }
+    }
+    dcore.NIL
+}
+
+fn StackSolver.build(f: dcore.Funcdata, nodes: Vec<u32>, calls: Vec<StackCall>) -> StackSolver {
+    let vars: Vec<u32> = []
+    let indices = std.Vec.filled(f.vars.len(), dcore.NIL)
+    for id in nodes {
+        if f.vars[id.to_u64()].is_free() { break }
+        indices[id.to_u64()] = vars.len().to_u32()
+        vars.push(id)
+    }
+    let solver = StackSolver {
+        companion: std.Vec.filled(vars.len(), dcore.NIL), solution: std.Vec.filled(vars.len(), UNSOLVED),
+        vars: move vars, equations: [], guesses: [],
+    }
+    for i in 1u64..solver.vars.len() {
+        let v = f.vars[solver.vars[i].to_u64()]
+        let op = v.def
+        let p = f.ops[op.to_u64()]
+        let source = f.input(op, 0)
+        let difference = 0i32
+        match p.code {
+            dcore.CPUI_INT_ADD | dcore.CPUI_INT_AND => {
+                let constant = f.input(op, 1)
+                if f.vars[source.to_u64()].is_constant() {
+                    constant = source
+                    source = f.input(op, 1)
+                }
+                let cv = f.vars[constant.to_u64()]
+                if !cv.is_constant() { continue }
+                if p.code == dcore.CPUI_INT_ADD { difference = cv.offset.to_u32().to_i32() }
+            }
+            dcore.CPUI_COPY | dcore.CPUI_INDIRECT | dcore.CPUI_MULTIEQUAL => {}
+            _ => { continue }
+        }
+        let count = if p.code == dcore.CPUI_MULTIEQUAL { p.n_ins } else { 1u32 }
+        for slot in 0u32..count {
+            if p.code == dcore.CPUI_MULTIEQUAL { source = f.input(op, slot) }
+            let j = indices[source.to_u64()]
+            if j == dcore.NIL { continue }
+            if p.code == dcore.CPUI_INDIRECT {
+                solver.companion[i] = j
+                let call = iop_call(f, op, calls)
+                if call == dcore.NIL || calls[call.to_u64()].extra_pop == EXTRA_POP_UNKNOWN {
+                    solver.guesses.push(StackEqn { lhs: i.to_u32(), rhs: j, difference: 4 })
+                    continue
+                }
+                difference = calls[call.to_u64()].extra_pop
+            }
+            solver.equations.push(StackEqn { lhs: i.to_u32(), rhs: j, difference: difference })
+        }
+    }
+    solver
+}
+
+@overflow(wrap)
+fn propagate(mut solution: Vec<i32>, adjacent: Vec<Vec<StackEqn>>, variable: u32, value: i32) {
+    if solution[variable.to_u64()] != UNSOLVED { return }
+    solution[variable.to_u64()] = value
+    let work: Vec<u32> = [variable]
+    while !work.is_empty() {
+        let at = work.pop() ?? dcore.NIL
+        for equation in adjacent[at.to_u64()] {
+            let other = equation.rhs.to_u64()
+            if solution[other] != UNSOLVED { continue }
+            solution[other] = solution[at.to_u64()] - equation.difference
+            work.push(equation.rhs)
+        }
+    }
+}
+
+@overflow(wrap)
+fn StackSolver.solve(mut solver: StackSolver) {
+    let adjacent: Vec<Vec<StackEqn>> = []
+    for _ in solver.vars { adjacent.push([]) }
+    for e in solver.equations { adjacent[e.lhs.to_u64()].push(e) }
+    for e in solver.equations {
+        adjacent[e.rhs.to_u64()].push(StackEqn { lhs: e.rhs, rhs: e.lhs, difference: -e.difference })
+    }
+    propagate(mut solver.solution, adjacent, 0, 0)
+    let last_count = solver.guesses.len() + 2
+    loop {
+        let count = 0u64
+        for g in solver.guesses {
+            let lhs = solver.solution[g.lhs.to_u64()]
+            let rhs = solver.solution[g.rhs.to_u64()]
+            if lhs != UNSOLVED && rhs == UNSOLVED {
+                propagate(mut solver.solution, adjacent, g.rhs, lhs - g.difference)
+            } else if lhs == UNSOLVED && rhs != UNSOLVED {
+                propagate(mut solver.solution, adjacent, g.lhs, rhs + g.difference)
+            } else if lhs == UNSOLVED && rhs == UNSOLVED {
+                count += 1
+            }
+        }
+        if count == 0 || count == last_count { break }
+        last_count = count
+    }
+}
+
+@overflow(wrap)
+fn analyze_extra_pop(mut f: dcore.Funcdata, nodes: Vec<u32>, mut calls: Vec<StackCall>) -> StackWarning {
+    if nodes.is_empty() || f.vars[nodes[0].to_u64()].is_free() { return StackWarning.None }
+    if !f.vars[nodes[0].to_u64()].is_input() { return StackWarning.MissingInput }
+    let solver = StackSolver.build(f, nodes, calls)
+    solver.solve()
+    let base = solver.vars[0]
+    let size = f.vars[base.to_u64()].size
+    let warning = StackWarning.None
+    for i in 1u64..solver.vars.len() {
+        let value = solver.solution[i]
+        if value == UNSOLVED {
+            warning = StackWarning.Unsolved
+            continue
+        }
+        let op = f.vars[solver.vars[i].to_u64()].def
+        if f.ops[op.to_u64()].code == dcore.CPUI_INDIRECT {
+            let call = iop_call(f, op, calls)
+            if call != dcore.NIL {
+                let companion = solver.companion[i]
+                let previous = if companion == dcore.NIL { 0i32 } else { solver.solution[companion.to_u64()] }
+                calls[call.to_u64()].effective_extra_pop = value - previous
+            }
+        }
+        let constant = f.new_constant(size, value.to_i64().to_u64() & dcore.calc_mask(size))
+        f.op_set_opcode(op, dcore.CPUI_INT_ADD)
+        f.op_set_all_input(op, [base, constant])
+    }
+    warning
+}

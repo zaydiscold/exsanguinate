@@ -1,0 +1,103 @@
+/// Varnode and Funcdata operations used in ruleaction.cc.
+namespace drulesb
+
+const NIL: u32 = 0xFFFF_FFFF
+priv fn node(f: dcore.Funcdata, v: u32) -> dcore.Varnode { f.vars[v.to_u64()] }
+priv fn code(f: dcore.Funcdata, op: u32) -> u8 { if op == NIL { 0 } else { f.ops[op.to_u64()].code } }
+priv fn out(f: dcore.Funcdata, op: u32) -> u32 { f.ops[op.to_u64()].out }
+priv fn arg(f: dcore.Funcdata, op: u32, i: u32) -> dcore.Varnode { node(f, f.input(op, i)) }
+priv fn size(f: dcore.Funcdata, op: u32) -> u32 { node(f, out(f, op)).size }
+priv fn mask(n: u32) -> u64 { drange.calc_mask(n.to_i64()) }
+priv fn precise(v: dcore.Varnode) -> bool { (v.flags & (dcore.VN_PRECISHI | dcore.VN_PRECISLO)) != 0 }
+priv fn is_ext(c: u8) -> bool { c == dcore.CPUI_INT_ZEXT || c == dcore.CPUI_INT_SEXT }
+priv fn right(c: u8) -> bool { c == dcore.CPUI_INT_RIGHT || c == dcore.CPUI_INT_SRIGHT }
+priv fn is_val(x: dcore.Varnode, n: u64) -> bool { x.is_constant() && x.offset == n }
+priv fn set_const(mut f: dcore.Funcdata, op: u32, slot: u32, n: u32, val: u64) {
+    let v = f.new_constant(n, val)
+    f.op_set_input(op, v, slot)
+}
+priv fn unary(mut f: dcore.Funcdata, op: u32, c: u8, v: u32) {
+    if f.ops[op.to_u64()].n_ins == 2 { f.op_remove_input(op, 1) }
+    f.op_set_opcode(op, c)
+    f.op_set_input(op, v, 0)
+}
+priv fn binary(mut f: dcore.Funcdata, op: u32, c: u8, x: u32, y: u32) {
+    f.op_set_opcode(op, c)
+    f.op_set_input(op, x, 0)
+    if f.ops[op.to_u64()].n_ins == 1 { f.op_insert_input(op, y, 1) }
+    else { f.op_set_input(op, y, 1) }
+}
+priv fn before(mut f: dcore.Funcdata, anchor: u32, c: u8, n: u32, x: u32, y: u32) -> u32 {
+    let pc = f.ops[anchor.to_u64()].seq.pc
+    let op = f.new_op(if y == NIL { 1 } else { 2 }, pc)
+    f.op_set_opcode(op, c)
+    let v = f.new_unique_out(n, op)
+    f.op_set_input(op, x, 0)
+    if y != NIL { f.op_set_input(op, y, 1) }
+    f.op_insert_before(op, anchor)
+    v
+}
+priv fn subpiece(mut f: dcore.Funcdata, op: u32, n: u32, x: u32, off: u32) -> u32 {
+    let c = f.new_constant(4, off.to_u64())
+    before(mut f, op, dcore.CPUI_SUBPIECE, n, x, c)
+}
+
+priv fn propagate_copy(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let p = f.ops[op.to_u64()]
+    if (p.flags & dcore.OP_RETURN_COPY) != 0 { return .Ok(0) }
+    for i in 0u32..p.n_ins {
+        let v = arg(f, op, i)
+        if code(f, v.def) != dcore.CPUI_COPY { continue }
+        let id = f.input(v.def, 0)
+        let x = node(f, id)
+        if (x.flags & (dcore.VN_INSERT | dcore.VN_CONSTANT | dcore.VN_ANNOTATION)) == 0 { continue }
+        if id == f.input(op, i) { return .Err(.Record) }
+        if (p.flags & dcore.OP_MARKER) != 0 {
+            if x.is_constant() || (v.flags & dcore.VN_ADDRFORCE) != 0 { continue }
+            let dst = node(f, p.out)
+            if (x.flags & dst.flags & dcore.VN_ADDRTIED) != 0 && (x.space != dst.space || x.offset != dst.offset) { continue }
+        }
+        f.op_set_input(op, id, i)
+        return .Ok(1)
+    }
+    .Ok(0)
+}
+
+priv fn piece2_zext(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    if !is_val(arg(f, op, 0), 0) { return .Ok(0) }
+    f.op_remove_input(op, 0)
+    f.op_set_opcode(op, dcore.CPUI_INT_ZEXT)
+    .Ok(1)
+}
+
+priv fn flip(c: u8) -> u8 {
+    match c {
+        11 | 13 | 15 | 41 | 43 => c + 1,
+        12 | 14 | 16 | 42 | 44 => c - 1,
+        37 => dcore.CPUI_COPY,
+        _ => 0,
+    }
+}
+priv fn reorder(c: u8) -> bool { (c >= 13 && c <= 16) || c == 43 || c == 44 }
+
+priv fn bool_negate(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let v = f.input(op, 0)
+    let d = node(f, v).def
+    let c = flip(code(f, d))
+    if c == 0 { return .Ok(0) }
+    let uses = f.descendants(v)
+    for u in uses { if code(f, u) != dcore.CPUI_BOOL_NEGATE { return .Ok(0) } }
+    f.op_set_opcode(d, c)
+    if reorder(c) { f.op_swap_input(d, 0, 1) }
+    for u in uses { f.op_set_opcode(u, dcore.CPUI_COPY) }
+    .Ok(1)
+}
+
+priv fn cond_negate(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    if (f.ops[op.to_u64()].flags & dcore.OP_BOOLEAN_FLIP) == 0 { return .Ok(0) }
+    let x = f.input(op, 1)
+    let v = before(mut f, op, dcore.CPUI_BOOL_NEGATE, 1, x, NIL)
+    f.op_set_input(op, v, 1)
+    f.ops[op.to_u64()].flags ^= dcore.OP_BOOLEAN_FLIP
+    .Ok(1)
+}

@@ -1,0 +1,271 @@
+/// StackNode, LoadGuard, discoverIndexedStackPointers and handleNewLoadCopies from heritage.cc.
+namespace dcore
+
+@derive(Copy)
+pub struct LoadGuard {
+    pub op: u32
+    pub base: u64
+    pub minimum: u64 = 0
+    pub maximum: u64
+    pub step: u64 = 0
+    pub analyzed: bool = false
+    pub bounded: bool = false
+    index: u32 = NIL
+}
+
+pub fn LoadGuard.guarded(g: LoadGuard, loc: sleigh.Var) -> bool {
+    loc.space == STACK_SPACE && loc.offset >= g.minimum && loc.offset <= g.maximum
+}
+
+@derive(Copy)
+struct StackNode {
+    vn: u32
+    edge: u32
+    offset: u64 = 0
+    index: u32 = NIL
+    merged: bool = false
+}
+
+fn Funcdata.clear_placeholders(mut f: Funcdata) {
+    for k in 0u64..f.calls.len() {
+        let site = f.calls[k]
+        if site.placeholder == NIL { continue }
+        f.calls[k].placeholder = NIL
+        if f.ops[site.op.to_u64()].parent == NIL { continue }
+        let id = f.input(site.op, site.placeholder)
+        if id == NIL || (f.vars[id.to_u64()].addl & VA_SPACEBASE_PLACEHOLDER) == 0 { continue }
+        f.op_remove_input(site.op, site.placeholder)
+        let v = f.vars[id.to_u64()]
+        if v.space == f.unique_space && v.is_written() && v.has_no_descend() { f.op_destroy(v.def) }
+    }
+}
+
+fn Funcdata.protect_free_stores(mut f: Funcdata) -> Vec<u32> {
+    let free: Vec<u32> = []
+    let id = f.by_code[CPUI_STORE.to_u64()].first
+    while id != NIL {
+        let p = f.ops[id.to_u64()]
+        if p.parent != NIL && (p.flags & OP_SPACEBASE_PTR) == 0 {
+            let v = f.vars[f.input(id, 1).to_u64()]
+            for _ in 0u64..f.ops.len() {
+                if v.def == NIL { break }
+                let code = f.ops[v.def.to_u64()].code
+                if code != CPUI_COPY && (code != CPUI_INT_ADD || !f.vars[f.input(v.def, 1).to_u64()].is_constant()) { break }
+                v = f.vars[f.input(v.def, 0).to_u64()]
+            }
+            if v.is_free() && v.space == STACK_SPACE {
+                f.ops[id.to_u64()].flags |= OP_SPACEBASE_PTR
+                free.push(id)
+            }
+        }
+        id = p.code_next
+    }
+    free
+}
+
+fn Funcdata.discover_indexed_stack(mut f: Funcdata) -> bool {
+    let limit = calc_mask(f.stack_pointer.size)
+    let seen = std.Vec.filled(f.vars.len(), false)
+    let path: Vec<StackNode> = []
+    let unknown = false
+    for i in 0u64..f.vars.len() {
+        let v = f.vars[i]
+        if v.gone || !v.is_input() || (v.flags & VN_SPACEBASE) == 0 { continue }
+        seen[i] = true
+        path.push(StackNode { vn: i.to_u32(), edge: v.first_use })
+    }
+    while path.len() > 0 {
+        let top = path.len() - 1
+        let cur = path[top]
+        if cur.edge == NIL { path.truncate(top); continue }
+        let item = f.uses[cur.edge.to_u64()]
+        path[top].edge = item.next
+        let id = item.op
+        let p = f.ops[id.to_u64()]
+        if p.parent == NIL || (p.out != NIL && seen[p.out.to_u64()]) { continue }
+        let next = cur
+        match p.code {
+            19 => {
+                let other = f.input(id, 1 - f.get_slot(id, cur.vn))
+                let v = f.vars[other.to_u64()]
+                if v.is_constant() { next.offset = cur.offset.wrapping_add(v.offset) & limit }
+                else if next.index == NIL { next.index = other }
+                else { next.merged = true }
+            },
+            67 => { if f.input(id, 2) != cur.vn { continue } },
+            1 | 61 => {},
+            60 => next.merged = true,
+            2 | 3 => {
+                if f.input(id, 1) != cur.vn || (p.flags & OP_SPACEBASE_PTR) != 0 { continue }
+                if cur.index != NIL || cur.merged {
+                    let g = LoadGuard { op: id, base: cur.offset, maximum: limit, index: if cur.merged { NIL } else { cur.index } }
+                    if p.code == CPUI_LOAD { f.load_guards.push(g) } else { f.store_guards.push(g) }
+                } else if p.code == CPUI_LOAD { continue }
+                f.ops[id.to_u64()].flags |= OP_SPACEBASE_PTR
+                continue
+            },
+            _ => continue,
+        }
+        if p.out == NIL { continue }
+        let v = f.vars[p.out.to_u64()]
+        if v.has_no_descend() {
+            if v.space == STACK_SPACE { unknown = true }
+            continue
+        }
+        next.vn = p.out
+        next.edge = v.first_use
+        seen[p.out.to_u64()] = true
+        path.push(next)
+    }
+    unknown
+}
+
+fn Funcdata.recheck_free_stores(mut f: Funcdata, free: Vec<u32>) {
+    for id in free { f.ops[id.to_u64()].flags &= ~OP_SPACEBASE_PTR }
+    let _ = f.discover_indexed_stack()
+    for id in free {
+        if (f.ops[id.to_u64()].flags & OP_SPACEBASE_PTR) != 0 { continue }
+        let op = f.ops[id.to_u64()].prev
+        while op != NIL {
+            let p = f.ops[op.to_u64()]
+            if p.code != CPUI_INDIRECT { break }
+            let mark = f.vars[f.input(op, 1).to_u64()]
+            if mark.space != IOP_SPACE || mark.offset != id.to_u64() { break }
+            if f.vars[p.out.to_u64()].space == STACK_SPACE {
+                let src = f.input(op, 0)
+                f.total_replace(p.out, src)
+                f.op_destroy(op)
+            }
+            op = p.prev
+        }
+    }
+}
+
+fn Funcdata.analyze_guard(f: Funcdata, guard: LoadGuard) -> LoadGuard {
+    let g = guard
+    if g.analyzed { return g }
+    let limit = calc_mask(f.stack_pointer.size)
+    let span = 0xfffu64
+    g.minimum = g.base
+    g.analyzed = true
+    if g.index != NIL {
+        let v = f.vars[g.index.to_u64()]
+        let mask = if v.def == NIL { calc_mask(v.size) } else { f.nz_mask_local(v.def, false) }
+        if mask != 0 && mask < 0xffffff && mask != 0xff && mask != 0xffff {
+            let step = 1u64 << mask.trailing_zeros()
+            span = mask + step - 1
+            if mask > step { g.step = step }
+            g.bounded = limit - g.minimum >= span
+        }
+    }
+    g.maximum = if limit - g.minimum < span { limit } else { g.minimum + span }
+    g
+}
+
+fn Funcdata.finish_load_guards(mut f: Funcdata) {
+    for i in 0u64..f.load_guards.len() { f.load_guards[i] = f.analyze_guard(f.load_guards[i]) }
+    for i in 0u64..f.store_guards.len() { f.store_guards[i] = f.analyze_guard(f.store_guards[i]) }
+    let original = f.load_copies.len()
+    if original == 0 { return }
+    let seen = std.Vec.filled(f.ops.len(), false)
+    for id in f.load_copies { seen[id.to_u64()] = true }
+    let pos = 0u64
+    while pos < f.load_copies.len() {
+        let op = f.load_copies[pos]
+        pos += 1
+        let p = f.ops[op.to_u64()]
+        let addr = f.vars[p.out.to_u64()]
+        for slot in 0u32..p.n_ins {
+            let vn = f.input(op, slot)
+            let v = f.vars[vn.to_u64()]
+            if v.def == NIL || (v.flags & VN_ADDRFORCE) != 0 || seen[v.def.to_u64()] { continue }
+            seen[v.def.to_u64()] = true
+            let def = f.ops[v.def.to_u64()]
+            let count = if def.code == CPUI_COPY || def.code == CPUI_MULTIEQUAL { def.n_ins }
+                else if def.code == CPUI_INDIRECT && (def.flags & OP_INDIRECT_STORE) != 0 { 1u32 }
+                else { 0u32 }
+            let same = for j in 0u32..count {
+                let src = f.vars[f.input(v.def, j).to_u64()]
+                if src.space != addr.space || src.offset != addr.offset { break false }
+            } else { count != 0 }
+            if same { f.load_copies.push(v.def); continue }
+            for g in f.load_guards {
+                if g.guarded(v.storage()) { f.vars[vn.to_u64()].flags |= VN_ADDRFORCE; break }
+            }
+        }
+    }
+    for i in 0u64..original {
+        let op = f.load_copies[i]
+        let src = f.input(op, 0)
+        for _ in 0u64..f.ops.len() {
+            let v = f.vars[src.to_u64()]
+            if v.def == NIL || f.ops[v.def.to_u64()].code != CPUI_COPY { break }
+            let next = f.input(v.def, 0)
+            let prev = f.vars[next.to_u64()]
+            if prev.space != v.space || prev.offset != v.offset { break }
+            src = next
+        }
+        let out = f.ops[op.to_u64()].out
+        f.total_replace(out, src)
+        f.op_destroy(op)
+    }
+    f.load_copies.truncate(0)
+}
+
+/// Heritage::guardOutputOverlapStack and tryOutputStackGuard. Stack result storage
+/// is expressed in the callee frame until the call's spacebase offset is known.
+fn Funcdata.stack_result_piece(mut f: Funcdata, op: u32, r: Region, loc: sleigh.Var) -> u32 {
+    let pc = f.ops[op.to_u64()].seq.pc
+    let src = f.new_storage(r.loc)
+    f.activate(src, r)
+    let sub = f.new_op(2, pc)
+    f.op_set_opcode(sub, CPUI_SUBPIECE)
+    let ind = f.new_indirect(op, loc, 0)
+    let part = f.input(ind, 0)
+    let skip = r.overlap(f.vars[part.to_u64()])
+    let amount = f.new_constant(4, skip.to_u64())
+    f.op_set_all_input(sub, [src, amount])
+    f.op_set_output(sub, part)
+    f.op_insert_before(sub, op)
+    f.ops[ind.to_u64()].out
+}
+
+fn Funcdata.guard_stack_result(mut f: Funcdata, site: CallSpec, r: Region, off: u64, mut writes: Vec<u32>) -> bool {
+    if site.symbol == NIL { return false }
+    let result = if f.symbols[site.symbol.to_u64()].output is .Some(loc) { loc } else { return false }
+    if result.space != STACK_SPACE { return false }
+    result.offset = result.offset.wrapping_add(off) & calc_mask(f.stack_pointer.size)
+    if !contains(result, r.loc) && !contains(r.loc, result) { return false }
+    let p = f.ops[site.op.to_u64()]
+    let value = p.out
+    if value == NIL { value = f.new_varnode_out(result.size, STACK_SPACE, result.offset, site.op) }
+    if result.size > r.loc.size {
+        let sub = f.new_op(2, p.seq.pc)
+        f.op_set_opcode(sub, CPUI_SUBPIECE)
+        let dst = f.new_varnode_out(r.loc.size, STACK_SPACE, r.loc.offset, sub)
+        let whole = Region { loc: result, big: r.big, addr_size: r.addr_size, id: r.id }
+        let amount = f.new_constant(4, whole.overlap(f.vars[dst.to_u64()]).to_u64())
+        f.op_set_all_input(sub, [value, amount])
+        f.op_insert_after(sub, site.op)
+        value = dst
+    } else if result.size < r.loc.size {
+        let front = (result.offset - r.loc.offset).to_u32()
+        let back = r.loc.size - result.size - front
+        let after = site.op
+        if front != 0 {
+            let piece = sleigh.Var { space: STACK_SPACE, offset: r.loc.offset, size: front }
+            let joined = sleigh.Var { space: STACK_SPACE, offset: r.loc.offset, size: front + result.size }
+            let part = f.stack_result_piece(site.op, r, piece)
+            value = f.glue(after, joined, if r.big { part } else { value }, if r.big { value } else { part })
+            after = f.vars[value.to_u64()].def
+        }
+        if back != 0 {
+            let piece = sleigh.Var { space: STACK_SPACE, offset: result.offset + result.size.to_u64(), size: back }
+            let part = f.stack_result_piece(site.op, r, piece)
+            value = f.glue(after, r.loc, if r.big { value } else { part }, if r.big { part } else { value })
+        }
+    }
+    f.activate(value, r)
+    writes.push(value)
+    true
+}

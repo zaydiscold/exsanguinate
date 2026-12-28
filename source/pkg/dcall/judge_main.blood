@@ -1,0 +1,66 @@
+/// Standalone runner for individual coreaction.cc applications.
+namespace dcall
+
+fn judge(line: str, mut out: std.bytes.Bytes) fails { JudgeError } {
+    let r = Reader { fields: line.split(" ") }
+    if r.fields[0] != "stackptrflow" { fail JudgeError.Record }
+    let f = dcore.Funcdata.new(r.number()?, r.small()?, r.small()?)
+    let stack = r.small()?
+    let pointer = sleigh.Var { space: r.small()?, offset: r.number()?, size: r.small()? }
+    let extra = r.signed()?
+    let finished = r.small()? != 0
+    let warning = match r.small()? {
+        0 => StackWarning.None,
+        1 => StackWarning.MissingInput,
+        2 => StackWarning.Unsolved,
+        _ => fail JudgeError.Record,
+    }
+    let flow = StackFlow { stack_space: stack, pointer: pointer, called_extra_pop: extra,
+        finished: finished, warning: warning }
+    let calls: Vec<StackCall> = []
+    let call_count = r.number()?
+    for _ in 0u64..call_count {
+        let op = r.small()?
+        let extra_pop = r.signed()?
+        let effective = r.signed()?
+        let placeholder = r.small()?
+        f.calls.push(dcore.CallSpec { op: op, entry: 0, symbol: dcore.NIL, placeholder: placeholder })
+        calls.push(StackCall { op: op, extra_pop: extra_pop, effective_extra_pop: effective })
+    }
+    r.read_graph(mut f)?
+    if r.at != r.fields.len() { fail JudgeError.Record }
+    let count = action_stack_ptr_flow(mut f, mut flow, mut calls)
+    out.push_u64(count.to_u64())
+    out.push_str(if flow.finished { ":1:" } else { ":0:" })
+    out.push_str(match flow.warning {
+        StackWarning.None => "0",
+        StackWarning.MissingInput => "1",
+        StackWarning.Unsolved => "2",
+    })
+    for call in calls {
+        out.push_str(" C")
+        out.push_u64(call.op.to_u64())
+        out.push_str(":")
+        let value = call.effective_extra_pop.to_i64()
+        if value < 0 { out.push_str("-"); out.push_u64((-value).to_u64()) }
+        else { out.push_u64(value.to_u64()) }
+    }
+    dump_graph(f, mut out)
+}
+
+fn run() -> u8 needs { std.sys.Stdio } {
+    let bytes = std.sys.Stdio.read_all_bytes(std.u64.MAX) ?? return 1
+    let input = bytes.to_str() ?? return 1
+    let output = std.bytes.Bytes.new()
+    for line in input.lines() {
+        if line.len() == 0 { continue }
+        try { judge(line, mut output)? } catch {
+            JudgeError.Record => { output.push_str("ERROR invalid record") },
+        }
+        output.push_byte(10)
+    }
+    std.sys.Stdio.write_out(output.view_of()) ?? return 1
+    0
+}
+
+pub fn main() -> u8 { provide { std.sys.SystemStdio } { run() } }

@@ -1,0 +1,201 @@
+/// Concatenation, shift and bitwise rules from ruleaction.cc.
+namespace drulesb
+
+priv fn logic(c: u8) -> bool { c >= 26 && c <= 28 }
+
+priv fn concat_commute(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let n = size(f, op)
+    if n > 8 { return .Ok(0) }
+    for i in 0u32..2 {
+        let d = arg(f, op, i).def
+        let c = code(f, d)
+        if !logic(c) || !arg(f, d, 1).is_constant() { continue }
+        let hi = if i == 0 { f.input(d, 0) } else { f.input(op, 0) }
+        let lo = if i == 0 { f.input(op, 1) } else { f.input(d, 0) }
+        if node(f, hi).is_free() || node(f, lo).is_free() { continue }
+        let w = node(f, lo).size
+        let bits = arg(f, d, 1).offset
+        if i == 0 {
+            bits <<= w.to_u64() * 8
+            if c == dcore.CPUI_INT_AND { bits |= mask(w) }
+        } else if c == dcore.CPUI_INT_AND { bits |= mask(n) ^ mask(w) }
+        let v = before(mut f, op, dcore.CPUI_PIECE, n, hi, lo)
+        let k = f.new_constant(n, bits)
+        binary(mut f, op, c, v, k)
+        return .Ok(1)
+    }
+    .Ok(0)
+}
+
+priv fn concat_zext(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let d = arg(f, op, 0).def
+    if code(f, d) != dcore.CPUI_INT_ZEXT { return .Ok(0) }
+    let x = f.input(d, 0)
+    let y = f.input(op, 1)
+    if node(f, x).is_free() || node(f, y).is_free() { return .Ok(0) }
+    let n = node(f, x).size + node(f, y).size
+    let tmp = before(mut f, op, dcore.CPUI_PIECE, n, x, y)
+    unary(mut f, op, dcore.CPUI_INT_ZEXT, tmp)
+    .Ok(1)
+}
+
+priv fn zext_commute(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let d = arg(f, op, 0).def
+    if code(f, d) != dcore.CPUI_INT_ZEXT { return .Ok(0) }
+    let x = f.input(d, 0)
+    let y = f.input(op, 1)
+    if node(f, x).is_free() || (node(f, y).is_free() && !node(f, y).is_constant()) { return .Ok(0) }
+    let n = node(f, x).size
+    f.op_remove_input(op, 1)
+    let tmp = before(mut f, op, dcore.CPUI_INT_RIGHT, n, x, y)
+    unary(mut f, op, dcore.CPUI_INT_ZEXT, tmp)
+    .Ok(1)
+}
+
+priv fn wide_shift(mut f: dcore.Funcdata, op: u32, x: u32, sa: u64) {
+    let n = size(f, op)
+    let tmp = before(mut f, op, dcore.CPUI_INT_ZEXT, n, x, NIL)
+    let k = f.new_constant(4, sa)
+    binary(mut f, op, dcore.CPUI_INT_LEFT, tmp, k)
+}
+
+priv fn zext_shift_zext(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let v = f.input(op, 0)
+    let d = node(f, v).def
+    if code(f, d) == dcore.CPUI_INT_ZEXT {
+        let x = f.input(d, 0)
+        if node(f, x).is_free() || f.lone_descend(v) != op { return .Ok(0) }
+        f.op_set_input(op, x, 0)
+        return .Ok(1)
+    }
+    if code(f, d) != dcore.CPUI_INT_LEFT || !arg(f, d, 1).is_constant() { return .Ok(0) }
+    let z = arg(f, d, 0).def
+    if code(f, z) != dcore.CPUI_INT_ZEXT { return .Ok(0) }
+    let x = f.input(z, 0)
+    let sa = arg(f, d, 1).offset
+    if node(f, x).is_free() || sa > 8 * (size(f, z) - node(f, x).size).to_u64() { return .Ok(0) }
+    wide_shift(mut f, op, x, sa)
+    .Ok(1)
+}
+
+priv fn shift_and(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let k = arg(f, op, 1)
+    let v = f.input(op, 0)
+    let d = node(f, v).def
+    if !k.is_constant() || code(f, d) != dcore.CPUI_INT_AND || f.lone_descend(v) != op { return .Ok(0) }
+    let m = arg(f, d, 1)
+    let x = arg(f, d, 0)
+    if !m.is_constant() || x.is_free() { return .Ok(0) }
+    let sa = k.offset & 63
+    if code(f, op) == dcore.CPUI_INT_MULT {
+        if k.offset <= 1 || (k.offset & (k.offset - 1)) != 0 { return .Ok(0) }
+        sa = drange.leastsigbit_set(k.offset).to_u64()
+    }
+    let missing = x.nzmask & ~m.offset
+    if code(f, op) == dcore.CPUI_INT_RIGHT { missing >>= sa }
+    else { missing = (missing << sa) & mask(x.size) }
+    if missing != 0 { return .Ok(0) }
+    f.op_set_opcode(d, dcore.CPUI_COPY)
+    f.op_remove_input(d, 1)
+    .Ok(1)
+}
+
+priv fn concat_zero(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let k = arg(f, op, 1)
+    if !is_val(k, 0) { return .Ok(0) }
+    let x = f.input(op, 0)
+    wide_shift(mut f, op, x, k.size.to_u64() * 8)
+    .Ok(1)
+}
+
+priv fn concat_left_shift(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let d = arg(f, op, 1).def
+    if code(f, d) != dcore.CPUI_INT_LEFT || !arg(f, d, 1).is_constant() { return .Ok(0) }
+    let z = arg(f, d, 0).def
+    if code(f, z) != dcore.CPUI_INT_ZEXT { return .Ok(0) }
+    let x = f.input(op, 0)
+    let y = f.input(z, 0)
+    if node(f, x).is_free() || node(f, y).is_free() { return .Ok(0) }
+    let pad = size(f, z) - node(f, y).size
+    if arg(f, d, 1).offset != pad.to_u64() * 8 { return .Ok(0) }
+    let n = node(f, x).size + node(f, y).size
+    let tmp = before(mut f, op, dcore.CPUI_PIECE, n, x, y)
+    f.op_set_input(op, tmp, 0)
+    set_const(mut f, op, 1, pad, 0)
+    .Ok(1)
+}
+
+priv fn shift_sub(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let d = arg(f, op, 0).def
+    if code(f, d) != dcore.CPUI_INT_LEFT { return .Ok(0) }
+    let sa = arg(f, d, 1)
+    let k = arg(f, op, 1)
+    if !sa.is_constant() || sa.offset % 8 != 0 || k.offset < sa.offset / 8 { return .Ok(0) }
+    let x = f.input(d, 0)
+    let off = k.offset - sa.offset / 8
+    if node(f, x).is_free() || off + size(f, op).to_u64() > node(f, x).size.to_u64() { return .Ok(0) }
+    f.op_set_input(op, x, 0)
+    set_const(mut f, op, 1, k.size, off)
+    .Ok(1)
+}
+
+priv fn humpty_dumpty(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let a = arg(f, op, 0).def
+    let b = arg(f, op, 1).def
+    if code(f, a) != dcore.CPUI_SUBPIECE || code(f, b) != dcore.CPUI_SUBPIECE { return .Ok(0) }
+    let x = f.input(a, 0)
+    let k = arg(f, b, 1)
+    if x != f.input(b, 0) || arg(f, a, 1).offset != k.offset + size(f, b).to_u64() { return .Ok(0) }
+    if k.offset == 0 && size(f, a) + size(f, b) == node(f, x).size { unary(mut f, op, dcore.CPUI_COPY, x) }
+    else {
+        let off = f.new_constant(k.size, k.offset)
+        binary(mut f, op, dcore.CPUI_SUBPIECE, x, off)
+    }
+    .Ok(1)
+}
+
+priv fn humpty_or(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let a = arg(f, op, 0).def
+    let b = arg(f, op, 1).def
+    if code(f, a) != dcore.CPUI_INT_AND || code(f, b) != dcore.CPUI_INT_AND { return .Ok(0) }
+    for i in 0u32..2 {
+        let x = f.input(a, i)
+        let j = f.get_slot(b, x)
+        if j == NIL { continue }
+        let y = f.input(a, 1 - i)
+        let z = f.input(b, 1 - j)
+        let l = node(f, y)
+        let r = node(f, z)
+        let n = node(f, x).size
+        if l.is_constant() && r.is_constant() {
+            let bits = l.offset | r.offset
+            if bits == mask(n) { unary(mut f, op, dcore.CPUI_COPY, x) }
+            else {
+                let k = f.new_constant(n, bits)
+                binary(mut f, op, dcore.CPUI_INT_AND, x, k)
+            }
+        } else {
+            let nz = node(f, x).nzmask
+            if !known(l) || !known(r) || (nz & l.nzmask) == 0 || (nz & r.nzmask) == 0 { return .Ok(0) }
+            let tmp = before(mut f, op, dcore.CPUI_INT_OR, n, y, z)
+            binary(mut f, op, dcore.CPUI_INT_AND, x, tmp)
+        }
+        return .Ok(1)
+    }
+    .Ok(0)
+}
+
+priv fn negate_identity(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let x = f.input(op, 0)
+    let v = out(f, op)
+    let uses = f.descendants(v)
+    for u in uses {
+        let c = code(f, u)
+        if !logic(c) || f.input(u, 1 - f.get_slot(u, v)) != x { continue }
+        let n = node(f, x).size
+        let k = f.new_constant(n, if c == dcore.CPUI_INT_AND { 0 } else { mask(n) })
+        unary(mut f, u, dcore.CPUI_COPY, k)
+        return .Ok(1)
+    }
+    .Ok(0)
+}

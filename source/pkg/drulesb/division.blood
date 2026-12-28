@@ -1,0 +1,344 @@
+/// Division and signed remainder rules from ruleaction.cc.
+namespace drulesb
+
+priv fn high_sub(f: dcore.Funcdata, op: u32) -> bool {
+    code(f, op) == dcore.CPUI_SUBPIECE && arg(f, op, 1).offset + size(f, op).to_u64() == arg(f, op, 0).size.to_u64()
+}
+
+priv fn minus_one(f: dcore.Funcdata, op: u32) -> bool {
+    code(f, op) == dcore.CPUI_INT_MULT && is_val(arg(f, op, 1), mask(arg(f, op, 1).size))
+}
+
+priv fn negative_slot(f: dcore.Funcdata, add: u32) -> u32 {
+    if code(f, add) != dcore.CPUI_INT_ADD { return NIL }
+    for i in 0u32..2 { if minus_one(f, arg(f, add, i).def) { return i } }
+    NIL
+}
+
+priv fn sign_source(f: dcore.Funcdata, v: u32) -> u32 {
+    let d = node(f, v).def
+    if code(f, d) != dcore.CPUI_INT_SRIGHT || !is_val(arg(f, d, 1), arg(f, d, 0).size.to_u64() * 8 - 1) { return NIL }
+    f.input(d, 0)
+}
+
+priv fn sign_adjust(f: dcore.Funcdata, add: u32) -> u32 {
+    if code(f, add) != dcore.CPUI_INT_ADD { return NIL }
+    for i in 0u32..2 {
+        let m = arg(f, add, i).def
+        if !minus_one(f, m) { continue }
+        let base = f.input(add, 1 - i)
+        if sign_source(f, f.input(m, 0)) == base { return base }
+    }
+    NIL
+}
+
+priv fn positive_div(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let n = size(f, op)
+    if n > 8 || negative(arg(f, op, 0).nzmask | arg(f, op, 1).nzmask, n) { return .Ok(0) }
+    let c = code(f, op) - 1
+    f.op_set_opcode(op, c)
+    .Ok(1)
+}
+
+priv fn new_extended(mut f: dcore.Funcdata, op: u32, n: u32, val: drange.UInt128) -> u32 {
+    if n <= 8 { return f.new_constant(n, val.low) }
+    let lo = f.new_constant(8, val.low)
+    if val.high == 0 { return before(mut f, op, dcore.CPUI_INT_ZEXT, n, lo, NIL) }
+    let hi = f.new_constant(8, val.high)
+    before(mut f, op, dcore.CPUI_PIECE, n, hi, lo)
+}
+
+priv fn div_term(mut f: dcore.Funcdata, op: u32, second: bool) -> Result<u32, drules.Unsupported> {
+    let sub = op
+    let shift = code(f, op)
+    let sa = 0u64
+    let x = NIL
+    let z = NIL
+    if second {
+        if !is_val(arg(f, op, 1), 1) { return .Ok(0) }
+        let add = arg(f, op, 0).def
+        let i = negative_slot(f, add)
+        if i == NIL { return .Ok(0) }
+        x = f.input(add, 1 - i)
+        z = f.input(arg(f, add, i).def, 0)
+        sub = node(f, z).def
+    } else if shift != dcore.CPUI_SUBPIECE {
+        if !arg(f, op, 1).is_constant() { return .Ok(0) }
+        sa = arg(f, op, 1).offset
+        sub = arg(f, op, 0).def
+    }
+    if !high_sub(f, sub) || sa > 127 { return .Ok(0) }
+    sa += arg(f, sub, 1).offset * 8
+    if sa > 127 { return .Ok(0) }
+    let mult = arg(f, sub, 0).def
+    if code(f, mult) != dcore.CPUI_INT_MULT { return .Ok(0) }
+    let factor = extended(f, arg(f, mult, 1)) ?? return .Ok(0)
+    let wide = f.input(mult, 0)
+    let d = node(f, wide).def
+    let ext = code(f, d)
+    if d == NIL { return .Ok(0) }
+    if second {
+        if ext != dcore.CPUI_INT_ZEXT || f.input(d, 0) != x { return .Ok(0) }
+    } else {
+        if (ext == dcore.CPUI_INT_ZEXT && shift == dcore.CPUI_INT_SRIGHT) || (ext == dcore.CPUI_INT_SEXT && shift == dcore.CPUI_INT_RIGHT) { return .Ok(0) }
+        z = f.input(d, 0)
+    }
+    let uses = f.descendants(out(f, op))
+    for add in uses {
+        if code(f, add) != dcore.CPUI_INT_ADD || f.get_slot(add, z) == NIL { continue }
+        let val = drange.add128(factor, drange.leftshift128(drange.set_u128(1), sa))
+        let n = node(f, wide).size
+        let k = NIL
+        if !second { k = new_extended(mut f, op, n, val) }
+        let pc = f.ops[op.to_u64()].seq.pc
+        let m = f.new_op(2, pc)
+        f.op_set_opcode(m, dcore.CPUI_INT_MULT)
+        let prod = f.new_unique_out(n, m)
+        f.op_set_input(m, wide, 0)
+        if second { k = new_extended(mut f, op, n, val); sa += 1 }
+        f.op_set_input(m, k, 1)
+        f.op_insert_before(m, op)
+        let amount = f.new_constant(4, sa)
+        let tmp = before(mut f, op, if shift == dcore.CPUI_SUBPIECE { dcore.CPUI_INT_RIGHT } else { shift }, n, prod, amount)
+        let zero = f.new_constant(4, 0)
+        binary(mut f, add, dcore.CPUI_SUBPIECE, tmp, zero)
+        return .Ok(1)
+    }
+    .Ok(0)
+}
+
+priv fn div_term_add(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    div_term(mut f, op, false)
+}
+priv fn div_term_add2(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    div_term(mut f, op, true)
+}
+
+priv fn sign_form(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let d = arg(f, op, 0).def
+    if code(f, d) != dcore.CPUI_INT_SEXT { return .Ok(0) }
+    let x = f.input(d, 0)
+    let v = node(f, x)
+    if v.is_free() || arg(f, op, 1).offset < v.size.to_u64() { return .Ok(0) }
+    let sa = f.new_constant(4, v.size.to_u64() * 8 - 1)
+    binary(mut f, op, dcore.CPUI_INT_SRIGHT, x, sa)
+    .Ok(1)
+}
+
+priv fn sign_form2(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let v = arg(f, op, 0)
+    let n = v.size
+    if !is_val(arg(f, op, 1), n.to_u64() * 8 - 1) || !high_sub(f, v.def) { return .Ok(0) }
+    let prod = arg(f, v.def, 0)
+    if code(f, prod.def) != dcore.CPUI_INT_MULT { return .Ok(0) }
+    for i in 0u32..2 {
+        let d = arg(f, prod.def, i).def
+        if code(f, d) != dcore.CPUI_INT_SEXT { continue }
+        let x = f.input(d, 0)
+        if node(f, x).is_free() || node(f, x).size != n { return .Ok(0) }
+        let other = arg(f, prod.def, 1 - i)
+        if other.is_constant() {
+            if other.offset > mask(n) || 2 * n > prod.size { return .Ok(0) }
+        } else if code(f, other.def) != dcore.CPUI_INT_ZEXT || arg(f, other.def, 0).size + n > prod.size { return .Ok(0) }
+        f.op_set_input(op, x, 0)
+        break
+    }
+    // Ghidra returns zero even after changing input 0.
+    .Ok(0)
+}
+
+priv fn sign_div2(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    if !is_val(arg(f, op, 1), 1) { return .Ok(0) }
+    let x = sign_adjust(f, arg(f, op, 0).def)
+    if x == NIL || node(f, x).is_free() { return .Ok(0) }
+    let n = node(f, x).size
+    let two = f.new_constant(n, 2)
+    binary(mut f, op, dcore.CPUI_INT_SDIV, x, two)
+    .Ok(1)
+}
+
+@overflow(wrap)
+priv fn div_chain(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let c = code(f, op)
+    let v = f.input(op, 0)
+    let d = node(f, v).def
+    let inner = code(f, d)
+    if inner != c && (c != dcore.CPUI_INT_DIV || inner != dcore.CPUI_INT_RIGHT) { return .Ok(0) }
+    let a = arg(f, d, 1)
+    let b = arg(f, op, 1)
+    let x = f.input(d, 0)
+    if !a.is_constant() || !b.is_constant() || f.lone_descend(v) == NIL || node(f, x).is_free() { return .Ok(0) }
+    let n = node(f, v).size
+    let l = if c == inner { a.offset } else { 1u64 << (a.offset & 63) }
+    let r = b.offset
+    let val = (l * r) & mask(n)
+    if val == 0 { return .Ok(0) }
+    if negative(l, n) { l = (0u64 - l) & mask(n) }
+    if negative(r, n) { r = (0u64 - r) & mask(n) }
+    let bits = drange.mostsigbit_set(l) + drange.mostsigbit_set(r) + 2
+    let maxbits = n.to_i64() * 8
+    if bits > maxbits || (c == dcore.CPUI_INT_SDIV && bits > maxbits - 2) { return .Ok(0) }
+    f.op_set_input(op, x, 0)
+    set_const(mut f, op, 1, n, val)
+    .Ok(1)
+}
+
+priv fn sign_near_mult(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let add = arg(f, op, 0).def
+    if !arg(f, op, 1).is_constant() || code(f, add) != dcore.CPUI_INT_ADD { return .Ok(0) }
+    for i in 0u32..2 {
+        let v = arg(f, add, i)
+        if code(f, v.def) != dcore.CPUI_INT_RIGHT || !arg(f, v.def, 1).is_constant() { continue }
+        let x = f.input(add, 1 - i)
+        let shift = arg(f, v.def, 1).offset
+        let bits = v.size.to_u64() * 8
+        if node(f, x).is_free() || shift == 0 || shift >= bits { return .Ok(0) }
+        let sa = (bits - shift) & 63
+        let m = mask(v.size)
+        if ((m << sa) & m) != arg(f, op, 1).offset || sign_source(f, f.input(v.def, 0)) != x { return .Ok(0) }
+        let n = node(f, x).size
+        let k = f.new_constant(n, 1u64 << sa)
+        let div = before(mut f, op, dcore.CPUI_INT_SDIV, n, x, k)
+        binary(mut f, op, dcore.CPUI_INT_MULT, div, k)
+        return .Ok(1)
+    }
+    .Ok(0)
+}
+
+priv fn remainder(mut f: dcore.Funcdata, op: u32, x: u32, val: u64) {
+    let n = node(f, x).size
+    let k = f.new_constant(n, val)
+    binary(mut f, op, dcore.CPUI_INT_SREM, x, k)
+}
+
+@overflow(wrap)
+priv fn sign_mod2n_opt(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let k = arg(f, op, 1)
+    if !k.is_constant() { return .Ok(0) }
+    let x = sign_source(f, f.input(op, 0))
+    if x == NIL || node(f, x).is_free() { return .Ok(0) }
+    let n = node(f, x).size
+    let pow = 1u64 << ((n.to_u64() * 8 - k.offset) & 63)
+    let uses = f.descendants(out(f, op))
+    for d in uses {
+        if code(f, d) != dcore.CPUI_INT_MULT || !is_val(arg(f, d, 1), mask(size(f, op))) { continue }
+        let base = f.lone_descend(out(f, d))
+        if code(f, base) != dcore.CPUI_INT_ADD { continue }
+        let and_op = arg(f, base, 1 - f.get_slot(base, out(f, d))).def
+        let trunc = 0u32
+        if code(f, and_op) == dcore.CPUI_INT_ZEXT {
+            trunc = arg(f, and_op, 0).size
+            and_op = arg(f, and_op, 0).def
+        }
+        if code(f, and_op) != dcore.CPUI_INT_AND || !is_val(arg(f, and_op, 1), pow - 1) { continue }
+        let add = arg(f, and_op, 0).def
+        if code(f, add) != dcore.CPUI_INT_ADD { continue }
+        let slot = NIL
+        for i in 0u32..2 {
+            let v = f.input(add, i)
+            if trunc != 0 {
+                let sub = node(f, v).def
+                if code(f, sub) != dcore.CPUI_SUBPIECE || arg(f, sub, 1).offset != 0 { continue }
+                v = f.input(sub, 0)
+            }
+            if v == x { slot = i; break }
+        }
+        if slot == NIL { continue }
+        let shift = arg(f, add, 1 - slot).def
+        if code(f, shift) != dcore.CPUI_INT_RIGHT || !arg(f, shift, 1).is_constant() { continue }
+        let amount = arg(f, shift, 1).offset
+        if trunc != 0 { amount += (n - trunc).to_u64() * 8 }
+        if amount != k.offset { continue }
+        let y = sign_source(f, f.input(shift, 0))
+        if y == NIL { continue }
+        if trunc != 0 {
+            let sub = node(f, y).def
+            if code(f, sub) != dcore.CPUI_SUBPIECE || arg(f, sub, 1).offset != trunc.to_u64() { continue }
+            y = f.input(sub, 0)
+        }
+        if y != x { continue }
+        remainder(mut f, base, x, pow)
+        return .Ok(1)
+    }
+    .Ok(0)
+}
+
+priv fn phi_adjust(f: dcore.Funcdata, op: u32, pow: u64) -> u32 {
+    let p = f.ops[op.to_u64()]
+    if p.n_ins != 2 { return NIL }
+    let blk = p.parent.to_u64()
+    if f.blocks[blk].pred.len() != 2 { return NIL }
+    let slot = NIL
+    let x = NIL
+    for i in 0u32..2 {
+        let add = arg(f, op, i).def
+        if code(f, add) != dcore.CPUI_INT_ADD || !is_val(arg(f, add, 1), pow - 1) { continue }
+        x = f.input(add, 0)
+        if x == f.input(op, 1 - i) { slot = i; break }
+    }
+    if slot == NIL { return NIL }
+    for i in 0u64..2 {
+        let inner = f.blocks[blk].pred[i].to_u64()
+        if f.blocks[inner].succ.len() != 1 || f.blocks[inner].pred.len() != 1 { continue }
+        let dec = f.blocks[inner].pred[0].to_u64()
+        if dec != f.blocks[blk].pred[1 - i].to_u64() || f.blocks[dec].succ.len() != 2 { return NIL }
+        let br = f.blocks[dec].last
+        if code(f, br) != dcore.CPUI_CBRANCH { return NIL }
+        let less = arg(f, br, 1).def
+        if code(f, less) != dcore.CPUI_INT_SLESS || !is_val(arg(f, less, 1), 0) { return NIL }
+        let which = if (f.ops[br.to_u64()].flags & dcore.OP_BOOLEAN_FLIP) != 0 { 0u64 } else { 1u64 }
+        if (f.blocks[dec].succ[which].to_u64() == inner) == (slot.to_u64() == i) { return x }
+        return NIL
+    }
+    NIL
+}
+
+@overflow(wrap)
+priv fn sign_mod2n_opt2(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    if !minus_one(f, op) { return .Ok(0) }
+    let d = arg(f, op, 0).def
+    if code(f, d) != dcore.CPUI_INT_AND || !arg(f, d, 1).is_constant() { return .Ok(0) }
+    let pow = (0u64 - arg(f, d, 1).offset) & mask(arg(f, op, 1).size)
+    if pow <= 1 || (pow & (pow - 1)) != 0 { return .Ok(0) }
+    let adj = arg(f, d, 0).def
+    let x = if code(f, adj) == dcore.CPUI_MULTIEQUAL { phi_adjust(f, adj, pow) }
+        else if pow == 2 { sign_adjust(f, adj) } else { NIL }
+    if x == NIL || node(f, x).is_free() { return .Ok(0) }
+    let v = out(f, op)
+    let uses = f.descendants(v)
+    for u in uses {
+        if code(f, u) != dcore.CPUI_INT_ADD || f.input(u, 1 - f.get_slot(u, v)) != x { continue }
+        remainder(mut f, u, x, pow)
+        return .Ok(1)
+    }
+    .Ok(0)
+}
+
+priv fn sign_mod2_opt(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    if !is_val(arg(f, op, 1), 1) { return .Ok(0) }
+    let add = arg(f, op, 0).def
+    let i = negative_slot(f, add)
+    if i == NIL { return .Ok(0) }
+    let x = sign_source(f, f.input(arg(f, add, i).def, 0))
+    if x == NIL { return .Ok(0) }
+    let other = f.input(add, 1 - i)
+    let v = out(f, op)
+    if x != other {
+        let hi = node(f, x).def
+        let lo = node(f, other).def
+        if !high_sub(f, hi) || code(f, lo) != dcore.CPUI_SUBPIECE || arg(f, lo, 1).offset != 0 { return .Ok(0) }
+        x = f.input(hi, 0)
+        if f.input(lo, 0) != x { return .Ok(0) }
+        let ext = f.lone_descend(v)
+        if code(f, ext) != dcore.CPUI_INT_ZEXT { return .Ok(0) }
+        v = out(f, ext)
+    }
+    if node(f, x).is_free() { return .Ok(0) }
+    let uses = f.descendants(v)
+    for u in uses {
+        if code(f, u) != dcore.CPUI_INT_ADD || sign_source(f, f.input(u, 1 - f.get_slot(u, v))) != x { continue }
+        remainder(mut f, u, x, 2)
+        return .Ok(1)
+    }
+    .Ok(0)
+}

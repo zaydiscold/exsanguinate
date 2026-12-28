@@ -1,0 +1,190 @@
+/// LogicalForm, ShiftForm, AddForm, SubForm and MultForm from double.cc.
+namespace dflow
+
+fn SplitVarnode.logical(s: SplitVarnode, mut f: dcore.Funcdata, op: u32) -> bool {
+    let x = other(f, op, s.lo)
+    if x == NIL || x == s.lo || x == s.hi { return false }
+    let c = code(f, op)
+    let uses = f.descendants(s.hi)
+    let h = NIL
+    for use in uses {
+        if code(f, use) != c { continue }
+        let y = other(f, use, s.hi)
+        if y == NIL || y == s.hi || y == s.lo || y == x { continue }
+        if f.vars[x.to_u64()].is_constant() {
+            if !arg(f, use, 1).is_constant() { continue }
+            if h != NIL { return false }
+            h = use
+        } else if (f.vars[x.to_u64()].flags & dcore.VN_PRECISLO) != 0 &&
+            (f.vars[y.to_u64()].flags & dcore.VN_PRECISHI) != 0 && split_source(f, x, y, s.size) != NIL { h = use; break }
+    }
+    if h == NIL { return false }
+    let right = pair(f, x, other(f, h, s.hi), s.size)
+    s.binary(mut f, op, h, right, c)
+}
+
+fn SplitVarnode.shift_form(s: SplitVarnode, mut f: dcore.Funcdata, op: u32) -> bool {
+    let c = code(f, op)
+    let left = c == 29
+    let src = if left { s.lo } else { s.hi }
+    let side = if left { s.hi } else { s.lo }
+    let k = arg(f, op, 1)
+    let bits = f.vars[s.lo.to_u64()].size.to_u64() * 8
+    if !k.is_constant() || k.offset >= bits { return false }
+    let uses = f.descendants(side)
+    for shift in uses {
+        if code(f, shift) != (if left { 29 } else { 30 }) { continue }
+        let amt = arg(f, shift, 1)
+        if !amt.is_constant() || amt.offset != k.offset { continue }
+        let merges = f.descendants(out_id(f, shift))
+        for merge in merges {
+            let m = code(f, merge)
+            if m != 19 && m != 26 && m != 28 { continue }
+            let cross = def(f, other(f, merge, out_id(f, shift)))
+            if code(f, cross) != (if left { 30 } else { 29 }) || f.input(cross, 0) != src { continue }
+            let mid = arg(f, cross, 1)
+            if !mid.is_constant() || mid.offset != bits - k.offset { continue }
+            let rhs = SplitVarnode { size: if left { k.size } else { amt.size }, constant: true, value: k.offset }
+            if left { return s.binary(mut f, op, merge, rhs, c) }
+            return s.binary(mut f, merge, op, rhs, c)
+        }
+    }
+    false
+}
+
+fn unnegate(f: dcore.Funcdata, vn: u32) -> u32 {
+    let d = def(f, vn)
+    if code(f, d) != 32 { return NIL }
+    let k = arg(f, d, 1)
+    if k.is_constant() && k.offset == dcore.calc_mask(k.size) { f.input(d, 0) } else { NIL }
+}
+
+fn same_value(f: dcore.Funcdata, a: u32, b: u32) -> bool {
+    if a == NIL || b == NIL { return false }
+    if a == b { return true }
+    let x = f.vars[a.to_u64()]
+    let y = f.vars[b.to_u64()]
+    x.is_constant() && y.is_constant() && x.offset == y.offset
+}
+
+fn SplitVarnode.carry(s: SplitVarnode, f: dcore.Funcdata, op: u32, x: u32) -> bool {
+    let v = f.vars[x.to_u64()]
+    let c = code(f, op)
+    if c == 21 { return !v.is_constant() && other(f, op, s.lo) == x }
+    if c == 12 {
+        let k = arg(f, op, 1)
+        return f.input(op, 0) == s.lo && k.is_constant() && k.offset == 0 && v.is_constant() && v.offset == dcore.calc_mask(v.size)
+    }
+    if c != 15 { return false }
+    let a = arg(f, op, 0)
+    let b = f.input(op, 1)
+    if a.is_constant() { return b == s.lo && v.is_constant() && v.offset == (~a.offset & dcore.calc_mask(v.size)) }
+    code(f, a.def) == 19 && same_value(f, other(f, a.def, s.lo), x) && (b == s.lo || same_value(f, b, x))
+}
+
+fn SplitVarnode.sum_form(s: SplitVarnode, mut f: dcore.Funcdata, op: u32) -> bool {
+    let extra = other(f, op, s.hi)
+    let uses = f.descendants(s.lo)
+    for sub in [false, true] {
+        for mode in 0u32..3 {
+            let hi = op
+            let a = extra
+            let b = NIL
+            if mode == 0 {
+                hi = f.lone_descend(out_id(f, op))
+                if code(f, hi) != 19 { continue }
+                b = other(f, hi, out_id(f, op))
+            } else if mode == 1 {
+                let d = def(f, extra)
+                if code(f, d) != 19 { continue }
+                a = f.input(d, 0)
+                b = f.input(d, 1)
+            } else if sub { continue }
+            if sub {
+                a = unnegate(f, a)
+                b = unnegate(f, b)
+                if a == NIL || b == NIL { continue }
+            }
+            for reverse in [false, true] {
+                let z = def(f, if reverse { b } else { a })
+                if code(f, z) != 17 { continue }
+                let flag = arg(f, z, 0).def
+                let y = if reverse { a } else { b }
+                for lo in uses {
+                    if code(f, lo) != 19 { continue }
+                    let x = other(f, lo, s.lo)
+                    if sub {
+                        x = unnegate(f, x)
+                        if x == NIL || code(f, flag) != 15 || f.input(flag, 0) != s.lo || f.input(flag, 1) != x { continue }
+                    } else if !s.carry(f, flag, x) { continue }
+                    let rhs = pair(f, x, y, s.size)
+                    return s.binary(mut f, lo, hi, rhs, if sub { 20 } else { 19 })
+                }
+            }
+        }
+    }
+    false
+}
+
+fn zext_of(f: dcore.Funcdata, big: u32, small: u32) -> bool {
+    let v = f.vars[small.to_u64()]
+    let d = def(f, big)
+    if v.is_constant() { return same_value(f, big, small) }
+    if code(f, d) == 17 { return f.input(d, 0) == small }
+    if code(f, d) != 27 || code(f, v.def) != 63 { return false }
+    let k = arg(f, d, 1)
+    k.is_constant() && k.offset == dcore.calc_mask(v.size) && f.input(v.def, 0) == f.input(d, 0)
+}
+
+fn SplitVarnode.product(s: SplitVarnode, mut f: dcore.Funcdata, op: u32, hi: u32) -> bool {
+    let x = other(f, op, s.hi)
+    let y = NIL
+    let sub = NIL
+    let terms: Vec<u32> = []
+    let nested = false
+    for i in 0u32..2 {
+        let d = arg(f, hi, i).def
+        if !nested && code(f, d) == 19 {
+            terms.push(arg(f, d, 0).def)
+            terms.push(arg(f, d, 1).def)
+            nested = true
+        } else { terms.push(d) }
+    }
+    for term in terms {
+        if term == op { continue }
+        if code(f, term) == 63 { sub = term }
+        else if code(f, term) == 32 { y = other(f, term, s.lo) }
+        else { return false }
+    }
+    if sub == NIL || (nested && y == NIL) || (!nested && !f.vars[x.to_u64()].is_constant()) { return false }
+    let size = f.vars[s.lo.to_u64()].size
+    if arg(f, sub, 1).offset != size.to_u64() { return false }
+    let mult = arg(f, sub, 0).def
+    if code(f, mult) != 32 { return false }
+    let a = f.input(mult, 0)
+    let b = f.input(mult, 1)
+    if !(zext_of(f, a, s.lo) && zext_of(f, b, x)) && !(zext_of(f, b, s.lo) && zext_of(f, a, x)) { return false }
+    let rhs = pair(f, x, y, s.size)
+    let uses = f.descendants(out_id(f, mult))
+    for lo in uses {
+        if code(f, lo) == 63 && arg(f, lo, 1).offset == 0 && output(f, lo).size == size { return s.binary(mut f, lo, hi, rhs, 32) }
+    }
+    let lows = f.descendants(s.lo)
+    for lo in lows {
+        if code(f, lo) == 32 && same_value(f, other(f, lo, s.lo), x) { return s.binary(mut f, lo, hi, rhs, 32) }
+    }
+    false
+}
+
+fn SplitVarnode.mult_form(s: SplitVarnode, mut f: dcore.Funcdata, op: u32) -> bool {
+    let uses = f.descendants(out_id(f, op))
+    for add in uses {
+        if code(f, add) != 19 { continue }
+        let next = f.descendants(out_id(f, add))
+        for hi in next {
+            if code(f, hi) == 19 && s.product(mut f, op, hi) { return true }
+        }
+        if s.product(mut f, op, add) { return true }
+    }
+    false
+}

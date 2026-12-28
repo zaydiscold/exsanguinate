@@ -1,0 +1,125 @@
+/// LocationMap, TaskList and Heritage::removeRevisitedMarkers from heritage.cc.
+namespace dcore
+
+@derive(Copy)
+pub struct LocationPass { pub loc: sleigh.Var, pub pass: u32 }
+
+pub fn Funcdata.heritage_pass_of(f: Funcdata, space: u32, offset: u64) -> u32 {
+    let lo = 0u64
+    let hi = f.heritage_ranges.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let loc = f.heritage_ranges[mid].loc
+        if loc.space < space || (loc.space == space && loc.offset <= offset) { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == 0 { return NIL }
+    let rec = f.heritage_ranges[lo - 1]
+    if rec.loc.space != space || offset - rec.loc.offset >= rec.loc.size.to_u64() { NIL } else { rec.pass }
+}
+
+pub fn Funcdata.deadcode_delay(f: Funcdata, l: sleigh.Language, space: u32) -> u32 {
+    for (key, delay) in f.deadcode_delays { if space == key { return delay } }
+    f.space_delay(l, space)
+}
+
+pub fn Funcdata.set_deadcode_delay(mut f: Funcdata, space: u32, delay: u32) {
+    for i in 0u64..f.deadcode_delays.len() {
+        if f.deadcode_delays[i].0 == space { f.deadcode_delays[i] = (space, delay); return }
+    }
+    f.deadcode_delays.push((space, delay))
+}
+
+fn Funcdata.note_revisit(mut f: Funcdata, l: sleigh.Language, space: u32) {
+    if space == f.unique_space { return }
+    let delay = f.space_delay(l, space)
+    if delay == NIL || f.deadcode_delay(l, space) != delay { return }
+    for key in f.seen_dead {
+        if key == space {
+            f.set_deadcode_delay(space, delay + 1)
+            f.restart_pending = true
+            return
+        }
+    }
+}
+
+fn Funcdata.revisit_marker(mut f: Funcdata, vn: u32, r: Region) {
+    let v = f.vars[vn.to_u64()]
+    let p = f.ops[v.def.to_u64()]
+    let pos = p.next
+    if p.code == CPUI_INDIRECT {
+        let mark = f.vars[f.input(v.def, 1).to_u64()]
+        if mark.space == IOP_SPACE && f.ops[mark.offset].parent != NIL { pos = f.ops[mark.offset].next }
+        f.vars[vn.to_u64()].flags &= ~VN_ADDRFORCE
+    } else if p.code == CPUI_MULTIEQUAL {
+        while pos != NIL && f.ops[pos.to_u64()].code == CPUI_MULTIEQUAL { pos = f.ops[pos.to_u64()].next }
+    } else {
+        let src = f.input(v.def, 0)
+        f.total_replace(vn, src)
+        f.op_destroy(v.def)
+        return
+    }
+    f.op_uninsert(v.def)
+    let big = f.new_storage(r.loc)
+    f.activate(big, r)
+    let skip = f.new_constant(4, r.overlap(v).to_u64())
+    f.op_set_opcode(v.def, CPUI_SUBPIECE)
+    f.op_set_all_input(v.def, [big, skip])
+    f.insert_at(v.def, p.parent, pos)
+    f.vars[vn.to_u64()].addl |= VA_WRITEMASK
+}
+
+fn Funcdata.scan_range(f: Funcdata, ids: Vec<u32>, from: u64, previous: u64) -> (LocationPass, u64, u64) fails { Unsupported } {
+    let i = from
+    let j = previous
+    let loc = sleigh.Var { space: NIL, offset: 0, size: 0 }
+    let pass = f.heritage_pass
+    loop {
+        let fresh = if i < ids.len() { f.vars[ids[i].to_u64()].storage() }
+            else { sleigh.Var { space: NIL, size: 0, offset: 0 } }
+        let prior = if j < f.heritage_ranges.len() { f.heritage_ranges[j].loc }
+            else { sleigh.Var { space: NIL, size: 0, offset: 0 } }
+        let old = prior.space < fresh.space || (prior.space == fresh.space && prior.offset < fresh.offset)
+        let x = if old { prior } else { fresh }
+        if x.space == NIL { break }
+        if loc.space == NIL { loc = x }
+        else if x.space != loc.space || x.offset - loc.offset >= loc.size.to_u64() { break }
+        let size = x.offset - loc.offset + x.size.to_u64()
+        if size > std.u32.MAX.to_u64() { fail Unsupported.PartialOverlap }
+        if size > loc.size.to_u64() { loc.size = size.to_u32() }
+        if old {
+            let prev = f.heritage_ranges[j].pass
+            if prev < pass { pass = prev }
+            j += 1
+        } else { i += 1 }
+    }
+    (LocationPass { loc: loc, pass: pass }, i, j)
+}
+
+pub fn Funcdata.is_heritaged(f: Funcdata, vn: u32) -> bool {
+    let v = f.vars[vn.to_u64()]
+    f.heritage_pass_of(v.space, v.offset) != NIL
+}
+
+pub fn Funcdata.dead_removal_allowed(f: Funcdata, space: u32) -> bool {
+    for (key, delay) in f.deadcode_delays { if key == space { return f.heritage_pass > delay } }
+    if space == 0 || (space >= JOIN_SPACE && space != STACK_SPACE) { return false }
+    f.heritage_pass > (if space == STACK_SPACE { 1u32 } else { 0u32 })
+}
+
+pub fn Funcdata.dead_removal_allowed_seen(mut f: Funcdata, space: u32) -> bool {
+    if !f.dead_removal_allowed(space) { return false }
+    for key in f.seen_dead { if key == space { return true } }
+    f.seen_dead.push(space)
+    true
+}
+
+fn Funcdata.init_delays(mut f: Funcdata, l: sleigh.Language) {
+    f.big = l.big
+    for i in 0u64..l.spaces.len() {
+        let space = i.to_u32()
+        let delay = f.deadcode_delay(l, space)
+        f.set_deadcode_delay(space, delay)
+    }
+    let stack_delay = f.deadcode_delay(l, STACK_SPACE)
+    f.set_deadcode_delay(STACK_SPACE, stack_delay)
+}

@@ -99,7 +99,10 @@ fn Funcdata.insert_at(mut f: Funcdata, op: u32, block: u32, next: u32) {
     if next == NIL { f.blocks[b].last = op } else { f.ops[next.to_u64()].prev = op }
     let lo = if prev == NIL { 2u32 } else { f.ops[prev.to_u64()].seq.order }
     let hi = if next != NIL { f.ops[next.to_u64()].seq.order } else if lo >= 0xFF000000 { std.u32.MAX } else { lo + 0x1000000 }
-    if hi - lo <= 1 { f.renumber(b) } else { f.ops[i].seq.order = hi / 2 + lo / 2 }
+    // Both bounds can be odd. Truncating both halves would then reuse
+    // the previous order for a two-unit gap, making cover boundaries equal.
+    let order = hi / 2 + lo / 2
+    if hi - lo <= 1 || order <= lo { f.renumber(b) } else { f.ops[i].seq.order = order }
 }
 
 pub fn Funcdata.op_insert_before(mut f: Funcdata, op: u32, follow: u32) {

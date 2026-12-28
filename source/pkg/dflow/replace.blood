@@ -1,0 +1,139 @@
+/// SubvariableFlow::doTrace and doReplacement from subflow.cc.
+namespace dflow
+
+pub fn trace_subvariable(mut f: dcore.Funcdata, root: u32, mask: u64, aggressive: bool, sext: bool, big: bool) -> Result<u32, drules.Unsupported> {
+    if mask == 0 { return .Ok(0) }
+    let bits = 64 - mask.leading_zeros() - mask.trailing_zeros()
+    if bits > 32 && !big { return .Ok(0) }
+    let size = if bits > 32 { 8u32 } else { ((bits + 7) / 8).to_u32() }
+    let s = SubvariableFlow { size: size, bits: bits, aggressive: aggressive, sext: sext,
+        index: [], vars: [], ops: [], work: [], patches: [] }
+    for _ in 0u64..f.vars.len() { s.index.push(NIL) }
+    let _ = s.link(f, root, mask)
+    while !s.work.is_empty() {
+        let id = s.work.pop() ?? NIL
+        if !s.backward(f, id) || !s.forward(f, id) {
+            if s.error is .Some(e) { return .Err(e) }
+            return .Ok(0)
+        }
+    }
+    if s.error is .Some(e) { return .Err(e) }
+    if s.pulls == 0 { return .Ok(0) }
+    for op in s.ops { for x in op.inputs { if x == NIL { return .Err(.Record) } } }
+    s.replace(mut f)
+    .Ok(1)
+}
+
+fn SubvariableFlow.materialize(mut s: SubvariableFlow, mut f: dcore.Funcdata, id: u32) -> u32 {
+    let r = s.vars[id.to_u64()]
+    if r.result != NIL { return r.result }
+    let dest = NIL
+    if r.vn == NIL {
+        if r.def == NIL { return f.new_constant(s.size, r.value) }
+        dest = f.new_unique(s.size)
+    } else {
+        let v = f.vars[r.vn.to_u64()]
+        if v.is_constant() { return f.new_constant(s.size, r.value) }
+        let same = (v.flags & dcore.VN_ADDRTIED) == 0 && (r.mask & 1) != 0 &&
+            (s.bits >= 8 || s.aggressive || (v.consume | ((1u64 << s.bits) - 1)) == r.mask)
+        if v.is_input() {
+            let tmp = f.new_unique(v.size)
+            let input = f.set_input_varnode(tmp)
+            f.total_replace(r.vn, input)
+            f.vars[r.vn.to_u64()].gone = true
+            s.vars[id.to_u64()].vn = input
+        }
+        if same || v.is_input() {
+            dest = f.new_varnode(s.size, v.space, v.offset + r.mask.trailing_zeros() / 8)
+        } else { dest = f.new_unique(s.size) }
+        if v.is_input() { dest = f.set_input_varnode(dest) }
+    }
+    s.vars[id.to_u64()].result = dest
+    dest
+}
+
+fn unary(mut f: dcore.Funcdata, op: u32, c: u8, x: u32) {
+    while f.ops[op.to_u64()].n_ins > 1 {
+        let end = f.ops[op.to_u64()].n_ins - 1
+        f.op_remove_input(op, end)
+    }
+    f.op_set_input(op, x, 0)
+    f.op_set_opcode(op, c)
+}
+
+fn extend_before(mut f: dcore.Funcdata, op: u32, x: u32, size: u32) -> u32 {
+    let pc = f.ops[op.to_u64()].seq.pc
+    let z = f.new_op(1, pc)
+    f.op_set_opcode(z, 17)
+    let out = f.new_unique_out(size, z)
+    f.op_set_input(z, x, 0)
+    f.op_insert_before(z, op)
+    out
+}
+
+fn SubvariableFlow.replace(mut s: SubvariableFlow, mut f: dcore.Funcdata) {
+    let i = s.patches.len()
+    while i > 0 {
+        i -= 1
+        let patch = s.patches[i]
+        if patch.kind != .Push { continue }
+        let op = patch.op
+        let p = f.ops[op.to_u64()]
+        let x = s.materialize(mut f, patch.a)
+        f.op_set_output(op, x)
+        let z = f.new_op(1, p.seq.pc)
+        f.op_set_opcode(z, 17)
+        f.op_set_input(z, x, 0)
+        f.op_set_output(z, p.out)
+        f.op_insert_after(z, op)
+    }
+    for j in 0u64..s.ops.len() {
+        let old = s.ops[j].op
+        let pc = f.ops[old.to_u64()].seq.pc
+        let op = f.new_op(s.ops[j].inputs.len().to_u32(), pc)
+        s.ops[j].result = op
+        f.op_set_opcode(op, s.ops[j].code)
+        let dest = s.ops[j].out
+        let x = s.materialize(mut f, dest)
+        f.op_set_output(op, x)
+        f.op_insert_after(op, old)
+    }
+    for j in 0u64..s.ops.len() {
+        for k in 0u64..s.ops[j].inputs.len() {
+            let id = s.ops[j].inputs[k]
+            let x = s.materialize(mut f, id)
+            f.op_set_input(s.ops[j].result, x, k.to_u32())
+        }
+    }
+    for j in 0u64..s.patches.len() {
+        let patch = s.patches[j]
+        let op = patch.op
+        let x = s.materialize(mut f, patch.a)
+        match patch.kind {
+            .Push => {},
+            .Copy => unary(mut f, op, 1, x),
+            .Parameter => f.op_set_input(op, x, patch.b),
+            .Compare => {
+                f.op_set_input(op, x, 0)
+                let y = s.materialize(mut f, patch.b)
+                f.op_set_input(op, y, 1)
+            },
+            .Float => {
+                let y = extend_before(mut f, op, x, preferred(s.size))
+                f.op_set_input(op, y, 0)
+            },
+            .Extension => {
+                let width = output(f, op).size
+                if patch.b == 0 {
+                    unary(mut f, op, if s.size == width { 1 } else { 17 }, x)
+                } else {
+                    if s.size != width { x = extend_before(mut f, op, x, width) }
+                    let y = f.new_constant(4, patch.b.to_u64())
+                    f.op_set_input(op, x, 0)
+                    f.op_set_input(op, y, 1)
+                    f.op_set_opcode(op, 29)
+                }
+            },
+        }
+    }
+}

@@ -1,0 +1,194 @@
+/// RuleDoubleSub through RuleShiftPiece from ruleaction.cc.
+namespace drules
+
+fn double_sub(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
+    let d = arg(f, op, 0).def
+    if code(f, d) != 63 { return .Ok(0) }
+    let base = f.input(d, 0)
+    let shift = arg(f, d, 1).offset.wrapping_add(arg(f, op, 1).offset)
+    f.op_set_input(op, base, 0)
+    put(mut f, op, 1, 4, shift)
+    .Ok(1)
+}
+
+fn shift_form(f: dcore.Funcdata, op: u32) -> Option<(u8, u64)> {
+    let c = code(f, op)
+    if c != 29 && c != 30 && c != 32 && c != 33 { return .None }
+    let k = arg(f, op, 1)
+    if !k.is_constant() { return .None }
+    if c == 29 || c == 30 { return .Some((c, k.offset)) }
+    if k.offset == 0 || k.offset.popcount() != 1 { return .None }
+    .Some((c - 3, k.offset.trailing_zeros()))
+}
+
+@overflow(wrap)
+fn double_shift(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
+    let v = arg(f, op, 0)
+    let .Some(a) = shift_form(f, op) else { return .Ok(0) }
+    let .Some(b) = shift_form(f, v.def) else { return .Ok(0) }
+    if code(f, v.def) == 33 || !known(arg(f, v.def, 0)) { return .Ok(0) }
+    let root = f.input(v.def, 0)
+    let sum = a.1.to_i32() + b.1.to_i32()
+    if a.0 == b.0 {
+        if sum < v.size.to_i32() * 8 {
+            f.op_set_opcode(op, a.0)
+            f.op_set_input(op, root, 0)
+            put(mut f, op, 1, 4, sum.to_u64())
+        } else { copy_const(mut f, op, v.size, 0) }
+    } else if a.1 == b.1 && v.size <= 8 {
+        if a.0 == 29 && f.lone_descend(f.input(op, 0)) == NIL { return .Ok(0) }
+        let full = dcore.calc_mask(v.size)
+        let m = if a.0 == 29 { (full << (a.1 & 63)) & full } else { full >> (a.1 & 63) }
+        f.op_set_opcode(op, 27)
+        f.op_set_input(op, root, 0)
+        put(mut f, op, 1, v.size, m)
+    } else { return .Ok(0) }
+    .Ok(1)
+}
+
+@overflow(wrap)
+fn double_arith(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
+    let d = arg(f, op, 0).def
+    let k = arg(f, op, 1)
+    if !k.is_constant() || code(f, d) != 31 || !arg(f, d, 1).is_constant() || arg(f, d, 0).is_free() { return .Ok(0) }
+    let n = k.offset.to_i32() + arg(f, d, 1).offset.to_i32()
+    if n <= 0 { return .Ok(0) }
+    let limit = dst(f, op).size.to_u64() * 8 - 1
+    let root = f.input(d, 0)
+    f.op_set_input(op, root, 0)
+    put(mut f, op, 1, 4, std.num.min(limit, n.to_u64()))
+    .Ok(1)
+}
+
+@overflow(wrap)
+fn concat_shift(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
+    let v = arg(f, op, 0)
+    let k = arg(f, op, 1)
+    if !k.is_constant() || code(f, v.def) != 62 || arg(f, v.def, 0).is_free() { return .Ok(0) }
+    let skip = arg(f, v.def, 1).size.to_i32() * 8
+    if k.offset.to_i32() < skip { return .Ok(0) }
+    let n = k.offset.to_i32() - skip
+    let ext = code(f, op) - 13
+    let base = f.input(v.def, 0)
+    if n == 0 { unary(mut f, op, ext, base) }
+    else {
+        let vn = before(mut f, op, ext, v.size, base, NIL)
+        f.op_set_input(op, vn, 0)
+        put(mut f, op, 1, k.size, n.to_u64())
+    }
+    .Ok(1)
+}
+
+fn left_right(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
+    let v = arg(f, op, 0)
+    let k = arg(f, op, 1)
+    if !k.is_constant() || code(f, v.def) != 29 || !constant(arg(f, v.def, 1), k.offset) { return .Ok(0) }
+    let skip = k.offset >> 3
+    if (k.offset & 7) != 0 || skip >= v.size.to_u64() || f.lone_descend(f.input(op, 0)) != op { return .Ok(0) }
+    let size = v.size - skip.to_u32()
+    if size != 1 && size != 2 && size != 4 && size != 8 { return .Ok(0) }
+    let off = if f.big { v.offset.wrapping_add(skip) } else { v.offset }
+    let width = arg(f, v.def, 1).size
+    let ext = code(f, op) - 13
+    f.op_unset_input(op, 0)
+    f.op_unset_output(v.def)
+    let vn = f.new_varnode_out(size, v.space, off, v.def)
+    f.op_set_opcode(v.def, 63)
+    put(mut f, v.def, 1, width, 0)
+    unary(mut f, op, ext, vn)
+    .Ok(1)
+}
+
+fn shift_compare(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
+    let x = arg(f, op, 0)
+    let k = arg(f, op, 1)
+    if !k.is_constant() { return .Ok(0) }
+    let .Some(shift) = shift_form(f, x.def) else { return .Ok(0) }
+    if shift.1 == 0 { return .Ok(0) }
+    let v = arg(f, x.def, 0)
+    if v.is_free() || v.size > 8 { return .Ok(0) }
+    let base = f.input(x.def, 0)
+    let n = shift.1 & 63
+    let mask = dcore.calc_mask(x.size)
+    let value = 0u64
+    if shift.0 == 29 {
+        value = k.offset >> n
+        if (value << n) != k.offset { return .Ok(0) }
+        if (((v.nzmask << n) & mask) >> n) != v.nzmask {
+            if f.lone_descend(f.input(op, 0)) != op { return .Ok(0) }
+            let m = (1u64 << ((8 * x.size.to_u64()).wrapping_sub(n) & 63)) - 1
+            let pc = f.ops[op.to_u64()].seq.pc
+            let cv = f.new_constant(k.size, m)
+            let id = f.new_op(2, pc)
+            f.op_set_opcode(id, 27)
+            let out = f.new_unique_out(k.size, id)
+            f.op_set_input(id, base, 0)
+            f.op_set_input(id, cv, 1)
+            f.op_insert_before(id, x.def)
+            base = out
+        }
+    } else {
+        if f.lone_descend(f.input(op, 0)) != op || ((v.nzmask >> n) << n) != v.nzmask { return .Ok(0) }
+        value = (k.offset << n) & mask
+        if (value >> n) != k.offset { return .Ok(0) }
+    }
+    f.op_set_input(op, base, 0)
+    put(mut f, op, 1, k.size, value)
+    .Ok(1)
+}
+
+fn arith(c: u8) -> bool { c == 19 || c == 20 || c == 32 }
+
+fn shift_mult(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
+    let v = arg(f, op, 1)
+    if !v.is_constant() || v.offset >= 32 { return .Ok(0) }
+    let out = f.ops[op.to_u64()].out
+    let found = arith(code(f, arg(f, op, 0).def))
+    if !found {
+        for id in f.descendants(out) { if arith(code(f, id)) { found = true; break } }
+    }
+    if !found { return .Ok(0) }
+    let size = dst(f, op).size
+    put(mut f, op, 1, size, 1u64 << v.offset)
+    f.op_set_opcode(op, 32)
+    .Ok(1)
+}
+
+fn shift_piece(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
+    let a = arg(f, op, 0).def
+    let b = arg(f, op, 1).def
+    if a == NIL || b == NIL { return .Ok(0) }
+    let left = if code(f, a) == 29 { a } else { b }
+    let low = if left == a { b } else { a }
+    if code(f, left) != 29 || !arg(f, left, 1).is_constant() { return .Ok(0) }
+    let hi = arg(f, left, 0).def
+    let ext = code(f, hi)
+    if ext != 17 && ext != 18 { return .Ok(0) }
+    let x = arg(f, hi, 0)
+    if x.is_free() && (!x.is_constant() || x.size < 8) { return .Ok(0) }
+    let n = arg(f, left, 1).offset
+    let size = dst(f, op).size
+    if n > size.to_u64() * 8 || n + 8 * x.size.to_u64() > 8 * size.to_u64() { return .Ok(0) }
+    if code(f, low) != 17 {
+        if code(f, x.def) != 31 { return .Ok(0) }
+        let y = arg(f, x.def, 0)
+        if code(f, y.def) != 63 || arg(f, y.def, 1).offset != 0 || f.input(y.def, 0) != f.ops[low.to_u64()].out { return .Ok(0) }
+        if n != y.size.to_u64() * 8 || !constant(arg(f, x.def, 1), n - 1) || (dst(f, low).nzmask >> (n & 63)) != 0 { return .Ok(0) }
+        let value = f.input(x.def, 0)
+        unary(mut f, op, 18, value)
+    } else {
+        let y = arg(f, low, 0)
+        if y.is_free() || n != y.size.to_u64() * 8 { return .Ok(0) }
+        let top = f.input(hi, 0)
+        let bottom = f.input(low, 0)
+        if size == x.size + y.size {
+            f.op_set_opcode(op, 62)
+            f.op_set_input(op, top, 0)
+            f.op_set_input(op, bottom, 1)
+        } else {
+            let value = before(mut f, op, 62, x.size + y.size, top, bottom)
+            unary(mut f, op, ext, value)
+        }
+    }
+    .Ok(1)
+}

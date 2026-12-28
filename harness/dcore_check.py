@@ -1,7 +1,7 @@
-"""Compare Funcdata::printRaw in Blood and Ghidra after the first run of each action.
+"""Compare Funcdata::printRaw from funcdata.cc before and after the first heritage and deadcode actions.
 
 python3 -I harness/lane.py dcore run dcore.main build/lanes/dcore/dump
-python3 -I harness/dcore_check.py [--stage raw|heritage|deadcode|all] [FIXTURE.xml ...]
+python3 -I harness/dcore_check.py [--stage raw|heritage|deadcode|all] [--exercise] [FIXTURE.xml ...]
 """
 import argparse
 from collections import Counter
@@ -30,7 +30,7 @@ def functions(tree):
     current, seen = None, set()
     for node in tree.iter('com'):
         w = (node.text or '').split()
-        if w[:2] in (['map', 'fun'], ['map', 'function']):
+        if len(w) == 4 and w[:2] in (['map', 'fun'], ['map', 'function']):
             current = w[3]
         if w and w[0] in ('lo', 'load') and len(w) == 3 and w[1] in ('fu', 'function'):
             current = w[2]
@@ -205,7 +205,7 @@ def prepare(path, name, tree, code_path):
     extra, noreturn = [], set()
     for cmd in commands:
         w = cmd.split()
-        if w[:2] in (['map', 'fun'], ['map', 'function']):
+        if len(w) == 4 and w[:2] in (['map', 'fun'], ['map', 'function']):
             symbols[w[3]] = number(w[2].lstrip('r'))
         elif w[:2] == ['override', 'flow'] and w[-1] == 'callreturn':
             extra.append(f'tail:{number(w[2].lstrip("r"))}')
@@ -242,6 +242,8 @@ def prepare(path, name, tree, code_path):
                 context.append(f'context:{w[2]}:{number(w[3])}:{lo}:{hi}')
             elif lo <= entry <= hi:
                 tracks.append(f'track:{w[2]}:{number(w[3])}')
+    for delay in cspec.findall('./deadcodedelay'):
+        extra.append(f"dead_delay:{delay.get('space')}:{number(delay.get('delay'))}")
     ra = cspec.find('./returnaddress/register')
     if ra is not None:
         extra.append(f"ra:{ra.get('name')}")
@@ -302,7 +304,7 @@ def prepare(path, name, tree, code_path):
     return [str(sla), str(code_path), str(base), str(entry), *context, *tracks, *extra]
 
 
-def check(path, name, tree, stages, show):
+def check(path, name, tree, stages, show, exercise=False):
     try:
         expected = judge(path, name, stages)
     except (SystemExit, subprocess.TimeoutExpired) as exc:
@@ -310,7 +312,7 @@ def check(path, name, tree, stages, show):
     try:
         with tempfile.TemporaryDirectory() as tmp:
             args = prepare(path, name, tree, Path(tmp) / 'bytes')
-            args.insert(4, stages[-1])
+            args.insert(4, 'exercise' if exercise else stages[-1])
             result = subprocess.run([BINARY, *args], text=True, capture_output=True, timeout=15)
         if result.returncode:
             message = result.stderr.strip()[:250] or f'exit {result.returncode}'
@@ -324,7 +326,7 @@ def check(path, name, tree, stages, show):
                 actual[key] = []
             else:
                 actual[key].append(line)
-    except (Unsupported, SystemExit, subprocess.TimeoutExpired) as exc:
+    except (Unsupported, SystemExit, OSError, ET.ParseError, subprocess.TimeoutExpired) as exc:
         actual = {stage: Unsupported(str(exc)) for stage in stages}
     results = {}
     for stage in stages:
@@ -335,6 +337,13 @@ def check(path, name, tree, stages, show):
         if show:
             print('\n'.join(got))
         diff = compare(ref, got)
+        if exercise and not diff:
+            op = next(i for i, line in enumerate(got) if re.search(r':[0-9a-f]+:\t', line))
+            changed = got.copy()
+            changed[op] = re.sub(r':([0-9a-f]+):\t', lambda m: f':{int(m[1],16)+1:x}:\t', changed[op], count=1)
+            for bad, line in [(changed, op + 1), (got[:-1], len(got)), (got + [''], len(got) + 1)]:
+                if not (compare(ref, bad) or '').startswith(f'line {line} '):
+                    raise AssertionError(f'{path.name} {name} {stage} missed corruption at {line}')
         results[stage] = ('different', diff) if diff else ('exact', '')
     return results
 
@@ -346,6 +355,8 @@ def main():
     parser.add_argument('--function')
     parser.add_argument('--show', action='store_true')
     parser.add_argument('--quiet', action='store_true')
+    parser.add_argument('--exercise', action='store_true',
+                        help='Check arena links at every stop and run two more mask and heritage passes.')
     args = parser.parse_args()
     self_check()
     stages = list(STOPS) if args.stage == 'all' else [args.stage]
@@ -356,7 +367,7 @@ def main():
         for name in functions(tree):
             if args.function and name != args.function:
                 continue
-            results = check(path, name, tree, stages, args.show)
+            results = check(path, name, tree, stages, args.show, args.exercise)
             for stage, (kind, detail) in results.items():
                 counts[stage][kind] += 1
                 if kind != 'exact' or not args.quiet:
@@ -364,6 +375,8 @@ def main():
     for stage, tally in counts.items():
         print(f"{stage} {len(paths)} fixtures {sum(tally.values())} functions "
               f"{tally['exact']} exact {tally['different']} different {tally['unsupported']} unsupported")
+    if args.exercise:
+        print(f"exercise {sum(t['exact'] for t in counts.values()) * 3} deliberate dump changes detected")
     return int(any(not c or c['different'] or c['unsupported'] for c in counts.values()))
 
 

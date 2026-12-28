@@ -1,0 +1,7 @@
+/// Ghidra action.cc, coreaction.cc and ruleaction.cc.
+Package {
+    name: "drules"
+    src: "."
+    deps: [Dep { name: "dcore", caps: [.Fs, .Env, .Stdio] }, Dep { name: "drange", caps: [.Env, .Stdio] }, Dep { name: "sleigh", caps: [] }]
+    caps: [.Fs, .Env, .Stdio]
+}

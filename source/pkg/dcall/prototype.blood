@@ -1,0 +1,249 @@
+/// FuncProto from fspec.cc and prototype recovery actions from coreaction.cc.
+namespace dcall
+
+@derive(Copy, Eq)
+pub struct ParamType {
+    pub meta: dproto.Metatype = dproto.Metatype.Unknown
+    pub identity: u64 = 0
+}
+
+@derive(Copy)
+pub struct ProtoParameter {
+    pub range: dproto.StorageRange = dproto.StorageRange {}
+    pub datatype: ParamType = ParamType {}
+    pub locked: bool = false
+    pub size_locked: bool = false
+    pub hidden_return: bool = false
+    pub this_pointer: bool = false
+}
+
+fn void_parameter() -> ProtoParameter {
+    ProtoParameter { datatype: ParamType { meta: dproto.Metatype.Void } }
+}
+
+pub struct FuncProto {
+    pub model: u32 = dcore.NIL
+    pub model_locked: bool = false
+    pub void_input_locked: bool = false
+    pub inputs: Vec<ProtoParameter> = []
+    pub output: ProtoParameter = ProtoParameter { datatype: ParamType { meta: dproto.Metatype.Void } }
+    pub extra_pop: i32 = dproto.EXTRAPOP_UNKNOWN
+    pub has_this: bool = false
+    pub constructor: bool = false
+    pub auto_killed_by_call: bool = false
+    pub varargs: bool = false
+    pub input_error: bool = false
+    pub output_error: bool = false
+    pub custom_storage: bool = false
+    pub inline_body: bool = false
+    pub return_bytes_consumed: i32 = 0
+}
+
+@derive(Copy, Eq)
+pub enum PrototypeError { MissingModel, InvalidTrial, MissingType, OutputInUnique, StackSpace }
+
+pub fn FuncProto.is_input_locked(p: FuncProto) -> bool {
+    p.void_input_locked || (!p.inputs.is_empty() && p.inputs[0].locked)
+}
+
+pub fn FuncProto.set_model(mut p: FuncProto, index: u32, arch: dproto.Architecture) {
+    if index == dcore.NIL {
+        p.model = index
+        p.extra_pop = dproto.EXTRAPOP_UNKNOWN
+        return
+    }
+    let model = arch.models[index.to_u64()]
+    if p.model == dcore.NIL || model.extrapop != dproto.EXTRAPOP_UNKNOWN { p.extra_pop = model.extrapop }
+    p.has_this = p.has_this || model.has_this
+    p.constructor = p.constructor || model.constructor
+    p.auto_killed_by_call = p.auto_killed_by_call || model.output.auto_killed_by_call
+    p.model = index
+}
+
+fn FuncProto.duplicate(p: FuncProto) -> FuncProto {
+    FuncProto {
+        model: p.model, model_locked: p.model_locked, void_input_locked: p.void_input_locked,
+        inputs: p.inputs.slice(0, p.inputs.len()), output: p.output, extra_pop: p.extra_pop,
+        has_this: p.has_this, constructor: p.constructor, auto_killed_by_call: p.auto_killed_by_call,
+        varargs: p.varargs, input_error: p.input_error, output_error: p.output_error,
+        custom_storage: p.custom_storage, inline_body: p.inline_body, return_bytes_consumed: p.return_bytes_consumed,
+    }
+}
+
+fn model_for(p: FuncProto, arch: dproto.Architecture) -> u32 fails { PrototypeError } {
+    if p.model.to_u64() >= arch.models.len() { fail PrototypeError.MissingModel }
+    p.model
+}
+
+fn FuncProto.resolve_model(mut p: FuncProto, trials: dproto.ParamActive, arch: dproto.Architecture) fails { PrototypeError } {
+    let model = arch.models[model_for(p, arch)?.to_u64()]
+    if model.members.is_empty() { return }
+    let ranges: Vec<dproto.StorageRange> = []
+    for trial in trials.trials { if trial.is_active() { ranges.push(trial.range) } }
+    let chosen = model.select_model(arch.models, ranges)
+    if chosen == dcore.NIL { fail PrototypeError.MissingModel }
+    p.set_model(chosen, arch)
+}
+
+fn from_var(v: dcore.Varnode, arch: dproto.Architecture) -> dproto.StorageRange {
+    let space = if v.space == dcore.STACK_SPACE { arch.stack_space }
+        else if v.space == dcore.JOIN_SPACE { dproto.JOIN_SPACE }
+        else { v.space }
+    dproto.StorageRange { space: space, offset: v.offset, size: v.size.to_i32() }
+}
+
+fn to_var(r: dproto.StorageRange, arch: dproto.Architecture) -> sleigh.Var {
+    let space = if r.space == dproto.JOIN_SPACE { dcore.JOIN_SPACE }
+        else if r.space != dcore.NIL && r.space == arch.stack_space { dcore.STACK_SPACE }
+        else { r.space }
+    sleigh.Var { space: space, offset: r.offset, size: r.size.to_u32() }
+}
+
+fn is_spacebase(arch: dproto.Architecture, space: u32) -> bool {
+    space.to_u64() < arch.spaces.len() && arch.spaces[space.to_u64()].base_register.space != dcore.NIL
+}
+
+@overflow(wrap)
+fn disjoint_cover(f: dcore.Funcdata, id: u32, ordered: Vec<u32>, arch: dproto.Architecture) -> dproto.StorageRange {
+    let v = f.vars[id.to_u64()]
+    let start = v.offset
+    let end = v.offset + v.size.to_u64()
+    let index = for i in 0u64..ordered.len() { if ordered[i] == id { break i } } else { return from_var(v, arch) }
+    let i = index
+    while i > 0 {
+        i -= 1
+        let candidate = f.vars[ordered[i].to_u64()]
+        if candidate.space != v.space || candidate.offset + candidate.size.to_u64() <= start { break }
+        start = candidate.offset
+    }
+    for j in index..ordered.len() {
+        let candidate = f.vars[ordered[j].to_u64()]
+        if candidate.space != v.space || end <= candidate.offset { break }
+        end = candidate.offset + candidate.size.to_u64()
+    }
+    let range = from_var(v, arch)
+    range.offset = start
+    range.size = (end - start).to_i32()
+    range
+}
+
+fn input_intersection(f: dcore.Funcdata, r: sleigh.Var) -> bool {
+    for v in f.vars {
+        if !v.gone && v.is_input() && v.space == r.space {
+            if v.offset <= r.offset && r.offset - v.offset < v.size.to_u64() { return true }
+            if r.offset <= v.offset && v.offset - r.offset < r.size.to_u64() { return true }
+        }
+    }
+    false
+}
+
+fn clear_dead_varnodes(mut f: dcore.Funcdata) {
+    for i in 0u64..f.vars.len() {
+        let v = f.vars[i]
+        if v.gone || v.is_written() || !v.has_no_descend() { continue }
+        if v.is_input() && (v.addl & dcore.VA_LOCKED_INPUT) != 0 { continue }
+        f.vars[i].gone = true
+    }
+}
+
+fn FuncProto.update_this_pointer(mut p: FuncProto, arch: dproto.Architecture) {
+    if !arch.models[p.model.to_u64()].has_this || p.inputs.is_empty() { return }
+    let at = if p.inputs[0].hidden_return { 1u64 } else { 0u64 }
+    if at < p.inputs.len() { p.inputs[at].this_pointer = true }
+}
+
+pub fn action_input_prototype(mut f: dcore.Funcdata, mut proto: FuncProto, arch: dproto.Architecture,
+    high_types: Option<Vec<ParamType>>, mut fake_inputs: Vec<dproto.StorageRange>) fails { PrototypeError } {
+    fake_inputs.clear()
+    if !proto.is_input_locked() {
+        proto.inputs.clear()
+        let model = model_for(proto, arch)?
+        let trials = dproto.ParamActive {}
+        let trial_nodes: Vec<u32> = []
+        for id in f.definition_order() {
+            let node = f.vars[id.to_u64()]
+            if !node.is_input() { continue }
+            let range = from_var(node, arch)
+            if !arch.models[model.to_u64()].possible_input_param(range) { continue }
+            let at = trials.register_trial(range, is_spacebase(arch, range.space))
+            if !node.has_no_descend() { trials.trials[at].mark_active() }
+            trial_nodes.push(id)
+        }
+        proto.resolve_model(trials, arch)?
+        try { arch.models[proto.model.to_u64()].derive_input_map(mut trials)? } catch {
+            _ => fail PrototypeError.InvalidTrial,
+        }
+        for i in 0u64..trials.trials.len() {
+            let trial = trials.trials[i]
+            if !trial.is_used() || (trial.flags & dproto.TRIAL_UNREFERENCED) == 0 { continue }
+            let var = to_var(trial.range, arch)
+            if input_intersection(f, var) {
+                trials.trials[i].mark_no_use()
+            } else {
+                let fresh = f.new_storage(var)
+                trials.trials[i].slot = trial_nodes.len().to_i32() + 1
+                trial_nodes.push(f.set_input_varnode(fresh))
+            }
+        }
+        let used = std.Set.new<u32>()
+        let sorted = f.location_order()
+        for trial in trials.trials {
+            if !trial.is_used() { continue }
+            if trial.slot < 1 || trial.slot.to_u64() > trial_nodes.len() { fail PrototypeError.InvalidTrial }
+            let id = trial_nodes[(trial.slot - 1).to_u64()]
+            if !used.insert(id) { continue }
+            let node = f.vars[id.to_u64()]
+            let range = if (node.flags & dcore.VN_PERSIST) != 0 { disjoint_cover(f, id, sorted, arch) }
+                else { dproto.StorageRange { space: trial.range.space, offset: trial.range.offset, size: node.size.to_i32() } }
+            let datatype = ParamType {}
+            if high_types is .Some(types) {
+                if range.size == node.size.to_i32() {
+                    if id.to_u64() < types.len() { datatype = types[id.to_u64()] }
+                }
+            }
+            proto.inputs.push(ProtoParameter { range: range, datatype: datatype })
+        }
+        if high_types.is_some() { proto.update_this_pointer(arch) }
+    }
+    clear_dead_varnodes(mut f)
+}
+
+const HALT_TYPES: u32 = dcore.OP_HALT | dcore.OP_BADINSTRUCTION | dcore.OP_MISSING |
+    dcore.OP_UNIMPLEMENTED | dcore.OP_NORETURN
+
+fn first_return(f: dcore.Funcdata) -> u32 {
+    let id = f.by_code[dcore.CPUI_RETURN.to_u64()].first
+    while id != dcore.NIL {
+        let op = f.ops[id.to_u64()]
+        if (op.flags & (dcore.OP_DEAD | HALT_TYPES)) == 0 { return id }
+        id = op.code_next
+    }
+    dcore.NIL
+}
+
+pub fn action_output_prototype(f: dcore.Funcdata, mut proto: FuncProto, arch: dproto.Architecture,
+    high_types: Option<Vec<ParamType>>) fails { PrototypeError } {
+    if proto.output.locked && (!proto.output.size_locked || high_types.is_none()) { return }
+    let ret = first_return(f)
+    if ret == dcore.NIL || f.ops[ret.to_u64()].n_ins < 2 {
+        if !proto.output.locked { proto.output = void_parameter() }
+        return
+    }
+    let id = f.input(ret, 1)
+    let range = from_var(f.vars[id.to_u64()], arch)
+    if proto.output.locked && proto.output.range != range { return }
+    let datatype = if high_types is .Some(types) {
+        if id.to_u64() >= types.len() { fail PrototypeError.MissingType }
+        types[id.to_u64()]
+    } else { ParamType {} }
+    if proto.output.locked { proto.output.datatype = datatype }
+    else { proto.output = ProtoParameter { range: range, datatype: datatype } }
+}
+
+pub fn action_normalize_setup(mut proto: FuncProto) {
+    proto.inputs.clear()
+    proto.void_input_locked = false
+    proto.model_locked = false
+    proto.output.locked = false
+    proto.output.size_locked = false
+}

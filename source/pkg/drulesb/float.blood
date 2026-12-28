@@ -1,0 +1,204 @@
+/// Float rules from ruleaction.cc, sign manipulation from typeop.cc and findCondition from block.cc.
+namespace drulesb
+
+priv fn sign_manipulation(mut f: dcore.Funcdata, op: u32) -> u32 {
+    let c = code(f, op)
+    if c != dcore.CPUI_INT_AND && c != dcore.CPUI_INT_XOR { return 0 }
+    let k = arg(f, op, 1)
+    let m = mask(k.size)
+    let abs = c == dcore.CPUI_INT_AND
+    if !is_val(k, if abs { m >> 1 } else { m ^ (m >> 1) }) { return 0 }
+    f.op_remove_input(op, 1)
+    f.op_set_opcode(op, if abs { dcore.CPUI_FLOAT_ABS } else { dcore.CPUI_FLOAT_NEG })
+    1
+}
+
+priv fn float_sign(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let p = f.ops[op.to_u64()]
+    let res = 0u32
+    if p.code != dcore.CPUI_FLOAT_INT2FLOAT {
+        for i in 0u32..p.n_ins {
+            let d = arg(f, op, i).def
+            res |= sign_manipulation(mut f, d)
+        }
+    }
+    if (p.flags & dcore.OP_BOOLOUTPUT) == 0 && p.code != dcore.CPUI_FLOAT_TRUNC {
+        let uses = f.descendants(p.out)
+        for u in uses { res |= sign_manipulation(mut f, u) }
+    }
+    .Ok(res)
+}
+
+priv fn float_cast(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let v = arg(f, op, 0)
+    let c = code(f, v.def)
+    if c != dcore.CPUI_FLOAT_FLOAT2FLOAT && c != dcore.CPUI_FLOAT_INT2FLOAT { return .Ok(0) }
+    let x = f.input(v.def, 0)
+    let a = node(f, x)
+    if a.is_free() { return .Ok(0) }
+    let n = size(f, op)
+    if code(f, op) == dcore.CPUI_FLOAT_FLOAT2FLOAT {
+        if c == dcore.CPUI_FLOAT_INT2FLOAT { f.op_set_opcode(op, c) }
+        else if v.size > n {
+            if n == a.size { f.op_set_opcode(op, dcore.CPUI_COPY) }
+        } else if a.size >= v.size { return .Ok(0) }
+    } else if c != dcore.CPUI_FLOAT_FLOAT2FLOAT { return .Ok(0) }
+    f.op_set_input(op, x, 0)
+    .Ok(1)
+}
+
+priv fn float_comparison(f: dcore.Funcdata, x: u32, d: u32) -> bool {
+    let c = code(f, d)
+    c >= 41 && c <= 59 && f.ops[d.to_u64()].n_ins == 2 &&
+        (drules.equivalent(f, x, f.input(d, 0)) || drules.equivalent(f, x, f.input(d, 1)))
+}
+
+priv fn bool_output(f: dcore.Funcdata, d: u32) -> bool {
+    d != NIL && (f.ops[d.to_u64()].flags & dcore.OP_BOOLOUTPUT) != 0
+}
+
+priv fn skip_not(f: dcore.Funcdata, v: u32) -> u32 {
+    let d = node(f, v).def
+    if code(f, d) == dcore.CPUI_BOOL_NEGATE { arg(f, d, 0).def } else { d }
+}
+
+priv fn back_compare(f: dcore.Funcdata, x: u32, root: u32) -> bool {
+    if !bool_output(f, node(f, root).def) { return false }
+    let d = skip_not(f, root)
+    let c = code(f, d)
+    if c != dcore.CPUI_BOOL_AND && c != dcore.CPUI_BOOL_OR { return float_comparison(f, x, d) }
+    for i in 0u32..2 {
+        let sub = arg(f, d, i).def
+        if bool_output(f, sub) && float_comparison(f, x, sub) { return true }
+    }
+    false
+}
+
+priv fn nan_uses(mut f: dcore.Funcdata, x: u32, v: u32, target: u8, depth: u32) -> u32 {
+    let uses = f.descendants(v)
+    let res = 0u32
+    for u in uses {
+        let c = code(f, u)
+        let slot = f.get_slot(u, v)
+        if slot == NIL { continue }
+        if depth == 0 && c == dcore.CPUI_BOOL_NEGATE {
+            let next = out(f, u)
+            res |= nan_uses(mut f, x, next, dcore.CPUI_BOOL_AND, 1)
+        } else if c == target || c == dcore.CPUI_INT_EQUAL || c == dcore.CPUI_INT_NOTEQUAL {
+            let y = f.input(u, 1 - slot)
+            if back_compare(f, x, y) {
+                if c == target { unary(mut f, u, dcore.CPUI_COPY, y) }
+                else { set_const(mut f, u, slot, 1, if target == dcore.CPUI_BOOL_OR { 0 } else { 1 }) }
+                res = 1
+            } else if c == target && depth < 2 && code(f, skip_not(f, y)) == dcore.CPUI_FLOAT_NAN {
+                let next = out(f, u)
+                res |= nan_uses(mut f, x, next, target, depth + 1)
+            }
+        } else if c == dcore.CPUI_CBRANCH {
+            let p = f.ops[u.to_u64()]
+            let parent = p.parent.to_u64()
+            if f.blocks[parent].succ.len() != 2 { continue }
+            let flip_branch = (p.flags & dcore.OP_BOOLEAN_FLIP) != 0
+            let dir = if (target == dcore.CPUI_BOOL_OR) != flip_branch { 0u64 } else { 1u64 }
+            let branch = f.blocks[parent].succ[dir].to_u64()
+            let last = f.blocks[branch].last
+            if code(f, last) != dcore.CPUI_CBRANCH || f.blocks[branch].succ.len() != 2 { continue }
+            let other = f.blocks[parent].succ[1 - dir]
+            if f.blocks[branch].succ[0] != other && f.blocks[branch].succ[1] != other { continue }
+            if back_compare(f, x, f.input(last, 1)) {
+                set_const(mut f, u, 1, 1, if target == dcore.CPUI_BOOL_OR { 0 } else { 1 })
+                res = 1
+            }
+        }
+    }
+    res
+}
+
+priv fn ignore_nan(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let x = f.input(op, 0)
+    if node(f, x).is_free() { return .Ok(0) }
+    let v = out(f, op)
+    .Ok(nan_uses(mut f, x, v, dcore.CPUI_BOOL_OR, 0))
+}
+
+priv fn preferred_size(n: u32) -> u32 { if n < 4 { 4 } else if n < 8 { 8 } else { n + 1 } }
+
+priv fn unsigned2_float(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let d = arg(f, op, 0).def
+    if code(f, d) != dcore.CPUI_INT_OR { return .Ok(0) }
+    let i = if code(f, arg(f, d, 0).def) == dcore.CPUI_INT_RIGHT { 0u32 } else { 1u32 }
+    let shift = arg(f, d, i).def
+    let and_op = arg(f, d, 1 - i).def
+    if code(f, shift) != dcore.CPUI_INT_RIGHT || !is_val(arg(f, shift, 1), 1) { return .Ok(0) }
+    let x = f.input(shift, 0)
+    if node(f, x).is_free() { return .Ok(0) }
+    if code(f, and_op) == dcore.CPUI_INT_ZEXT { and_op = arg(f, and_op, 0).def }
+    if code(f, and_op) != dcore.CPUI_INT_AND || !is_val(arg(f, and_op, 1), 1) { return .Ok(0) }
+    if f.input(and_op, 0) != x {
+        let sub = arg(f, and_op, 0).def
+        if code(f, sub) != dcore.CPUI_SUBPIECE || arg(f, sub, 1).offset != 0 || f.input(sub, 0) != x { return .Ok(0) }
+    }
+    let v = out(f, op)
+    let uses = f.descendants(v)
+    for u in uses {
+        if code(f, u) != dcore.CPUI_FLOAT_ADD || f.input(u, 0) != v || f.input(u, 1) != v { continue }
+        let n = preferred_size(node(f, x).size)
+        let z = before(mut f, u, dcore.CPUI_INT_ZEXT, n, x, NIL)
+        unary(mut f, u, dcore.CPUI_FLOAT_INT2FLOAT, z)
+        return .Ok(1)
+    }
+    .Ok(0)
+}
+
+priv fn condition(f: dcore.Funcdata, blk: u32, slot: u64) -> Option<(u32, u64)> {
+    if f.blocks[blk.to_u64()].pred.len() != 2 { return .None }
+    let dst = blk
+    let root = f.blocks[blk.to_u64()].pred[slot].to_u64()
+    let other = f.blocks[blk.to_u64()].pred[1 - slot].to_u64()
+    for _ in 0u64..f.blocks.len() {
+        if f.blocks[root].succ.len() == 2 { break }
+        if f.blocks[root].succ.len() != 1 || f.blocks[root].pred.is_empty() { return .None }
+        dst = root.to_u32()
+        root = f.blocks[root].pred[0].to_u64()
+    }
+    if f.blocks[root].succ.len() != 2 { return .None }
+    for _ in 0u64..f.blocks.len() {
+        if other == root {
+            let dir = if f.blocks[root].succ[0] != dst { 1u64 }
+                else if f.blocks[root].succ[1] == dst { slot } else { 0u64 }
+            return .Some((f.blocks[root].last, dir))
+        }
+        if f.blocks[other].succ.len() != 1 || f.blocks[other].pred.is_empty() { return .None }
+        other = f.blocks[other].pred[0].to_u64()
+    }
+    .None
+}
+
+priv fn int2_float_collapse(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    let d = arg(f, op, 0).def
+    if code(f, d) != dcore.CPUI_INT_ZEXT { return .Ok(0) }
+    let x = f.input(d, 0)
+    let v = out(f, op)
+    let phi = f.lone_descend(v)
+    if node(f, x).is_free() || code(f, phi) != dcore.CPUI_MULTIEQUAL || f.ops[phi.to_u64()].n_ins != 2 { return .Ok(0) }
+    let slot = f.get_slot(phi, v)
+    let other = arg(f, phi, 1 - slot).def
+    if code(f, other) != dcore.CPUI_FLOAT_INT2FLOAT || f.input(other, 0) != x { return .Ok(0) }
+    let blk = f.ops[phi.to_u64()].parent
+    let decision = condition(f, blk, slot.to_u64()) ?? return .Ok(0)
+    let br = decision.0
+    if code(f, br) != dcore.CPUI_CBRANCH || (f.ops[br.to_u64()].flags & dcore.OP_BOOLEAN_FLIP) != 0 { return .Ok(0) }
+    let cmp = arg(f, br, 1).def
+    if code(f, cmp) != dcore.CPUI_INT_SLESS { return .Ok(0) }
+    let n = node(f, x).size
+    if is_val(arg(f, cmp, 1), 0) {
+        if f.input(cmp, 0) != x || decision.1 != 1 { return .Ok(0) }
+    } else if !is_val(arg(f, cmp, 0), mask(n)) || f.input(cmp, 1) != x || decision.1 == 1 { return .Ok(0) }
+    f.op_uninsert(phi)
+    f.op_set_opcode(phi, dcore.CPUI_FLOAT_INT2FLOAT)
+    f.op_remove_input(phi, 0)
+    f.op_insert_begin(phi, blk)
+    let z = before(mut f, phi, dcore.CPUI_INT_ZEXT, preferred_size(n), x, NIL)
+    f.op_set_input(phi, z, 0)
+    .Ok(1)
+}

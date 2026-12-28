@@ -1,0 +1,255 @@
+/// TermOrder, AddExpression, functionalEquality from expression.cc. CSE and distribution from funcdata_op.cc.
+namespace drules
+
+fn arg(f: dcore.Funcdata, op: u32, slot: u32) -> dcore.Varnode { f.vars[f.input(op, slot).to_u64()] }
+fn dst(f: dcore.Funcdata, op: u32) -> dcore.Varnode { f.vars[f.ops[op.to_u64()].out.to_u64()] }
+fn code(f: dcore.Funcdata, op: u32) -> u8 { if op == NIL { 0 } else { f.ops[op.to_u64()].code } }
+fn constant(v: dcore.Varnode, value: u64) -> bool { v.is_constant() && v.offset == value }
+fn known(v: dcore.Varnode) -> bool { (v.flags & (dcore.VN_INSERT | dcore.VN_ANNOTATION | dcore.VN_CONSTANT)) != 0 }
+fn put(mut f: dcore.Funcdata, op: u32, slot: u32, size: u32, value: u64) {
+    let v = f.new_constant(size, value)
+    f.op_set_input(op, v, slot)
+}
+fn unary(mut f: dcore.Funcdata, op: u32, opc: u8, v: u32) {
+    while f.ops[op.to_u64()].n_ins > 1 {
+        let slot = f.ops[op.to_u64()].n_ins - 1
+        f.op_remove_input(op, slot)
+    }
+    f.op_set_opcode(op, opc)
+    f.op_set_input(op, v, 0)
+}
+fn copy_const(mut f: dcore.Funcdata, op: u32, size: u32, value: u64) {
+    let v = f.new_constant(size, value)
+    unary(mut f, op, 1, v)
+}
+fn before(mut f: dcore.Funcdata, op: u32, opc: u8, size: u32, x: u32, y: u32) -> u32 {
+    let pc = f.ops[op.to_u64()].seq.pc
+    let id = f.new_op(if y == NIL { 1 } else { 2 }, pc)
+    f.op_set_opcode(id, opc)
+    let v = f.new_unique_out(size, id)
+    f.op_set_input(id, x, 0)
+    if y != NIL { f.op_set_input(id, y, 1) }
+    f.op_insert_before(id, op)
+    v
+}
+fn same(f: dcore.Funcdata, a: u32, b: u32) -> bool {
+    if a == b { return true }
+    let x = f.vars[a.to_u64()]
+    let y = f.vars[b.to_u64()]
+    x.size == y.size && x.is_constant() && constant(y, x.offset)
+}
+
+// A successful match has either no unmatched pair (NIL, NIL), or a single
+// pair that can be replaced by a phi. More than one cannot be pushed.
+fn equality_level(f: dcore.Funcdata, a: u32, b: u32) -> Option<(u32, u32)> {
+    if same(f, a, b) { return .Some((NIL, NIL)) }
+    let x = f.vars[a.to_u64()]
+    let y = f.vars[b.to_u64()]
+    if x.size != y.size || !x.is_written() || !y.is_written() { return .None }
+    let p = f.ops[x.def.to_u64()]
+    let q = f.ops[y.def.to_u64()]
+    if p.code != q.code || p.n_ins != q.n_ins || p.n_ins == 0 || (p.flags & (dcore.OP_MARKER | dcore.OP_CALL)) != 0 { return .None }
+    if p.code == 2 && p.seq.pc != q.seq.pc { return .None }
+    if p.n_ins >= 3 && (p.code != 65 || arg(f, x.def, 2).offset != arg(f, y.def, 2).offset) { return .None }
+    for flip in 0u32..2 {
+        if flip == 1 && (p.flags & dcore.OP_COMMUTATIVE) == 0 { break }
+        let pending = (NIL, NIL)
+        let matched = false
+        let bad = false
+        for i in 0u32..std.num.min(2u32, p.n_ins) {
+            let l = f.input(x.def, i)
+            let r = f.input(y.def, i ^ flip)
+            if same(f, l, r) { matched = true; continue }
+            let u = f.vars[l.to_u64()]
+            let v = f.vars[r.to_u64()]
+            if pending.0 != NIL || u.size != v.size || u.is_free() || v.is_free() { bad = true }
+            pending = (l, r)
+        }
+        if !bad { return .Some(pending) }
+        if matched { return .None }
+    }
+    .None
+}
+pub fn equivalent(f: dcore.Funcdata, a: u32, b: u32) -> bool {
+    if equality_level(f, a, b) is .Some(pair) { return pair.0 == NIL }
+    false
+}
+fn cse_match(f: dcore.Funcdata, a: u32, b: u32) -> bool {
+    if a == NIL || b == NIL { return false }
+    let x = f.ops[a.to_u64()]
+    let y = f.ops[b.to_u64()]
+    if x.code == 1 || x.code != y.code || (x.flags & (dcore.OP_UNARY | dcore.OP_BINARY)) == 0 ||
+        x.n_ins != y.n_ins || dst(f, a).size != dst(f, b).size { return false }
+    for i in 0u32..x.n_ins {
+        if f.input(a, i) == f.input(b, i) { continue }
+        let v = arg(f, a, i)
+        if !v.is_constant() || !constant(arg(f, b, i), v.offset) { return false }
+    }
+    true
+}
+@overflow(wrap)
+fn cse_hash(f: dcore.Funcdata, op: u32) -> u32 {
+    let p = f.ops[op.to_u64()]
+    let hash = (dst(f, op).size << 8) | p.code.to_u32()
+    for i in 0u32..p.n_ins {
+        let v = arg(f, op, i)
+        hash = ((hash << 8) | (hash >> 24)) ^ (if v.is_constant() { v.offset.to_u32() } else { f.input(op, i) })
+    }
+    hash
+}
+fn common_block(f: dcore.Funcdata, a: u32, b: u32) -> u32 {
+    let x = a
+    let y = b
+    while x != y {
+        if x == NIL || y == NIL { return NIL }
+        if x > y { x = f.blocks[x.to_u64()].idom } else { y = f.blocks[y.to_u64()].idom }
+    }
+    x
+}
+fn select_cse(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
+    if f.heritage_pass == 0 { return .Ok(0) }
+    let list: Vec<(u32, u32)> = []
+    for id in f.descendants(f.input(op, 0)) {
+        if code(f, id) != code(f, op) { continue }
+        let h = cse_hash(f, id)
+        if h != 0 { list.push((h, id)) }
+    }
+    list.sort_by { a, b => a.0.cmp(b.0) }
+    let result = 0u32
+    for i in 1u64..list.len() {
+        if list[i - 1].0 != list[i].0 { continue }
+        let a = list[i - 1].1
+        let b = list[i].1
+        let p = f.ops[a.to_u64()]
+        let q = f.ops[b.to_u64()]
+        if ((p.flags | q.flags) & dcore.OP_DEAD) != 0 || !cse_match(f, a, b) { continue }
+        if !f.is_heritaged(p.out) || !f.is_heritaged(q.out) { continue }
+        let block = common_block(f, p.parent, q.parent)
+        if block == NIL { return .Err(.Record) }
+        let replace = if p.parent == q.parent { if p.seq.order < q.seq.order { a } else { b } }
+            else if block == p.parent { a } else if block == q.parent { b } else {
+                let pc = f.blocks[block.to_u64()].stop
+                let id = f.new_op(p.n_ins, pc)
+                f.op_set_opcode(id, p.code)
+                let v = dst(f, a)
+                let _ = f.new_varnode_out(v.size, v.space, v.offset, id)
+                for j in 0u32..p.n_ins {
+                    let vn = f.input(a, j)
+                    f.op_set_input(id, vn, j)
+                }
+                f.op_insert_end(id, block)
+                id
+            }
+        let out = f.ops[replace.to_u64()].out
+        if replace != a { f.total_replace(p.out, out); f.op_destroy(a) }
+        if replace != b { f.total_replace(q.out, out); f.op_destroy(b) }
+        result = 1
+    }
+    .Ok(result)
+}
+
+@derive(Copy)
+struct Edge { op: u32, slot: u32, mult: u32, vn: u32, base: u32, coeff: u64 }
+
+fn terms(f: dcore.Funcdata, root: u32) -> Vec<Edge> {
+    let stack: Vec<(u32, u32)> = [(root, NIL)]
+    let result: Vec<Edge> = []
+    while !stack.is_empty() {
+        let item = stack[stack.len() - 1]
+        stack.truncate(stack.len() - 1)
+        for i in 0u32..2 {
+            let id = f.input(item.0, i)
+            let def = f.vars[id.to_u64()].def
+            let base = id
+            let coeff = 1u64
+            if code(f, def) == 32 && arg(f, def, 1).is_constant() {
+                base = f.input(def, 0)
+                coeff = arg(f, def, 1).offset
+            }
+            if def != NIL && f.lone_descend(id) != NIL {
+                if code(f, def) == 19 { stack.push((def, item.1)); continue }
+                let add = f.vars[base.to_u64()].def
+                if base != id && code(f, add) == 19 && f.lone_descend(base) != NIL {
+                    stack.push((add, def))
+                    continue
+                }
+            }
+            result.push(Edge { op: item.0, slot: i, mult: item.1, vn: id, base: base, coeff: coeff })
+        }
+    }
+    result.sort_by { a, b =>
+        let x = f.vars[a.base.to_u64()]
+        let y = f.vars[b.base.to_u64()]
+        let ca = f.vars[a.vn.to_u64()].is_constant()
+        let cb = f.vars[b.vn.to_u64()].is_constant()
+        if ca && cb { Ordering.Equal } else if ca { Ordering.Greater } else if cb { Ordering.Less }
+        else { x.space.cmp(y.space).then(x.offset.cmp(y.offset)) }
+    }
+    move result
+}
+
+@overflow(wrap)
+fn distribute(mut f: dcore.Funcdata, op: u32) -> u32 {
+    let add = arg(f, op, 0).def
+    let size = dst(f, op).size
+    let c = arg(f, op, 1).offset
+    for i in 0u32..2 { let v = arg(f, add, i); if v.is_free() && !v.is_constant() { return 0 } }
+    let inputs: Vec<u32> = []
+    for i in 0u32..2 {
+        let v = arg(f, add, i)
+        if v.is_constant() { inputs.push(f.new_constant(size, (c * v.offset) & dcore.calc_mask(size))) }
+        else {
+            let base = f.input(add, i)
+            let k = f.new_constant(size, c)
+            inputs.push(before(mut f, op, 32, size, base, k))
+        }
+    }
+    f.op_set_input(op, inputs[0], 0)
+    f.op_set_input(op, inputs[1], 1)
+    f.op_set_opcode(op, 19)
+    1
+}
+
+@overflow(wrap)
+fn collect_terms(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
+    if code(f, f.lone_descend(f.ops[op.to_u64()].out)) == 19 { return .Ok(0) }
+    let order = terms(f, op)
+    let first = 0u64
+    let total = 0u64
+    let last = order.len()
+    let count = 0u32
+    for i in 0u64..order.len() {
+        let e = order[i]
+        let v = f.vars[e.vn.to_u64()]
+        if v.is_constant() {
+            if e.mult == NIL && v.offset != 0 {
+                if count == 0 { last = i }
+                total += v.offset
+                count += 1
+            }
+            continue
+        }
+        if i > 0 && order[first].base == e.base {
+            let prev = order[first]
+            if prev.mult != NIL { return .Ok(distribute(mut f, prev.mult)) }
+            if e.mult != NIL { return .Ok(distribute(mut f, e.mult)) }
+            let size = f.vars[e.base.to_u64()].size
+            let c = (prev.coeff + e.coeff) & dcore.calc_mask(size)
+            let coeff = f.new_constant(size, c)
+            put(mut f, prev.op, prev.slot, size, 0)
+            let value = if c == 0 { coeff } else { before(mut f, e.op, 32, size, e.base, coeff) }
+            f.op_set_input(e.op, value, e.slot)
+            return .Ok(1)
+        }
+        first = i
+    }
+    if count < 2 { return .Ok(0) }
+    let t = order[last]
+    let size = f.vars[t.vn.to_u64()].size
+    for j in (last + 1)..order.len() {
+        let e = order[j]
+        if e.mult == NIL { put(mut f, e.op, e.slot, size, 0) }
+    }
+    put(mut f, t.op, t.slot, size, total & dcore.calc_mask(size))
+    .Ok(1)
+}

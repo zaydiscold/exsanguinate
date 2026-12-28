@@ -1,0 +1,195 @@
+/// Input and canonical raw state for the single-rule action.cc judge.
+namespace drules
+
+fn print_node(f: dcore.Funcdata, id: u32, mut out: std.bytes.Bytes) {
+    if id == NIL { out.push_str("-"); return }
+    let v = f.vars[id.to_u64()]
+    if v.space == dcore.IOP_SPACE { out.push_str("j"); out.push_u64(f.ops[v.offset].seq.time.to_u64()); return }
+    out.push_str(if v.is_constant() { "c" } else if v.is_input() { "i" } else if v.is_written() { "u" } else { "f" })
+    out.push_u64(v.size.to_u64())
+    out.push_str(":")
+    out.push_u64(v.offset)
+    if v.is_written() { out.push_str("/"); out.push_u64(f.ops[v.def.to_u64()].seq.time.to_u64()) }
+    if (v.flags & (dcore.VN_AUTOLIVE_HOLD | dcore.VN_ADDRFORCE)) != 0 { out.push_str("!") }
+}
+
+fn collapsible(f: dcore.Funcdata, id: u32) -> bool {
+    let p = f.ops[id.to_u64()]
+    if (p.flags & dcore.OP_NOCOLLAPSE) != 0 || p.out == NIL || p.n_ins == 0 || f.vars[p.out.to_u64()].size > 8 { return false }
+    for j in 0u32..p.n_ins { if !f.vars[f.input(id, j).to_u64()].is_constant() { return false } }
+    true
+}
+
+pub fn dump(f: dcore.Funcdata, mut out: std.bytes.Bytes) {
+    for b in 0u64..f.blocks.len() {
+        out.push_str(" B")
+        out.push_u64(b)
+        for s in f.blocks[b].succ { out.push_str(">"); out.push_u64(s.to_u64()) }
+        let id = f.blocks[b].first
+        while id != NIL {
+            let p = f.ops[id.to_u64()]
+            out.push_str(" ")
+            out.push_u64(p.seq.pc)
+            out.push_str(":")
+            out.push_u64(p.seq.time.to_u64())
+            out.push_str(":")
+            out.push_u64(p.code.to_u64())
+            if (p.addl & dcore.OA_IS_CPOOL_TRANSFORMED) != 0 { out.push_str("^") }
+            if (p.flags & dcore.OP_BOOLEAN_FLIP) != 0 { out.push_str("~") }
+            if collapsible(f, id) { out.push_str("*") }
+            out.push_str(" ")
+            print_node(f, p.out, mut out)
+            for j in 0u32..p.n_ins {
+                out.push_str(",")
+                print_node(f, f.input(id, j), mut out)
+            }
+            id = p.next
+        }
+    }
+}
+
+struct Reader { fields: Vec<str>, at: u64 = 1 }
+
+fn Reader.number(mut r: Reader) -> u64 fails { Unsupported } {
+    if r.at >= r.fields.len() { fail Unsupported.Record }
+    let v = std.num.parse_u64(r.fields[r.at]) ?? fail Unsupported.Record
+    r.at += 1
+    v
+}
+
+fn Reader.small(mut r: Reader) -> u32 fails { Unsupported } {
+    let n = r.number()?
+    if n > 0xFFFF_FFFF { fail Unsupported.Record }
+    n.to_u32()
+}
+
+fn Reader.graph(mut r: Reader, mode: u32) -> dcore.Funcdata fails { Unsupported } {
+    let f = dcore.Funcdata.new(0, 1, 2)
+    if (mode & 4) == 0 { f.heritage_pass = 1 }
+    let n = r.small()?
+    let edges = r.small()?
+    if n == 0 || n > 1024 { fail Unsupported.Record }
+    for b in 0u64..n.to_u64() { let _ = f.new_block(b * 256, b * 256 + 255) }
+    for _ in 0u32..edges {
+        let a = r.small()?
+        let b = r.small()?
+        if a >= n || b >= n { fail Unsupported.Record }
+        f.add_edge(a, b)
+    }
+    f.dominators()
+    let vars: Vec<u32> = []
+    let masks = false
+    while r.at < r.fields.len() {
+        let tag = r.at
+        r.at += 1
+        match r.fields[tag] {
+            "T" => {
+                let index = r.small()?
+                let count = r.small()?
+                if index.to_u64() >= f.ops.len() || count == 0 || count > 4096 || code(f, index) != 6 { fail Unsupported.Record }
+                let addresses: Vec<u64> = []
+                for _ in 0u32..count { addresses.push(r.number()?) }
+                f.tables.push(dcore.JumpTable { op: index, addresses: move addresses, labelled: true })
+            },
+            "J" => {
+                let index = r.number()?
+                if index >= f.ops.len() { fail Unsupported.Record }
+                vars.push(f.new_varnode(8, dcore.IOP_SPACE, index))
+            },
+            "C" | "I" | "F" => {
+                let size = r.small()?
+                let offset = r.number()?
+                let v = if r.fields[tag] == "C" { f.new_constant(size, offset) } else { f.new_varnode(size, f.unique_space, offset) }
+                if r.fields[tag] == "I" { v = f.set_input_varnode(v) }
+                vars.push(v)
+            },
+            "O" => {
+                let b = r.small()?
+                let pc = r.number()?
+                let code = r.small()?
+                let size = r.small()?
+                let hold = r.small()?
+                let count = r.small()?
+                if b >= n || code == 0 || code >= dcore.CPUI_MAX.to_u32() || code == 45 || count > 1024 { fail Unsupported.Record }
+                let op = f.new_op(count, pc)
+                f.op_set_opcode(op, code.to_u8())
+                if (hold & 4) != 0 { f.ops[op.to_u64()].addl |= dcore.OA_IS_CPOOL_TRANSFORMED }
+                if (hold & 2) != 0 { f.ops[op.to_u64()].flags |= dcore.OP_BOOLEAN_FLIP }
+                for j in 0u32..count {
+                    let index = r.number()?
+                    if index >= vars.len() { fail Unsupported.Record }
+                    f.op_set_input(op, vars[index], j)
+                }
+                if size > 0 {
+                    let v = f.new_unique_out(size, op)
+                    if (hold & 1) != 0 { f.vars[v.to_u64()].flags |= dcore.VN_AUTOLIVE_HOLD }
+                    vars.push(v)
+                }
+                f.op_insert_end(op, b)
+            },
+            "M" => {
+                for v in vars {
+                    f.vars[v.to_u64()].nzmask = r.number()?
+                    f.vars[v.to_u64()].consume = r.number()?
+                }
+                masks = true
+                if r.at != r.fields.len() { fail Unsupported.Record }
+            },
+            _ => fail Unsupported.Record,
+        }
+    }
+    if (mode & 3) != 0 && !masks { fail Unsupported.Record }
+    if (mode & 8) != 0 {
+        for id in f.location_order() {
+            let v = f.vars[id.to_u64()]
+            if v.space != f.unique_space || (!v.is_input() && !v.is_written()) { continue }
+            let loc = sleigh.Var { space: v.space, offset: v.offset, size: v.size }
+            f.heritage_ranges.push(dcore.LocationPass { loc: loc, pass: 0 })
+        }
+    }
+    move f
+}
+
+pub fn judge_case(line: str, find: fn(str) -> Option<Rule>, mut out: std.bytes.Bytes) fails { Unsupported } {
+    let r = Reader { fields: line.split(" ") }
+    let rule = find(r.fields[0]) ?? fail Unsupported.UnknownRule
+    let mode = r.small()?
+    let brk = r.small()?
+    let f = r.graph(mode)?
+    let a = Action.new(.Pool, REPEAT)
+    rule.stats.breaks = brk & 12
+    a.stats.breaks = brk >> 4
+    a.pool.add_rule(move rule)
+    a.pool.trace = true
+    let ctl = Control {}
+    let res = a.perform(mut f, mut ctl)?
+    while res < 0 {
+        a.pool.events.push_str("P|")
+        res = a.perform(mut f, mut ctl)?
+    }
+    out.push_bytes(a.pool.events.view_of())
+    let s = a.pool.rules[0].stats
+    out.push_str("Z$res:${s.tests}:${s.applied}:${a.stats.tests}:${a.stats.applied}")
+    dump(f, mut out)
+    out.push_str("\n")
+}
+
+pub fn judge_main(find: fn(str) -> Option<Rule>) -> u8 needs { std.sys.Stdio } {
+    try {
+        let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
+        let out = std.bytes.Bytes.new()
+        for line in input.lines() {
+            if line.is_empty() { continue }
+            judge_case(line, find, mut out)?
+            if out.len() > 65536 { std.sys.Stdio.write_out(out)?; out.clear() }
+        }
+        std.sys.Stdio.write_out(out)?
+        0
+    } catch {
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln(kind.message()); 2 },
+        std.Malformed { .. } => 2,
+        err => { std.sys.Stdio.eprintln("${err}"); 1 },
+    }
+}
+
+pub fn main() -> u8 { provide { std.sys.SystemStdio } { judge_main(lookup) } }

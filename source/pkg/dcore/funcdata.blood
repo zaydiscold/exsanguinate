@@ -69,6 +69,7 @@ pub struct BlockBasic {
 
 pub struct Funcdata {
     pub entry: u64
+    pub big: bool = false
     pub code_space: u32
     pub unique_space: u32
     pub unique_base: u64 = 0x10000000
@@ -80,6 +81,9 @@ pub struct Funcdata {
     pub load_guards: Vec<LoadGuard>
     pub store_guards: Vec<LoadGuard>
     load_copies: Vec<u32>
+    pub heritage_ranges: Vec<LocationPass>
+    pub restart_pending: bool = false
+    seen_dead: Vec<u32>
     pub deadcode_delays: Vec<(u32, u32)>
     pub blocks: Vec<BlockBasic>
     pub alive: OpList
@@ -87,6 +91,9 @@ pub struct Funcdata {
     pub by_code: Vec<OpList>
     pub effects: Vec<CallEffect>
     pub kill_outputs: bool = false
+    pub output_recovered: bool = false
+    pub return_bytes_consumed: u32 = 0
+    pub input_bytes_consumed: Vec<(u32, u32, u32)>
     pub return_address: Option<sleigh.Var> = .None
     pub tables: Vec<JumpTable>
     pub calls: Vec<CallSpec>
@@ -105,7 +112,7 @@ pub struct Funcdata {
 pub fn Funcdata.new(entry: u64, code_space: u32, unique_space: u32) -> Funcdata {
     Funcdata {
         entry: entry, code_space: code_space, unique_space: unique_space,
-        input_starts: [], load_guards: [], store_guards: [], load_copies: [], deadcode_delays: [],
+        input_bytes_consumed: [], input_starts: [], heritage_ranges: [], seen_dead: [], load_guards: [], store_guards: [], load_copies: [], deadcode_delays: [],
         vars: [], ops: [], uses: [], inputs: [], blocks: [], alive: OpList {}, dead: OpList {},
         calls: [], effects: [], tables: [], readonly: [], fixups: [], joins: [], tracked: [], symbols: [], call_returns: [],
         stack_pointer: sleigh.Var { space: NIL, size: 0, offset: 0 },

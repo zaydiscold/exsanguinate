@@ -1,0 +1,254 @@
+/// Ghidra typeop.cc and type.cc. Slot -1 denotes the defining side.
+namespace dinfer
+
+fn node(f: dcore.Funcdata, op: u32, slot: i32) -> u32 {
+    if slot < 0 { output(f, op) } else { f.input(op, slot.to_u32()) }
+}
+
+fn local_meta(opc: u8, slot: i32) -> dtypes.Meta {
+    if slot < 0 {
+        return match opc {
+            11 | 12 | 13 | 14 | 15 | 16 | 21 | 22 | 23 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 46 => .Bool,
+            17 | 25 | 26 | 27 | 28 | 30 | 33 | 35 => .Uint,
+            18 | 19 | 20 | 24 | 29 | 31 | 32 | 34 | 36 | 56 | 65 | 66 | 71 | 72 | 73 => .Int,
+            47 | 48 | 49 | 50 | 51 | 52 | 53 | 54 | 55 | 57 | 58 | 59 => .Float,
+            _ => .Unknown,
+        }
+    }
+    match opc {
+        5 | 37 | 38 | 39 | 40 => .Bool,
+        15 | 16 | 17 | 21 | 25 | 26 | 27 | 28 | 30 | 33 | 35 => .Uint,
+        11 | 12 | 13 | 14 | 18 | 19 | 20 | 22 | 23 | 24 | 29 | 31 | 32 | 34 | 36 | 54 | 65 | 66 | 68 => .Int,
+        41 | 42 | 43 | 44 | 46 | 47 | 48 | 49 | 50 | 51 | 52 | 53 | 55 | 56 | 57 | 58 | 59 => .Float,
+        70 | 71 => if slot == 0 { .Unknown } else { .Int },
+        _ => .Unknown,
+    }
+}
+
+pub fn Types.local(mut t: Types, f: dcore.Funcdata, op: u32, slot: i32) -> u32 fails { dtypes.TypeError } {
+    let opc = code(f, op)
+    let vn = node(f, op, slot)
+    if vn == NIL { return NIL }
+    let width = f.vars[vn.to_u64()].size.to_i32()
+    if ((opc == 5 || opc == 8) && slot == 0) || (opc == 61 && slot == 1) {
+        let ct = t.factory.get_type_code()?
+        let sp = if opc == 5 { f.vars[vn.to_u64()].space } else { f.code_space }
+        let info = t.spaces.lookup(sp) ?? Space {}
+        return t.factory.get_type_pointer(arg(f, op, 0).size.to_i32(), ct, info.word)?
+    }
+    if opc == 7 || opc == 8 || opc == 9 {
+        if t.calls.get_view(op) is .Some(proto) {
+            let id = if slot < 0 { proto.output }
+                else if slot > 0 && slot.to_u64() <= proto.inputs.len() { proto.inputs[slot.to_u64() - 1] }
+                else { NIL }
+            if id != NIL && t.factory.get(id).meta != .Void &&
+                (opc != 7 || slot < 0 || t.factory.get(id).size <= width) { return id }
+        }
+    }
+    if opc == 10 && slot > 0 && t.return_type != NIL && t.factory.get(t.return_type).size == width { return t.return_type }
+    if opc >= 29 && opc <= 31 && slot == 1 { return t.factory.get_base_no_char(width, .Int)? }
+    if opc == 68 && slot == -1 && t.pool_types.lookup(op) is .Some(id) { return id }
+    t.factory.get_base(width, local_meta(opc, slot))?
+}
+
+pub fn Types.exact_piece(mut t: Types, id: u32, offset: i32, size: i32) -> u32 fails { dtypes.TypeError } {
+    let ct = id
+    let off = offset.to_i64()
+    let last = NIL
+    let prev = offset
+    while ct != NIL && t.factory.get(ct).size.to_i64() >= size.to_i64() + off {
+        if t.factory.get(ct).size == size { return ct }
+        if t.factory.get(ct).meta == .Union { return t.factory.get_type_partial_union(ct, off.to_i32(), size)? }
+        last = ct
+        prev = off.to_i32()
+        let c = t.factory.get_sub_type(ct, off)?
+        ct = c.type_id
+        off = c.offset
+    }
+    if last != NIL {
+        let m = t.factory.get(last).meta
+        if m == .Struct || m == .Array { return t.factory.get_type_partial_struct(last, prev, size)? }
+        if t.factory.get(last).kind == .Enum { return t.factory.get_type_partial_enum(last, prev, size)? }
+    }
+    NIL
+}
+
+fn Types.to_pointer(mut t: Types, ct: u32, size: i32, word: u32) -> u32 fails { dtypes.TypeError } {
+    let inner = ct
+    let m = t.factory.get(ct).meta
+    if m == .Ptr {
+        let width = t.factory.get(ct).size
+        inner = t.factory.get_base(width, .Unknown)?
+    } else if m == .PartialStruct {
+        inner = t.factory.strip(ct)
+        let parent = t.factory.get(ct).parent
+        if t.factory.get(parent).meta == .Array {
+            let el = t.factory.get(parent).component
+            if t.factory.get(el).meta != .Unknown && t.factory.get(ct).offset % t.factory.get(el).align_size == 0 { inner = el }
+        }
+    }
+    t.factory.get_type_pointer(size, inner, word)?
+}
+
+fn Types.from_pointer(mut t: Types, ct: u32, size: i32) -> u32 fails { dtypes.TypeError } {
+    if t.factory.get(ct).meta != .Ptr { return NIL }
+    let el = t.factory.get(ct).component
+    if t.factory.get(el).has(dtypes.VARIABLE_LENGTH) { return NIL }
+    if t.factory.get(el).size == size { return el }
+    if t.factory.get(ct).kind == .PointerRel {
+        let parent = t.factory.get(ct).parent
+        let off = t.factory.get(ct).offset
+        let part = t.exact_piece(parent, off, size)?
+        if part != NIL && t.factory.get(part).has(dtypes.ENUM) { return part }
+    } else if t.factory.get(el).kind == .Enum { return t.factory.get_type_partial_enum(el, 0, size)? }
+    NIL
+}
+
+fn Types.unknown_ptr(mut t: Types, size: i32, word: u32) -> u32 fails { dtypes.TypeError } {
+    let ct = t.factory.get_base(1, .Unknown)?
+    t.factory.get_type_pointer(size, ct, word)?
+}
+
+@overflow(wrap)
+fn Types.add_pointer(mut t: Types, f: dcore.Funcdata, op: u32, slot: i32, ct: u32) -> u32 fails { dtypes.TypeError } {
+    let opc = code(f, op)
+    if slot < 0 || (opc != 19 && slot != 0) { return NIL }
+    let other = f.input(op, 1 - slot.to_u32())
+    let v = f.vars[other.to_u64()]
+    let align = t.factory.get(t.factory.get(ct).component).align_size.to_u64()
+    let word = t.factory.get(ct).word_size
+    let off = v.offset
+    let pass = false
+    if opc == 65 {
+        let k = arg(f, op, 2).offset
+        if v.is_constant() { off = (off * k) & dcore.calc_mask(v.size) }
+        else if align != 0 && k % align != 0 { return NIL }
+        else { pass = true }
+    } else if opc == 19 {
+        if v.is_constant() {
+            if t.factory.get(t.temp[other.to_u64()]).meta == .Ptr { return NIL }
+        } else if code(f, v.def) == 32 {
+            let k = arg(f, v.def, 1)
+            if k.is_constant() && (k.offset == dcore.calc_mask(k.size) || (align != 0 && k.offset % align != 0)) { return NIL }
+            pass = true
+        } else if align == 1 { pass = true }
+        else { return NIL }
+    }
+    let ptr = ct
+    if !pass {
+        let bytes = off.to_i64() * word.to_i64()
+        let parent = NIL
+        let parent_off: i64 = 0
+        loop {
+            let dc = t.factory.down_chain(ptr, bytes, opc != 66)?
+            if dc.parent != NIL { parent = dc.parent; parent_off = dc.parent_offset }
+            ptr = dc.pointer
+            bytes = dc.offset
+            if ptr == NIL || bytes == 0 { break }
+        }
+        if parent != NIL {
+            let el = if ptr == NIL { t.factory.get_base(1, .Unknown)? } else { t.factory.get(ptr).component }
+            ptr = t.factory.get_type_pointer_rel_ephemeral(parent, el, parent_off.to_i32())?
+        }
+        if ptr == NIL { return if off == 0 { ct } else { NIL } }
+    }
+    if base(arg(f, op, slot.to_u32())) && t.factory.get(t.factory.get(ptr).component).meta == .Spacebase {
+        let size = t.factory.get(ptr).size
+        return t.unknown_ptr(size, word)?
+    }
+    ptr
+}
+
+fn float_sign(f: dcore.Funcdata, op: u32) -> u8 {
+    let v = arg(f, op, 1)
+    let mask = dcore.calc_mask(v.size)
+    if v.is_constant() {
+        if code(f, op) == 27 && v.offset == mask >> 1 { return dcore.CPUI_FLOAT_ABS }
+        if code(f, op) == 26 && v.offset == (mask ^ (mask >> 1)) { return dcore.CPUI_FLOAT_NEG }
+    }
+    dcore.CPUI_MAX
+}
+
+fn byte_offset(f: dcore.Funcdata, op: u32, slot: i32, big: bool) -> i64 {
+    if code(f, op) == 62 {
+        if (slot == 0) == big { return 0 }
+        return arg(f, op, 1 - slot.to_u32()).size.to_i64()
+    }
+    let lsb = arg(f, op, 1).offset.to_i64()
+    if big { arg(f, op, 0).size.to_i64() - f.vars[output(f, op).to_u64()].size.to_i64() - lsb } else { lsb }
+}
+
+pub fn Types.propagate_type(mut t: Types, f: dcore.Funcdata, op: u32, src: i32, dst: i32, ct: u32) -> u32 fails { dtypes.TypeError } {
+    if src == dst { return NIL }
+    let opc = code(f, op)
+    let v = f.vars[node(f, op, src).to_u64()]
+    let w = f.vars[node(f, op, dst).to_u64()]
+    let m = t.factory.get(ct).meta
+    let size = w.size.to_i32()
+    let width = t.factory.get(ct).size
+    let word = t.factory.organization.word_size
+    match opc {
+        1 | 60 | 61 => {
+            if src >= 0 && dst >= 0 { return NIL }
+            if opc == 61 && (src == 1 || dst == 1 || (f.ops[op.to_u64()].flags & dcore.OP_INDIRECT_CREATION) != 0) { return NIL }
+        },
+        2 | 3 => {
+            if src == 0 || dst == 0 || base(v) { return NIL }
+            if src == -1 || src == 2 {
+                let units = t.space(f, op).word
+                return t.to_pointer(ct, size, units)?
+            }
+            return t.from_pointer(ct, size)?
+        },
+        11 | 12 | 13 | 14 | 15 | 16 => {
+            if src < 0 || dst < 0 { return NIL }
+            if opc == 13 || opc == 14 { return if m == .Int { ct } else { NIL } }
+            if !base(v) && t.factory.get(ct).kind == .PointerRel && !w.is_constant() &&
+                t.factory.get(t.factory.get(ct).parent).meta == .Struct && t.factory.get(ct).offset >= 0 {
+                let units = t.factory.get(ct).word_size
+                return t.unknown_ptr(width, units)?
+            }
+        },
+        19 | 65 | 66 => {
+            if opc == 19 && (m == .Int || m == .Uint) && dst == 1 && w.is_constant() { return ct }
+            if m != .Ptr || dst != -1 { return NIL }
+            return t.add_pointer(f, op, src, ct)?
+        },
+        26 | 27 | 28 => {
+            if !t.factory.get(ct).has(dtypes.ENUM) && (m != .Float || float_sign(f, op) == dcore.CPUI_MAX) { return NIL }
+        },
+        62 | 63 => {
+            let near = t.factory.organization.pointer_size
+            let far = t.factory.organization.alt_pointer_size
+            if far != 0 && m == .Ptr && (opc == 62 || (src == -1 && dst == 0)) {
+                let low = if opc == 62 { 1i32 } else { 0i32 }
+                if opc == 63 && arg(f, op, 1).offset != 0 { return NIL }
+                if (src == low && dst == -1 && width == near && size == far) ||
+                    (dst == low && src == -1 && width == far && size == near && opc == 62) ||
+                    (opc == 63 && width == near && size == far) { return t.factory.resize_pointer(ct, size)? }
+                return NIL
+            }
+            if (opc == 62 && src != -1) || (opc == 63 && (src != 0 || dst != -1)) { return NIL }
+            let off = byte_offset(f, op, dst, t.factory.organization.big_endian)
+            let part = ct
+            if opc == 63 && (m == .Union || m == .PartialUnion) {
+                part = t.resolutions.lookup(flow_key(op, 1)) ?? fail dtypes.TypeError.MissingFlowResolver
+            }
+            while part != NIL && (off != 0 || t.factory.get(part).size != size) {
+                let child = t.factory.get_sub_type(part, off)?
+                off = child.offset
+                part = child.type_id
+            }
+            return part
+        },
+        67 => {
+            if src == 0 || src == 1 || dst == 0 || dst == 1 || base(v) || m != .Ptr { return NIL }
+            return t.factory.resize_pointer(ct, size)?
+        },
+        69 => return if src == 0 && dst == -1 && code(f, v.def) == 68 { ct } else { NIL },
+        _ => return NIL,
+    }
+    if base(v) { t.unknown_ptr(width, word)? } else { ct }
+}
+
+fn flow_key(op: u32, slot: i32) -> u64 { (op.to_u64() << 32) | (slot + 1).to_u64() }

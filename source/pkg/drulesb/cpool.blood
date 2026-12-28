@@ -1,0 +1,40 @@
+/// RuleTransformCpool from ruleaction.cc and CPoolRecord from cpool.hh.
+namespace drulesb
+
+/// The architecture supplies a resolved record and a constructor for typed constants.
+/// An absent record denotes a failed lookup, including an empty constant pool.
+@derive(Copy)
+pub struct PoolRecord {
+    pub tag: u32
+    pub value: u64 = 0
+    pub type_id: u32 = NIL
+}
+
+pub fn transform_record(mut f: dcore.Funcdata, op: u32, record: Option<PoolRecord>,
+        typed_constant: Option<fn(mut dcore.Funcdata, u32, u64, u32) -> u32>) -> Result<u32, drules.Unsupported> {
+    let p = f.ops[op.to_u64()]
+    if (p.addl & dcore.OA_IS_CPOOL_TRANSFORMED) != 0 { return .Ok(0) }
+    if record is .Some(rec) {
+        if rec.tag == 0 {
+            let make = typed_constant ?? return .Err(.Types)
+            let n = size(f, op)
+            let v = make(mut f, n, rec.value & mask(n), rec.type_id)
+            while f.ops[op.to_u64()].n_ins > 1 {
+                let last = f.ops[op.to_u64()].n_ins - 1
+                f.op_remove_input(op, last)
+            }
+            f.op_set_opcode(op, dcore.CPUI_COPY)
+            f.op_set_input(op, v, 0)
+        } else {
+            if rec.tag == 6 { f.ops[op.to_u64()].flags |= dcore.OP_CALCULATED_BOOL }
+            let k = f.new_constant(4, rec.tag.to_u64())
+            f.op_insert_input(op, k, p.n_ins)
+        }
+    }
+    f.ops[op.to_u64()].addl |= dcore.OA_IS_CPOOL_TRANSFORMED
+    .Ok(1)
+}
+
+priv fn transform_cpool(mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+    transform_record(mut f, op, .None, .None)
+}

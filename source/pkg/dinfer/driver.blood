@@ -1,0 +1,202 @@
+/// Ghidra ruleaction.cc and typeop.cc. Typed extension of drules/driver.blood.
+namespace dinfer
+
+struct Reader { fields: Vec<str>, at: u64 = 1 }
+
+fn Reader.number(mut r: Reader) -> u64 fails { drules.Unsupported } {
+    if r.at >= r.fields.len() { fail drules.Unsupported.Record }
+    let v = std.num.parse_u64(r.fields[r.at]) ?? fail drules.Unsupported.Record
+    r.at += 1
+    v
+}
+
+fn Reader.small(mut r: Reader) -> u32 fails { drules.Unsupported } {
+    let n = r.number()?
+    if n > 0xFFFF_FFFF { fail drules.Unsupported.Record }
+    n.to_u32()
+}
+
+fn Reader.graph(mut r: Reader, mode: u32) -> (dcore.Funcdata, Vec<u32>) fails { drules.Unsupported } {
+    let f = dcore.Funcdata.new(0, 1, 2)
+    if (mode & 4) == 0 { f.heritage_pass = 1 }
+    let n = r.small()?
+    let edges = r.small()?
+    if n == 0 || n > 1024 { fail drules.Unsupported.Record }
+    for b in 0u64..n.to_u64() { let _ = f.new_block(b * 256, b * 256 + 255) }
+    for _ in 0u32..edges {
+        let a = r.small()?
+        let b = r.small()?
+        if a >= n || b >= n { fail drules.Unsupported.Record }
+        f.add_edge(a, b)
+    }
+    f.dominators()
+    let vars: Vec<u32> = []
+    while r.at < r.fields.len() {
+        let tag = r.at
+        r.at += 1
+        match r.fields[tag] {
+            "J" => {
+                let index = r.number()?
+                if index >= f.ops.len() { fail drules.Unsupported.Record }
+                vars.push(f.new_varnode(8, dcore.IOP_SPACE, index))
+            },
+            "C" | "I" | "F" => {
+                let size = r.small()?
+                let offset = r.number()?
+                let v = if r.fields[tag] == "C" { f.new_constant(size, offset) } else { f.new_varnode(size, f.unique_space, offset) }
+                if r.fields[tag] == "I" { v = f.set_input_varnode(v) }
+                vars.push(v)
+            },
+            "O" => {
+                let b = r.small()?
+                let pc = r.number()?
+                let code = r.small()?
+                let size = r.small()?
+                let hold = r.small()?
+                let count = r.small()?
+                if b >= n || code == 0 || code >= dcore.CPUI_MAX.to_u32() || code == 45 || count > 1024 { fail drules.Unsupported.Record }
+                let op = f.new_op(count, pc)
+                f.op_set_opcode(op, code.to_u8())
+                if (hold & 2) != 0 { f.ops[op.to_u64()].flags |= dcore.OP_BOOLEAN_FLIP }
+                for j in 0u32..count {
+                    let index = r.number()?
+                    if index >= vars.len() { fail drules.Unsupported.Record }
+                    f.op_set_input(op, vars[index], j)
+                }
+                if size > 0 {
+                    let v = f.new_unique_out(size, op)
+                    if (hold & 1) != 0 { f.vars[v.to_u64()].flags |= dcore.VN_AUTOLIVE_HOLD }
+                    vars.push(v)
+                }
+                f.op_insert_end(op, b)
+            },
+            "M" => break,
+            _ => fail drules.Unsupported.Record,
+        }
+    }
+    (move f, move vars)
+}
+
+fn Reader.datatype(mut r: Reader, mut dt: dtypes.TypeFactory) -> u32 fails { drules.Unsupported, dtypes.TypeError } {
+    let meta = r.small()?
+    let size = r.small()?.to_i32()
+    match meta {
+        9 => {
+            let word = r.small()?
+            let inner = r.datatype(mut dt)?
+            dt.get_type_pointer(size, inner, word)?
+        },
+        7 => {
+            let inner = r.datatype(mut dt)?
+            dt.get_type_array(size, inner)?
+        },
+        3 | 4 => {
+            let union_type = meta == 3
+            let name = if union_type { "Choice$size" } else { "Pair$size" }
+            let prior = dt.find_by_name(name)
+            if prior != NIL { return prior }
+            let id = if union_type { dt.get_type_union(name)? } else { dt.get_type_struct(name)? }
+            let field = if union_type { size } else { size / 2 }
+            let off = if union_type { 0i32 } else { field }
+            let a = dt.get_base(field, .Int)?
+            let b = dt.get_base(field, .Uint)?
+            dt.set_fields(id, [dtypes.TypeField { name: "a", type_id: a, offset: 0 },
+                dtypes.TypeField { name: "b", type_id: b, offset: off, ident: if union_type { 1 } else { off } }],
+                size, field, 0)?
+            id
+        },
+        _ => {
+            let m: dtypes.Meta = match meta {
+                10 => .Float, 12 => .Bool, 13 => .Uint, 14 => .Int, 15 => .Unknown,
+                _ => fail drules.Unsupported.Types,
+            }
+            dt.get_base(size, m)?
+        },
+    }
+}
+
+fn print_type(dt: dtypes.TypeFactory, id: u32, mut out: std.bytes.Bytes) {
+    if id == NIL { out.push_str("-"); return }
+    let ty = dt.get(id)
+    out.push_str("${ty.meta.order()}.${ty.size}")
+    if ty.meta == .Ptr { out.push_str(".${ty.word_size}") }
+    if ty.meta == .Ptr || ty.meta == .Array { out.push_str("."); print_type(dt, ty.component, mut out) }
+    if ty.kind == .PointerRel { out.push_str("@${ty.offset}."); print_type(dt, ty.parent, mut out) }
+}
+
+fn state(f: dcore.Funcdata, t: Types, mut out: std.bytes.Bytes) {
+    drules.dump(f, mut out)
+    out.push_str("|")
+    for b in f.blocks {
+        let op = b.first
+        while op != NIL {
+            let p = f.ops[op.to_u64()]
+            let flags = ((p.addl & dcore.OA_STOP_TYPE_PROPAGATION) >> 6) | (p.addl & dcore.OA_SPECIAL_PRINT) |
+                ((p.flags & dcore.OP_PTRFLOW) >> 28)
+            out.push_u64(flags.to_u64())
+            for j in 0u32..(p.n_ins + 1) {
+                let id = if j == 0 { p.out } else { f.input(op, j - 1) }
+                if id == NIL { continue }
+                let v = f.vars[id.to_u64()]
+                let bits = ((v.addl & dcore.VA_STACK_STORE) >> 8) | ((v.addl & dcore.VA_PTRFLOW) >> 4) |
+                    ((v.flags & dcore.VN_TYPELOCK) >> 6)
+                out.push_str(",$bits/")
+                print_type(t.factory, t.current[id.to_u64()], mut out)
+            }
+            out.push_str("|")
+            op = p.next
+        }
+    }
+}
+
+fn typed_case(line: str, mut out: std.bytes.Bytes) fails { drules.Unsupported, dtypes.TypeError } {
+    let r = Reader { fields: line.split(" ") }
+    let index = r.small()?
+    let mode = r.small()?
+    let (f, vars) = r.graph(mode)?
+    let t = Types.new(dtypes.TypeFactory.new(dtypes.DataOrganization {}))
+    t.sync(f)?
+    while r.at < r.fields.len() {
+        let n = r.number()?
+        let id = vars[n]
+        let lock = r.small()?
+        let ty = r.datatype(mut t.factory)?
+        t.current[id.to_u64()] = ty
+        if lock != 0 { f.vars[id.to_u64()].flags |= dcore.VN_TYPELOCK }
+    }
+    if r.fields[0] == "ActionInferTypes" {
+        for _ in 0u32..8 {
+            let _ = t.infer(mut f)?
+            for v in vars { print_type(t.factory, t.current[v.to_u64()], mut out); out.push_str(",") }
+            out.push_str(if t.exceeded { "1|" } else { "0|" })
+        }
+        out.push_str("\n")
+        return
+    }
+    let result = t.apply_rule(mut f, r.fields[0], index)?
+    t.sync(f)?
+    out.push_str("A$index:$result")
+    state(f, t, mut out)
+    out.push_str("\n")
+}
+
+fn typed_judge() -> u8 needs { std.sys.Stdio } {
+    try {
+        let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
+        let out = std.bytes.Bytes.new()
+        for line in input.lines() {
+            if line.is_empty() { continue }
+            if line.starts_with("T ") { typed_case(line[2..line.len()].clone(), mut out)? }
+            else { drules.judge_case(line, lookup, mut out)? }
+            if out.len() > 65536 { std.sys.Stdio.write_out(out)?; out.clear() }
+        }
+        std.sys.Stdio.write_out(out)?
+        0
+    } catch {
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln(kind.message()); 2 },
+        std.Malformed { .. } => 2,
+        _ => { std.sys.Stdio.eprintln("invalid typed graph"); 1 },
+    }
+}
+
+pub fn main() -> u8 { provide { std.sys.SystemStdio } { typed_judge() } }
