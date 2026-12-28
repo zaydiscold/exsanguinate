@@ -2,7 +2,7 @@
 namespace dcall
 
 @derive(Copy)
-struct GuardRange { node: u32, range: drange.CircleRange, guard: JumpGuard }
+struct GuardRange { node: u32, read: u32, range: drange.CircleRange, guard: JumpGuard }
 
 fn input_facts(f: dcore.Funcdata, op: u32) -> Vec<drange.RangeInput> {
     let inputs: Vec<drange.RangeInput> = []
@@ -44,8 +44,8 @@ fn model_guards(f: dcore.Funcdata, switch_block: u32, flipped: Vec<u32>) -> Vec<
         let guard = JumpGuard { branch: parent.last, indirect_path: actual }
         let node = f.input(parent.last, 1)
         let range = drange.CircleRange.boolean((slot != 0) != flip)
-        result.push(GuardRange { node: node, range: range, guard: guard })
-        for _ in 0u32..3 {
+        result.push(GuardRange { node: node, read: parent.last, range: range, guard: guard })
+        for _ in 0u32..2 {
             let v = f.vars[node.to_u64()]
             if !v.is_written() { break }
             let code = f.ops[v.def.to_u64()].code
@@ -53,7 +53,7 @@ fn model_guards(f: dcore.Funcdata, switch_block: u32, flipped: Vec<u32>) -> Vec<
             let .Some(pulled) = range.pull_back(code.to_u64(), inputs.view_of(), v.size.to_i64(), true) else { break }
             if range.is_empty() { break }
             node = pulled.input
-            result.push(GuardRange { node: node, range: range, guard: guard })
+            result.push(GuardRange { node: node, read: v.def, range: range, guard: guard })
         }
     }
     move result
@@ -117,6 +117,7 @@ pub fn discover_jump_model(f: dcore.Funcdata, branch: u32, flipped_blocks: Vec<u
         let v = f.vars[node.to_u64()]
         if !v.is_written() { break }
         let p = f.ops[v.def.to_u64()]
+        if (p.flags & (dcore.OP_MARKER | dcore.OP_CALL)) != 0 { break }
         let next = dcore.NIL
         let ptradd = p.code == dcore.CPUI_PTRADD
         for slot in 0u32..p.n_ins {
@@ -142,8 +143,13 @@ pub fn discover_jump_model(f: dcore.Funcdata, branch: u32, flipped_blocks: Vec<u
         if !range.get_next(mut value) { break }
     }
     let selected: Vec<JumpGuard> = []
+    let reads: Vec<u32> = []
     for entry in guards {
-        if entry.node == normal { selected.push(entry.guard) }
+        if entry.node == normal {
+            selected.push(entry.guard)
+            reads.push(entry.read)
+        }
     }
-    JumpModel { normal: normal, path: move steps, values: move table, guards: move selected }
+    JumpModel { normal: normal, path: move steps, values: move table, guards: move selected,
+        guard_reads: move reads }
 }

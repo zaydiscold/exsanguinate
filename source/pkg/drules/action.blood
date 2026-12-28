@@ -41,6 +41,19 @@ pub fn Rule.new(name: str, move codes: Vec<u8>, apply: fn(mut dcore.Funcdata, u3
     Rule { name: name.clone(), codes: move codes, apply: apply, stats: Stats {} }
 }
 
+/// Dispatch through function-specific analysis state when rules need it.
+pub trait RuleContext {
+    fn dispatch(mut context: Self, rule: Rule, mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported>
+}
+
+struct Plain {}
+impl RuleContext for Plain {
+    fn dispatch(mut _context: Plain, rule: Rule, mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
+        let run = rule.apply
+        run(mut f, op)
+    }
+}
+
 pub struct ActionPool {
     pub rules: Vec<Rule>
     perop: Vec<Vec<u32>>
@@ -88,7 +101,7 @@ fn ActionPool.insert_new(mut p: ActionPool, f: dcore.Funcdata, from: u64) {
     }
 }
 
-fn ActionPool.apply(mut p: ActionPool, mut f: dcore.Funcdata, resume: bool, mut count: u32) -> bool fails { Unsupported } {
+fn ActionPool.apply<C: RuleContext>(mut p: ActionPool, mut f: dcore.Funcdata, resume: bool, mut count: u32, mut context: C) -> bool fails { Unsupported } {
     if !resume {
         p.pos = 0
         p.index = 0
@@ -108,9 +121,8 @@ fn ActionPool.apply(mut p: ActionPool, mut f: dcore.Funcdata, resume: bool, mut 
                 p.index += 1
                 if p.rules[r].disabled { continue }
                 p.rules[r].stats.tests += 1
-                let run = p.rules[r].apply
                 let before = f.ops.len()
-                let res = match run(mut f, id) {
+                let res = match context.dispatch(p.rules[r], mut f, id) {
                     .Ok(n) => n,
                     .Err(e) => {
                         if p.detailed { p.events.push_str("U${p.rules[r].name}@${f.ops[i].seq.time}") }
@@ -179,13 +191,13 @@ pub fn Action.reset(mut a: Action) {
     for i in 0u64..a.children.len() { a.children[i].reset() }
 }
 
-fn Action.group(mut a: Action, mut f: dcore.Funcdata, mut ctl: Control) -> bool fails { Unsupported } {
+fn Action.group<C: RuleContext>(mut a: Action, mut f: dcore.Funcdata, mut ctl: Control, mut context: C) -> bool fails { Unsupported } {
     if a.restarts == NIL { return true }
     loop {
         if a.status != .Mid { a.cursor = 0 }
         while a.cursor < a.children.len() {
             let pos = a.cursor
-            let n = a.children[pos].perform(mut f, mut ctl)?
+            let n = a.children[pos].perform_with(mut f, mut ctl, mut context)?
             if n < 0 { return false }
             a.cursor += 1
             if n > 0 {
@@ -212,6 +224,12 @@ fn Action.group(mut a: Action, mut f: dcore.Funcdata, mut ctl: Control) -> bool 
 }
 
 pub fn Action.perform(mut a: Action, mut f: dcore.Funcdata, mut ctl: Control) -> i64 fails { Unsupported } {
+    let plain = Plain {}
+    a.perform_with(mut f, mut ctl, mut plain)?
+}
+
+pub fn Action.perform_with<C: RuleContext>(mut a: Action, mut f: dcore.Funcdata, mut ctl: Control, mut context: C)
+    -> i64 fails { Unsupported } {
     loop {
         if a.status == .End { return 0 }
         if a.status == .Start {
@@ -227,8 +245,8 @@ pub fn Action.perform(mut a: Action, mut f: dcore.Funcdata, mut ctl: Control) ->
             let mid = a.status == .Mid
             if !mid { a.last = a.count }
             let done = match a.kind {
-                .Pool => a.pool.apply(mut f, mid, mut a.count)?,
-                .Group | .RestartGroup => a.group(mut f, mut ctl)?,
+                .Pool => a.pool.apply(mut f, mid, mut a.count, mut context)?,
+                .Group | .RestartGroup => a.group(mut f, mut ctl, mut context)?,
                 .Leaf => {
                     let run = a.run ?? fail Unsupported.UnknownRule
                     let n = match run(mut f, mut ctl) { .Ok(n) => n, .Err(e) => fail e }

@@ -1,0 +1,209 @@
+/// Read the checkpoint before ActionStartCleanUp. No high variables or print tokens.
+namespace dfinal
+
+pub struct Detail {
+    pub scope: Vec<str> = []
+    pub format: u32 = 0
+    pub equate: Option<u64> = .None
+    pub skip: bool = false
+}
+
+pub struct Context {
+    pub formats: Vec<u32> = []
+    pub strings: Vec<dflow.InternalString> = []
+    pub symbols: Vec<Detail> = []
+    pub labels: Vec<Vec<Vec<u64>>> = []
+    pub basics: Vec<dprint.Block> = []
+    pub annotations: Vec<str> = []
+    pub literals: Vec<u32> = []
+    pub calls: Vec<dprint.Operation> = []
+    pub comments: Vec<(u64,str)> = []
+    pub fields: Map<u64,u32> = Map.new()
+    pub void_id: u32 = NIL
+}
+
+fn Reader.names(mut r: Reader) -> Vec<str> fails { dmerge.MergeError } {
+    let n = r.number()?
+    let names: Vec<str> = []
+    for _ in 0..n { names.push(r.string()?) }
+    names
+}
+
+fn Reader.param(mut r: Reader) -> dcall.ProtoParameter fails { dmerge.MergeError } {
+    let p = dcall.ProtoParameter {}
+    p.datatype.identity = r.number()? + 1
+    p.locked = r.small()? != 0
+    p.size_locked = r.small()? != 0
+    p.range.space = r.small()?
+    p.range.offset = r.number()?
+    p.range.size = r.small()?.to_i32()
+    p
+}
+
+fn Reader.extra(mut r: Reader, mut f: dcore.Funcdata, mut state: dpool.State, mut arch: dproto.Architecture,
+    mut p: dprint.PrintInput, mut c: Context, mut t: dinfer.Types, mut proto: dcall.FuncProto,
+    mut s: dmerge.ScopeLocal) fails { dmerge.MergeError } {
+    p.analyze_for_loops = r.small()? != 0
+    p.name = r.string()?
+    p.scope = r.names()?
+    let model = r.string()?
+    proto.model = arch.unknown_model(model)
+    if r.small()? != 0 { p.convention = model.clone() }
+    proto.varargs = r.small()? != 0
+    let locked = r.small()? != 0
+    proto.output = r.param()?
+    let count = r.number()?
+    proto.void_input_locked = locked && count == 0
+    for _ in 0..count { proto.inputs.push(r.param()?) }
+    c.void_id = r.small()?
+    let n = r.number()?
+    for _ in 0..n {
+        let id = r.number()?
+        let detail = Detail {}
+        detail.scope = r.names()?
+        detail.format = r.small()?
+        if r.small()? != 0 { detail.equate = .Some(r.number()?) }
+        detail.skip = r.small()? != 0
+        while c.symbols.len() <= id { c.symbols.push(Detail {}) }
+        c.symbols[id] = move detail
+        let k = r.number()?
+        for j in 0..k {
+            let _ = r.small()?
+            let v = r.small()?
+            if v != NIL && j < s.symbols[id].entries.len() { s.symbols[id].entries[j].dynamic_vn = v }
+        }
+    }
+    for i in 0..f.blocks.len() {
+        state.control_flow.flags.push(r.small()?)
+        f.blocks[i].succ = r.list()?
+        let b = dprint.Block { kind: 1 }
+        b.shortcut = r.string()?
+        b.address = r.string()?
+        b.label = r.string()?
+        c.basics.push(move b)
+        let labels: Vec<Vec<u64>> = []
+        if r.small()? != 0 {
+            let slot = r.small()?
+            if slot != NIL { state.defaults.push((f.blocks[i].last,slot)) }
+            for _ in f.blocks[i].succ {
+                let k = r.number()?
+                let values: Vec<u64> = []
+                for _ in 0..k { values.push(r.number()?) }
+                labels.push(move values)
+            }
+        }
+        c.labels.push(move labels)
+    }
+    for i in 0..f.vars.len() {
+        f.vars[i].addl = r.small()?
+        f.vars[i].nzmask = r.number()?
+        if f.vars[i].flags & dcore.VN_ANNOTATION != 0 { c.annotations.push(r.string()?) }
+        else { c.annotations.push("") }
+        if r.small()? != 0 {
+            c.literals.push(p.strings.len().to_u32())
+            let data = dprint.StringData { truncated: r.small()? != 0 }
+            let k = r.number()?
+            for _ in 0..k { data.utf8.push(r.small()?.to_u8()) }
+            p.strings.push(move data)
+        } else { c.literals.push(NIL) }
+    }
+    for i in 0..f.ops.len() {
+        let code = f.ops[i].code
+        let op = dprint.Operation {}
+        if code == dcore.CPUI_LOAD || code == dcore.CPUI_STORE {
+            let v = f.input(i.to_u32(),0)
+            f.vars[v.to_u64()].offset = r.number()?
+        }
+        if code == dcore.CPUI_CALL || code == dcore.CPUI_CALLIND {
+            op.target = r.string()?
+            op.address = r.string()?
+            op.scope = r.names()?
+            let output = r.small()?
+            t.calls.insert(i.to_u32(),dtypes.Prototype { output, inputs: r.list()? })
+        }
+        if code == dcore.CPUI_CALLOTHER { op.display = r.small()?; op.target = r.string()? }
+        c.calls.push(move op)
+    }
+    loop {
+        let op = r.number()?
+        if op == NIL.to_u64() { break }
+        let key = (op << 32) | r.number()?
+        t.resolutions.insert(key,r.small()?)
+        c.fields.insert(key,r.small()?)
+    }
+    loop {
+        let kind = r.small()?
+        if kind == 0 { break }
+        let pc = r.number()?
+        let text = r.string()?
+        if kind & 40 != 0 { p.headers.push(move text) }
+        else if kind & 18 != 0 { c.comments.push((pc,move text)) }
+    }
+}
+
+@overflow(wrap)
+fn Reader.factory(mut r: Reader, s: dmerge.ScopeLocal, m: dmerge.Merge, mut dt: dtypes.TypeFactory, mut c: Context, mut step: str)
+    fails { dmerge.MergeError, dtypes.TypeError } {
+    let kinds: [dtypes.Meta; 18] = [
+        .PartialUnion, .PartialStruct, .PartialEnum, .Union, .Struct, .EnumInt, .EnumUint,
+        .Array, .PtrRel, .Ptr, .Float, .Code, .Bool, .Uint, .Int, .Unknown, .Spacebase, .Void,
+    ]
+    for i in 0..s.types.len() {
+        let info = s.types[i]
+        let meta = kinds[info.meta.to_u64()]
+        let kind: dtypes.Kind = match meta {
+            .PartialStruct => .PartialStruct, .PartialUnion => .PartialUnion, .PartialEnum => .PartialEnum,
+            .Struct => .Struct, .Union => .Union, .EnumInt | .EnumUint => .Enum, .Ptr => .Pointer,
+            .PtrRel => .PointerRel, .Array => .Array, .Code => .Code, .Spacebase => .Spacebase,
+            .Void => .Void, _ => .Base,
+        }
+        let t = dtypes.Datatype.new(kind,meta,info.size.to_i32())
+        t.name = r.string()?
+        t.display_name = r.string()?
+        t.id = r.number()?
+        t.alignment = r.small()?.to_i32()
+        t.submeta = r.small()?.to_u8()
+        c.formats.push(r.small()?)
+        let enum_parent = r.small()?
+        if enum_parent != NIL { t.kind = .PartialEnum; t.parent = enum_parent; t.offset = r.small()?.to_i32() }
+        if meta == .Spacebase { t.space = r.small()? }
+        t.align_size = info.align.to_i32()
+        t.flags = r.small()?
+        if t.flags & dtypes.ENUM != 0 && enum_parent == NIL { t.kind = .Enum }
+        if t.flags & dtypes.ASCII != 0 { t.kind = .Char }
+        t.typedef_imm = r.small()?
+        t.word_size = r.small()?
+        let parent = r.small()?
+        if parent != NIL { t.parent = parent; t.kind = .PointerRel; t.offset = r.small()?.to_i32() }
+        if meta == .PartialStruct || meta == .PartialUnion {
+            t.parent = info.child
+            t.offset = info.offset.to_i32()
+        } else { t.component = info.child }
+        if m.stripped[i] != i.to_u32() { t.stripped = m.stripped[i] }
+        t.count = r.small()?.to_i32()
+        let fields = r.number()?
+        for _ in 0..fields {
+            let name = r.string()?
+            let type_id = r.small()?
+            let offset = r.small()?.to_i32()
+            t.fields.push(dtypes.TypeField { name, type_id, offset, ident: r.small()?.to_i32() })
+        }
+        let values = r.number()?
+        for _ in 0..values {
+            let value = r.number()?
+            t.values.push(dtypes.Enumerator { value, name: r.string()? })
+        }
+        if r.small()? != 0 {
+            let output = r.small()?
+            let flags = r.small()?
+            t.prototype = .Some(dtypes.Prototype { output, flags, inputs: r.list()? })
+        }
+        if meta == .Spacebase && t.id == 0 { t.id = i+1 }
+        step = "load type $i ${t.name}"
+        let prev = dt.find_add(move t)?
+        if prev != i.to_u32() { step = "duplicate type ${meta.xml_name()} ${info.child}"; fail dmerge.MergeError.InvalidType }
+        step = "read type"
+    }
+    dt.cache_core_types()
+    if r.at < r.line.len { fail dmerge.MergeError.InvalidRecord }
+}

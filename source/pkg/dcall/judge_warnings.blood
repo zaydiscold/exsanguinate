@@ -1,0 +1,53 @@
+/// Function comments in the ActionPrototypeWarnings judge.
+namespace dcall
+
+fn Reader.text_record(mut r: Reader) -> str fails { JudgeError } {
+    let n = r.number()?
+    let bytes = std.bytes.Bytes.new()
+    for _ in 0u64..n {
+        let byte = r.number()?
+        if byte > 255 { fail JudgeError.Record }
+        bytes.push_byte(byte.to_u8())
+    }
+    bytes.to_str() ?? fail JudgeError.Record
+}
+
+fn Reader.warning_flags(mut r: Reader, mut proto: FuncProto) fails { JudgeError } {
+    proto.input_error = r.small()? != 0
+    proto.output_error = r.small()? != 0
+    proto.custom_storage = r.small()? != 0
+}
+
+fn Reader.prototype_diagnostics(mut r: Reader, mut proto: FuncProto, arch: dproto.Architecture,
+    entry: u64, mut out: std.bytes.Bytes) fails { JudgeError } {
+    r.warning_flags(mut proto)?
+    let prefix = if r.small()? != 0 { "WARNING (jumptable): " } else { "WARNING: " }
+    let calls: Vec<FuncCallSpecs> = []
+    let count = r.number()?
+    for _ in 0u64..count {
+        let call_proto = FuncProto {}
+        r.warning_flags(mut call_proto)?
+        let offset = r.number()?
+        let name = r.text_record()?
+        let callee = if name.len() == 0 { dcore.NIL } else { 0u32 }
+        calls.push(FuncCallSpecs { op: dcore.NIL, entry: .Some(offset), name: move name, callee: callee,
+            prototype: move call_proto })
+    }
+    let overrides: Vec<str> = []
+    let count = r.number()?
+    for _ in 0u64..count { overrides.push(r.text_record()?) }
+    let messages: Vec<str> = []
+    let count = r.number()?
+    for _ in 0u64..count { messages.push(r.text_record()?) }
+    let warnings: Vec<PrototypeWarning> = []
+    action_prototype_warnings(proto, calls, arch, overrides, mut warnings)
+    for warning in warnings {
+        let body = warning.message
+        let address = if warning.header { entry } else { warning.address ?? 0 }
+        let kind = if warning.header { "32" } else { "16" }
+        let message = "${kind}:${address}:${prefix}${body}"
+        if !messages.contains(message) { messages.push(move message) }
+    }
+    messages.sort()
+    for message in messages { out.push_str(" W"); out.push_str(message) }
+}

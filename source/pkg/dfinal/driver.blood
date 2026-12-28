@@ -1,0 +1,127 @@
+namespace dfinal
+
+fn replay(line: str, mut arch: dproto.Architecture, mut step: str) -> str fails { dmerge.MergeError, dtypes.TypeError,
+    dprint.PrintError, dblocks.Error, dcall.PrototypeError, drules.Unsupported } {
+    let r = Reader { line: line.clone() }
+    let option = r.small()?
+    let decimal = option == 1
+    let stage = r.small()?
+    let code = r.small()?
+    let unique = r.small()?
+    let f = dcore.Funcdata.new(0,code,unique)
+    let m = dmerge.Merge {}
+    r.graph(mut f,mut m,stage)?
+    f.big = m.big
+    let entries = r.variables(mut f)?
+    let s = dmerge.ScopeLocal {}
+    r.scope(mut f,m,mut s)?
+    r.datatypes(mut m)?
+    s.stripped = m.stripped.clone()
+    let state = dpool.State.new()
+    state.max_implied_ref = m.max_ref
+    let p = dprint.PrintInput { decimal, big_endian: f.big }
+    p.int_size = r.small()?
+    p.long_size = r.small()?
+    let char_size = r.small()?.to_i32()
+    let wchar_size = r.small()?.to_i32()
+    let pointer_size = r.small()?.to_i32()
+    let t = dinfer.Types.new(dtypes.TypeFactory.new(dtypes.DataOrganization {
+        char_size, wchar_size, pointer_size, int_size: p.int_size.to_i32(), long_size: p.long_size.to_i32(), big_endian: f.big }))
+    for i in 0..s.spaces.len() {
+        let sp = s.spaces[i]
+        t.spaces.insert(i.to_u32(),dinfer.Space { word: sp.word.to_u32(), address_size: sp.bytes })
+    }
+    let c = Context {}
+    let proto = dcall.FuncProto {}
+    step = "metadata"
+    r.extra(mut f,mut state,mut arch,mut p,mut c,mut t,mut proto,mut s)?
+    step = "types"
+    r.factory(s,m,mut t.factory,mut c,mut step)?
+    for n in m.nodes { t.current.push(n.type_id) }
+    t.temp = t.current.clone()
+    // The checkpoint includes edge flips from the preceding structure pass.
+    // Restore edge order before rebuilding that pass when no tree was serialized.
+    for i in 0..f.blocks.len() {
+        if f.blocks[i].succ.len() != 2 || state.control_flow.flags[i] & dblocks.FLIP == 0 { continue }
+        let last = f.blocks[i].last
+        if last == NIL || f.ops[last.to_u64()].code != dcore.CPUI_CBRANCH { continue }
+        let dst = f.blocks[i].succ[0]
+        f.blocks[i].succ[0] = f.blocks[i].succ[1]
+        f.blocks[i].succ[1] = dst
+        f.ops[last.to_u64()].flags ^= dcore.OP_BOOLEAN_FLIP | dcore.OP_FALLTHRU_TRUE
+        state.control_flow.flags[i] ^= dblocks.FLIP
+    }
+    finish(mut f,mut state,mut t,mut m,mut s,mut proto,arch,mut c,mut p,mut step)?
+    step = "printer"
+    if option == 2 { return trace(p,s,t,f) }
+    try { dprint.doc_function(p)? } catch { err => "ERROR printer $err" }
+
+}
+
+fn run(mut arch: dproto.Architecture) -> u8 needs { std.sys.Stdio } {
+    let bytes = std.sys.Stdio.read_all_bytes(std.u64.MAX) ?? return 1
+    let input = bytes.to_str() ?? return 1
+    let output = std.bytes.Bytes.new()
+    for line in input.lines() {
+        if line.is_empty() { continue }
+        let step = "graph"
+        let text = try { replay(line,mut arch,mut step)? } catch { _ => "ERROR $step" }
+        for i in 0..text.len() { output.push_hex(text.byte(i).to_u64(), 2, .Lower) }
+        output.push_byte(10)
+    }
+    std.sys.Stdio.write_out(output.view_of()) ?? return 1
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let arch = dproto.Architecture {}
+        if args.len() >= 3 {
+            let sla = std.sys.Fs.read(args[0]) ?? return 2
+            let pspec = std.sys.Fs.read(args[1]) ?? return 2
+            let cspec = std.sys.Fs.read(args[2]) ?? return 2
+            let language = sleigh.Language.read(sla.view_of()) ?? return 2
+            let truncations: Vec<dproto.SpaceTruncation> = []
+            let i = 3u64
+            while i + 1 < args.len() {
+                let size = std.num.parse_i64(args[i + 1]) ?? return 2
+                truncations.push(dproto.SpaceTruncation { name: args[i].clone(), address_size: size.to_i32() })
+                i += 2
+            }
+            arch = dproto.Architecture.read_with_truncations(language, pspec.view_of(), cspec.view_of(),
+                truncations) ?? return 2
+        }
+        run(mut arch)
+    }
+}
+
+fn trace(p: dprint.PrintInput, s: dmerge.ScopeLocal, t: dinfer.Types, f: dcore.Funcdata) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..p.types.len() {
+        let x = p.types[i]
+        if x.meta == .Int || x.meta == .Uint || x.meta == .Unknown || x.meta == .Void { continue }
+        out.push_str("T$i ${x.meta.xml_name()} ${x.name} ${x.component} ${x.flags} \n")
+    }
+    for i in 0..s.symbols.len() {
+        let x = s.symbols[i]
+        if x.removed || x.entries.is_empty() { continue }
+        let e = x.entries[0]
+        out.push_str("S$i ${x.name} ${x.type_id} ${e.space}:${e.offset} v${e.dynamic_vn} cat${x.category}\n")
+    }
+    for i in 0..p.ops.len() {
+        let x = p.ops[i]
+        if x.code == 0 { continue }
+        out.push_str("O$i ${x.code}#${x.field} ")
+        trace_v(mut out,x.out,t,f)
+        for y in x.inputs { trace_v(mut out,y,t,f) }
+        out.push_byte(10)
+    }
+    out.into_str_lossy()
+}
+
+fn trace_v(mut out: std.bytes.Bytes, y: dprint.Value, t: dinfer.Types, f: dcore.Funcdata) {
+    if y.id == NIL { out.push_str("- "); return }
+    let i = y.id.to_u64()
+    out.push_str("v$i=${y.type_id}/${y.high_type}/${t.current[i]}.${y.symbol.name}#${y.field}:${y.flags} ")
+}

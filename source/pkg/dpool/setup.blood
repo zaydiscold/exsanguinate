@@ -1,0 +1,90 @@
+/// External directives from ifacedecomp.cc and address properties from database.cc.
+namespace dpool
+
+pub fn apply_directive(mut f: dcore.Funcdata, mut arch: dproto.Architecture, directive: str)
+    fails { drules.Unsupported } {
+    let parts = directive.split(":")
+    if parts.len() != 4 { fail drules.Unsupported.Record }
+    let off = std.num.parse_u64(parts[2]) ?? fail drules.Unsupported.Record
+    let size = std.num.parse_u64(parts[3]) ?? fail drules.Unsupported.Record
+    if size == 0 || size - 1 > std.u64.MAX - off { fail drules.Unsupported.Record }
+    match parts[0] {
+        "volatile" => {
+            let sp = arch.space_index(parts[1])
+            if sp == dcore.NIL { fail drules.Unsupported.AddressSpace }
+            arch.volatile_ranges.push(dproto.ScopeRange { space: sp, first: off, last: off + (size - 1) })
+        },
+        "stackret" => {
+            if size > std.u32.MAX.to_u64() { fail drules.Unsupported.Record }
+            let k = for i in 0u64..f.symbols.len() {
+                if f.symbols[i].name == parts[1] { break i }
+            } else { fail drules.Unsupported.Prototype }
+            f.symbols[k].output = .Some(sleigh.Var { space: dcore.STACK_SPACE, offset: off, size: size.to_u32() })
+        },
+        _ => fail drules.Unsupported.Record,
+    }
+}
+
+fn in_scope(v: dcore.Varnode, ranges: Vec<dproto.ScopeRange>) -> bool {
+    for r in ranges {
+        if v.space == r.space && v.offset >= r.first && v.offset <= r.last &&
+            v.size.to_u64() - 1 <= r.last - v.offset { return true }
+    }
+    false
+}
+
+fn State.map_storage(s: State, mut f: dcore.Funcdata) {
+    for i in 0u64..f.vars.len() {
+        let v = f.vars[i]
+        if v.gone || v.size == 0 || v.is_constant() || (v.flags & dcore.VN_ANNOTATION) != 0 { continue }
+        let unmapped = v.is_written() && (f.ops[v.def.to_u64()].addl & dcore.OA_STORE_UNMAPPED) != 0
+        let flags = 0u32
+        if v.space != f.code_space && in_scope(v, s.arch.global_ranges) {
+            flags |= dcore.VN_PERSIST | dcore.VN_ADDRTIED | dcore.VN_MAPPED
+        }
+        if in_scope(v, s.arch.volatile_ranges) { flags |= dcore.VN_VOLATIL }
+        if flags == 0 && !unmapped { continue }
+        f.vars[i].flags |= flags
+        let loc = sleigh.Var { space: v.space, offset: v.offset, size: v.size }
+        let recorded = for (old, _) in f.storage_properties {
+            if old.space == loc.space && old.offset == loc.offset && old.size == loc.size { break true }
+        } else { false }
+        if !recorded { f.storage_properties.push((loc, flags)) }
+    }
+}
+
+/// IfcParseLine and IfcMapaddress install declarations before stack alias analysis.
+fn State.declarations(mut s: State, commands: [str]) fails { dtypes.TypeError } {
+    s.types.factory.init_sleigh_core()?
+    for cmd in commands {
+        if cmd.starts_with("decl ") {
+            let line = cmd.strip_prefix("decl ") ?? fail dtypes.TypeError.InvalidType
+            let declaration = s.types.factory.parse_declaration(line)?
+            if declaration.kind == .Extern { s.declarations.push(move declaration) }
+        } else if cmd.starts_with("ptr ") {
+            let w = cmd.split(" ")
+            if w.len() != 5 || w[3] != "offset" { fail dtypes.TypeError.InvalidType }
+            let parent = s.types.factory.find_by_name(w[2])
+            let offset = (std.num.parse_u64(w[4]) ?? fail dtypes.TypeError.InvalidType).to_i32()
+            if parent == dcore.NIL || offset <= 0 { fail dtypes.TypeError.InvalidType }
+            let target = s.types.factory.get_ptr_to_from_parent(parent, offset)?
+            let sp = s.arch.spaces[s.arch.data_space.to_u64()]
+            let _ = s.types.factory.get_type_pointer_rel(sp.address_size, parent, target, sp.word_size.to_u32(), offset, w[1])?
+        } else if cmd.starts_with("map ") {
+            let record = cmd.strip_prefix("map ") ?? fail dtypes.TypeError.InvalidType
+            let words = record.split(" ")
+            if words.len() < 3 { fail dtypes.TypeError.InvalidType }
+            let offset = std.num.parse_u64(words[1]) ?? fail dtypes.TypeError.InvalidType
+            let text = record.strip_prefix("${words[0]} ${words[1]} ") ?? fail dtypes.TypeError.InvalidType
+            let param = s.types.factory.parse_type(text)?
+            let size = s.types.factory.get(param.type_id).size.to_u32()
+            let global = words[0] == "r"
+            let space = if global { s.arch.data_space } else { dcore.STACK_SPACE }
+            let entry = dmerge.SymbolEntry { space: space, offset: offset, size: size }
+            let flags = dcore.VN_ADDRTIED | dcore.VN_NAMELOCK | dcore.VN_TYPELOCK
+            if global { flags |= dcore.VN_PERSIST }
+            s.scope.symbols.push(dmerge.Symbol { name: move param.name, type_id: param.type_id,
+                flags: flags, global: global, undefined: false, entries: [move entry] })
+        }
+    }
+}

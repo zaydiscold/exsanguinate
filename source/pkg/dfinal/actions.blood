@@ -1,0 +1,280 @@
+/// Final group in coreaction.cc following ActionMappedLocalSync.
+namespace dfinal
+
+fn flow_rule(mut f: dcore.Funcdata, mut t: dinfer.Types, op: u32, name: str, s: dmerge.ScopeLocal, mut c: Context)
+    -> bool fails { dtypes.TypeError } {
+    let flow = dflow.FlowTypes { types: t.factory.clone(), ids: t.current.clone(), big: f.big }
+    let start = f.ops.len()
+    let boundary = f.vars.len()
+    let out = f.ops[op.to_u64()].out
+    let old = if out == NIL { NIL } else { f.vars[out.to_u64()].flags }
+    if name == "RuleStringCopy" {
+        for sym in s.symbols {
+            if sym.removed { continue }
+            for e in sym.entries {
+                if e.space == NIL { continue }
+                regions(t.factory,mut flow.regions,e.space,e.offset,sym.type_id)
+            }
+        }
+    }
+    if !flow.apply(mut f,name,op)? { return false }
+    for data in flow.strings { c.strings.push(data.clone()) }
+    t.factory = move flow.types
+    t.current = move flow.ids
+    t.temp = t.current.clone()
+    for root in flow.partial_roots { t.partial_roots.push(root) }
+    t.sync(f)?
+    for i in 0..t.current.len() {
+        if t.current[i] == NIL {
+            t.current[i] = t.factory.get_base(f.vars[i].size.to_i32(),.Unknown)?
+            t.temp[i] = t.current[i]
+        }
+    }
+    if out != NIL && old & dcore.VN_ADDRTIED != 0 {
+        let orig = f.vars[out.to_u64()]
+        for i in boundary..f.vars.len() {
+            let v = f.vars[i]
+            if v.space == orig.space && v.offset >= orig.offset && v.offset-orig.offset < orig.size.to_u64() {
+                if t.symbols.lookup(out) is .Some(binding) { t.symbols.insert(i.to_u32(),binding) }
+                f.vars[i].flags |= old & (dcore.VN_ADDRTIED | dcore.VN_PERSIST | dcore.VN_MAPPED)
+            }
+        }
+    }
+    if name == "RuleStringCopy" { bind_destination(mut f,mut t,s,start)? }
+    true
+}
+
+fn cleanup_op(mut f: dcore.Funcdata, mut t: dinfer.Types, op: u32, s: dmerge.ScopeLocal, mut c: Context) -> u32
+    fails { drules.Unsupported, dtypes.TypeError } {
+    let i = op.to_u64()
+    let code = f.ops[i].code
+    let changes = 0u32
+    if code == dcore.CPUI_SUBPIECE {
+        let .Some(rule) = dflow.lookup("RuleDumptyHumpLate") else { fail drules.Unsupported.Record }
+        match (rule.apply)(mut f,op) { .Ok(n) => { changes += n }, .Err(e) => fail e }
+        if f.ops[i].gone || f.ops[i].code != code || f.ops[i].flags & dcore.OP_DEAD != 0 { return changes }
+    }
+    for name in t.rules_for(.Cleanup,code) {
+        changes += t.apply_rule(mut f,name,op)?
+        if f.ops[i].gone || f.ops[i].code != code || f.ops[i].flags & dcore.OP_DEAD != 0 { return changes }
+    }
+    let rules: Vec<str> = match code {
+        1 => ["RuleSplitCopy","RuleStringCopy"],
+        2 => ["RuleSplitLoad"],
+        3 => ["RuleSplitStore","RuleStringStore"],
+        _ => [],
+    }
+    for name in rules {
+        if flow_rule(mut f,mut t,op,name,s,mut c)? { changes += 1 }
+        if f.ops[i].gone || f.ops[i].code != code || f.ops[i].flags & dcore.OP_DEAD != 0 { break }
+    }
+    changes
+}
+
+fn cleanup(mut f: dcore.Funcdata, mut t: dinfer.Types, s: dmerge.ScopeLocal, mut c: Context) fails { drules.Unsupported, dtypes.TypeError } {
+    t.sync(f)?
+    for _ in 0u32..128 {
+        let changes = 0u32
+        let id = f.alive.first
+        while id != NIL {
+            let i = id.to_u64()
+            let next = f.ops[i].bank_next
+            let code = f.ops[i].code
+            if f.ops[i].gone || f.ops[i].flags & dcore.OP_DEAD != 0 { id = next; continue }
+            changes += cleanup_op(mut f,mut t,id,s,mut c)?
+            t.sync(f)?
+            if f.ops[i].gone || f.ops[i].flags & dcore.OP_DEAD != 0 { id = next }
+            else if f.ops[i].code == code { id = f.ops[i].bank_next }
+        }
+        f.destroy_dead()
+        if changes == 0 { return }
+    }
+    fail drules.Unsupported.Record
+}
+
+fn sync_nodes(mut m: dmerge.Merge, f: dcore.Funcdata, mut t: dinfer.Types) fails { dtypes.TypeError } {
+    t.sync(f)?
+    while m.nodes.len() < f.vars.len() { m.nodes.push(dmerge.Node {}) }
+    for i in 0..f.vars.len() { m.nodes[i].type_id = t.current[i] }
+    for root in t.partial_roots {
+        if root.to_u64() >= f.vars.len() { fail dtypes.TypeError.InvalidType }
+        let def = f.vars[root.to_u64()].def
+        if def != NIL { m.partial_roots.push(def) }
+    }
+    m.local_types.clear()
+    let prior_read = m.read_facing.clone()
+    let prior_def = m.def_facing.clone()
+    m.read_facing.clear()
+    m.def_facing.clear()
+    for i in 0..f.ops.len() {
+        let o = f.ops[i]
+        let local: Vec<u32> = []
+        let read = NIL
+        let write = NIL
+        if !o.gone && o.flags & dcore.OP_DEAD == 0 && o.out != NIL && o.flags & dcore.OP_CALL == 0 {
+            local.push(t.local(f,i.to_u32(),-1)?)
+            for j in 0u32..o.n_ins { local.push(t.local(f,i.to_u32(),j.to_i32())?) }
+            if o.code == dcore.CPUI_COPY {
+                read = t.resolutions.lookup((i << 32) | 1) ?? t.current[f.input(i.to_u32(),0).to_u64()]
+                write = t.resolutions.lookup(i << 32) ?? t.current[o.out.to_u64()]
+            }
+        }
+        m.local_types.push(move local)
+        if i < prior_read.len() && prior_read[i] != NIL { read = prior_read[i] }
+        if i < prior_def.len() && prior_def[i] != NIL { write = prior_def[i] }
+        m.read_facing.push(read)
+        m.def_facing.push(write)
+    }
+    m.set_types(t.factory)
+}
+
+fn highs(f: dcore.Funcdata, mut m: dmerge.Merge, mut t: dinfer.Types) -> Vec<dcall.ParamType>
+    fails { dtypes.TypeError } {
+    t.sync(f)?
+    m.assign_high(f)
+    let result: Vec<dcall.ParamType> = []
+    for i in 0..f.vars.len() {
+        let h = m.nodes[i].high
+        if m.nodes[i].type_id == NIL { m.nodes[i].type_id = t.current[i] }
+        let id = m.nodes[i].type_id
+        if h != NIL && !f.vars[i].gone {
+            m.update(f,h)
+            id = m.highs[h.to_u64()].type_id
+            if m.highs[h.to_u64()].inst.len() > 1 || t.current[i] != id { t.high.insert(i.to_u32(),id) }
+        }
+        t.current[i] = m.nodes[i].type_id
+        result.push(dcall.ParamType { identity: id.to_u64()+1 })
+    }
+    result
+}
+
+fn parameters(f: dcore.Funcdata, mut m: dmerge.Merge, mut s: dmerge.ScopeLocal,
+    mut proto: dcall.FuncProto, mut t: dinfer.Types) fails { dtypes.TypeError } {
+    for i in 0..proto.inputs.len() {
+        let r = proto.inputs[i].range
+        let typ = if proto.inputs[i].datatype.identity == 0 { t.factory.get_base(r.size,.Unknown)? }
+            else { (proto.inputs[i].datatype.identity-1).to_u32() }
+        proto.inputs[i].datatype.identity = typ.to_u64()+1
+        let id = for j in 0..s.symbols.len() {
+            let sym = s.symbols[j]
+            if !sym.removed && !sym.global && sym.category == 0 && sym.index == i.to_u32() { break j.to_u32() }
+        } else { NIL }
+        if id == NIL {
+            id = s.add_symbol("",typ,false,dmerge.SymbolEntry { space: r.space, offset: r.offset, size: r.size.to_u32() })
+            s.symbols[id.to_u64()].category = 0
+            s.symbols[id.to_u64()].index = i.to_u32()
+        }
+        if s.symbols[id.to_u64()].size_locked { s.symbols[id.to_u64()].type_id = typ }
+        for j in 0..f.vars.len() {
+            let v = f.vars[j]
+            if v.gone || !v.is_input() || v.space != r.space || v.offset != r.offset || v.size != r.size.to_u32() { continue }
+            let h = m.nodes[j].high
+            if h != NIL { m.highs[h.to_u64()].symbol = id }
+        }
+    }
+}
+
+pub fn finish(mut f: dcore.Funcdata, mut state: dpool.State, mut t: dinfer.Types, mut m: dmerge.Merge,
+    mut s: dmerge.ScopeLocal, mut proto: dcall.FuncProto, arch: dproto.Architecture, mut c: Context,
+    mut p: dprint.PrintInput, mut step: str)
+    fails { dmerge.MergeError, dtypes.TypeError, dprint.PrintError, dblocks.Error, dcall.PrototypeError, drules.Unsupported } {
+    step = "structure"
+    let _ = state.structure(mut f)?
+    partial_resolutions(f,mut t)?
+    for i in 0..m.nodes.len() {
+        let node = m.nodes[i]
+        if node.symbol != NIL {
+            t.symbols.insert(i.to_u32(),(s.symbols[node.symbol.to_u64()].type_id,std.num.max(0,node.symbol_offset)))
+        }
+    }
+    step = "cleanup"
+    layouts(s,mut t.factory)?
+    cleanup(mut f,mut t,s,mut c)?
+    step = "complement"
+    let _ = state.prefer_complement(mut f)?
+    step = "transform"
+    t.sync(f)?
+    c.structure(mut state.tree)?
+    c.builtins(f,mut p,mut t)?
+    c.operations(mut p,f,m,s,t)
+    c.blocks(mut p,f,state)?
+    transform(mut p,mut f)
+    step = "type bindings"
+    sync_nodes(mut m,f,mut t)?
+    s.load_types(mut t.factory)?
+    step = "merge"
+    let entries = s.multi_entries(f)
+    for n in 1u32..13 {
+        if n == 8 { dynamic_symbols(f,mut m,mut s) }
+        step = "merge $n"
+        try { m.apply(mut f,n,entries)? } catch { err => { step = "merge $n $err"; fail err } }
+    }
+    step = "prototype"
+    let ids = highs(f,mut m,mut t)?
+    for i in 0..s.symbols.len() {
+        if s.symbols[i].category != 3 || s.symbols[i].global { continue }
+        s.symbols[i].removed = true
+        for j in 0..m.highs.len() {
+            if m.highs[j].symbol == i.to_u32() { m.highs[j].symbol = NIL; m.highs[j].symbol_offset = -1 }
+        }
+    }
+    let stack = s.stack
+    if stack != NIL && stack != dcore.STACK_SPACE {
+        for i in 0..f.vars.len() {
+            if f.vars[i].space == stack { f.vars[i].space = dcore.STACK_SPACE }
+        }
+    }
+    dcall.action_output_prototype(f,mut proto,arch,.Some(ids.clone()))?
+    let fake: Vec<dproto.StorageRange> = []
+    dcall.action_input_prototype(mut f,mut proto,arch,.Some(move ids),mut fake)?
+    if stack != NIL && stack != dcore.STACK_SPACE {
+        for i in 0..f.vars.len() {
+            if f.vars[i].space == dcore.STACK_SPACE { f.vars[i].space = stack }
+        }
+        for i in 0..proto.inputs.len() {
+            if proto.inputs[i].range.space == arch.stack_space { proto.inputs[i].range.space = stack }
+        }
+    }
+    let _ = highs(f,mut m,mut t)?
+    parameters(f,mut m,mut s,mut proto,mut t)?
+    if proto.model != NIL {
+        let model = arch.models[proto.model.to_u64()]
+        p.convention = if model.printed && proto.model != arch.default_model { model.name.clone() } else { "" }
+    }
+    step = "globals"
+    s.map_globals(f,mut m)?
+    dynamic_symbols(f,mut m,mut s)
+    step = "name variables"
+    s.name_vars(f,mut m)?
+    let _ = s.intern_arrays(mut t.factory)?
+    let _ = highs(f,mut m,mut t)?
+    t.return_type = if proto.output.datatype.identity == 0 { c.void_id } else { (proto.output.datatype.identity-1).to_u32() }
+    step = "casts"
+    prepare_casts(f,mut t)
+    let _ = try { t.set_casts(mut f)? } catch { err => { step = "casts $err"; fail err } }
+    step = "print input"
+    t.sync(f)?
+    types(mut p,t.factory)
+    c.operations(mut p,f,m,s,t)
+    c.declarations(mut p,s,proto)
+    c.refresh(mut p,f,state)
+}
+
+fn layouts(s: dmerge.ScopeLocal, mut dt: dtypes.TypeFactory) fails { dtypes.TypeError } {
+    for i in 0..dt.len() {
+        let id = i.to_u32()
+        if dt.get(id).meta != .Spacebase { continue }
+        let space = dt.get(id).space
+        let word = if space.to_u64() < s.spaces.len() { s.spaces[space.to_u64()].word.to_u32() } else { 1u32 }
+        let data = dtypes.SpacebaseLayout { word_size: word, entries: [] }
+        for sym in s.symbols {
+            if sym.removed { continue }
+            for e in sym.entries {
+                if e.space != space || e.size == 0 { continue }
+                data.entries.push(dtypes.SpacebaseEntry { address: e.offset/word.to_u64(), size: e.size.to_i32(),
+                    symbol_offset: e.part.to_i32(), type_id: sym.type_id })
+            }
+        }
+        dt.set_spacebase_layout(id,move data)?
+    }
+}

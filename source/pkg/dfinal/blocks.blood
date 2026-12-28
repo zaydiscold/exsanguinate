@@ -1,0 +1,138 @@
+/// Structured block IDs are disjoint from the basic blocks referenced by p-code.
+namespace dfinal
+
+fn tag(kind: dblocks.Kind) -> u32 fails { dprint.PrintError } {
+    match kind {
+        .Graph => 2, .Copy => 3, .Goto => 4, .MultiGoto => 5, .List => 6, .Condition => 7,
+        .IfGoto | .ProperIf | .IfElse => 8, .WhileDo => 9, .DoWhile => 10, .Switch => 11,
+        .InfLoop => 12, .Plain => fail dprint.PrintError.UnknownBlock,
+    }
+}
+
+fn Context.basic(c: Context, f: dcore.Funcdata, i: u64, flags: u32) -> dprint.Block {
+    let b = dprint.Block { kind: 1, last: f.blocks[i].last }
+    if i < c.basics.len() {
+        b.shortcut = c.basics[i].shortcut.clone()
+        b.address = c.basics[i].address.clone()
+        b.label = c.basics[i].label.clone()
+    }
+    b.special_label = if flags & dblocks.JOINED != 0 { 1u32 } else { bit(flags & dblocks.DUPLICATE != 0,2) }
+    for pred in f.blocks[i].pred {
+        if pred+1 != i.to_u32() { b.jump_target = true }
+        b.pred.push(pred+1)
+    }
+    for succ in f.blocks[i].succ { b.succ.push(succ+1) }
+    let op = f.blocks[i].first
+    while op != NIL {
+        b.ops.push(op)
+        b.comments.push([])
+        op = f.ops[op.to_u64()].next
+    }
+    b.comments.push([])
+    for (pc,text) in c.comments {
+        if pc < f.blocks[i].start || pc > f.blocks[i].stop { continue }
+        let owner = for j in 0..f.blocks.len() {
+            if f.blocks[j].start == pc { break j }
+        } else {
+            for j in 0..f.blocks.len() {
+                if f.blocks[j].start <= pc && pc <= f.blocks[j].stop { break j }
+            } else { i }
+        }
+        if owner != i { continue }
+        let at = for j in 0..b.ops.len() {
+            if f.ops[b.ops[j].to_u64()].seq.pc >= pc { break j }
+        } else { b.ops.len() }
+        b.comments[at].push(text.clone())
+    }
+    b
+}
+
+fn dispatch(tree: dblocks.BlockGraph, id: u32) -> u64 {
+    let a = tree.blocks[id.to_u64()].children[0]
+    while !tree.blocks[a.to_u64()].children.is_empty() {
+        let children = tree.blocks[a.to_u64()].children
+        a = children[children.len()-1]
+    }
+    tree.blocks[a.to_u64()].original.to_u64()
+}
+
+fn Context.structure(c: Context, mut tree: dblocks.BlockGraph) fails { dprint.PrintError } {
+    for i in 0..tree.blocks.len() {
+        if tree.blocks[i].kind != .Switch { continue }
+        let j = dispatch(tree,i.to_u32())
+        if j >= c.labels.len() { fail dprint.PrintError.InvalidInput }
+        dprint.order_cases(mut tree,i.to_u32(),c.labels[j])?
+    }
+    tree.scope_break(NIL,NIL)
+    tree.mark_unstructured()
+    tree.mark_label_bump_up()
+}
+
+fn Context.blocks(c: Context, mut p: dprint.PrintInput, f: dcore.Funcdata, state: dpool.State)
+    fails { dprint.PrintError } {
+    let tree = state.tree
+    let base = f.blocks.len().to_u32()+1
+    let ids: Vec<u32> = []
+    let root = dprint.Block { kind: 2 }
+    for id in tree.order { root.children.push(base+id) }
+    p.blocks.push(move root)
+    for i in 0..f.blocks.len() {
+        let flags = if i < state.control_flow.flags.len() { state.control_flow.flags[i] } else { 0u32 }
+        p.blocks.push(c.basic(f,i,flags))
+    }
+    for i in 0..tree.blocks.len() { ids.push(base+i.to_u32()) }
+    for i in 0..tree.blocks.len() {
+        let x = tree.blocks[i]
+        let id = i.to_u32()
+        let b = dprint.Block { kind: tag(x.kind)?, front: base+tree.front_leaf(id),
+            bumped: x.flags & dblocks.LABEL_BUMP != 0, unstructured: x.flags & dblocks.UNSTRUCTURED_TARGET != 0,
+            overflow: x.flags & dblocks.OVERFLOW != 0, goto_type: x.goto_type }
+        if x.kind == .Copy {
+            b.children.push(x.original+1)
+            b.last = f.blocks[x.original.to_u64()].last
+        }
+        for child in x.children { b.children.push(base+child) }
+        if x.kind == .Condition || x.kind == .List || x.kind == .MultiGoto {
+            b.last = p.block(b.children[b.children.len()-1]).last
+        }
+        if !x.targets.is_empty() {
+            b.target = base+x.targets[0]
+            b.print_goto = tree.next_flow_after(id) != tree.front_leaf(x.targets[0])
+        }
+        if x.kind == .Condition { b.condition = if x.opcode == "BOOL_AND" { 39u32 } else { 40u32 } }
+        if x.kind == .Switch {
+            let j = dispatch(tree,id)
+            let op = f.blocks[j].last
+            if op == NIL || p.op(op).inputs.is_empty() { fail dprint.PrintError.InvalidInput }
+            b.switch_cases(tree,id,ids,c.labels[j],p.op(op).inputs[0].type_id)?
+        }
+        p.blocks.push(move b)
+    }
+}
+
+fn transform(mut p: dprint.PrintInput, mut f: dcore.Funcdata) {
+    for i in 0..p.blocks.len() {
+        if p.blocks[i].kind != 9 { continue }
+        p.final_transform(i.to_u32())
+        let moves = [p.blocks[i].initialize,p.blocks[i].iterate]
+        for op in moves {
+            if op == NIL { continue }
+            let ops = p.block(p.op(op).parent).ops
+            for j in 1u64..ops.len() {
+                if ops[j] != op || f.ops[op.to_u64()].prev == ops[j-1] { continue }
+                f.op_uninsert(op)
+                f.op_insert_after(op,ops[j-1])
+            }
+        }
+    }
+}
+
+fn Context.refresh(c: Context, mut p: dprint.PrintInput, f: dcore.Funcdata, state: dpool.State) {
+    for i in 0..f.blocks.len() {
+        let flags = if i < state.control_flow.flags.len() { state.control_flow.flags[i] } else { 0u32 }
+        p.blocks[i+1] = c.basic(f,i,flags)
+    }
+    for i in 0..p.blocks.len() {
+        if p.blocks[i].kind == 9 { p.finalize_printing(i.to_u32()) }
+    }
+}

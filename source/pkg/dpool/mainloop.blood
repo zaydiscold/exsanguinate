@@ -1,0 +1,126 @@
+/// The mainloop back edge in ActionDatabase::universalAction, coreaction.cc.
+namespace dpool
+
+fn read_only(mut f: dcore.Funcdata, e: sleigh.Engine) -> Vec<dcall.ReadOnlyValue> {
+    let values: Vec<dcall.ReadOnlyValue> = []
+    if f.readonly.is_empty() { return move values }
+    for i in 0u64..f.vars.len() {
+        let v = f.vars[i]
+        if v.gone || v.space != f.code_space || (v.flags & dcore.VN_ANNOTATION) != 0 || v.offset < e.base { continue }
+        let start = v.offset - e.base
+        let size = v.size.to_u64()
+        if start > e.code.len() || size > e.code.len() - start { continue }
+        for (lo, hi) in f.readonly {
+            if v.offset < lo || v.offset >= hi || size > hi - v.offset { continue }
+            f.vars[i].flags |= dcore.VN_READONLY
+            if size > 8 || v.is_written() || v.has_no_descend() { break }
+            let value = 0u64
+            for j in 0u64..size {
+                let at = if f.big { j } else { size - 1 - j }
+                value = (value << 8) | e.code[start + at].to_u64()
+            }
+            let loc = sleigh.Var { space: v.space, offset: v.offset, size: v.size }
+            values.push(dcall.ReadOnlyValue { location: loc, value: value })
+            break
+        }
+    }
+    move values
+}
+
+pub fn State.properties(mut s: State, mut f: dcore.Funcdata, e: sleigh.Engine) -> u32 fails { drules.Unsupported } {
+    let changes = s.apply(mut f, "unreachable")?
+    s.map_storage(mut f)
+    let memory = read_only(mut f, e)
+    let updates: Vec<dcall.NodeTypeUpdate> = []
+    let warnings: Vec<dcall.PrototypeWarning> = []
+    let ops = dcall.VolatileOps { read: 0x10000001, write: 0x10000002, preserve_reads: !s.functional_volatile }
+    let count = try { dcall.action_varnode_props(mut f, !f.readonly.is_empty(), ops, [], mut updates, mut warnings, memory)? }
+        catch { _ => fail drules.Unsupported.Record }
+    changes + count
+}
+
+pub fn State.heritage(mut s: State, mut f: dcore.Funcdata, l: sleigh.Language) fails { drules.Unsupported } {
+    for i in 0u64..f.calls.len() {
+        let c = f.calls[i]
+        s.specs[i].stack_offset = c.stack_offset ?? dcall.STACK_OFFSET_UNKNOWN
+        s.specs[i].effective_extra_pop = s.calls[i].effective_extra_pop
+        let id = s.specs[i].prototype.model
+        if id == dcore.NIL { continue }
+        for param in s.arch.models[id.to_u64()].input.entries {
+            if param.range.space != s.arch.stack_space { continue }
+            f.calls[i].stack_input = .Some(sleigh.Var { space: dcore.STACK_SPACE, offset: param.range.offset,
+                size: param.range.size.to_u32() })
+            f.calls[i].stack_align = param.alignment.to_u32()
+        }
+    }
+    try { dcore.action_heritage(mut f, l)? } catch { _ => fail drules.Unsupported.Record }
+    s.trials(f, false)?
+}
+
+pub const LAP_TWO: u32 = 22
+pub const MAINLOOP: u32 = 23
+
+fn Schedule.before_rules(mut s: Schedule, mut f: dcore.Funcdata, l: sleigh.Language, e: sleigh.Engine, limit: u32,
+    record: bool, mut out: std.bytes.Bytes) -> i64 fails { drules.Unsupported } {
+    let changes = 0u32
+    for index in 0u32..limit {
+        match index {
+            0 => { changes += s.state.properties(mut f, e)? },
+            1 => s.state.heritage(mut f, l)?,
+            2 => { changes += s.state.direct_write(mut f)? },
+            3 => { changes += s.state.active_param(mut f)? },
+            4 => {
+                let recovered = f.output_recovered
+                s.state.deadcode(mut f, l)?
+                if !recovered && f.output_recovered { changes += 1 }
+            },
+            5 => {
+                changes += s.state.restructure(mut f, l)?
+                s.before_pool(mut f)
+            },
+            _ => fail drules.Unsupported.UnknownRule,
+        }
+        if record {
+            verified(f)?
+            out.push_str("|B$index")
+            drules.dump_state(f, true, mut out)
+        }
+    }
+    changes.to_i64()
+}
+
+fn stats(pool: drules.Action, mut out: std.bytes.Bytes) {
+    for r in pool.pool.rules { out.push_str(" ${r.stats.tests}:${r.stats.applied}") }
+}
+
+fn Schedule.continue_mainloop(mut s: Schedule, mut f: dcore.Funcdata, l: sleigh.Language, e: sleigh.Engine,
+    through: u32, record: bool, mut out: std.bytes.Bytes) -> i64 fails { drules.Unsupported } {
+    let total = 0i64
+    for lap in 2u32..129 {
+        let count = s.before_rules(mut f, l, e, std.num.min(through - CONDCONST, 6u32), record, mut out)?
+        if through < LAP_TWO { return count }
+        count += s.run(mut f)?
+        total += count
+        if record {
+            verified(f)?
+            out.push_str("|T$lap")
+            drules.dump_state(f, true, mut out)
+            out.push_str("|Q1")
+            stats(s.first, mut out)
+            out.push_str("|Q2")
+            stats(s.second, mut out)
+        }
+        if through == LAP_TWO { return total }
+        if count == 0 {
+            if record { out.push_str("|F$lap") }
+            return total
+        }
+    }
+    fail drules.Unsupported.NonConvergent
+}
+
+fn Schedule.next_pass(mut s: Schedule, mut f: dcore.Funcdata, l: sleigh.Language, e: sleigh.Engine, through: u32,
+    mut out: std.bytes.Bytes) fails { drules.Unsupported } {
+    s.trace = false
+    let _ = s.continue_mainloop(mut f, l, e, through, true, mut out)?
+}

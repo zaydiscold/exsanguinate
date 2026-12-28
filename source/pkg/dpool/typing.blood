@@ -1,0 +1,53 @@
+/// Datatype::isPrimitiveWhole in type.cc and Funcdata::setVarnodeProperties in funcdata_varnode.cc.
+namespace dpool
+
+fn primitive(factory: dtypes.TypeFactory, id: u32) -> bool {
+    let typ = factory.get(id)
+    if typ.meta.order() > dtypes.Meta.Array.order() { return true }
+    let child = if typ.meta == .Array { typ.component }
+        else if typ.meta == .Struct && !typ.fields.is_empty() { typ.fields[0].type_id }
+        else { return false }
+    factory.get(child).size == typ.size && primitive(factory, child)
+}
+
+fn lock_type(mut f: dcore.Funcdata, mut t: dinfer.Types, index: u64, typ: u32) {
+    if typ == dcore.NIL || t.factory.get(typ).meta == .Unknown { return }
+    t.current[index] = typ
+    f.vars[index].flags |= dcore.VN_TYPELOCK
+    f.vars[index].partial_struct = t.factory.get(typ).meta == .PartialStruct
+    f.vars[index].primitive_whole = .Some(primitive(t.factory, typ))
+}
+
+fn State.seed_symbols(mut s: State, mut f: dcore.Funcdata, from: u64) fails { dtypes.TypeError } {
+    s.types.sync(f)?
+    for sym in s.scope.symbols {
+        if sym.removed || (sym.flags & dcore.VN_TYPELOCK) == 0 { continue }
+        for e in sym.entries {
+            for i in from..f.vars.len() {
+                let v = f.vars[i]
+                if v.gone || v.space != e.space || v.offset < e.offset || v.size > e.size { continue }
+                let off = v.offset - e.offset
+                if off > (e.size - v.size).to_u64() { continue }
+                let part = off.to_i32() + e.part.to_i32()
+                s.types.symbols.insert(i.to_u32(), (sym.type_id, part))
+                let typ = s.types.exact_piece(sym.type_id, part, v.size.to_i32())?
+                lock_type(mut f, mut s.types, i, typ)
+            }
+        }
+    }
+}
+
+impl drules.RuleContext for State {
+    fn dispatch(mut s: State, rule: drules.Rule, mut f: dcore.Funcdata, op: u32) -> Result<u32, drules.Unsupported> {
+        let before = f.vars.len()
+        let run = rule.apply
+        let result = if s.types_started && dinfer.lookup(rule.name) is .Some(_) {
+            try { .Ok(s.types.apply_rule(mut f, rule.name, op)?) }
+            catch { _ => .Err(drules.Unsupported.Types) }
+        } else { run(mut f, op) }
+        if f.vars.len() != before && !s.scope.symbols.is_empty() {
+            try { s.seed_symbols(mut f, before)? } catch { _ => return .Err(.Types) }
+        }
+        result
+    }
+}

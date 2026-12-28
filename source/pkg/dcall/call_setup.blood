@@ -101,7 +101,12 @@ fn link_input(mut f: dcore.Funcdata, mut fc: FuncCallSpecs, arch: dproto.Archite
         fc.input_active = true
         fc.input.max_pass = if arch.models[model.to_u64()].input.max_delay > 0 { 3 } else { 0 }
     }
-    let placeholder = stack
+    let model_stack = arch.models[model.to_u64()].input.stack_space
+    let placeholder: Option<StackStorage> = .None
+    if model_stack != dcore.NIL {
+        if stack is .Some(s) && s.space == model_stack { placeholder = .Some(s) }
+        else { placeholder = .Some(stack_storage(arch, model_stack)?) }
+    }
     if input_locked {
         let placeholder_set = varargs
         for i in 0u64..fc.prototype.inputs.len() {

@@ -5,12 +5,19 @@ fn judge(line: str, mut arch: dproto.Architecture, mut out: std.bytes.Bytes) fai
     let r = Reader { fields: line.split(" ") }
     let action = r.fields[0].clone()
     let active_return = action == "activereturn"
-    let active = active_return || action == "activeparam"
-    let proto_action = active || action == "inputprototype" || action == "outputprototype" ||
-        action == "normalizesetup" || action == "likelytrash" || action == "unjustparams" || action == "prototypetypes"
+    let link = action == "funclink" || action == "funclink_outonly"
+    let defaults = action == "defaultparams"
+    let double_params = action == "paramdouble"
+    let deindirect = action == "deindirect"
+    let active = active_return || action == "activeparam" || link || defaults || double_params || deindirect
+    let proto_action = active || action == "inputprototype" || action == "outputprototype" || action == "prototypewarnings" ||
+        action == "normalizesetup" || action == "internalstorage" || action == "likelytrash" || action == "unjustparams" || action == "prototypetypes"
     let extra_setup = action == "extrapopsetup"
-    if action != "stackptrflow" && !proto_action && !extra_setup &&
-        action != "shadowvar" && action != "multicse" && action != "constbase" && action != "spacebase" && action != "varnodeprops" && action != "forcegoto" { fail JudgeError.Record }
+    let other: Vec<str> = ["stackptrflow", "shadowvar", "multicse", "constbase", "spacebase",
+        "varnodeprops", "forcegoto", "switchnorm", "segmentize", "starttypes", "startcleanup"]
+    if !proto_action && !extra_setup && !other.contains(action) {
+        fail JudgeError.Record
+    }
     let f = dcore.Funcdata.new(r.number()?, r.small()?, r.small()?)
     f.unique_base = r.number()?
     let next_op = r.number()?
@@ -28,6 +35,7 @@ fn judge(line: str, mut arch: dproto.Architecture, mut out: std.bytes.Bytes) fai
         finished: finished, warning: warning }
     let calls: Vec<StackCall> = []
     let specs: Vec<FuncCallSpecs> = []
+    let callees: Vec<FuncProto> = []
     let call_count = r.number()?
     for _ in 0u64..call_count {
         let op = r.small()?
@@ -36,17 +44,30 @@ fn judge(line: str, mut arch: dproto.Architecture, mut out: std.bytes.Bytes) fai
         let placeholder = r.small()?
         f.calls.push(dcore.CallSpec { op: op, entry: 0, symbol: dcore.NIL, placeholder: placeholder })
         calls.push(StackCall { op: op, extra_pop: extra_pop, effective_extra_pop: effective })
-        if active { specs.push(r.call_trials(op, extra_pop, effective, placeholder, mut arch, active_return)?) }
+        if active {
+            let spec = r.call_trials(op, extra_pop, effective, placeholder, mut arch, active_return)?
+            if link {
+                spec.output_active = r.small()? != 0
+                spec.stack_output_lock = r.small()? != 0
+            }
+            if defaults && r.small()? != 0 {
+                spec.callee = callees.len().to_u32()
+                callees.push(r.prototype(mut arch)?)
+            }
+            specs.push(move spec)
+        }
         else if extra_setup { specs.push(FuncCallSpecs { op: op, extra_pop: extra_pop, effective_extra_pop: effective }) }
     }
     let max_ancestor = 0u32
     let output_recovery = false
     let double_precision = false
+    let types_on = false
     if active {
         f.big = r.small()? != 0
         max_ancestor = r.small()?
         output_recovery = r.small()? != 0
         double_precision = r.small()? != 0
+        types_on = r.small()? != 0
     }
     let high = false
     let proto = FuncProto {}
@@ -54,6 +75,58 @@ fn judge(line: str, mut arch: dproto.Architecture, mut out: std.bytes.Bytes) fai
         if arch.models.is_empty() { fail JudgeError.Record }
         high = r.small()? != 0
         proto = r.prototype(mut arch)?
+    }
+    if defaults { arch.eval_called_model = arch.model_index(r.word()?) }
+    let parameter_min_size = 0u32
+    let primitive_inputs: Vec<bool> = []
+    if double_params {
+        parameter_min_size = r.small()?
+        let count = r.number()?
+        for _ in 0u64..count { primitive_inputs.push(r.small()? != 0) }
+    }
+    if action == "internalstorage" {
+        let storage: Vec<dproto.StorageRange> = []
+        let count = r.number()?
+        for _ in 0u64..count {
+            let space = r.small()?
+            let offset = r.number()?
+            let size = r.signed()?
+            storage.push(dproto.StorageRange { space: if space == dcore.STACK_SPACE { arch.stack_space } else { space },
+                offset: offset, size: size })
+        }
+        arch.models[proto.model.to_u64()].internal_storage = move storage
+    }
+    let segments: Vec<SegmentDefinition> = []
+    let segment_done = false
+    if action == "segmentize" {
+        let _ = r.number()?
+        segment_done = r.small()? != 0
+        let count = r.number()?
+        for _ in 0u64..count {
+            segments.push(SegmentDefinition { userop: r.number()?, space: r.small()?,
+                base_size: r.small()?, inner_size: r.small()? })
+        }
+    }
+    let processing = ProcessingState {}
+    let create_index = 0u64
+    if action == "starttypes" {
+        processing.types_enabled = r.small()? != 0
+        processing.types_started = r.small()? != 0
+    }
+    if action == "startcleanup" {
+        processing.cleanup_varnode = r.number()?
+        create_index = r.number()?
+    }
+    let indirect: Option<IndirectContext> = if deindirect { .Some(r.read_indirect_context(mut f, mut specs, mut arch)?) } else { .None }
+    let diagnostic = std.bytes.Bytes.new()
+    if action == "prototypewarnings" { r.prototype_diagnostics(mut proto, arch, f.entry, mut diagnostic)? }
+    let tables: Vec<SwitchState> = []
+    let max_table = 0u64
+    if action == "switchnorm" {
+        max_table = r.number()?
+        f.restart_pending = r.small()? != 0
+        let count = r.small()?
+        for _ in 0u32..count { tables.push(r.switch_state()?) }
     }
     let force = action == "forcegoto"
     let overrides: Vec<GotoOverride> = []
@@ -97,7 +170,7 @@ fn judge(line: str, mut arch: dproto.Architecture, mut out: std.bytes.Bytes) fai
             pointers.push(TruncatedPointer { truncated: tr, full: full })
         }
     }
-    let types = r.read_graph(mut f, proto_action, force, mut gotos)?
+    let types = r.read_graph(mut f, GraphFields { types: proto_action, gotos: force }, mut gotos)?
     while f.ops.len() < next_op {
         let unused = f.new_op(0, 0)
         f.ops[unused.to_u64()].gone = true
@@ -109,6 +182,20 @@ fn judge(line: str, mut arch: dproto.Architecture, mut out: std.bytes.Bytes) fai
     let fake_inputs: Vec<dproto.StorageRange> = []
     match action {
         "stackptrflow" => { count = action_stack_ptr_flow(mut f, mut flow, mut calls) }
+        "starttypes" => { count = action_start_types(mut processing) }
+        "startcleanup" => { action_start_cleanup(create_index, mut processing) }
+        "prototypewarnings" => {}
+        "deindirect" => {
+            let .Some(context) = indirect else { fail JudgeError.Record }
+            let overrides: Vec<CallOverride> = []
+            count = try { action_deindirect(mut f, mut specs, arch, context.targets, context.pointers,
+                context.align_bits, context.types_started, mut overrides)? } catch { _ => fail JudgeError.Record }
+            for i in 0u64..specs.len() {
+                if specs[i].callee == dcore.NIL { continue }
+                let ref = f.input(specs[i].op, 0)
+                f.vars[ref.to_u64()].offset = specs[i].op.to_u64()
+            }
+        }
         "shadowvar" => { count = action_shadow_var(mut f) }
         "multicse" => { count = action_multi_cse(mut f) }
         "extrapopsetup" => {
@@ -117,6 +204,22 @@ fn judge(line: str, mut arch: dproto.Architecture, mut out: std.bytes.Bytes) fai
             } else { .None }
             action_extra_pop_setup(mut f, mut specs, storage)
             for i in 0u64..specs.len() { calls[i].effective_extra_pop = specs[i].effective_extra_pop }
+        }
+        "defaultparams" => {
+            try { action_default_params(mut specs, callees, arch)? } catch { _ => fail JudgeError.Record }
+        }
+        "paramdouble" => {
+            count = try { action_param_double(mut f, mut specs, proto, arch, double_precision,
+                parameter_min_size, primitive_inputs)? } catch { _ => fail JudgeError.Record }
+        }
+        "funclink" => {
+            let storage: Option<StackStorage> = if arch.stack_space != dcore.NIL {
+                try { .Some(stack_storage(arch, arch.stack_space)?) } catch { _ => fail JudgeError.Record }
+            } else { .None }
+            try { action_func_link(mut f, mut specs, arch, storage, types_on)? } catch { _ => fail JudgeError.Record }
+        }
+        "funclink_outonly" => {
+            try { action_func_link_out_only(mut f, mut specs, arch, types_on)? } catch { _ => fail JudgeError.Record }
         }
         "activereturn" => {
             count = try { action_active_return(mut f, mut specs, arch, double_precision)? } catch {
@@ -130,6 +233,24 @@ fn judge(line: str, mut arch: dproto.Architecture, mut out: std.bytes.Bytes) fai
             let restrictions: Vec<LocalRestriction> = []
             count = try { action_active_param(mut f, mut specs, context, arch, mut restrictions)? } catch {
                 _ => fail JudgeError.Record,
+            }
+        }
+        "internalstorage" => {
+            try { action_internal_storage(mut f, proto, arch)? } catch { _ => fail JudgeError.Record }
+        }
+        "segmentize" => {
+            count = try { action_segmentize(mut f, segments, mut segment_done)? } catch { _ => fail JudgeError.Record }
+        }
+        "switchnorm" => {
+            let reset = false
+            let warnings: Vec<PrototypeWarning> = []
+            for i in 0u64..tables.len() {
+                let model = if tables[i].labels.is_empty() {
+                    try { discover_jump_model(f, tables[i].op, [], tables[i].addresses.len(), max_table)? }
+                        catch { _ => fail JudgeError.SwitchModel }
+                } else { JumpModel { normal: dcore.NIL, path: [], values: [] } }
+                count += try { action_switch_norm(mut f, mut tables[i], model, mut reset, mut warnings)? }
+                    catch { _ => fail JudgeError.SwitchNormalization }
             }
         }
         "forcegoto" => { action_force_goto(f, overrides, mut gotos) }
@@ -187,10 +308,39 @@ fn judge(line: str, mut arch: dproto.Architecture, mut out: std.bytes.Bytes) fai
         let value = call.effective_extra_pop.to_i64()
         if value < 0 { out.push_str("-"); out.push_u64((-value).to_u64()) }
         else { out.push_u64(value.to_u64()) }
-        if active { dump_trials(specs[index], arch, active_return, mut out) }
+        if active {
+            dump_trials(specs[index], arch, active_return, mut out)
+            if link {
+                let spec = specs[index]
+                let placeholder = spec.placeholder_slot.to_i64()
+                out.push_str(" K")
+                if placeholder < 0 { out.push_str("-"); out.push_u64((-placeholder).to_u64()) }
+                else { out.push_u64(placeholder.to_u64()) }
+                out.push_str(if spec.output_active { ":1" } else { ":0" })
+                out.push_str(if spec.stack_output_lock { ":1" } else { ":0" })
+            }
+        }
     }
-    dump_graph(f, action == "varnodeprops", gotos, mut out)
+    dump_graph(f, action, gotos, mut out)
     if proto_action { out.push_str(" P"); dump_prototype(proto, arch, mut out) }
+    if action == "switchnorm" {
+        dump_switches(tables, mut out)
+        out.push_str(if f.restart_pending { " R1" } else { " R0" })
+    }
+    if action == "segmentize" { out.push_str(if segment_done { " S1" } else { " S0" }) }
+    if action == "starttypes" {
+        out.push_str(if processing.types_enabled { " S1" } else { " S0" })
+        out.push_str(if processing.types_started { ":1" } else { ":0" })
+    }
+    if action == "startcleanup" { out.push_str(" U"); out.push_u64(processing.cleanup_varnode) }
+    if action == "prototypewarnings" { out.push_str(diagnostic.to_str() ?? fail JudgeError.Record) }
+    if deindirect {
+        out.push_str(if f.restart_pending { " R1" } else { " R0" })
+        for call in specs {
+            out.push_str(if call.entry is .Some(_) { " E1:" } else { " E0:" })
+            out.push_u64(call.entry ?? 0)
+        }
+    }
     if action == "prototypetypes" {
         if active_result is .Some(result) { out.push_str(" R1:"); out.push_u64(result.max_pass.to_u32().to_u64()) }
         else { out.push_str(" R0:0") }
@@ -205,6 +355,8 @@ fn run(mut arch: dproto.Architecture) -> u8 needs { std.sys.Stdio } {
         if line.len() == 0 { continue }
         try { judge(line, mut arch, mut output)? } catch {
             JudgeError.Record => { output.push_str("ERROR invalid record") },
+            JudgeError.SwitchModel => { output.push_str("ERROR unsupported switch model") },
+            JudgeError.SwitchNormalization => { output.push_str("ERROR switch normalization failed") },
         }
         output.push_byte(10)
     }

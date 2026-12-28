@@ -1,0 +1,94 @@
+/// ScopeLocal::resetLocalWindow and markNotMapped in varmap.cc, ActionRestructureVarnode in coreaction.cc.
+namespace dpool
+
+fn State.local_window(mut s: State) {
+    let model = s.arch.models[s.current.model.to_u64()]
+    s.scope.alias_level = 2
+    s.scope.min_param = std.u64.MAX
+    s.scope.negative = model.stack_grows_negative
+    for range in model.local_ranges {
+        if range.space != s.arch.stack_space { continue }
+        let r = dmerge.AddressRange { space: dcore.STACK_SPACE, first: range.first, last: range.last }
+        s.scope.locals.push(r)
+        s.scope.window.push(r)
+    }
+    for range in model.param_ranges {
+        if range.space != s.arch.stack_space { continue }
+        let r = dmerge.AddressRange { space: dcore.STACK_SPACE, first: range.first, last: range.last }
+        s.scope.params.push(r)
+        s.scope.window.push(r)
+    }
+    s.scope.window.sort_by { a, b => a.first.cmp(b.first) }
+    let merged: Vec<dmerge.AddressRange> = []
+    for r in s.scope.window {
+        if !merged.is_empty() {
+            let i = merged.len() - 1
+            if merged[i].last == std.u64.MAX || r.first <= merged[i].last + 1 {
+                merged[i].last = std.num.max(merged[i].last, r.last)
+                continue
+            }
+        }
+        merged.push(r)
+    }
+    s.scope.window = move merged
+}
+
+fn State.exclude_local(mut s: State, first: u64, size: u32, parameter: bool) {
+    if size == 0 { return }
+    let top = dcore.calc_mask(s.scope.stack_info.bytes)
+    if first > top { return }
+    let last = first + std.num.min((size - 1).to_u64(), top - first)
+    if parameter {
+        s.scope.min_param = std.num.min(s.scope.min_param, first)
+        s.scope.max_param = std.num.max(s.scope.max_param, last)
+    }
+    for i in 0u64..s.scope.symbols.len() {
+        let sym = s.scope.symbols[i]
+        if sym.removed || sym.global { continue }
+        for e in sym.entries {
+            if e.space != s.scope.stack || e.offset > last || (first > e.offset && first - e.offset >= e.size.to_u64()) { continue }
+            if (sym.flags & dcore.VN_TYPELOCK) != 0 || sym.category == 3 { return }
+            s.scope.symbols[i].removed = true
+            break
+        }
+    }
+    let kept: Vec<dmerge.AddressRange> = []
+    for r in s.scope.window {
+        if r.last < first || r.first > last { kept.push(r); continue }
+        if r.first < first { kept.push(dmerge.AddressRange { space: r.space, first: r.first, last: first - 1 }) }
+        if r.last > last { kept.push(dmerge.AddressRange { space: r.space, first: last + 1, last: r.last }) }
+    }
+    s.scope.window = move kept
+}
+
+fn State.restructure(mut s: State, mut f: dcore.Funcdata, l: sleigh.Language) -> u32 fails { drules.Unsupported } {
+    try {
+        s.control_flow.use_phi = s.arch.stack_space == dcore.NIL || f.num_heritage_passes(l, dcore.STACK_SPACE)? > 0
+        s.seed_symbols(mut f, 0)?
+    } catch { _ => fail drules.Unsupported.Types }
+    if s.arch.stack_space == dcore.NIL { return 0 }
+    let aliases = s.scope.stack != dcore.NIL
+    if !aliases { s.local_window() }
+    s.scope.load_storage(f, l)
+    for i in s.mapped_restrictions..s.restrictions.len() {
+        let r = s.restrictions[i]
+        if r.range.space == s.arch.stack_space { s.exclude_local(r.range.offset, r.range.size.to_u32(), r.parameter) }
+    }
+    s.mapped_restrictions = s.restrictions.len()
+    for (loc, flags) in f.storage_properties {
+        if loc.space == dcore.STACK_SPACE && (flags & dcore.VN_MAPPED) == 0 { s.exclude_local(loc.offset, loc.size, false) }
+    }
+    try {
+        s.scope.load_types(mut s.types.factory)?
+        let merge = dmerge.Merge.new(f, s.types.factory, s.types.current)?
+        let pass = dmerge.RestructurePass { aliases: aliases, types: s.types_started, jumps: false }
+        let changed = s.scope.action_restructure_varnode(mut f, mut merge, pass)?
+        let map = s.scope.intern_arrays(mut s.types.factory)?
+        for i in 0u64..s.scope.symbols.len() {
+            let sym = s.scope.symbols[i]
+            if sym.removed || sym.type_id == dcore.NIL { continue }
+            s.scope.symbols[i].type_id = map[sym.type_id.to_u64()]
+        }
+        if changed { 1u32 } else { 0u32 }
+    } catch { _ => fail drules.Unsupported.Types }
+}

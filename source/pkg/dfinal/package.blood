@@ -1,0 +1,22 @@
+/// Final actions in Ghidra coreaction.cc.
+Package {
+    name: "dfinal"
+    src: "."
+    deps: [
+        Dep { name: "dtypes", caps: [] },
+        Dep { name: "dpool", caps: [.Fs, .Env, .Stdio] },
+        Dep { name: "dprint", caps: [.Fs, .Env, .Stdio] },
+        Dep { name: "dmerge", caps: [.Fs, .Env, .Stdio] },
+        Dep { name: "dproto", caps: [.Fs, .Env, .Stdio] },
+        Dep { name: "dblocks", caps: [.Stdio] },
+        Dep { name: "dcall", caps: [.Fs, .Env, .Stdio] },
+        Dep { name: "dact", caps: [.Fs, .Env, .Stdio] },
+        Dep { name: "dcore", caps: [.Fs, .Env, .Stdio] },
+        Dep { name: "drules", caps: [.Fs, .Env, .Stdio] },
+        Dep { name: "drulesb", caps: [.Fs, .Env, .Stdio] },
+        Dep { name: "dflow", caps: [.Fs, .Env, .Stdio] },
+        Dep { name: "dinfer", caps: [.Fs, .Env, .Stdio] },
+        Dep { name: "sleigh", caps: [] },
+    ]
+    caps: [.Fs, .Env, .Stdio]
+}

@@ -3,6 +3,9 @@ Package {
     name: "dpool"
     src: "."
     deps: [
+        Dep { name: "dspec", caps: [.Fs, .Env, .Stdio] },
+        Dep { name: "dmerge", caps: [.Fs, .Env, .Stdio] },
+        Dep { name: "dtypes", caps: [] },
         Dep { name: "dproto", caps: [.Fs, .Env, .Stdio] },
         Dep { name: "dblocks", caps: [.Stdio] },
         Dep { name: "dcall", caps: [.Fs, .Env, .Stdio] },

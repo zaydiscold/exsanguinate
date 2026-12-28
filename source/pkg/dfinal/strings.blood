@@ -1,0 +1,97 @@
+/// Constant sequences produced in the final cleanup pool.
+namespace dfinal
+
+fn regions(dt: dtypes.TypeFactory, mut out: Vec<dflow.StringRegion>, space: u32, offset: u64, id: u32) {
+    let t = dt.get(id)
+    if t.meta == .Array && dt.get(t.component).is_char_print() {
+        out.push(dflow.StringRegion { space, base: offset, count: t.count.to_u32(), element: t.component })
+    } else if t.meta == .Struct {
+        for field in t.fields { regions(dt,mut out,space,offset.wrapping_add(field.offset.to_u64()),field.type_id) }
+    }
+}
+
+fn bind_destination(mut f: dcore.Funcdata, mut t: dinfer.Types, s: dmerge.ScopeLocal, start: u64)
+    fails { dtypes.TypeError } {
+    for i in start..f.ops.len() {
+        if f.ops[i].code != dcore.CPUI_PTRSUB { continue }
+        let id = i.to_u32()
+        let base = f.input(id,0)
+        let addr = f.input(id,1)
+        let offset = f.vars[addr.to_u64()].offset
+        let local = s.query(s.stack,offset,NIL,0).0 != NIL
+        let space = if local { s.stack } else { f.code_space }
+        let sb = for k in 0..t.factory.len() {
+            let x = t.factory.get(k.to_u32())
+            if x.meta == .Spacebase && x.space == space { break k.to_u32() }
+        } else { NIL }
+        if sb == NIL {
+            sb = t.factory.get_type_spacebase(space,s.spaces[space.to_u64()].name,.None)?
+            layouts(s,mut t.factory)?
+        }
+        if local && s.stack_input != NIL {
+            f.op_set_input(id,s.stack_input,0)
+        } else {
+            f.vars[base.to_u64()].flags |= dcore.VN_SPACEBASE
+            if sb != NIL { t.current[base.to_u64()] = t.factory.get_type_pointer(f.vars[base.to_u64()].size.to_i32(),sb,1)? }
+        }
+        let pair = s.query(space,offset,NIL,0)
+        if pair.0 != NIL {
+            let sym = s.symbols[pair.0.to_u64()]
+            let start_off = sym.entries[pair.1.to_u64()].offset
+            if offset > start_off && t.factory.get(sym.type_id).meta == .Struct {
+                let size = f.vars[addr.to_u64()].size
+                let field = f.new_op(2,f.ops[i].seq.pc)
+                f.op_set_opcode(field,dcore.CPUI_PTRSUB)
+                let ptr = f.new_unique_out(size,field)
+                f.op_set_input(field,f.input(id,0),0)
+                let origin = f.new_constant(size,start_off)
+                f.op_set_input(field,origin,1)
+                f.op_insert_before(field,id)
+                f.op_set_input(id,ptr,0)
+                let delta = f.new_constant(size,offset-start_off)
+                f.op_set_input(id,delta,1)
+                t.sync(f)?
+                t.current[ptr.to_u64()] = t.factory.get_type_pointer(size.to_i32(),sym.type_id,1)?
+            }
+        }
+        let dst = f.ops[i].out
+        let next = f.lone_descend(dst)
+        if next != NIL && f.ops[next.to_u64()].code == dcore.CPUI_PTRADD {
+            t.current[dst.to_u64()] = t.current[f.ops[next.to_u64()].out.to_u64()]
+        }
+    }
+}
+
+fn Context.builtins(mut c: Context, f: dcore.Funcdata, mut p: dprint.PrintInput, mut t: dinfer.Types) fails { dtypes.TypeError } {
+    let first = c.calls.len()
+    for i in first..f.ops.len() {
+        let call = dprint.Operation {}
+        if f.ops[i].code == dcore.CPUI_PTRADD && !f.ops[i].gone {
+            let index = f.input(i.to_u32(),1)
+            let v = f.vars[index.to_u64()]
+            if v.is_constant() && v.offset > dcore.calc_mask(v.size) >> 1 {
+                t.current[index.to_u64()] = t.factory.get_base(v.size.to_i32(),.Int)?
+            }
+        }
+        let o = f.ops[i]
+        if !o.gone && o.code == dcore.CPUI_CALLOTHER {
+            let code = f.vars[f.input(i.to_u32(),0).to_u64()].offset
+            if code == 0x10000000 {
+                t.calls.insert(i.to_u32(),dtypes.Prototype { output: t.current[o.out.to_u64()] })
+                let key = f.vars[f.input(i.to_u32(),1).to_u64()].offset
+                for data in c.strings {
+                    if data.key != key { continue }
+                    call.display = 4
+                    call.string_id = p.strings.len().to_u32()
+                    p.strings.push(dprint.StringData { utf8: data.bytes.clone(), unit: data.unit })
+                }
+            } else {
+                call.target = match code {
+                    0x10000003 => "builtin_memcpy", 0x10000004 => "builtin_strncpy",
+                    0x10000005 => "builtin_wcsncpy", _ => "",
+                }
+            }
+        }
+        c.calls.push(move call)
+    }
+}

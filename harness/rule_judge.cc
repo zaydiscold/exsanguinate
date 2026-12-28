@@ -112,6 +112,11 @@ struct Graph {
   vector<BlockBasic *> blocks;
   vector<Varnode *> vars;
   vector<PcodeOp *> ops;
+  void refresh(Funcdata &fd) {
+    blocks.clear();
+    auto &cfg = fd.getBasicBlocks();
+    for (int i = 0; i < cfg.getSize(); ++i) blocks.push_back(static_cast<BlockBasic *>(cfg.getBlock(i)));
+  }
   void dump(ostream &s) const {
     for (size_t i = 0; i < blocks.size(); ++i) {
       auto b = blocks[i];
@@ -388,9 +393,7 @@ void callContext(Funcdata &fd) {
 
 void exportGraph(Funcdata &fd, Graph &graph, uintm nextTime, uintb nextUnique) {
   auto arch = fd.getArch();
-  auto &cfg = fd.getBasicBlocks();
-  for (int i = 0; i < cfg.getSize(); ++i)
-    graph.blocks.push_back(static_cast<BlockBasic *>(cfg.getBlock(i)));
+  graph.refresh(fd);
   map<uintm, PcodeOp *> live;
   set<Varnode *> nodes;
   for (auto it = fd.beginOpAll(); it != fd.endOpAll(); ++it) {
@@ -538,10 +541,7 @@ void fixture(const string &path, int through, bool snapshot) {
     throw runtime_error("unaccounted rule in oppool1: " + listed.str());
   cout << '\n';
   if (snapshot) exportGraph(fd, graph, nextTime, nextUnique);
-  else {
-    auto &cfg = fd.getBasicBlocks();
-    for (int i = 0; i < cfg.getSize(); ++i) graph.blocks.push_back(static_cast<BlockBasic *>(cfg.getBlock(i)));
-  }
+  else graph.refresh(fd);
   if (snapshot && through >= 6) {
     cout << "S " << arch->max_implied_ref << ' ' << fd.hasTypeRecoveryStarted() << ' ' << fd.numJumpTables();
     for (int i = 0; i < fd.numJumpTables(); ++i) {
@@ -560,9 +560,7 @@ void fixture(const string &path, int through, bool snapshot) {
     if (!action) throw runtime_error(string("absent action ") + name);
     int change = action->perform(fd);
     cout << "|L" << name << ':' << change;
-    graph.blocks.clear();
-    auto &cfg = fd.getBasicBlocks();
-    for (int i = 0; i < cfg.getSize(); ++i) graph.blocks.push_back(static_cast<BlockBasic *>(cfg.getBlock(i)));
+    graph.refresh(fd);
     graph.dump(cout);
     if (string(name) == "deindirect" || string(name) == "stackptrflow") {
       cout << " R" << fd.hasRestartPending();
@@ -593,12 +591,14 @@ void fixture(const string &path, int through, bool snapshot) {
   if (through >= 7) leaf("redundbranch");
   if (through >= 8) leaf("blockstructure");
   if (through >= 9) leaf("constantptr");
+  vector<string> pointerNames;
   if (through >= 10) {
     auto active = arch->allacts.getCurrent()->getSubAction("oppool2");
     ActionPool pointers(Action::rule_repeatapply, "oppool2");
     vector<Rule *> second;
     for (string name : {"RulePushPtr", "RuleStructOffset0", "RulePtrArith", "RuleLoadVarnode", "RuleStoreVarnode"}) {
       unique_ptr<Rule> target(makeRule(name, *arch));
+      pointerNames.push_back(target->getName());
       auto member = active ? active->getSubRule(target->getName()) : nullptr;
       if (!member || member->isDisabled()) throw runtime_error("inactive oppool2 rule " + name);
       auto r = new Observed(target.release(), graph, name);
@@ -615,6 +615,49 @@ void fixture(const string &path, int through, bool snapshot) {
   }
   const char *remaining[] = {"determinedbranch", "unreachable", "nodejoin", "conditionalexe", "condconst"};
   for (int i = 10; i < through && i < 15; ++i) leaf(remaining[i-10]);
+  if (through > 15) {
+    // Resume a fresh unmodified decompile action, including its own repeat and restart decisions.
+    Fixture next(path, commands);
+    auto root = next.fd->getArch()->allacts.getCurrent();
+    const char *stops[] = {"mainloop:heritage", "mainloop:paramdouble", "mainloop:activeparam",
+                           "mainloop:returnrecovery", "mainloop:dynamicmapping", "oppool1"};
+    auto snapshotAt = [&](const string &label) {
+      graph.refresh(*next.fd);
+      cout << '|' << label;
+      graph.dump(cout);
+    };
+    auto stat = [&](Rule *rule) {
+      if (!rule) throw runtime_error("missing rule statistics");
+      cout << ' ' << rule->getNumTests() << ':' << rule->getNumApply();
+    };
+    for (int lap = 2; ; ++lap) {
+      if (lap > 128) throw runtime_error("mainloop did not converge");
+      for (int i = 0; i < min(through - 15, 6); ++i) {
+        auto target = root->getSubAction(stops[i]);
+        if (!target || !root->setBreakPoint(Action::tmpbreak_start, stops[i]) ||
+            root->perform(*next.fd) != -1 || target->getStatus() != Action::status_breakstarthit)
+          throw runtime_error(string("missed ") + stops[i]);
+        snapshotAt("B" + to_string(i));
+      }
+      if (through < 22) break;
+      auto finish = root->getSubAction("likelytrash");
+      if (!finish || !root->setBreakPoint(Action::tmpbreak_start, "likelytrash") ||
+          !root->setBreakPoint(Action::tmpbreak_start, "mainloop:varnodeprops") ||
+          root->perform(*next.fd) != -1) throw runtime_error("missed mainloop exit");
+      snapshotAt("T" + to_string(lap));
+      cout << "|Q1";
+      for (auto r : rules) stat(next.pool->getSubRule(r->getName()));
+      cout << "|Q2";
+      auto pointers = root->getSubAction("oppool2");
+      for (auto &n : pointerNames) stat(pointers->getSubRule(n));
+      if (through == 22) break;
+      if (finish->getStatus() == Action::status_breakstarthit) {
+        root->clearBreakPoints();
+        cout << "|F" << lap;
+        break;
+      }
+    }
+  }
   cout << '\n';
 }
 

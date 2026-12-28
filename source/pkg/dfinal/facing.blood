@@ -1,0 +1,37 @@
+/// ResolvedUnion stores the field, which can be wider than a partial variable.
+namespace dfinal
+
+fn partial_resolutions(f: dcore.Funcdata, mut t: dinfer.Types) fails { dtypes.TypeError } {
+    for i in 0..f.ops.len() {
+        let op = f.ops[i]
+        if op.gone || op.flags & dcore.OP_DEAD != 0 { continue }
+        for j in 0u32..(op.n_ins+1) {
+            let key = (i << 32) | j.to_u64()
+            let .Some(res) = t.resolutions.lookup(key) else { continue }
+            let id = if j == 0 { op.out } else { f.input(i.to_u32(),j-1) }
+            if id == NIL { continue }
+            let x = t.factory.get(t.current[id.to_u64()])
+            if x.meta != .PartialUnion { continue }
+            let off = x.offset
+            let size = x.size
+            let stripped = x.stripped
+            let inner = t.exact_piece(res,off,size)?
+            t.resolutions.insert(key,if inner == NIL { stripped } else { inner })
+        }
+    }
+}
+
+fn prepare_casts(f: dcore.Funcdata, mut t: dinfer.Types) {
+    for i in 0..f.vars.len() {
+        let v = f.vars[i]
+        if v.gone || v.flags & dcore.VN_IMPLIED == 0 { continue }
+        let ty = t.current[i]
+        let dt = t.factory.get(ty)
+        if dt.kind == .PartialEnum {
+            t.high.insert(i.to_u32(),ty)
+        } else if dt.kind == .PointerRel && dt.has(dtypes.HAS_STRIPPED) && dt.has(dtypes.NEEDS_RESOLUTION) {
+            let high = t.high.lookup(i.to_u32()) ?? ty
+            if dt.component == t.factory.get(high).component { t.current[i] = high }
+        }
+    }
+}

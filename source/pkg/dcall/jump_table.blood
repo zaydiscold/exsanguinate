@@ -14,6 +14,7 @@ pub struct JumpModel {
     pub path: Vec<u32>
     pub values: Vec<JumpValue>
     pub guards: Vec<JumpGuard> = []
+    pub guard_reads: Vec<u32> = []
     pub max_add_sub: u32 = 1
     pub max_extend: u32 = 1
 }
@@ -27,6 +28,8 @@ pub struct SwitchState {
     pub folded_default: bool = false
     pub consume: u64 = std.u64.MAX
     pub guards: Vec<JumpGuard> = []
+    pub previous_values: Vec<JumpValue> = []
+    pub multistage: bool = false
 }
 
 @derive(Copy, Eq)
@@ -87,6 +90,7 @@ fn masked_switch_consume(f: dcore.Funcdata, node: u32) -> u64 {
 fn find_switch_variable(f: dcore.Funcdata, branch: u32, model: JumpModel) -> (u32, Vec<(u32, u32)>) {
     let in_model = std.Set.new<u32>()
     for op in model.path { let _ = in_model.insert(op) }
+    for op in model.guard_reads { let _ = in_model.insert(op) }
     let _ = in_model.insert(branch)
     let node = model.normal
     let edits: Vec<(u32, u32)> = []
@@ -183,20 +187,57 @@ fn can_fold_guard(f: dcore.Funcdata, block: u32) -> bool {
     true
 }
 
+fn push_switch_edge(mut f: dcore.Funcdata, parent: u32, slot: u64, switch_block: u32) fails { dblocks.Error } {
+    let pred: Vec<Vec<u32>> = []
+    let succ: Vec<Vec<u32>> = []
+    for block in f.blocks {
+        pred.push(block.pred.slice(0, block.pred.len()))
+        succ.push(block.succ.slice(0, block.succ.len()))
+    }
+    let graph = dblocks.from_adjacency(pred, succ)?
+    graph.set_start_block(f.entry_block)?
+    graph.move_out_edge(parent, slot, switch_block)
+    graph.structure_loops()?
+    graph.calc_forward_dominator()?
+    let ordered: Vec<dcore.BlockBasic> = []
+    for old in graph.order {
+        let b = graph.blocks[old.to_u64()]
+        let block = f.blocks[old.to_u64()]
+        let copy = dcore.BlockBasic { index: b.index, start: block.start, stop: block.stop,
+            first: block.first, last: block.last, pred: [], succ: [],
+            idom: if b.idom == dcore.NIL { dcore.NIL } else { graph.blocks[b.idom.to_u64()].index } }
+        for edge in b.incoming { copy.pred.push(graph.blocks[edge.point.to_u64()].index) }
+        for edge in b.outgoing { copy.succ.push(graph.blocks[edge.point.to_u64()].index) }
+        let op = block.first
+        while op != dcore.NIL {
+            f.ops[op.to_u64()].parent = b.index
+            op = f.ops[op.to_u64()].next
+        }
+        ordered.push(move copy)
+    }
+    f.entry_block = graph.blocks[f.entry_block.to_u64()].index
+    f.blocks = move ordered
+}
+
 pub fn action_switch_norm(mut f: dcore.Funcdata, mut table: SwitchState, model: JumpModel,
     mut invalidate_structure: bool, mut warnings: Vec<PrototypeWarning>) -> u32 fails { JumpError } {
     if table.addresses.is_empty() { fail JumpError.EmptyTable }
     let count = 0u32
     if table.labels.is_empty() {
         if table.blocks_by_address.is_empty() { index_switch_blocks(f, mut table)? }
+        if table.addresses.len() == 1 && model.values.len() > 1 {
+            table.multistage = true
+            f.restart_pending = true
+        }
+        let label_values = if table.previous_values.is_empty() { model.values } else { table.previous_values }
         let (switch, edits) = find_switch_variable(f, table.op, model)
         for i in 0u64..table.addresses.len() {
-            if i >= model.values.len() {
+            if i >= label_values.len() {
                 warnings.push(PrototypeWarning { address: .Some(table.addresses[i]), message: "Bad switch case" })
                 table.labels.push(NO_SWITCH_LABEL)
                 continue
             }
-            let value = model.values[i]
+            let value = label_values[i]
             if value.reversible {
                 if invert_normalization(f, value.value, edits) is .Some(label) { table.labels.push(label) }
                 else {
@@ -210,8 +251,8 @@ pub fn action_switch_norm(mut f: dcore.Funcdata, mut table: SwitchState, model: 
         table.guards = model.guards.slice(0, model.guards.len())
         count += 1
     }
-    let switch_block = f.ops[table.op.to_u64()].parent
     for i in 0u64..table.guards.len() {
+        let switch_block = f.ops[table.op.to_u64()].parent
         let guard = table.guards[i]
         if guard.branch == dcore.NIL { continue }
         let branch = f.ops[guard.branch.to_u64()]
@@ -226,21 +267,14 @@ pub fn action_switch_norm(mut f: dcore.Funcdata, mut table: SwitchState, model: 
         if table.folded_default && table.default_block != position { continue }
         if !can_fold_guard(f, switch_block) { continue }
         if position == dcore.NIL {
-            let block = f.blocks[target.to_u64()]
-            let edge = for j in 0u64..block.pred.len() {
-                if block.pred[j].to_u64() == parent { break j }
-            } else { fail JumpError.InvalidPath }
-            let keep = f.blocks[parent].succ[slot]
-            f.blocks[parent].succ = [keep]
-            f.blocks[target.to_u64()].pred[edge] = switch_block
             table.default_block = f.blocks[switch_block.to_u64()].succ.len().to_u32()
-            f.blocks[switch_block.to_u64()].succ.push(target)
             table.blocks_by_address.push((table.default_block, table.addresses.len().to_u32()))
             table.addresses.push(f.blocks[target.to_u64()].start)
             table.labels.push(NO_SWITCH_LABEL)
             f.op_remove_input(guard.branch, 1)
             f.op_set_opcode(guard.branch, dcore.CPUI_BRANCH)
-            f.dominators()
+            try { push_switch_edge(mut f, branch.parent, 1 - slot, switch_block)? }
+                catch { _ => fail JumpError.InvalidPath }
         } else {
             let flip = (branch.flags & dcore.OP_BOOLEAN_FLIP) != 0
             let forced = if (slot == 0) != flip { 0u64 } else { 1u64 }

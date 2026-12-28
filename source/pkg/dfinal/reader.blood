@@ -1,0 +1,294 @@
+/// Ghidra action.cc. Replay one action from a captured Funcdata.
+namespace dfinal
+
+const NIL: u32 = dcore.NIL
+
+struct Reader { line: str, at: u64 = 0 }
+
+@overflow(wrap)
+fn Reader.number(mut r: Reader) -> u64 fails { dmerge.MergeError } {
+    let value = 0u64
+    let start = r.at
+    while r.at < r.line.len {
+        let c = r.line.byte(r.at)
+        if c == 32 { break }
+        if c < 48 || c > 57 { fail dmerge.MergeError.InvalidRecord }
+        value = value*10+(c-48).to_u64()
+        r.at += 1
+    }
+    if start == r.at { fail dmerge.MergeError.InvalidRecord }
+    r.at += 1
+    value
+}
+
+fn Reader.small(mut r: Reader) -> u32 fails { dmerge.MergeError } { r.number()?.to_u32() }
+
+fn Reader.list(mut r: Reader) -> Vec<u32> fails { dmerge.MergeError } {
+    let n = r.small()?
+    let v: Vec<u32> = []
+    for _ in 0u32..n { v.push(r.small()?) }
+    v
+}
+
+fn Reader.graph(mut r: Reader, mut f: dcore.Funcdata, mut m: dmerge.Merge, stage: u32) fails { dmerge.MergeError } {
+    f.unique_base = r.number()?
+    m.next_time = r.small()?
+    m.big = r.small()? != 0
+    m.max_ref = r.small()?
+    m.max_dup = r.small()?
+    let blocks = r.small()?
+    let layout: Vec<Vec<u32>> = []
+    for _ in 0u32..blocks {
+        let start = r.number()?
+        let stop = r.number()?
+        let b = f.new_block(start,stop)
+        f.blocks[b.to_u64()].idom = r.small()?
+        f.blocks[b.to_u64()].pred = r.list()?
+        layout.push(r.list()?)
+    }
+    for b in 0u64..f.blocks.len() {
+        let pred = f.blocks[b].pred.clone()
+        for p in pred { f.blocks[p.to_u64()].succ.push(b.to_u32()) }
+    }
+    let n = r.small()?
+    let uses: Vec<Vec<u32>> = []
+    for _ in 0u32..n {
+        let space = r.small()?
+        let off = r.number()?
+        let size = r.small()?
+        let v = f.new_varnode(size,space,off)
+        f.vars[v.to_u64()].flags = r.small()?
+        let typ = r.small()?
+        let entry = r.small()?
+        let sym = r.small()?
+        let isolated = r.small()? != 0
+        let aggregate = r.small()? != 0
+        let offbits = r.small()?
+        let delta = if offbits == NIL { -1i32 } else { offbits.to_i32() }
+        m.nodes.push(dmerge.Node { aggregate: aggregate, symbol_offset: delta, type_id: typ, entry: entry, symbol: sym, isolated: isolated })
+        uses.push(r.list()?)
+    }
+    let count = r.small()?
+    let args: Vec<Vec<u32>> = []
+    for _ in 0u32..count {
+        let pc = r.number()?
+        let time = r.small()?
+        let code = r.small()?.to_u8()
+        let flags = r.small()?
+        let addl = r.small()?
+        let out = r.small()?
+        let inputs = r.list()?
+        let id = f.new_op(inputs.len().to_u32(),pc)
+        f.op_set_opcode(id,code)
+        f.ops[id.to_u64()].seq.time = time
+        f.ops[id.to_u64()].flags = flags | dcore.OP_DEAD
+        f.ops[id.to_u64()].addl = addl
+        if out != NIL { f.op_set_output(id,out) }
+        m.read_facing.push(r.small()?)
+        m.def_facing.push(r.small()?)
+        let local: Vec<u32> = []
+        if (stage == 0 || stage == 9) && out != NIL && (flags & dcore.OP_CALL) == 0 {
+            for _ in 0u64..(inputs.len()+1) { local.push(r.small()?) }
+        }
+        m.local_types.push(move local)
+        args.push(move inputs)
+    }
+    for v in 0u64..uses.len() {
+        for op in uses[v] {
+            if op >= count { fail dmerge.MergeError.InvalidRecord }
+            let slot = for j in 0u64..args[op.to_u64()].len() {
+                if args[op.to_u64()][j] == v.to_u32() && f.input(op,j.to_u32()) == NIL { break j.to_u32() }
+            } else { NIL }
+            if slot == NIL { fail dmerge.MergeError.InvalidRecord }
+            f.op_set_input(op,v.to_u32(),slot)
+        }
+    }
+    for b in 0u64..layout.len() {
+        for op in layout[b] { f.op_insert_end(op,b.to_u32()) }
+    }
+    if count != 0 {
+        f.alive.first = 0
+        f.alive.last = count-1
+        for i in 0u32..count {
+            f.ops[i.to_u64()].bank_prev = if i == 0 { NIL } else { i-1 }
+            f.ops[i.to_u64()].bank_next = if i+1 == count { NIL } else { i+1 }
+        }
+    }
+    m.calls = r.list()?
+    let guards = r.small()?
+    for _ in 0u32..guards {
+        let op = r.small()?
+        let space = r.small()?
+        let first = r.number()?
+        let last = r.number()?
+        m.guards.push(dmerge.StoreGuard { op: op, space: space, first: first, last: last })
+    }
+    m.copy_trims = r.list()?
+    m.partial_roots = r.list()?
+}
+
+fn Reader.variables(mut r: Reader, mut f: dcore.Funcdata) -> Vec<Vec<u32>> fails { dmerge.MergeError } {
+    if r.small()? != 0 { fail dmerge.MergeError.InvalidRecord }
+    f.entry = r.number()?
+    let multi: Vec<Vec<u32>> = []
+    let n = r.small()?
+    for _ in 0u32..n {
+        let linked: Vec<u32> = []
+        let ne = r.small()?
+        for _ in 0u32..ne {
+            let space = r.small()?
+            let e = dmerge.SymbolEntry { space: space, offset: 0, size: 0 }
+            if space == NIL { e.dynamic_vn = r.small()? }
+            else { e.offset = r.number()?; e.size = r.small()?; e.uses = r.ranges()? }
+            e.linked(f,mut linked)
+        }
+        multi.push(move linked)
+    }
+    multi
+}
+
+fn Reader.datatypes(mut r: Reader, mut m: dmerge.Merge) fails { dmerge.MergeError } {
+    let types = r.small()?
+    m.type_order = Vec.filled(types.to_u64(),0u32)
+    m.stripped = Vec.filled(types.to_u64(),0u32)
+    m.enum_type = Vec.filled(types.to_u64(),false)
+    m.partial_type = Vec.filled(types.to_u64(),false)
+    for _ in 0u32..types {
+        let id = r.small()?.to_u64()
+        m.type_order[id] = r.small()?
+        m.stripped[id] = r.small()?
+        m.enum_type[id] = r.small()? != 0
+        m.partial_type[id] = r.small()? != 0
+    }
+}
+
+
+
+
+fn Reader.string(mut r: Reader) -> str fails { dmerge.MergeError } {
+    let b = std.bytes.Bytes.new()
+    let n = r.small()?
+    for _ in 0u32..n { b.push_byte(r.small()?.to_u8()) }
+    b.into_str_lossy()
+}
+
+fn Reader.ranges(mut r: Reader) -> Vec<dmerge.AddressRange> fails { dmerge.MergeError } {
+    let list: Vec<dmerge.AddressRange> = []
+    let n = r.small()?
+    for _ in 0u32..n {
+        let sp = r.small()?
+        let a = r.number()?
+        let b = r.number()?
+        list.push(dmerge.AddressRange { space: sp, first: a, last: b })
+    }
+    list
+}
+
+fn Reader.scope(mut r: Reader, mut f: dcore.Funcdata, m: dmerge.Merge, mut s: dmerge.ScopeLocal) fails { dmerge.MergeError } {
+    f.entry = r.number()?
+    s.stack = r.small()?
+    s.negative = r.small()? != 0
+    s.min_param = r.number()?
+    s.max_param = r.number()?
+    s.alias_level = r.small()?
+    s.stack_input = r.small()?
+    s.window = r.ranges()?
+    s.locals = r.ranges()?
+    s.params = r.ranges()?
+    let spaces = r.small()?
+    for _ in 0u32..spaces {
+        let name = r.string()?
+        let cap = r.string()?
+        let bytes = r.small()?
+        let word = r.number()?
+        s.spaces.push(dmerge.SpaceInfo { name: name, capital: cap, bytes: bytes, word: word })
+    }
+    for _ in 0u64..f.vars.len() { s.registers.push(r.string()?) }
+    let joins = r.small()?
+    for _ in 0u32..joins {
+        let vn = r.small()?
+        let count = r.small()?
+        let list: Vec<dmerge.JoinPiece> = []
+        for _ in 0u32..count {
+            let space = r.small()?
+            let off = r.number()?
+            let size = r.small()?
+            list.push(dmerge.JoinPiece { space: space, offset: off, size: size })
+        }
+        s.joins.push((vn,move list))
+    }
+    let symbols = r.small()?
+    for _ in 0u32..symbols {
+        let id = r.small()?
+        let sym = dmerge.Symbol {}
+        sym.global = r.small()? != 0
+        sym.type_id = r.small()?
+        sym.flags = r.small()?
+        sym.category = r.small()?
+        sym.index = r.small()?
+        sym.size_locked = r.small()? != 0
+        sym.undefined = r.small()? != 0
+        sym.name = r.string()?
+        let entries = r.small()?
+        for _ in 0u32..entries {
+            let space = r.small()?
+            let offset = r.number()?
+            let size = r.small()?
+            let part = r.small()?
+            let uses = r.ranges()?
+            sym.entries.push(dmerge.SymbolEntry { space: space, offset: offset, size: size, part: part, uses: uses })
+        }
+        while s.symbols.len() <= id.to_u64() { s.symbols.push(dmerge.Symbol { removed: true }) }
+        s.symbols[id.to_u64()] = move sym
+    }
+    let names = r.small()?
+    for _ in 0u32..names {
+        let sp = r.small()?
+        let off = r.number()?
+        let size = r.small()?
+        let tied = r.small()? == 0
+        let pc = r.number()?
+        let sid = r.number()?
+        let vn = r.small()?
+        let text = r.string()?
+        s.recommendations.push(dmerge.Recommendation { vn: vn, symbol_id: sid, space: sp, offset: off, size: size, tied: tied, pc: pc, name: text })
+    }
+    for op in m.calls {
+        if r.small()? != 0 { s.bad_jumps.push(f.input(op,0)) }
+        let n = r.small()?
+        for j in 0u32..n {
+            let typ = r.small()?
+            let name = r.string()?
+            s.call_names.push(dmerge.Recommendation { name: name, typ: typ, vn: f.input(op,j+1) })
+        }
+    }
+    let guards = r.small()?
+    for _ in 0u32..guards {
+        let op = r.small()?
+        let step = r.small()?
+        let first = r.number()?
+        let last = r.number()?
+        let locked = r.small()? != 0
+        s.guards.push(dmerge.Guard { op: op, step: step, first: first, last: last, locked: locked })
+    }
+    for _ in 0u32..8 { s.unknown.push(r.small()?) }
+    let types = r.small()?
+    for _ in 0u32..types {
+        let meta = r.small()?
+        let size = r.small()?
+        let align = r.small()?
+        let rank = r.small()?
+        let child = r.small()?
+        let off = r.small()?
+        let prefix = r.string()?
+        let fields: Vec<(u32,u32)> = []
+        let n = r.small()?
+        for _ in 0u32..n {
+            let offset = r.small()?
+            let t = r.small()?
+            fields.push((offset,t))
+        }
+        s.types.push(dmerge.TypeInfo { meta: meta, size: size, align: align, rank: rank, child: child, offset: off, prefix: prefix, fields: fields })
+    }
+}
+

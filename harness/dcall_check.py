@@ -22,6 +22,7 @@ WORK = ROOT / 'build/lanes/dcall'
 JUDGE = WORK / 'judge'
 BLOOD = WORK / 'run'
 DRIVER = ROOT / 'harness/dcall_judge.cc'
+CASES = ROOT / 'source/pkg/dcall/judge_cases.hh'
 CONSOLE = CPP / 'consolemain.cc'
 ACTION = CPP / 'action.cc'
 GENERATED_ARCH = 'x86:LE:32:default:gcc'
@@ -32,6 +33,20 @@ MODES = {
     'extrapopsetup': range(600, 608),
     'constbase': range(900, 912),
     'prototypetypes': range(950, 962),
+    'spacebase': range(1000, 1012),
+    'varnodeprops': range(1100, 1116),
+    'forcegoto': range(1200, 1212),
+    'funclink': range(1300, 1312),
+    'funclink_outonly': range(1350, 1362),
+    'defaultparams': range(1400, 1412),
+    'paramdouble': range(1450, 1462),
+    'switchnorm': range(1600, 1612),
+    'internalstorage': range(1700, 1712),
+    'segmentize': range(1750, 1762),
+    'starttypes': range(1800, 1812),
+    'startcleanup': range(1850, 1862),
+    'prototypewarnings': range(1900, 1912),
+    'deindirect': range(1950, 1962),
     'activeparam': range(400, 412),
     'activereturn': range(800, 812),
     'inputprototype': range(100, 112),
@@ -67,7 +82,7 @@ def build_judge():
     if not objects:
         raise RuntimeError('Build harness/oracle_build.sh first')
     if JUDGE.exists() and all(p.stat().st_mtime_ns < JUDGE.stat().st_mtime_ns
-                              for p in [DRIVER, CONSOLE, ACTION, Path(__file__), *objects]):
+                              for p in [DRIVER, CASES, CONSOLE, ACTION, Path(__file__), *objects]):
         return
     WORK.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(prefix='dcall-', dir=WORK) as tmp:
@@ -134,7 +149,9 @@ def check(action, rows, tally, details, arch=None):
     if not rows:
         return [], []
     data = b'\n'.join(row[0] for row in rows) + b'\n'
-    spec = [] if action in ('stackptrflow', 'shadowvar', 'multicse', 'extrapopsetup', 'constbase') else spec_args(arch)
+    without_specs = ('stackptrflow', 'shadowvar', 'multicse', 'extrapopsetup', 'constbase',
+                     'varnodeprops', 'forcegoto', 'switchnorm', 'segmentize', 'starttypes', 'startcleanup')
+    spec = [] if action in without_specs else spec_args(arch)
     actual = invoke([BLOOD, *spec], data).splitlines()
     expected = [row[2] for row in rows]
     if len(expected) != len(actual):
@@ -164,11 +181,11 @@ def planted(expected, actual):
     corrupt[first] = str(int(counter) + 1).encode() + sep + rest
     corrupt[middle] = corrupt[middle].replace(b' B0:', b' B99:', 1)
     corrupt[last] = corrupt[last].rsplit(b' ', 1)[0]
-    control = set(differences(expected, actual))
-    if control.intersection(indices):
-        raise RuntimeError('Corruption test needs three successful control rows')
+    control = differences(expected, actual)
+    if control:
+        raise RuntimeError(f'Corruption test needs a clean baseline, found {len(control)} different rows')
     detected = differences(expected, corrupt)
-    if set(detected) != control.union(indices):
+    if detected != indices:
         raise RuntimeError(f'Corruption test expected {indices}, found {detected}')
     print(f'Corruption test detected exactly rows {indices}')
 

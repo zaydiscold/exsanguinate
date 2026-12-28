@@ -5,15 +5,22 @@ pub struct State {
     pub control_flow: dact.State
     pub flow: dcall.StackFlow
     pub calls: Vec<dcall.StackCall>
+    pub declarations: Vec<dtypes.Declaration> = []
+    pub types: dinfer.Types = dinfer.Types.new(dtypes.TypeFactory.new(dtypes.DataOrganization {}))
+    pub scope: dmerge.ScopeLocal = dmerge.ScopeLocal {}
+    functional_volatile: bool = false
     pub types_started: bool = false
     lane_masks: Vec<u32> = []
     pub lanes_done: bool = false
     pub arch: dproto.Architecture = dproto.Architecture {}
+    pub current: dcall.FuncProto = dcall.FuncProto {}
     pub specs: Vec<dcall.FuncCallSpecs> = []
     pub targets: Vec<dcall.CallTarget> = []
     pub overrides: Vec<dcall.CallOverride> = []
     pub tree: dblocks.BlockGraph = dblocks.BlockGraph.new()
     pub max_implied_ref: u32 = 0
+    mapped_restrictions: u64 = 0
+    pub restrictions: Vec<dcall.LocalRestriction> = []
     pub bindings: Vec<dcall.SpacebaseBinding> = []
     pub defaults: Vec<(u32, u32)> = []
 }

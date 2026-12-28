@@ -179,15 +179,15 @@ fn Reader.graph(mut r: Reader, mut state: State, through: u32) -> dcore.Funcdata
     move f
 }
 
-fn trace(mut schedule: Schedule, mut f: dcore.Funcdata, mut out: std.bytes.Bytes) {
+fn trace(mut schedule: Schedule, mut f: dcore.Funcdata, mut out: std.bytes.Bytes) -> bool {
     schedule.trace = true
     try {
         let _ = schedule.run(mut f)?
         out.push_bytes(schedule.events.view_of())
     } catch {
-        err => { out.push_bytes(schedule.events.view_of()); out.push_str(" $err") },
+        err => { out.push_bytes(schedule.events.view_of()); out.push_str(" $err"); return false },
     }
-    out.push_str("\n")
+    true
 }
 
 fn replay(names: str, graph: str, mut out: std.bytes.Bytes) fails { drules.Unsupported } {
@@ -199,7 +199,8 @@ fn replay(names: str, graph: str, mut out: std.bytes.Bytes) fails { drules.Unsup
     let r = Reader { fields: graph.split(" ") }
     schedule.through = r.small()?
     let f = r.graph(mut schedule.state, schedule.through)?
-    trace(mut schedule, mut f, mut out)
+    let _ = trace(mut schedule, mut f, mut out)
+    out.push_str("\n")
 }
 
 fn run() -> u8 needs { std.sys.Stdio } {

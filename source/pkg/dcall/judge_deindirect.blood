@@ -1,0 +1,44 @@
+/// Symbol lookup and function pointer inputs to the ActionDeindirect judge.
+namespace dcall
+
+struct IndirectContext {
+    pub types_started: bool
+    pub align_bits: u32
+    pub targets: Vec<CallTarget>
+    pub pointers: Vec<FunctionPointer>
+}
+
+fn Reader.read_indirect_proto(mut r: Reader, mut proto: FuncProto) fails { JudgeError } {
+    proto.override_site = r.small()? != 0
+    proto.inline_body = r.small()? != 0
+    proto.noreturn = r.small()? != 0
+    r.warning_flags(mut proto)?
+}
+
+fn Reader.read_indirect_context(mut r: Reader, mut f: dcore.Funcdata, mut calls: Vec<FuncCallSpecs>,
+    mut arch: dproto.Architecture) -> IndirectContext fails { JudgeError } {
+    let started = r.small()? != 0
+    f.restart_pending = r.small()? != 0
+    let align = r.small()?
+    let targets: Vec<CallTarget> = []
+    let pointers: Vec<FunctionPointer> = []
+    for i in 0u64..calls.len() {
+        r.read_indirect_proto(mut calls[i].prototype)?
+        if r.small()? != 0 {
+            let proto = r.prototype(mut arch)?
+            r.read_indirect_proto(mut proto)?
+            pointers.push(FunctionPointer { call: calls[i].op, prototype: move proto })
+        }
+        if r.small()? != 0 {
+            let address = r.number()?
+            let external = r.small()? != 0
+            let reference = r.number()?
+            let name = r.text_record()?
+            let proto = r.prototype(mut arch)?
+            r.read_indirect_proto(mut proto)?
+            targets.push(CallTarget { address: address, name: move name, prototype: move proto,
+                external_ref: if external { .Some(reference) } else { .None } })
+        }
+    }
+    IndirectContext { types_started: started, align_bits: align, targets: move targets, pointers: move pointers }
+}

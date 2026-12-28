@@ -495,7 +495,8 @@ def generate(name, i, rng):
 POOL = ROOT / 'build/lanes/dpool/run'
 STOPS = ('oppool1', 'lanedivide', 'multicse', 'shadowvar', 'deindirect', 'stackptrflow',
          'stackstall', 'redundbranch', 'blockstructure', 'constantptr', 'oppool2',
-         'determinedbranch', 'unreachable', 'nodejoin', 'conditionalexe', 'condconst')
+         'determinedbranch', 'unreachable', 'nodejoin', 'conditionalexe', 'condconst',
+         'varnodeprops2', 'heritage2', 'directwrite2', 'activeparam2', 'deadcode2', 'beforepool2', 'lap2', 'mainloop')
 
 
 def first_pool():
@@ -508,15 +509,18 @@ def differing_step(classes, expected, actual):
     """Identify the first mismatched event and token, including counter-only errors."""
     if expected == actual:
         return None
+    first = classes
     for step, (a, b) in enumerate(zip_longest(expected.split('|'), actual.split('|'))):
-        if a == 'Poppool2':
+        if a and a.startswith('Q1 '):
+            classes = first
+        if a == 'Poppool2' or a and a.startswith('Q2 '):
             classes = ('RulePushPtr', 'RuleStructOffset0', 'RulePtrArith', 'RuleLoadVarnode', 'RuleStoreVarnode')
         if a == b:
             continue
         a, b = a or '<missing>', b or '<missing>'
         left, right = a.split(), b.split()
         index = next((i for i, pair in enumerate(zip_longest(left, right)) if pair[0] != pair[1]), 0)
-        name = classes[index - 1] if left[0] == right[0] == 'N' and 0 < index <= len(classes) else left[0]
+        name = classes[index - 1] if left[0] == right[0] and left[0] in ('N', 'Q1', 'Q2') and 0 < index <= len(classes) else left[0]
         tokens = slice(max(index - 1, 0), index + 2)
         return (f'step {step} {name} vs {right[0]}, token {index}: '
                 f'{" ".join(left[tokens])} vs {" ".join(right[tokens])}')
@@ -558,19 +562,31 @@ def fixture_rows(item, classes, through=0):
     return rows
 
 
+def declarations(path, name):
+    selected = None
+    for line in fixture_commands(path, name):
+        if match := re.fullmatch(r'lo(?:ad)? fu(?:nction)? (.*)', line):
+            selected = match[1]
+        if line.startswith('pointer setting '):
+            yield 'ptr ' + line[16:]
+        if line.startswith('parse line '):
+            yield 'decl ' + line[11:]
+        if match := re.fullmatch(r'map addr ([sr])(\w+) (.+)', line):
+            if match[1] == 'r' or selected == name:
+                yield f'map {match[1]} {int(match[2], 0)} {match[3]}'
+
+
 def raw_trace(item, through):
-    import dcore_check
+    import dspec_check
+    import oracle
     filename, name = item
-    path = dcore_check.oracle.FIXTURES / filename
+    path = oracle.FIXTURES / filename
     tree = ET.parse(path)
+    target = tree.find('.//binaryimage').get('arch')
     with tempfile.TemporaryDirectory() as folder:
-        base = Path(folder)
-        args = dcore_check.prepare(path, name, tree, base / 'code')
-        args.insert(4, 'deadcode')
-        _, pspec, cspec, _ = dcore_check.specs(tree.find('.//binaryimage').get('arch'))
-        pspec.write(base / 'processor', encoding='utf-8')
-        cspec.write(base / 'compiler', encoding='utf-8')
-        result, = execute([POOL, 'raw', str(through), base / 'processor', base / 'compiler', *args], [])
+        args = dspec_check.inputs(path, name, tree, Path(folder) / 'code', aligned=True)
+        result, = execute([POOL, 'raw', str(through), Path(oracle.HOME) / 'Ghidra/Processors',
+                           target, *dspec_check.extras(path, name), *declarations(path, name), '--', *args], [])
         return result
 
 
@@ -589,6 +605,9 @@ def replay(item, classes, through, raw=False):
             names, graph, expected = fixture_rows(item, classes, through)
             result, = execute([POOL], [names, graph])
         diff = differing_step(names.split()[1:], expected, result)
+        if '|Q1 ' in expected:
+            counts = expected.rsplit('|Q1 ', 1)[1].split('|', 2)
+            return diff, sum(int(pair.split(':')[1]) for group in (counts[0], counts[1][3:]) for pair in group.split())
         return diff, expected.count('|A')
     except (RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
         return str(error), 0
@@ -635,12 +654,16 @@ def main():
     parser.add_argument('--min-firing', type=int, default=2000)
     parser.add_argument('--jobs', type=int, default=2)
     parser.add_argument('--build', action='store_true')
-    parser.add_argument('--through', choices=STOPS, default='oppool1')
+    parser.add_argument('--through', choices=STOPS)
     parser.add_argument('--raw', action='store_true', help='start from fixture bytes and language specs, with no SSA import')
-    parser.add_argument('--pool', action='store_true', help='replay oppool1, optionally selecting fixture or function names')
+    parser.add_argument('--pool', action='store_true', help='use a diagnostic Ghidra snapshot at the first pool')
     args = parser.parse_args()
     build_judge()
-    if args.raw or args.pool or args.through != 'oppool1':
+    if args.raw or args.pool or args.through:
+        if args.pool and (args.raw or args.through in STOPS[16:]):
+            parser.error('snapshot replay is separate from --raw and ends at condconst')
+        args.raw = not args.pool
+        args.through = args.through or ('condconst' if args.raw else 'oppool1')
         return check_pool(args)
     if args.build:
         subprocess.run([sys.executable, '-I', 'harness/lane.py', 'drules', 'run', 'drules.main', BLOOD],

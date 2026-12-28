@@ -23,12 +23,12 @@ fn verified(f: dcore.Funcdata) fails { drules.Unsupported } {
     try { f.verify()? } catch { _ => fail drules.Unsupported.Record }
 }
 
-fn sweep(mut action: drules.Action, mut f: dcore.Funcdata, mut ctl: drules.Control,
+fn sweep(mut action: drules.Action, mut state: State, mut f: dcore.Funcdata, mut ctl: drules.Control,
         trace: bool, mut out: std.bytes.Bytes) -> i64 fails { drules.Unsupported } {
     action.pool.trace = trace
     action.pool.detailed = true
     action.pool.events.clear()
-    let count = try { action.perform(mut f, mut ctl)? } catch {
+    let count = try { action.perform_with(mut f, mut ctl, mut state)? } catch {
         err => { out.push_bytes(action.pool.events.view_of()); fail err },
     }
     if trace {
@@ -78,7 +78,7 @@ pub fn Schedule.run(mut s: Schedule, mut f: dcore.Funcdata) -> i64 fails { drule
         if round > 128 { fail drules.Unsupported.NonConvergent }
         round += 1
         if s.trace { s.events.push_str("|") }
-        let count = sweep(mut s.first, mut f, mut ctl, s.trace, mut s.events)?
+        let count = sweep(mut s.first, mut s.state, mut f, mut ctl, s.trace, mut s.events)?
         for index in 0u32..std.num.min(s.through, 5u32) { count += s.leaf(mut f, index)? }
         total += count
         if s.through < 6 || count == 0 { break }
@@ -87,7 +87,7 @@ pub fn Schedule.run(mut s: Schedule, mut f: dcore.Funcdata) -> i64 fails { drule
     for index in 6u32..s.through {
         if index == 9 {
             if s.trace { s.events.push_str("|Poppool2|") }
-            total += sweep(mut s.second, mut f, mut ctl, s.trace, mut s.events)?
+            total += sweep(mut s.second, mut s.state, mut f, mut ctl, s.trace, mut s.events)?
         } else {
             total += s.leaf(mut f, index)?
         }

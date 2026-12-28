@@ -1,0 +1,92 @@
+/// ParamActive and the call-site state shared by heritage.cc, fspec.cc and coreaction.cc.
+namespace dpool
+
+fn State.trials(mut s: State, f: dcore.Funcdata, first: bool) fails { drules.Unsupported } {
+    for i in 0u64..s.specs.len() {
+        let site = f.calls[i]
+        if first {
+            let id = s.specs[i].prototype.model
+            if id == dcore.NIL { fail drules.Unsupported.Prototype }
+            if s.arch.models[id.to_u64()].input.max_delay != 0 { s.specs[i].input.max_pass = 3 }
+        } else if s.specs[i].input.placeholder > 0 && site.placeholder == dcore.NIL {
+            s.specs[i].input.free_placeholder()
+        }
+        s.specs[i].placeholder_slot = site.placeholder.to_i32()
+        if !first && !s.specs[i].input_active { continue }
+        for slot in 1u32..f.ops[site.op.to_u64()].n_ins {
+            if site.placeholder == slot {
+                if first && s.specs[i].input_active { s.specs[i].input.set_placeholder() }
+                continue
+            }
+            if slot.to_i32() < s.specs[i].input.next_slot { continue }
+            let fixed = slot.to_u64() <= s.specs[i].prototype.inputs.len()
+            let v = f.vars[f.input(site.op, slot).to_u64()]
+            let range = if fixed { s.specs[i].prototype.inputs[slot.to_u64() - 1].range } else {
+                let stack = v.space == dcore.STACK_SPACE
+                let offset = if stack { v.offset.wrapping_sub(site.stack_offset ?? 0) & dcore.calc_mask(f.stack_pointer.size) }
+                    else { v.offset }
+                dproto.StorageRange { space: if stack { s.arch.stack_space } else { v.space },
+                    offset: offset, size: v.size.to_i32() }
+            }
+            let t = s.specs[i].input.register_trial(range, range.space == s.arch.stack_space)
+            if fixed {
+                s.specs[i].input.trials[t].mark_active()
+                if s.specs[i].prototype.varargs { s.specs[i].input.trials[t].fixed_position = slot.to_i32() - 1 }
+            }
+        }
+    }
+}
+
+fn State.direct_write(mut s: State, mut f: dcore.Funcdata) -> u32 fails { drules.Unsupported } {
+    let changes = try {
+        let n = dcall.action_param_double(mut f, mut s.specs, s.current, s.arch, true, s.control_flow.pointer_size * 2, [])?
+        dcall.action_internal_storage(mut f, s.current, s.arch)?
+        n
+    } catch { _ => fail drules.Unsupported.Prototype }
+    dcall.action_direct_write(mut f, true)
+    changes
+}
+
+fn State.active_param(mut s: State, mut f: dcore.Funcdata) -> u32 fails { drules.Unsupported } {
+    let boundary = dcall.stack_alias_boundary(f, s.arch, s.current.model)
+    let ctx = dcall.ActiveParamContext { stack_alias_boundary: boundary, max_ancestor: 5, current_model: s.current.model,
+        output_recovery: !f.output_locked && !f.output_recovered }
+    let count = try { dcall.action_active_param(mut f, mut s.specs, ctx, s.arch, mut s.restrictions)? }
+        catch { _ => fail drules.Unsupported.Prototype }
+    for i in 0u64..f.calls.len() {
+        let active = s.specs[i].input_active
+        f.calls[i].input_active = active
+        f.calls[i].input_recovered = !active
+    }
+    count
+}
+
+fn State.deadcode(mut s: State, mut f: dcore.Funcdata, l: sleigh.Language) fails { drules.Unsupported } {
+    if !f.output_locked && !f.output_recovered { dcall.action_return_recovery(mut f) }
+    try { dcall.action_restrict_local(f, s.specs, s.current, s.arch, [], mut s.restrictions)? }
+        catch { _ => fail drules.Unsupported.Prototype }
+    dcore.action_dead_code(mut f, l)
+}
+
+pub fn Schedule.start(mut s: Schedule, mut f: dcore.Funcdata, l: sleigh.Language, move arch: dproto.Architecture)
+    fails { drules.Unsupported } {
+    try { dcore.action_heritage(mut f, l)? } catch { _ => fail drules.Unsupported.Record }
+    s.state = State.from_arch(mut f, move arch)?
+    s.start_actions(mut f, l)?
+}
+
+fn Schedule.start_actions(mut s: Schedule, mut f: dcore.Funcdata, l: sleigh.Language) fails { drules.Unsupported } {
+    s.state.types.started = false
+    s.state.types.configure_spaces(f, s.state.arch)
+    s.state.trials(f, true)?
+    let _ = s.state.direct_write(mut f)?
+    let _ = s.state.active_param(mut f)?
+    s.state.deadcode(mut f, l)?
+    let _ = s.state.restructure(mut f, l)?
+    s.before_pool(mut f)
+}
+
+fn Schedule.before_pool(mut s: Schedule, mut f: dcore.Funcdata) {
+    dcall.action_spacebase(mut f, s.state.arch, mut s.state.bindings)
+    dcore.action_nonzero_mask(mut f)
+}

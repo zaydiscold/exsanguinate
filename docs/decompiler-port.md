@@ -32,17 +32,20 @@ Checked on 2026-12-28 by running both programs on the same input. Each command a
 | `dinfer` | 20 pointer and type rules, 52,000 graphs | 0 | `harness/dinfer_check.py --build` |
 | `dinfer` | Type inference and casts, 26,000 generated snapshots | 0 | same |
 | `dact` | 8 control flow actions, 19,200 generated graphs and 1,144 fixture applications | 0 | `harness/dact_check.py --build` |
-| `dpool` | **From raw bytes through the first full lap of Ghidra's main loop, joined and in order.** 158 of 158 fixture functions, 22,829 rule changes | 0 | `harness/rule_check.py --raw --through condconst --build` |
-| `dcall` | 11 call, return and stack actions, 58,000 generated cases and every call in 158 of 158 fixture functions | 0 | `harness/dcall_check.py` |
+| `dpool` | **From raw bytes to the end of Ghidra's main loop, joined and in order.** 158 of 158 fixture functions, 26,450 rule changes | 0 | `harness/rule_check.py --raw --through mainloop` |
+| `dfinal` | From the cleanup pass to printed C, joined and in order, starting from Ghidra's state at that point: 151 of 158 fixture functions byte for byte | 7 | `harness/dfinal_check.py` |
+| `dcall` | 27 call, return, stack, switch and setup actions: 134,800 generated cases and 14,787 replays from 158 of 158 fixture functions | 0 | `harness/dcall_check.py` |
 | `dmerge` | 15 merging, stack variable and naming actions: 80,000 generated cases and 3,251 replays from 158 of 158 fixture functions | 0 | `harness/dmerge_check.py --fixtures --self-test` |
 | `dprint` | C text, byte for byte, starting from Ghidra's own final state: 158 of 158 fixture functions and 5,000 of 5,000 compiled ones on x86-64, arm64, ARM, MIPS and PowerPC | 0 | `harness/dprint_check.py --jobs 2 --max-bytes 2048` |
 | `demit` | 100,000 each of expressions, token streams and literals | 0 | `harness/demit_check.py expr --count 100000`, then `tokens`, `literal` |
 
-The joined run is `dpool`. It starts from the program's bytes and takes no state from Ghidra. It follows the code, builds SSA form, removes dead code, runs Ghidra's first pool of 134 rules until nothing changes, then block structuring, the second rule pool and the actions after it. After every rule change and every action the state is the same as Ghidra's, for all 158 functions. Ghidra goes around this loop again until nothing changes, and the second lap is next. For now the test script, not Blood, reads the processor and compiler definition files and passes the settings in.
+The joined run is `dpool`. It starts from the program's bytes and takes no state from Ghidra. It follows the code, builds SSA form, removes dead code, runs Ghidra's first pool of 134 rules until nothing changes, then block structuring, the second rule pool and the actions after it. Then it goes around again until nothing changes, as Ghidra does. On the first lap the state is compared after every rule change and every action. On later laps it is compared at six points and at the end of the lap, with the number of times each rule was tried and applied, and both sides must stop on the same lap. All 158 functions are the same throughout. Blood reads the processor and compiler definition files itself. The test script unpacks the fixture and passes its bytes and declarations in.
+
+Between that point and `dfinal` lie nine actions and further trips around an outer loop, with type recovery switched on. That stretch is not joined yet.
 
 The other rows test one pass at a time, on graphs built to make it fire, and most of the graphs do. `RuleSignForm2` changes an operand and still reports that it did nothing, in Ghidra as here, so its check compares the changed operands. `RuleTransformCpool` is only checked with an empty constant pool. No fixture makes `nodejoin` change anything, so only generated graphs test it.
 
-Of the 144 passes that do something in the [trace](run/passes.json), 131 now match Ghidra. They account for 29,276 of the 29,839 traced steps (98.1%).
+Of the 144 passes that do something in the [trace](run/passes.json), 140 now match Ghidra. They account for 29,804 of the 29,839 traced steps (99.9%). The four without a check of their own are `start`, `prefercomplement`, `structuretransform` and `finalstructure`.
 
 The 12,504 differences are one bug in Ghidra 12.0.3. Its `udiv128` writes one digit past the quotient when a four-digit number is divided by a one-digit number, which damages the numerator. The check computes each of those cases a third way, with the C compiler's own 128-bit division, and that agrees with the port every time. See [the package notes](../source/pkg/drange/API.md).
 
@@ -50,7 +53,7 @@ The 6 to 8 `dproto` rows list the same entries in another order. Ghidra sorts th
 
 Cost, on six graphs of 1,024 and 2,048 blocks: `dblocks` runs 964 million instructions and the C++ 1,509 million, 36% fewer, at the same peak memory (7.4 MB). The first version of the port needed 2.4 times as many as the C++, because it compared every open path with every other one.
 
-The C printer is exact when it is given Ghidra's final state. It has not yet been given ours. `exsanguinate decomp` still uses the older small decompiler, and switches over when the whole pipeline matches.
+The C printer is exact when it is given Ghidra's final state. Given the state `dfinal` computes, it is exact on 151 of 158. `exsanguinate decomp` still uses the older small decompiler, and switches over when the whole pipeline matches.
 
 ## Packages
 

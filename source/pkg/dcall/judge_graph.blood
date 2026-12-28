@@ -2,7 +2,10 @@
 namespace dcall
 
 @derive(Copy)
-enum JudgeError { Record }
+enum JudgeError { Record, SwitchModel, SwitchNormalization }
+
+@derive(Copy)
+struct GraphFields { pub types: bool, pub gotos: bool }
 
 struct Reader { fields: Vec<str>, at: u64 = 1 }
 
@@ -28,7 +31,7 @@ fn Reader.ids(mut r: Reader) -> Vec<u32> fails { JudgeError } {
     move result
 }
 
-fn Reader.read_graph(mut r: Reader, mut f: dcore.Funcdata, with_types: bool, force: bool, mut gotos: Vec<Vec<u32>>) -> Vec<ParamType> fails { JudgeError } {
+fn Reader.read_graph(mut r: Reader, mut f: dcore.Funcdata, fields: GraphFields, mut gotos: Vec<Vec<u32>>) -> Vec<ParamType> fails { JudgeError } {
     let types: Vec<ParamType> = []
     let nb = r.number()?
     for i in 0u64..nb {
@@ -37,7 +40,7 @@ fn Reader.read_graph(mut r: Reader, mut f: dcore.Funcdata, with_types: bool, for
         let _ = f.new_block(start, stop)
         f.blocks[i].pred = r.ids()?
         f.blocks[i].succ = r.ids()?
-        if force { gotos.push(r.ids()?) }
+        if fields.gotos { gotos.push(r.ids()?) }
     }
     let nv = r.number()?
     let node_flags: Vec<u32> = []
@@ -51,7 +54,7 @@ fn Reader.read_graph(mut r: Reader, mut f: dcore.Funcdata, with_types: bool, for
         let placeholder = r.small()?
         let locked = r.small()?
         flags |= r.small()?
-        if with_types { types.push(r.datatype()?) }
+        if fields.types { types.push(r.datatype()?) }
         let id = f.new_varnode(size, space, offset)
         node_flags.push(flags)
         if (flags & dcore.VN_INPUT) != 0 {
@@ -117,7 +120,8 @@ fn Reader.read_graph(mut r: Reader, mut f: dcore.Funcdata, with_types: bool, for
 const NODE_FLAGS: u32 = dcore.VN_INPUT | dcore.VN_WRITTEN | dcore.VN_CONSTANT |
     dcore.VN_SPACEBASE | dcore.VN_PERSIST | dcore.VN_ADDRTIED | dcore.VN_TYPELOCK |
     dcore.VN_ADDRFORCE | dcore.VN_DIRECTWRITE | dcore.VN_UNAFFECTED | dcore.VN_ANNOTATION |
-    dcore.VN_INCIDENTAL_COPY | dcore.VN_RETURN_ADDRESS | dcore.VN_INDIRECT_CREATION
+    dcore.VN_INCIDENTAL_COPY | dcore.VN_RETURN_ADDRESS | dcore.VN_INDIRECT_CREATION |
+    dcore.VN_PRECISLO | dcore.VN_PRECISHI
 
 fn print_node(f: dcore.Funcdata, id: u32, with_properties: bool, mut out: std.bytes.Bytes) {
     if id == dcore.NIL { out.push_str("-"); return }
@@ -130,13 +134,16 @@ fn print_node(f: dcore.Funcdata, id: u32, with_properties: bool, mut out: std.by
     out.push_str(":")
     out.push_u64((v.flags & NODE_FLAGS).to_u64())
     if v.is_written() { out.push_str("/"); out.push_u64(f.ops[v.def.to_u64()].seq.time.to_u64()) }
+    if (v.addl & dcore.VA_SPACEBASE_PLACEHOLDER) != 0 { out.push_str("?") }
+    if (v.addl & dcore.VA_LOCKED_INPUT) != 0 { out.push_str("~") }
     if with_properties {
         out.push_str("^")
         out.push_u64((v.flags & (dcore.VN_READONLY | dcore.VN_VOLATIL | dcore.VN_AUTOLIVE_HOLD)).to_u64())
     }
 }
 
-fn dump_graph(f: dcore.Funcdata, with_properties: bool, gotos: Vec<Vec<u32>>, mut out: std.bytes.Bytes) {
+fn dump_graph(f: dcore.Funcdata, action: str, gotos: Vec<Vec<u32>>, mut out: std.bytes.Bytes) {
+    let with_properties = action == "varnodeprops"
     for b in 0u64..f.blocks.len() {
         out.push_str(" B")
         out.push_u64(b)
@@ -160,6 +167,7 @@ fn dump_graph(f: dcore.Funcdata, with_properties: bool, gotos: Vec<Vec<u32>>, mu
             out.push_str(":")
             out.push_u64(p.code.to_u64())
             if (p.flags & dcore.OP_BOOLEAN_FLIP) != 0 { out.push_str("~") }
+            if action == "internalstorage" && (p.addl & dcore.OA_STORE_UNMAPPED) != 0 { out.push_str("!") }
             if with_properties {
                 out.push_str("+")
                 out.push_u64((p.addl & (dcore.OA_WARNING | dcore.OA_HOLD_OUTPUT | dcore.OA_SPECIAL_PROP)).to_u64())

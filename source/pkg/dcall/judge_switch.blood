@@ -1,0 +1,63 @@
+/// JumpTable state records from the coreaction.cc action judge.
+namespace dcall
+
+fn Reader.switch_state(mut r: Reader) -> SwitchState fails { JudgeError } {
+    let op = r.small()?
+    let consume = r.number()?
+    let default_block = r.small()?
+    let folded = r.small()? != 0
+    let addresses: Vec<u64> = []
+    let labels: Vec<u64> = []
+    let pairs: Vec<(u32, u32)> = []
+    let n = r.number()?
+    for _ in 0u64..n { addresses.push(r.number()?) }
+    let n = r.number()?
+    for _ in 0u64..n { labels.push(r.number()?) }
+    let n = r.number()?
+    for _ in 0u64..n { pairs.push((r.small()?, r.small()?)) }
+    if r.small()? != 0 { fail JudgeError.SwitchModel }
+    let guards: Vec<JumpGuard> = []
+    let n = r.number()?
+    for _ in 0u64..n { guards.push(JumpGuard { branch: r.small()?, indirect_path: r.small()? }) }
+    let previous: Vec<JumpValue> = []
+    let n = r.number()?
+    for _ in 0u64..n { previous.push(JumpValue { value: r.number()?, reversible: r.small()? != 0 }) }
+    let multistage = r.small()? != 0
+    SwitchState { op: op, consume: consume, default_block: default_block, folded_default: folded,
+        addresses: move addresses, labels: move labels, blocks_by_address: move pairs, guards: move guards,
+        previous_values: move previous, multistage: multistage }
+}
+
+fn dump_switches(tables: Vec<SwitchState>, mut out: std.bytes.Bytes) {
+    out.push_str(" J")
+    out.push_u64(tables.len())
+    for table in tables {
+        out.push_str(" ")
+        out.push_u64(table.op.to_u64())
+        out.push_str(" ")
+        out.push_u64(table.consume)
+        out.push_str(" ")
+        out.push_u64(table.default_block.to_u64())
+        out.push_str(if table.folded_default { " 1 " } else { " 0 " })
+        out.push_u64(table.addresses.len())
+        for address in table.addresses {
+            out.push_str(" ")
+            out.push_u64(address)
+        }
+        out.push_str(" ")
+        out.push_u64(table.labels.len())
+        for value in table.labels {
+            out.push_str(" ")
+            out.push_u64(value)
+        }
+        out.push_str(" ")
+        out.push_u64(table.blocks_by_address.len())
+        for (slot, index) in table.blocks_by_address {
+            out.push_str(" ")
+            out.push_u64(slot.to_u64())
+            out.push_str(" ")
+            out.push_u64(index.to_u64())
+        }
+        out.push_str(if table.multistage { " 1" } else { " 0" })
+    }
+}

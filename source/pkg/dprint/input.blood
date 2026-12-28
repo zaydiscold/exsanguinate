@@ -38,6 +38,7 @@ pub struct PrintInput {
 }
 
 pub struct StringData {
+    pub unit: u32 = 1
     pub utf8: Vec<u8> = []
     pub truncated: bool = false
 }

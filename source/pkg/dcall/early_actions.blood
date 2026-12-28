@@ -14,7 +14,7 @@ pub enum ActionError { InvalidSegment, InvalidVolatile, UnsupportedInjection }
 
 fn resized_constant(mut f: dcore.Funcdata, id: u32, size: u32) -> u32 {
     let v = f.vars[id.to_u64()]
-    if v.is_constant() { f.new_constant(size, v.offset & dcore.calc_mask(size)) } else { id }
+    if v.is_constant() { f.new_constant(size, v.offset) } else { id }
 }
 
 pub fn action_segmentize(mut f: dcore.Funcdata, definitions: Vec<SegmentDefinition>,
@@ -139,16 +139,16 @@ pub fn action_likely_trash(mut f: dcore.Funcdata, proto: FuncProto, arch: dproto
     count
 }
 
-pub struct PrototypeWarning { pub address: Option<u64> = .None, pub message: str }
+pub struct PrototypeWarning { pub address: Option<u64> = .None, pub message: str, pub header: bool = false }
 
 pub fn action_prototype_warnings(proto: FuncProto, calls: Vec<FuncCallSpecs>, arch: dproto.Architecture,
     override_messages: Vec<str>, mut warnings: Vec<PrototypeWarning>) {
-    for message in override_messages { warnings.push(PrototypeWarning { message: message.clone() }) }
+    for message in override_messages { warnings.push(PrototypeWarning { message: message.clone(), header: true }) }
     if proto.input_error {
-        warnings.push(PrototypeWarning { message: "Cannot assign parameter locations for this function: Prototype may be inaccurate" })
+        warnings.push(PrototypeWarning { message: "Cannot assign parameter locations for this function: Prototype may be inaccurate", header: true })
     }
     if proto.output_error {
-        warnings.push(PrototypeWarning { message: "Cannot assign location of return value for this function: Return value may be inaccurate" })
+        warnings.push(PrototypeWarning { message: "Cannot assign location of return value for this function: Return value may be inaccurate", header: true })
     }
     if proto.model.to_u64() < arch.models.len() && arch.models[proto.model.to_u64()].unknown {
         let model = arch.models[proto.model.to_u64()]
@@ -156,7 +156,7 @@ pub fn action_prototype_warnings(proto: FuncProto, calls: Vec<FuncCallSpecs>, ar
         let locked = if !proto.custom_storage && (proto.is_input_locked() || proto.output.locked) {
             " -- yet parameter storage is locked"
         } else { "" }
-        warnings.push(PrototypeWarning { message: "Unknown calling convention$name$locked" })
+        warnings.push(PrototypeWarning { message: "Unknown calling convention$name$locked", header: true })
     }
     for call in calls {
         let name = if call.callee != dcore.NIL { call.name } else { "<indirect>" }
@@ -231,6 +231,6 @@ pub fn action_start_types(mut state: ProcessingState) -> u32 {
     1
 }
 
-pub fn action_start_cleanup(f: dcore.Funcdata, mut state: ProcessingState) {
-    state.cleanup_varnode = f.vars.len()
+pub fn action_start_cleanup(create_index: u64, mut state: ProcessingState) {
+    state.cleanup_varnode = create_index
 }

@@ -1,4 +1,4 @@
-// Run the original ActionStackPtrFlow on generated and fixture p-code.
+// Run the original core actions on generated and fixture p-code.
 #define main dcall_console_main
 #include "consolemain.cc"
 #undef main
@@ -48,13 +48,16 @@ uint4 node_flags(const Varnode *v) {
   return v->getFlags() & (Varnode::input | Varnode::written | Varnode::constant |
       Varnode::spacebase | Varnode::persist | Varnode::addrtied | Varnode::typelock |
       Varnode::addrforce | Varnode::directwrite | Varnode::unaffected | Varnode::annotation |
-      Varnode::incidental_copy | Varnode::return_address | Varnode::indirect_creation);
+      Varnode::incidental_copy | Varnode::return_address | Varnode::indirect_creation |
+      Varnode::precislo | Varnode::precishi);
 }
 
 void node(ostream &out, const Varnode *v) {
   if (!v) { out << '-'; return; }
   out << space_id(v->getSpace()) << ':' << offset(v) << ':' << v->getSize() << ':' << node_flags(v);
   if (v->isWritten()) out << '/' << v->getDef()->getTime();
+  if (v->isSpacebasePlaceholder()) out << '?';
+  if (v->isLockedInput()) out << '~';
 }
 
 vector<FuncCallSpecs *> calls(const Funcdata &fd) {
@@ -94,6 +97,10 @@ void parameter(ostream &out, const ProtoParameter *p) {
 }
 
 void prototype(ostream &out, const FuncProto &proto) {
+  if (!proto.hasModel() && !proto.store) {
+    out << " - 32768 0 0 0 0 4294967295 0 0 17 0 0 0 0 0 0";
+    return;
+  }
   out << ' ' << (proto.hasModel() ? proto.getModelName() : "-") << ' ' << uint4(proto.getExtraPop())
       << ' ' << proto.isModelLocked() << ' ' << proto.isInputLocked() << ' ' << proto.hasThisPointer()
       << ' ' << proto.isDotdotdot();
@@ -102,14 +109,26 @@ void prototype(ostream &out, const FuncProto &proto) {
   for (int4 i = 0; i < proto.numParams(); ++i) parameter(out, proto.getParam(i));
 }
 
+bool link_action(const string &action) {
+  return action == "funclink" || action == "funclink_outonly";
+}
+
+bool call_action(const string &action) {
+  return link_action(action) || action == "activeparam" || action == "activereturn" ||
+      action == "paramdouble" || action == "defaultparams" || action == "deindirect";
+}
+
 bool prototype_action(const string &action) {
   return action == "inputprototype" || action == "outputprototype" || action == "normalizesetup" || action == "activeparam" || action == "likelytrash" ||
-      action == "unjustparams" || action == "activereturn" || action == "prototypetypes";
+      action == "unjustparams" || action == "activereturn" || action == "prototypetypes" || link_action(action) ||
+      action == "paramdouble" || action == "defaultparams" || action == "internalstorage" || action == "prototypewarnings" || action == "deindirect";
 }
 
 bool selected(const string &action) {
   return prototype_action(action) || action == "stackptrflow" || action == "shadowvar" ||
-      action == "multicse" || action == "extrapopsetup" || action == "constbase";
+      action == "multicse" || action == "extrapopsetup" || action == "constbase" ||
+      action == "spacebase" || action == "varnodeprops" || action == "forcegoto" || action == "switchnorm" ||
+      action == "segmentize" || action == "starttypes" || action == "startcleanup";
 }
 
 void trials(ostream &out, FuncCallSpecs *fc, bool result) {
@@ -130,15 +149,93 @@ void trials(ostream &out, FuncCallSpecs *fc, bool result) {
   }
 }
 
+void switch_state(ostream &out, const JumpTable *table) {
+  out << ' ' << table->getIndirectOp()->getTime() << ' ' << table->getSwitchVarConsume()
+      << ' ' << uint4(table->getDefaultBlock()) << ' ' << table->hasFoldedDefault()
+      << ' ' << table->addresstable.size();
+  for (const auto &target : table->addresstable) out << ' ' << target.getOffset();
+  out << ' ' << table->label.size();
+  for (auto value : table->label) out << ' ' << value;
+  out << ' ' << table->block2addr.size();
+  for (const auto &pair : table->block2addr) out << ' ' << pair.blockPosition << ' ' << pair.addressIndex;
+}
+
+map<const Funcdata *, bool> segment_finished;
+
+set<string> diagnostics(const Funcdata &fd) {
+  set<string> rows;
+  auto &db = *fd.getArch()->commentdb;
+  for (auto it = db.beginComment(fd.getAddress()); it != db.endComment(fd.getAddress()); ++it) {
+    const auto *c = *it;
+    if (c->getType() != Comment::warning && c->getType() != Comment::warningheader) continue;
+    const auto &addr = c->getAddr();
+    rows.insert(std::to_string(c->getType()) + ':' + std::to_string(addr.isInvalid() ? 0 : addr.getOffset()) + ':' + c->getText());
+  }
+  return rows;
+}
+
+void text_record(ostream &out, const string &value) {
+  out << ' ' << value.size();
+  for (unsigned char ch : value) out << ' ' << unsigned(ch);
+}
+
+void warning_flags(ostream &out, const FuncProto &proto) {
+  out << ' ' << proto.hasInputErrors() << ' ' << proto.hasOutputErrors() << ' ' << proto.hasCustomStorage();
+}
+
+void deindirect_proto(ostream &out, const FuncProto &proto) {
+  out << ' ' << proto.isOverride() << ' ' << proto.isInline() << ' ' << proto.isNoReturn();
+  warning_flags(out, proto);
+}
+
+void deindirect_inputs(ostream &out, const Funcdata &fd, const vector<FuncCallSpecs *> &call_list) {
+  const auto *arch = fd.getArch();
+  auto *space = fd.getAddress().getSpace();
+  const auto *scope = fd.getScopeLocal()->getParent();
+  const auto align = arch->funcptr_align;
+  out << ' ' << fd.hasTypeRecoveryStarted() << ' ' << fd.hasRestartPending() << ' ' << align;
+  for (const auto *fc : call_list) {
+    deindirect_proto(out, *fc);
+    const auto *op = fc->getOp();
+    const auto indirect = op->code() == CPUI_CALLIND;
+    const auto *vn = op->getIn(0);
+    const auto *ct = vn->getTypeReadFacing(op);
+    const FuncProto *pointer = nullptr;
+    if (indirect && ct->getMetatype() == TYPE_PTR) {
+      const auto *ptr = static_cast<const TypePointer *>(ct)->getPtrTo();
+      if (ptr->getMetatype() == TYPE_CODE) pointer = static_cast<const TypeCode *>(ptr)->getPrototype();
+    }
+    out << ' ' << (pointer != nullptr);
+    if (pointer) { prototype(out, *pointer); deindirect_proto(out, *pointer); }
+    while (indirect && vn->isWritten() && vn->getDef()->code() == CPUI_COPY) vn = vn->getDef()->getIn(0);
+    const auto external = vn->isPersist() && vn->isExternalRef();
+    const Funcdata *callee = nullptr;
+    if (indirect && external) callee = scope->queryExternalRefFunction(vn->getAddr());
+    else if (indirect && vn->isConstant()) {
+      const auto address = AddrSpace::addressToByte(vn->getOffset(), space->getWordSize());
+      callee = scope->queryFunction(Address(space, (address >> align) << align));
+    }
+    out << ' ' << (callee != nullptr);
+    if (callee) {
+      out << ' ' << callee->getAddress().getOffset() << ' ' << external << ' ' << (external ? vn->getOffset() : 0);
+      text_record(out, callee->getDisplayName());
+      prototype(out, callee->getFuncProto());
+      deindirect_proto(out, callee->getFuncProto());
+    }
+  }
+}
+
 string dump(const string &action, const Funcdata &fd, int change, bool finished) {
   ostringstream out;
   out << change << ':' << finished << ':' << warning(fd);
   for (auto *fc : calls(fd)) {
     out << " C" << fc->getOp()->getTime() << ':' << fc->getEffectiveExtraPop();
-    if (action == "activeparam" || action == "activereturn") {
+    if (call_action(action)) {
       out << " T";
       trials(out, fc, action == "activereturn");
       prototype(out, *fc);
+      if (link_action(action)) out << " K" << fc->getStackPlaceholderSlot() << ':'
+          << fc->isOutputActive() << ':' << fc->isStackOutputLock();
     }
   }
   auto &cfg = fd.getBasicBlocks();
@@ -146,14 +243,27 @@ string dump(const string &action, const Funcdata &fd, int change, bool finished)
     auto *b = static_cast<BlockBasic *>(cfg.getBlock(i));
     out << " B" << i << ':' << b->getStart().getOffset() << ':' << b->getStop().getOffset();
     for (int4 j = 0; j < b->sizeIn(); ++j) out << '<' << b->getIn(j)->getIndex();
-    for (int4 j = 0; j < b->sizeOut(); ++j) out << '>' << b->getOut(j)->getIndex();
+    for (int4 j = 0; j < b->sizeOut(); ++j) {
+      out << '>' << b->getOut(j)->getIndex();
+      if (action == "forcegoto" && (b->outofthis[j].label & FlowBlock::f_goto_edge)) out << '!';
+    }
     for (auto it = b->beginOp(); it != b->endOp(); ++it) {
       auto *op = *it;
       out << ' ' << op->getAddr().getOffset() << ':' << op->getTime() << ':' << int(op->code());
       if (op->isBooleanFlip()) out << '~';
+      if (action == "internalstorage" && op->isStoreUnmapped()) out << '!';
+      if (action == "varnodeprops")
+        out << '+' << (op->addlflags & (PcodeOp::warning | PcodeOp::hold_output | PcodeOp::special_prop));
       out << ' ';
       node(out, op->getOut());
-      for (int4 j = 0; j < op->numInput(); ++j) { out << ','; node(out, op->getIn(j)); }
+      if (action == "varnodeprops" && op->getOut())
+        out << '^' << (op->getOut()->getFlags() & (Varnode::readonly | Varnode::volatil | Varnode::autolive_hold));
+      for (int4 j = 0; j < op->numInput(); ++j) {
+        out << ',';
+        node(out, op->getIn(j));
+        if (action == "varnodeprops" && op->getIn(j))
+          out << '^' << (op->getIn(j)->getFlags() & (Varnode::readonly | Varnode::volatil | Varnode::autolive_hold));
+      }
     }
   }
   for (auto it = fd.beginDef(Varnode::input); it != fd.endDef(Varnode::input); ++it) {
@@ -165,6 +275,26 @@ string dump(const string &action, const Funcdata &fd, int change, bool finished)
   if (action == "prototypetypes") {
     auto *active = fd.getActiveOutput();
     out << " R" << (active != nullptr) << ':' << (active ? active->getMaxPass() : 0);
+  }
+  if (action == "switchnorm") {
+    out << " J" << fd.numJumpTables();
+    for (const auto *table : fd.jumpvec) {
+      switch_state(out, table);
+      out << ' ' << fd.localoverride.queryMultistageJumptable(table->getOpAddress());
+    }
+    out << " R" << fd.hasRestartPending();
+  }
+  if (action == "segmentize") out << " S" << segment_finished[&fd];
+  if (action == "starttypes") out << " S" << fd.isTypeRecoveryOn() << ':' << fd.hasTypeRecoveryStarted();
+  if (action == "startcleanup") out << " U" << fd.clean_up_index;
+  if (action == "prototypewarnings")
+    for (const auto &row : diagnostics(fd)) out << " W" << row;
+  if (action == "deindirect") {
+    out << " R" << fd.hasRestartPending();
+    for (const auto *fc : calls(fd)) {
+      const auto &address = fc->getEntryAddress();
+      out << " E" << !address.isInvalid() << ':' << (address.isInvalid() ? 0 : address.getOffset());
+    }
   }
   return out.str();
 }
@@ -184,24 +314,127 @@ string snapshot(const string &action, const Funcdata &fd, bool finished) {
   auto call_list = calls(fd);
   out << ' ' << call_list.size();
   for (auto *fc : call_list) {
-    out << ' ' << fc->getOp()->getTime() << ' ' << uint4(fc->getExtraPop()) << ' '
+    out << ' ' << fc->getOp()->getTime() << ' '
+        << uint4(fc->hasModel() ? fc->getExtraPop() : ProtoModel::extrapop_unknown) << ' '
         << uint4(fc->getEffectiveExtraPop()) << ' ' << uint4(fc->getStackPlaceholderSlot());
-    if (action == "activeparam" || action == "activereturn") {
+    if (call_action(action)) {
       const auto &entry = fc->getEntryAddress();
       out << ' ' << !entry.isInvalid() << ' ' << (entry.isInvalid() ? 0 : entry.getOffset())
           << ' ' << fc->getSpacebaseOffset();
       trials(out, fc, action == "activereturn");
       prototype(out, *fc);
+      if (link_action(action)) out << ' ' << fc->isOutputActive() << ' ' << fc->isStackOutputLock();
+      if (action == "defaultparams") {
+        const auto *callee = fc->getFuncdata();
+        out << ' ' << (callee != nullptr);
+        if (callee) prototype(out, callee->getFuncProto());
+      }
     }
   }
-  if (action == "activeparam" || action == "activereturn") {
+  if (call_action(action)) {
     out << ' ' << arch->translate->isBigEndian() << ' ' << arch->trim_recurse_max
-        << ' ' << (fd.getActiveOutput() != nullptr) << ' ' << fd.isDoublePrecisOn();
+        << ' ' << (fd.getActiveOutput() != nullptr) << ' ' << fd.isDoublePrecisOn() << ' ' << fd.isTypeRecoveryOn();
   }
 
   if (prototype_action(action)) {
     out << ' ' << fd.isHighOn();
     prototype(out, fd.getFuncProto());
+  }
+  if (action == "internalstorage") {
+    const auto &proto = fd.getFuncProto();
+    out << ' ' << std::distance(proto.internalBegin(), proto.internalEnd());
+    for (auto it = proto.internalBegin(); it != proto.internalEnd(); ++it)
+      out << ' ' << space_id(it->space) << ' ' << it->offset << ' ' << it->size;
+  }
+  if (action == "segmentize") {
+    const auto &segments = arch->userops.segmentop;
+    out << ' ' << segments.size() << ' ' << segment_finished[&fd];
+    const auto n = std::count_if(segments.begin(), segments.end(), [](const SegmentOp *p) { return p != nullptr; });
+    out << ' ' << n;
+    for (const auto *s : segments)
+      if (s) out << ' ' << s->getIndex() << ' ' << space_id(s->getSpace()) << ' ' << s->getBaseSize() << ' ' << s->getInnerSize();
+  }
+  if (action == "starttypes") out << ' ' << fd.isTypeRecoveryOn() << ' ' << fd.hasTypeRecoveryStarted();
+  if (action == "startcleanup") out << ' ' << fd.clean_up_index << ' ' << fd.vbank.getCreateIndex();
+  if (action == "deindirect") deindirect_inputs(out, fd, call_list);
+  if (action == "prototypewarnings") {
+    warning_flags(out, fd.getFuncProto());
+    out << ' ' << ((fd.flags & Funcdata::jumptablerecovery_on) != 0);
+    out << ' ' << call_list.size();
+    for (const auto *fc : call_list) {
+      warning_flags(out, *fc);
+      const auto &entry = fc->getEntryAddress();
+      out << ' ' << (entry.isInvalid() ? 0 : entry.getOffset());
+      text_record(out, fc->getFuncdata() ? fc->getFuncdata()->getName() : "");
+    }
+    vector<string> overrides;
+    fd.localoverride.generateOverrideMessages(overrides, arch);
+    out << ' ' << overrides.size();
+    for (const auto &message : overrides) text_record(out, message);
+    const auto current = diagnostics(fd);
+    out << ' ' << current.size();
+    for (const auto &message : current) text_record(out, message);
+  }
+  if (action == "switchnorm") {
+    out << ' ' << arch->max_jumptable_size << ' ' << fd.hasRestartPending() << ' ' << fd.numJumpTables();
+    for (const auto *table : fd.jumpvec) {
+      switch_state(out, table);
+      vector<const GuardRecord *> guards;
+      const auto *basic = dynamic_cast<const JumpBasic *>(table->jmodel);
+      const bool unsupported = !table->label.empty() && table->jmodel
+          && (!basic || dynamic_cast<const JumpBasic2 *>(basic));
+      if (!table->label.empty() && basic) {
+        for (const auto &guard : basic->selectguards)
+          if (guard.getBranch() && !guard.getBranch()->isDead()) guards.push_back(&guard);
+      }
+      out << ' ' << unsupported << ' ' << guards.size();
+      for (const auto *guard : guards) out << ' ' << guard->getBranch()->getTime() << ' ' << guard->getPath();
+      const auto *range = table->label.empty() && basic ? basic->getValueRange() : nullptr;
+      const auto limit = range ? std::min<uintb>(range->getSize(), table->addresstable.size()) : 0;
+      vector<std::pair<uintb, bool>> previous;
+      if (limit && range->initializeForReading()) {
+        do { previous.emplace_back(range->getValue(), range->isReversible()); }
+        while (previous.size() < limit && range->next());
+      }
+      out << ' ' << previous.size();
+      for (const auto &value : previous) out << ' ' << value.first << ' ' << value.second;
+      out << ' ' << fd.localoverride.queryMultistageJumptable(table->getOpAddress());
+    }
+  }
+  if (action == "defaultparams") out << ' ' << model->getName();
+  if (action == "paramdouble") {
+    const auto &proto = fd.getFuncProto();
+    out << ' ' << arch->getDefaultSize() << ' ' << proto.numParams();
+    for (int4 i = 0; i < proto.numParams(); ++i)
+      out << ' ' << proto.getParam(i)->getType()->isPrimitiveWhole();
+  }
+  if (action == "forcegoto") {
+    const auto &overrides = fd.localoverride.forcegoto;
+    out << ' ' << overrides.size();
+    for (const auto &item : overrides)
+      out << ' ' << item.first.getOffset() << ' ' << item.second.getOffset();
+  }
+  if (action == "varnodeprops") {
+    const auto builtins = arch->userops.builtinmap.find(UserPcodeOp::BUILTIN_VOLATILE_READ);
+    const bool preserve = builtins == arch->userops.builtinmap.end() || builtins->second->getDisplay() != 0;
+    out << ' ' << fd.getHeritagePass() << ' ' << arch->readonlypropagate << ' ' << preserve;
+    vector<std::pair<Varnode *, uintb>> memory;
+    for (auto it = fd.beginLoc(); it != fd.endLoc(); ++it) {
+      auto *v = *it;
+      if (!v->isReadOnly() || v->isWritten() || v->isAnnotation() || v->getSize() > 8) continue;
+      uint1 bytes[8];
+      try {
+        arch->loader->loadFill(bytes, v->getSize(), v->getAddr());
+      } catch (const DataUnavailError &) { continue; }
+      uintb value = 0;
+      for (int4 i = 0; i < v->getSize(); ++i)
+        value = (value << 8) | bytes[v->getSpace()->isBigEndian() ? i : v->getSize() - 1 - i];
+      memory.emplace_back(v, value);
+    }
+    out << ' ' << memory.size();
+    for (const auto &cell : memory)
+      out << ' ' << space_id(cell.first->getSpace()) << ' ' << cell.first->getOffset() << ' '
+          << cell.first->getSize() << ' ' << cell.second;
   }
   if (action == "constbase") {
     const auto &tracked = arch->context->getTrackedSet(fd.getAddress());
@@ -230,6 +463,13 @@ string snapshot(const string &action, const Funcdata &fd, bool finished) {
     for (int4 j = 0; j < b->sizeIn(); ++j) out << ' ' << b->getIn(j)->getIndex();
     out << ' ' << b->sizeOut();
     for (int4 j = 0; j < b->sizeOut(); ++j) out << ' ' << b->getOut(j)->getIndex();
+    if (action == "forcegoto") {
+      vector<uint4> flagged;
+      for (int4 j = 0; j < b->sizeOut(); ++j)
+        if (b->outofthis[j].label & FlowBlock::f_goto_edge) flagged.push_back(b->getOut(j)->getIndex());
+      out << ' ' << flagged.size();
+      for (auto index : flagged) out << ' ' << index;
+    }
   }
 
   vector<PcodeOp *> ops(fd.beginOpAlive(), fd.endOpAlive());
@@ -254,7 +494,8 @@ string snapshot(const string &action, const Funcdata &fd, bool finished) {
     ids.emplace(v, j);
     out << ' ' << space_id(v->getSpace()) << ' ' << offset(v) << ' ' << v->getSize()
         << ' ' << node_flags(v) << ' ' << v->getNZMask() << ' ' << v->getConsume()
-        << ' ' << v->isSpacebasePlaceholder() << ' ' << v->isLockedInput();
+        << ' ' << v->isSpacebasePlaceholder() << ' ' << v->isLockedInput()
+        << ' ' << (v->getFlags() & (Varnode::readonly | Varnode::volatil | Varnode::autolive_hold | Varnode::externref));
     if (prototype_action(action)) {
       out << ' ';
       datatype(out, fd.isHighOn() && !v->isFree() ? v->getHigh()->getType() : nullptr);
@@ -266,9 +507,18 @@ string snapshot(const string &action, const Funcdata &fd, bool finished) {
     out << ' ' << op->getTime() << ' ' << op->getAddr().getOffset() << ' ' << int(op->code()) << ' '
         << op->isBooleanFlip() << ' ' << (op->getHaltType() |
             (op->isIndirectCreation() ? 0x8000000 : 0) | (op->isIndirectStore() ? 0x80000000 : 0))
-        << ' ' << op->isIncidentalCopy() << ' ' << op->isStoreUnmapped() << ' ' << op->numInput() << ' '
+        << ' ' << op->isIncidentalCopy() << ' ' << op->isStoreUnmapped() << ' '
+        << (op->addlflags & (PcodeOp::warning | PcodeOp::hold_output | PcodeOp::special_prop)) << ' ' << op->numInput() << ' '
         << (op->getOut() ? ids.at(op->getOut()) : none);
     for (int4 j = 0; j < op->numInput(); ++j) out << ' ' << (op->getIn(j) ? ids.at(op->getIn(j)) : none);
+  }
+  const set<PcodeOp *> live(ops.begin(), ops.end());
+  for (auto *v : vars) {
+    vector<uint4> uses;
+    for (auto it = v->beginDescend(); it != v->endDescend(); ++it)
+      if (live.count(*it)) uses.push_back((*it)->getTime());
+    out << ' ' << uses.size();
+    for (uint4 op : uses) out << ' ' << op;
   }
   for (int4 i = 0; i < cfg.getSize(); ++i) {
     auto *b = static_cast<BlockBasic *>(cfg.getBlock(i));
@@ -281,326 +531,16 @@ string snapshot(const string &action, const Funcdata &fd, bool finished) {
 map<const Funcdata *, bool> flow_finished;
 string before, input;
 
-PcodeOp *emit(Funcdata &fd, BlockBasic *block, OpCode code, VarnodeData dst,
-              const vector<Varnode *> &ins, uintb pc) {
-  auto *op = fd.newOp(ins.size(), Address(fd.getArch()->getDefaultCodeSpace(), pc));
-  fd.opSetOpcode(op, code);
-  if (dst.space) fd.newVarnodeOut(dst.size, dst.getAddr(), op);
-  for (uint4 i = 0; i < ins.size(); ++i) fd.opSetInput(op, ins[i], i);
-  fd.opInsertEnd(op, block);
-  return op;
-}
-
-void generated(Funcdata &fd, int mode, uintb salt) {
-  auto &arch = *fd.getArch();
-  if (mode >= 800 && mode < 900) {
-    fd.startProcessing();
-    auto *fc = fd.getCallSpecs(0);
-    fc->setInternal(arch.defaultfp, arch.types->getTypeVoid());
-    fc->initActiveOutput();
-    auto eax = arch.translate->getRegister("EAX");
-    auto edx = arch.translate->getRegister("EDX");
-    auto *call = fc->getOp();
-    const auto add_trial = [&](const VarnodeData &reg) {
-      fc->getActiveOutput()->registerTrial(reg.getAddr(), reg.size);
-      return fd.newIndirectCreation(call, reg.getAddr(), reg.size, true)->getOut();
-    };
-    auto *lo = mode % 4 != 0 ? add_trial(eax) : nullptr;
-    auto *hi = mode % 4 >= 2 ? add_trial(edx) : nullptr;
-    if (mode % 4 == 3) {
-      auto *concat = fd.newOp(2, call->getAddr());
-      fd.opSetOpcode(concat, CPUI_PIECE);
-      fd.opSetInput(concat, hi, 0);
-      fd.opSetInput(concat, lo, 1);
-      fd.newUniqueOut(lo->getSize() + hi->getSize(), concat);
-      fd.opInsertAfter(concat, call);
-    }
-    fd.opInsertInput(call, fd.newConstant(4, salt), call->numInput());
-    flow_finished[&fd] = false;
-    ActionActiveReturn action("protorecovery");
-    action.reset(fd);
-    action.perform(fd);
-    return;
-  }
-  if (mode >= 600 && mode < 700) {
-    fd.startProcessing();
-    auto *fc = fd.getCallSpecs(0);
-    fc->setInternal(arch.defaultfp, arch.types->getTypeVoid());
-    const int variation = int(salt & 0x7fff) * 4 + 4;
-    const int pop[] = {0, variation, variation + 12, ProtoModel::extrapop_unknown,
-                       -variation, variation + 8, variation + 16, variation + 24};
-    fc->setExtraPop(pop[mode % 8]);
-    fd.opInsertInput(fc->getOp(), fd.newConstant(4, salt), fc->getOp()->numInput());
-    flow_finished[&fd] = false;
-    ActionExtraPopSetup action("base", arch.getStackSpace());
-    action.reset(fd);
-    action.perform(fd);
-    return;
-  }
-  if (mode >= 400 && mode < 500) {
-    fd.startProcessing();
-    auto *fc = fd.getCallSpecs(0);
-    auto *model = arch.getModel("__regparm3");
-    fc->setInternal(model, arch.types->getTypeVoid());
-    fc->initActiveInput();
-    const auto edx = arch.translate->getRegister("EDX");
-    const auto eax = arch.translate->getRegister("EAX");
-    auto *call = fc->getOp();
-    auto arg = [&](const VarnodeData &reg, uintb val) {
-      auto *copy = fd.newOp(1, call->getAddr());
-      fd.opSetOpcode(copy, CPUI_COPY);
-      fd.opSetInput(copy, fd.newConstant(reg.size, val), 0);
-      auto *out = fd.newVarnodeOut(reg.size, reg.getAddr(), copy);
-      fd.opInsertBefore(copy, call);
-      fd.opInsertInput(call, out, call->numInput());
-      fc->getActiveInput()->registerTrial(reg.getAddr(), reg.size);
-    };
-    if (mode % 4 != 3) arg(eax, salt);
-    if (mode % 4 != 0) arg(edx, salt ^ 0x31);
-    fc->getActiveInput()->setMaxPass(mode % 2 == 0 ? 0 : 2);
-    ActionActiveParam action("protorecovery");
-    action.reset(fd);
-    flow_finished[&fd] = false;
-    action.perform(fd);
-    if (mode % 2 != 0) { action.perform(fd); action.perform(fd); }
-    return;
-  }
-  arch.commentdb->clearType(fd.getAddress(), ~0U);
-  auto *stackspace = arch.getStackSpace();
-  VarnodeData sp = stackspace->getSpacebase(0);
-  VarnodeData temp = {arch.getUniqueSpace(), 0x9000, sp.size};
-  VarnodeData noout = {nullptr, 0, 0};
-  arch.defaultfp->setExtraPop(mode == 18 ? 4 : ProtoModel::extrapop_unknown);
-  arch.evalfp_called = nullptr;
-  auto *space = arch.getDefaultCodeSpace();
-  auto &cfg = const_cast<BlockGraph &>(fd.getBasicBlocks());
-  uintb pc = salt % 0x1000000;
-  auto *entry = cfg.newBlockBasic(&fd);
-  fd.setBasicBlockRange(entry, Address(space, pc), Address(space, pc + 32));
-  cfg.setStartBlock(entry);
-
-  auto add = [&](BlockBasic *b, OpCode code, VarnodeData dst, const vector<Varnode *> &ins) {
-    return emit(fd, b, code, dst, ins, pc++);
-  };
-  auto constant = [&](uintb val) { return fd.newConstant(sp.size, val & calc_mask(sp.size)); };
-  auto loc = [&](VarnodeData data) { return fd.newVarnode(data.size, data.getAddr()); };
-
-  if (mode >= 500 && mode < 600) {
-    auto *a = cfg.newBlockBasic(&fd);
-    auto *b = cfg.newBlockBasic(&fd);
-    auto *join = cfg.newBlockBasic(&fd);
-    fd.setBasicBlockRange(a, Address(space, pc + 8), Address(space, pc + 15));
-    fd.setBasicBlockRange(b, Address(space, pc + 16), Address(space, pc + 23));
-    fd.setBasicBlockRange(join, Address(space, pc + 24), Address(space, pc + 31));
-    cfg.addEdge(entry, a);
-    cfg.addEdge(entry, b);
-    cfg.addEdge(a, join);
-    cfg.addEdge(b, join);
-    auto *left = fd.setInputVarnode(loc({sp.space, sp.offset + 12, sp.size}));
-    auto *right = fd.setInputVarnode(loc({sp.space, sp.offset + 20, sp.size}));
-    auto *other = fd.setInputVarnode(loc({sp.space, sp.offset + 28, sp.size}));
-    auto *first = emit(fd, join, CPUI_MULTIEQUAL, temp, {left, right}, pc + 24)->getOut();
-    temp.offset += sp.size;
-    auto *second = emit(fd, join, CPUI_MULTIEQUAL, temp, {left, mode % 4 == 3 ? other : right}, pc + 24)->getOut();
-    if (mode % 4 == 2) {
-      emit(fd, join, CPUI_RETURN, noout, {constant(0), second}, pc + 26);
-    } else {
-      temp.offset += sp.size;
-      emit(fd, join, CPUI_INT_XOR, temp, {first, second}, pc + 26);
-    }
-    flow_finished[&fd] = false;
-    if (mode < 550) {
-      ActionShadowVar action("base");
-      action.reset(fd);
-      action.perform(fd);
-    } else {
-      ActionMultiCse action("base");
-      action.reset(fd);
-      action.perform(fd);
-    }
-    return;
-  }
-  if (mode >= 900) {
-    flow_finished[&fd] = false;
-    if (mode < 950) {
-      auto &set = arch.context->getTrackedDefault();
-      set.clear();
-      if (mode % 4 != 3) {
-        TrackedContext context;
-        context.loc = arch.translate->getRegister("EAX");
-        context.val = salt & calc_mask(context.loc.size);
-        set.push_back(context);
-        if (mode % 4 == 2) {
-          context.loc = arch.translate->getRegister("EDX");
-          context.val ^= 0x68;
-          set.push_back(context);
-        }
-      }
-      add(entry, CPUI_RETURN, noout, {constant(0)});
-      ActionConstbase action("base");
-      action.reset(fd);
-      action.perform(fd);
-    } else {
-      auto *reg = fd.newVarnode(sp.size, sp.getAddr());
-      add(entry, CPUI_RETURN, noout, {mode % 4 == 3 ? constant(0) : reg});
-      if (mode % 2 == 0) {
-        PrototypePieces pieces;
-        pieces.model = arch.getModel("__regparm3");
-        pieces.firstVarArgSlot = -1;
-        pieces.outtype = mode % 4 == 0 ? arch.types->getBase(4, TYPE_INT) : arch.types->getTypeVoid();
-        pieces.intypes.push_back(arch.types->getBase(1 + (mode % 4), TYPE_UINT));
-        pieces.innames.push_back("arg");
-        fd.getFuncProto().setPieces(pieces);
-      }
-      ActionPrototypeTypes action("protorecovery");
-      action.reset(fd);
-      action.perform(fd);
-    }
-    return;
-  }
-  if (mode >= 700 && mode < 800) {
-    flow_finished[&fd] = false;
-    auto reg = arch.translate->getRegister("EAX");
-    if (mode < 750) {
-      auto *vn = fd.setInputVarnode(loc(reg));
-      if (mode % 4 == 3) vn->setFlags(Varnode::typelock);
-      if (mode % 4 == 2) {
-        auto *trunc = add(entry, CPUI_SUBPIECE, {temp.space, temp.offset, 2}, {vn, constant(0)});
-        vn = trunc->getOut();
-      }
-      const uint4 width = vn->getSize();
-      const uintb mask = calc_mask(width);
-      add(entry, CPUI_INT_AND, {temp.space, temp.offset + 16, width},
-          {vn, fd.newConstant(width, (mask << ((mode % 2 + 1) * 8)) & mask)});
-      ActionLikelyTrash action("base");
-      action.reset(fd);
-      action.perform(fd);
-    } else {
-      fd.getFuncProto().setModel(arch.getModel("__regparm3"));
-      if (mode % 4 != 3) reg.offset += 1;
-      reg.size = 1;
-      auto *input = fd.setInputVarnode(loc(reg));
-      add(entry, CPUI_COPY, {temp.space, temp.offset, 1}, {input});
-      ActionUnjustifiedParams action("protorecovery");
-      action.reset(fd);
-      action.perform(fd);
-    }
-    return;
-  }
-  if (mode >= 100) {
-    auto &proto = fd.getFuncProto();
-    proto.setModel(arch.defaultfp);
-    VarnodeData parameter = {stackspace, 4 + ((mode - 100) % 4) * 4U, sp.size};
-    auto *param = fd.setInputVarnode(loc(parameter));
-    if (mode % 8 != 7) add(entry, CPUI_COPY, temp, {param});
-    auto *ret = add(entry, CPUI_RETURN, noout, {constant(0)});
-    ParameterPieces result;
-    result.addr = temp.getAddr();
-    result.type = arch.types->getBase(sp.size, TYPE_UINT);
-    result.flags = 0;
-    if (mode >= 200 && mode < 300) {
-      if (mode % 3 != 0) fd.opInsertInput(ret, param, 1);
-      proto.setOutput(result);
-      if (mode % 7 == 0) proto.setOutputLock(true);
-      ActionOutputPrototype action("localrecovery");
-      action.reset(fd);
-      action.perform(fd);
-    } else if (mode >= 300) {
-      proto.setInputLock(true);
-      proto.setOutput(result);
-      proto.setOutputLock(true);
-      ActionNormalizeSetup action("normalanalysis");
-      action.reset(fd);
-      action.perform(fd);
-    } else {
-      if (mode % 8 == 6) proto.setInputLock(true);
-      ActionInputPrototype action("fixateproto");
-      action.reset(fd);
-      action.perform(fd);
-    }
-    return;
-  }
-
-  Varnode *base = nullptr;
-  if (mode == 19) {
-    add(entry, CPUI_COPY, sp, {constant(salt)});
-  } else if (mode != 20) {
-    base = fd.setInputVarnode(loc(sp));
-  }
-  vector<std::unique_ptr<FuncCallSpecs>> specs;
-  if (mode < 7 || mode == 18 || mode == 21) {
-    auto *first = add(entry, mode == 1 ? CPUI_INT_AND : CPUI_INT_ADD, sp,
-                      mode == 2 ? vector<Varnode *>{constant(salt), base} : vector<Varnode *>{base, constant(salt)});
-    if (mode == 3 || mode == 4 || mode == 5 || mode == 21) {
-      auto *call = add(entry, CPUI_CALL, noout, {fd.newCodeRef(Address(space, pc + 64))});
-      if (mode != 5) {
-        specs.emplace_back(new FuncCallSpecs(call));
-        specs.back()->setExtraPop(mode == 3 ? 12 : ProtoModel::extrapop_unknown);
-        fd.opSetInput(call, fd.newVarnodeCallSpecs(specs.back().get()), 0);
-      }
-      first = add(entry, CPUI_INDIRECT, sp, {first->getOut(), fd.newVarnodeIop(call)});
-    }
-    if (mode == 6 || mode == 21) {
-      add(entry, CPUI_INT_XOR, sp, {first->getOut(), constant(salt ^ 0x155)});
-    }
-    add(entry, CPUI_COPY, sp, {first->getOut()});
-  } else if (mode >= 7 && mode <= 17) {
-    auto *tail = entry;
-    auto *ptr = add(entry, CPUI_INT_ADD, temp, {base, constant(salt)})->getOut();
-    auto space_constant = [&]() { return fd.newVarnodeSpace(space); };
-    Varnode *stored = mode == 12 ? loc(temp) : (mode == 11 ? base : constant(salt + 43));
-    add(entry, CPUI_STORE, noout, {space_constant(), ptr, stored});
-    temp.offset += sp.size;
-    if (mode == 9 || mode == 10) {
-      auto *other = add(entry, CPUI_INT_ADD, temp, {base, constant(salt + (mode == 9 ? 1 : 8))})->getOut();
-      add(entry, CPUI_STORE, noout, {space_constant(), other, constant(30)});
-    }
-    if (mode == 13) add(entry, CPUI_STORE, noout, {space_constant(), constant(0), constant(1)});
-    if (mode == 14) add(entry, CPUI_CALLIND, noout, {constant(0)});
-    if (mode == 15) add(entry, CPUI_COPY, {stackspace, 8, sp.size}, {constant(0)});
-    if (mode == 16 || mode == 17) {
-      tail = cfg.newBlockBasic(&fd);
-      fd.setBasicBlockRange(tail, Address(space, pc), Address(space, pc + 32));
-      cfg.addEdge(entry, tail);
-      if (mode == 17) {
-        auto *path = cfg.newBlockBasic(&fd);
-        fd.setBasicBlockRange(path, Address(space, pc + 64), Address(space, pc + 96));
-        cfg.addEdge(entry, path);
-        cfg.addEdge(path, tail);
-      }
-    }
-    temp.offset += sp.size;
-    auto *loaded = add(tail, CPUI_LOAD, temp, {space_constant(), ptr})->getOut();
-    if (mode == 8) {
-      temp.offset += sp.size;
-      loaded = add(tail, CPUI_INT_MULT, temp, {loaded, constant(~uintb(0))})->getOut();
-    }
-    add(tail, CPUI_INT_ADD, sp, mode == 11 ? vector<Varnode *>{loaded, base} : vector<Varnode *>{base, loaded});
-  } else if (mode >= 22) {
-    auto *left = add(entry, CPUI_INT_ADD, sp, {base, constant(salt)})->getOut();
-    auto *right = add(entry, CPUI_COPY, sp, {left})->getOut();
-    auto *middle = cfg.newBlockBasic(&fd);
-    auto *tail = cfg.newBlockBasic(&fd);
-    fd.setBasicBlockRange(middle, Address(space, pc), Address(space, pc + 9));
-    fd.setBasicBlockRange(tail, Address(space, pc + 10), Address(space, pc + 32));
-    cfg.addEdge(entry, middle);
-    cfg.addEdge(entry, tail);
-    cfg.addEdge(middle, tail);
-    if (mode == 23) right = add(middle, CPUI_COPY, temp, {right})->getOut();
-    add(tail, CPUI_MULTIEQUAL, sp, {left, right});
-  }
-  ActionStackPtrFlow action("stackptrflow", stackspace);
-  action.reset(fd);
-  flow_finished[&fd] = false;
-  action.perform(fd);
-  if (mode == 7 || mode == 18) action.perform(fd);
-}
+#include "../source/pkg/dcall/judge_cases.hh"
 } // namespace
 
 // The lane build inserts these observers around Action::apply.
 namespace ghidra {
 void dcall_before(const string &action, const Funcdata &fd) {
-  if (action == "start") flow_finished[&fd] = false;
+  if (action == "start") {
+    flow_finished[&fd] = false;
+    segment_finished[&fd] = false;
+  }
   if (!selected(action)) return;
   input = snapshot(action, fd, flow_finished[&fd]);
   before = dump(action, fd, 0, flow_finished[&fd]);
@@ -608,6 +548,7 @@ void dcall_before(const string &action, const Funcdata &fd) {
 void dcall_after(const string &action, const Funcdata &fd, int change) {
   if (!selected(action)) return;
   if (action == "stackptrflow" && change == 0) flow_finished[&fd] = true;
+  if (action == "segmentize" && fd.getArch()->userops.numSegmentOps() != 0) segment_finished[&fd] = true;
   cout << "DCALL " << input << '\t' << before << '\t' << dump(action, fd, change, flow_finished[&fd]) << '\n';
 }
 } // namespace ghidra

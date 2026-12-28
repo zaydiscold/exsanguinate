@@ -40,7 +40,7 @@ fn Printer.string_value(mut p: Printer, f: PrintInput, id: u32, kind: StringKind
     let item = f.strings[id.to_u64()]
     if item.utf8.is_empty() && !pool { return false }
     p.hits[93] = true
-    let format = demit.StringFormat { encoding_size: 1, big_endian: false, wide_prefix: wide, truncated: item.truncated }
+    let format = demit.StringFormat { encoding_size: item.unit.to_u64(), big_endian: f.big_endian, wide_prefix: wide, truncated: item.truncated }
     if pool && item.utf8.len() > 2048 {
         let text = demit.string_literal(item.utf8[0..2048], format).text.clone()
         p.atom("${text[0..text.len() - 1]}...\"")

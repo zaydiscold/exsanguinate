@@ -13,7 +13,7 @@ fn prototype(symbol: dcore.FunctionSymbol, arch: dproto.Architecture) -> dcall.F
         noreturn: symbol.noreturn, override_site: symbol.override_site,
         void_input_locked: symbol.locked && symbol.inputs.is_empty() }
     if symbol.locked { p.set_model(arch.default_model, arch) }
-    if symbol.output is .Some(loc) { p.output = parameter(loc, arch, symbol.locked) }
+    if symbol.output is .Some(loc) { p.output = parameter(loc, arch, symbol.locked || loc.space == dcore.STACK_SPACE) }
     else { p.output.locked = symbol.locked }
     for input in symbol.inputs { p.inputs.push(parameter(input.loc, arch, symbol.locked)) }
     move p
@@ -43,7 +43,12 @@ fn State.setup_calls(mut s: State, mut f: dcore.Funcdata) fails { drules.Unsuppo
         s.targets.push(dcall.CallTarget { address: symbol.addr, name: symbol.name.clone(), prototype: move p })
     }
     let here = f.find_symbol(f.entry)
-    if here != dcore.NIL { f.output_locked = f.symbols[here.to_u64()].locked }
+    if here != dcore.NIL { s.current = prototype(f.symbols[here.to_u64()], s.arch) }
+    if s.current.model == dcore.NIL {
+        let index = if s.arch.eval_current_model == dcore.NIL { s.arch.default_model } else { s.arch.eval_current_model }
+        s.current.set_model(index, s.arch)
+    }
+    f.output_locked = s.current.output.locked
     for i in 0u64..f.calls.len() {
         let site = f.calls[i]
         let fc = dcall.FuncCallSpecs { op: site.op,
@@ -87,27 +92,29 @@ fn State.record_lanes(mut s: State, f: dcore.Funcdata) {
     })
 }
 
-pub fn State.from_arch(mut f: dcore.Funcdata, move arch: dproto.Architecture) -> State fails { drules.Unsupported } {
+fn build_state(mut f: dcore.Funcdata, move arch: dproto.Architecture, spec_loaded: bool) -> State fails { drules.Unsupported } {
     let s = State.new()
     if arch.data_space.to_u64() >= arch.spaces.len() { fail drules.Unsupported.Record }
     s.control_flow.pointer_size = arch.spaces[arch.data_space.to_u64()].address_size.to_u32()
     s.max_implied_ref = 2
-    for node in arch.compiler_spec.nodes {
-        if node.name != "funcptr" { continue }
-        let align = std.num.parse_u64(node.attr("align")) ?? fail drules.Unsupported.Record
-        f.funcptr_align = 0
-        while align != 0 && (align & 1) == 0 { f.funcptr_align += 1; align >>= 1 }
-    }
-    for reg in arch.register_data {
-        if reg.lane_sizes.is_empty() { continue }
-        let mask = 0u32
-        for width in reg.lane_sizes { if width > 0 && width < 32 { mask |= 1u32 << width.to_u32() } }
-        let size = reg.range.size.to_u64()
-        if s.lane_masks.len() <= size {
-            s.lane_masks.reserve(size + 1 - s.lane_masks.len())
-            while s.lane_masks.len() <= size { s.lane_masks.push(0) }
+    if !spec_loaded {
+        for node in arch.compiler_spec.nodes {
+            if node.name != "funcptr" { continue }
+            let align = std.num.parse_u64(node.attr("align")) ?? fail drules.Unsupported.Record
+            f.funcptr_align = 0
+            while align != 0 && (align & 1) == 0 { f.funcptr_align += 1; align >>= 1 }
         }
-        s.lane_masks[size] |= mask
+        for reg in arch.register_data {
+            if reg.lane_sizes.is_empty() { continue }
+            let mask = 0u32
+            for width in reg.lane_sizes { if width > 0 && width < 32 { mask |= 1u32 << width.to_u32() } }
+            let size = reg.range.size.to_u64()
+            if s.lane_masks.len() <= size {
+                s.lane_masks.reserve(size + 1 - s.lane_masks.len())
+                while s.lane_masks.len() <= size { s.lane_masks.push(0) }
+            }
+            s.lane_masks[size] |= mask
+        }
     }
     if arch.stack_space != dcore.NIL {
         s.flow.stack_space = dcore.STACK_SPACE
@@ -118,32 +125,55 @@ pub fn State.from_arch(mut f: dcore.Funcdata, move arch: dproto.Architecture) ->
     move s
 }
 
+pub fn State.from_arch(mut f: dcore.Funcdata, move arch: dproto.Architecture) -> State fails { drules.Unsupported } {
+    build_state(mut f, move arch, false)?
+}
+
+pub fn Schedule.start_spec(mut s: Schedule, mut f: dcore.Funcdata, l: sleigh.Language, move spec: dspec.Specification, commands: [str])
+    fails { drules.Unsupported } {
+    try { dcore.action_heritage(mut f, l)? } catch { _ => fail drules.Unsupported.Record }
+    s.state = build_state(mut f, move spec.arch, true)?
+    s.state.lane_masks = move spec.lane_masks
+    s.state.functional_volatile = spec.functional_volatile
+    s.state.types = dinfer.Types.new(dtypes.TypeFactory.new(move spec.organization))
+    try { s.state.declarations(commands)? } catch { _ => fail drules.Unsupported.Types }
+    s.start_actions(mut f, l)?
+}
+
 pub fn Schedule.prepare(mut s: Schedule, mut f: dcore.Funcdata, move arch: dproto.Architecture)
     fails { drules.Unsupported } {
     s.state = State.from_arch(mut f, move arch)?
-    dcall.action_spacebase(mut f, s.state.arch, mut s.state.bindings)
-    dcore.action_nonzero_mask(mut f)
+    try { dcall.action_internal_storage(mut f, s.state.current, s.state.arch)? }
+        catch { _ => fail drules.Unsupported.Prototype }
+    s.before_pool(mut f)
 }
 
 fn raw(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     if args.len() < 5 { return 2 }
     try {
         let config: Vec<str> = []
-        for i in 4u64..args.len() { config.push(args[i].clone()) }
-        let c = dcore.read_case(config)?
-        dcore.first_deadcode(mut c.f, c.l)?
-        let processor = std.sys.Fs.read(args[2])?
-        let compiler = std.sys.Fs.read(args[3])?
-        let arch = dproto.Architecture.read(c.l, processor.view_of(), compiler.view_of())?
+        let end = for i in 4u64..args.len() { if args[i] == "--" { break i } } else { return 2 }
+        for i in (end + 1)..args.len() { config.push(args[i].clone()) }
+        let (c, spec) = dspec.read_case(args[2], args[3], config)?
+        for i in 4u64..end {
+            if args[i].starts_with("map ") || args[i].starts_with("decl ") || args[i].starts_with("ptr ") { continue }
+            try { apply_directive(mut c.f, mut spec.arch, args[i])? }
+                catch { err => { std.sys.Stdio.eprintln("$err"); return 1 } }
+        }
         let names = universal()
         let schedule = match Schedule.new(names.view_of(), lookup) {
             .Ok(s) => move s,
             .Err(name) => { std.sys.Stdio.eprintln("unresolved rule $name"); return 1 },
         }
-        schedule.through = (std.num.parse_u64(args[1]) ?? return 2).to_u32()
-        try { schedule.prepare(mut c.f, move arch)? } catch { err => { std.sys.Stdio.eprintln("$err"); return 1 } }
+        let through = (std.num.parse_u64(args[1]) ?? return 2).to_u32()
+        schedule.through = std.num.min(through, CONDCONST)
+        try { schedule.start_spec(mut c.f, c.l, move spec, args[4..end])? } catch { err => { std.sys.Stdio.eprintln("$err"); return 1 } }
         let out = std.bytes.Bytes.new()
-        trace(mut schedule, mut c.f, mut out)
+        if trace(mut schedule, mut c.f, mut out) && through > CONDCONST {
+            try { schedule.next_pass(mut c.f, c.l, c.e, through, mut out)? }
+                catch { err => out.push_str("|U$err") }
+        }
+        out.push_str("\n")
         std.sys.Stdio.write_out(out)?
         0u8
     } catch {
