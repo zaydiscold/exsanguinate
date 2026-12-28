@@ -72,7 +72,7 @@ fn Reader.prototype(mut r: Reader, mut arch: dproto.Architecture) -> dcall.FuncP
     move proto
 }
 
-fn Reader.call_context(mut r: Reader, f: dcore.Funcdata, mut state: State) fails { drules.Unsupported } {
+fn Reader.call_context(mut r: Reader, mut f: dcore.Funcdata, mut state: State) fails { drules.Unsupported } {
     state.arch.code_space = f.code_space
     state.arch.unique_space = f.unique_space
     state.arch.big_endian = f.big
@@ -111,6 +111,15 @@ fn Reader.call_context(mut r: Reader, f: dcore.Funcdata, mut state: State) fails
             fc.input.trials.push(dproto.ParamTrial { range: range, slot: slot, flags: flags })
         }
         fc.prototype = r.prototype(mut state.arch)?
+        f.calls[i].placeholder = fc.placeholder_slot.to_u32()
+        f.calls[i].input_active = fc.input_active
+        for param in fc.prototype.inputs {
+            let loc = param.range
+            let space = if loc.space == state.arch.stack_space { dcore.STACK_SPACE }
+                else if loc.space == dproto.JOIN_SPACE { dcore.JOIN_SPACE } else { loc.space }
+            let value = sleigh.Var { space: space, offset: loc.offset, size: loc.size.to_u32() }
+            f.symbols[i].inputs.push(dcore.Parameter { loc: value })
+        }
         state.specs.push(move fc)
     }
     let targets = r.small()?

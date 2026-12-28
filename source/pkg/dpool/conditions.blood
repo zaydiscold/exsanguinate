@@ -1,0 +1,182 @@
+/// BlockBasic, ActionBlockStructure and the boolean flips from block.cc,
+/// blockaction.cc and funcdata_op.cc.
+namespace dpool
+
+fn complex(f: dcore.Funcdata, b: u32, max_ref: u32) -> bool {
+    let block = f.blocks[b.to_u64()]
+    let statements = if block.succ.len() >= 2 { 1u32 } else { 0u32 }
+    let id = block.first
+    while id != dcore.NIL {
+        let p = f.ops[id.to_u64()]
+        id = p.next
+        if (p.flags & dcore.OP_MARKER) != 0 { continue }
+        if (p.flags & dcore.OP_CALL) != 0 { statements += 1 }
+        else if p.out == dcore.NIL {
+            if (p.flags & (dcore.OP_BRANCH | dcore.OP_RETURNS)) == 0 { statements += 1 }
+        } else {
+            let v = f.vars[p.out.to_u64()]
+            if v.has_no_descend() || (v.flags & dcore.VN_ADDRTIED) != 0 { statements += 1 }
+            else {
+                let refs = 0u32
+                let use = v.first_use
+                while use != dcore.NIL {
+                    let edge = f.uses[use.to_u64()]
+                    let q = f.ops[edge.op.to_u64()]
+                    refs += 1
+                    if q.parent != b || (q.flags & dcore.OP_MARKER) != 0 || refs > max_ref {
+                        statements += 1
+                        break
+                    }
+                    use = edge.next
+                }
+            }
+        }
+        if statements > 2 { return true }
+    }
+    false
+}
+
+fn flip_test(f: dcore.Funcdata, op: u32, mut ops: Vec<u32>) -> u32 {
+    let code = f.ops[op.to_u64()].code
+    if code == 5 || code == 39 || code == 40 {
+        let first = 2u32
+        let start = if code == 5 { 1u32 } else { 0u32 }
+        for slot in start..2 {
+            let vn = f.input(op, slot)
+            let v = f.vars[vn.to_u64()]
+            if !v.is_written() || f.lone_descend(vn) != op { return 2 }
+            let verdict = flip_test(f, v.def, mut ops)
+            if verdict == 2 { return 2 }
+            if slot == start { first = verdict }
+        }
+        if code != 5 { ops.push(op) }
+        return first
+    }
+    let verdict = match code {
+        11 | 41 => 1u32,
+        12 | 37 | 42 => 0u32,
+        13 | 15 => if f.vars[f.input(op, 0).to_u64()].is_constant() { 0u32 } else { 1u32 },
+        14 | 16 => if f.vars[f.input(op, 1).to_u64()].is_constant() { 1u32 } else { 0u32 },
+        _ => return 2,
+    }
+    ops.push(op)
+    verdict
+}
+
+fn flip_op(mut f: dcore.Funcdata, id: u32) {
+    let p = f.ops[id.to_u64()]
+    if p.code == 37 {
+        let src = f.input(id, 0)
+        let other = f.lone_descend(p.out)
+        let slot = f.get_slot(other, p.out)
+        f.op_set_input(other, src, slot)
+        f.op_destroy(id)
+        return
+    }
+    let code = match p.code {
+        11 | 13 | 15 | 39 | 41 => p.code + 1,
+        _ => p.code - 1,
+    }
+    f.op_set_opcode(id, code)
+    if code >= 13 && code <= 16 {
+        f.op_swap_input(id, 0, 1)
+        if code == 14 || code == 16 { let _ = drules.replace_less_equal(mut f, id) }
+    }
+}
+
+/// An action inspects each branch tree before applying its edits. A lone
+/// descendant guards each use, so two branches cannot share a flip list.
+struct Branches {
+    complexity: Vec<bool> = []
+    preference: Vec<u32> = []
+    flips: Vec<Vec<u32>> = []
+    edits: Vec<(u32, u32)> = []
+    loops: Vec<u32> = []
+}
+
+fn Branches.new(f: dcore.Funcdata, max_ref: u32, test_flips: bool) -> Branches {
+    let h = Branches {}
+    for b in 0u64..f.blocks.len() {
+        let last = f.blocks[b].last
+        h.complexity.push(complex(f, b.to_u32(), max_ref))
+        let ops: Vec<u32> = []
+        let pref = if test_flips && last != dcore.NIL && f.ops[last.to_u64()].code == dcore.CPUI_CBRANCH {
+            flip_test(f, last, mut ops)
+        } else { 2u32 }
+        h.preference.push(pref)
+        h.flips.push(move ops)
+    }
+    move h
+}
+
+impl dblocks.Conditions for Branches {
+    fn is_complex(h: Branches, id: u32) -> bool { h.complexity[id.to_u64()] }
+    fn negate_condition(mut h: Branches, id: u32) -> bool {
+        h.edits.push((id, dcore.OP_BOOLEAN_FLIP | dcore.OP_FALLTHRU_TRUE))
+        true
+    }
+    fn flip_in_place_test(mut h: Branches, id: u32, mut ops: Vec<u32>) -> u32 {
+        for op in h.flips[id.to_u64()] { ops.push(op) }
+        h.preference[id.to_u64()]
+    }
+    fn flip_in_place_execute(mut h: Branches, id: u32) {
+        h.edits.push((id, dcore.OP_FALLTHRU_TRUE))
+    }
+    fn apply_flips(mut h: Branches, ops: Vec<u32>) {
+        for op in ops { h.edits.push((op, 0)) }
+    }
+    fn final_transform(mut h: Branches, _g: dblocks.BlockGraph, block: u32) { h.loops.push(block) }
+}
+
+fn Branches.commit(h: Branches, mut f: dcore.Funcdata) fails { dblocks.Error } {
+    for (id, flags) in h.edits {
+        if flags == 0 { flip_op(mut f, id); continue }
+        let b = id.to_u64()
+        let last = f.blocks[b].last
+        if last == dcore.NIL || f.blocks[b].succ.len() != 2 { fail dblocks.Error.BadCondition }
+        f.ops[last.to_u64()].flags ^= flags
+        let next = f.blocks[b].succ[0]
+        f.blocks[b].succ[0] = f.blocks[b].succ[1]
+        f.blocks[b].succ[1] = next
+    }
+}
+
+pub fn State.structure(mut state: State, mut f: dcore.Funcdata) -> u32 fails { dblocks.Error } {
+    if !state.control_flow.invalidate_structure && !state.tree.order.is_empty() { return 0 }
+    let graph = dact.flat(f, state.control_flow)?
+    graph.structure_loops()?
+    graph.calc_forward_dominator()?
+    for (op, slot) in state.defaults {
+        let p = f.ops[op.to_u64()]
+        if p.code == 6 && p.parent != dcore.NIL && slot != dcore.NIL {
+            graph.set_default_switch(p.parent, slot.to_u64())?
+        }
+    }
+    let tree = graph.build_copy()
+    for i in 0u64..tree.blocks.len() { tree.blocks[i].original = graph.order[tree.blocks[i].original.to_u64()] }
+    let hooks = Branches.new(f, state.max_implied_ref, false)
+    tree.collapse_all(mut hooks)?
+    hooks.commit(mut f)?
+    state.tree = move tree
+    state.control_flow.invalidate_structure = false
+    state.control_flow.collect_gotos(state.tree, f.blocks.len())?
+    state.tree.changes
+}
+
+pub fn State.normalize_branches(state: State, mut f: dcore.Funcdata) -> u32 fails { dblocks.Error } {
+    let g = dact.flat(f, state.control_flow)?
+    let hooks = Branches.new(f, state.max_implied_ref, true)
+    let changes = g.normalize_branches(mut hooks)
+    hooks.commit(mut f)?
+    f.destroy_dead()
+    changes
+}
+
+pub fn State.prefer_complement(mut state: State, mut f: dcore.Funcdata) -> u32 fails { dblocks.Error } {
+    if state.tree.order.is_empty() { return 0 }
+    let hooks = Branches.new(f, state.max_implied_ref, true)
+    let changes = state.tree.prefer_complement(mut hooks)
+    hooks.commit(mut f)?
+    f.destroy_dead()
+    changes
+}

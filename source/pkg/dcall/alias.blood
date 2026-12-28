@@ -1,0 +1,70 @@
+/// AliasChecker's stack alias boundary from varmap.cc.
+namespace dcall
+
+@overflow(wrap)
+fn additive_offset(f: dcore.Funcdata, vn: u32) -> u64 {
+    let v = f.vars[vn.to_u64()]
+    if v.is_constant() { return v.offset }
+    if !v.is_written() { return 0 }
+    let first = f.input(v.def, 0)
+    let code = f.ops[v.def.to_u64()].code
+    let value = match code {
+        dcore.CPUI_COPY => additive_offset(f, first),
+        dcore.CPUI_PTRSUB | dcore.CPUI_INT_ADD => additive_offset(f, first) + additive_offset(f, f.input(v.def, 1)),
+        dcore.CPUI_INT_SUB => additive_offset(f, first) - additive_offset(f, f.input(v.def, 1)),
+        dcore.CPUI_PTRADD => {
+            let step = f.vars[f.input(v.def, 2).to_u64()].offset
+            let index = f.input(v.def, 1)
+            let term = f.vars[index.to_u64()]
+            let offset = if term.is_constant() { term.offset * step }
+                else if step == 1 { additive_offset(f, index) } else { 0u64 }
+            additive_offset(f, first) + offset
+        }
+        dcore.CPUI_SEGMENTOP => additive_offset(f, f.input(v.def, 2)),
+        _ => 0u64,
+    }
+    value & dcore.calc_mask(v.size)
+}
+
+@overflow(wrap)
+pub fn stack_alias_boundary(f: dcore.Funcdata, arch: dproto.Architecture, current_model: u32) -> Option<u64> {
+    if arch.stack_space == dcore.NIL { return .None }
+    let space = arch.spaces[arch.stack_space.to_u64()]
+    if !space.grows_negative { return .None }
+    let boundary = 0x1000000u64
+    if current_model < arch.models.len().to_u32() {
+        let model = arch.models[current_model.to_u64()]
+        if !model.local_ranges.is_empty() && !model.param_ranges.is_empty() {
+            boundary = model.param_ranges[model.param_ranges.len() - 1].last
+        }
+    }
+    let bases = stack_nodes(f, f.stack_pointer)
+    if bases.is_empty() || !f.vars[bases[0].to_u64()].is_input() { return .Some(std.u64.MAX) }
+    let queue: Vec<u32> = [bases[0]]
+    let seen = std.Set.new<u32>()
+    let _ = seen.insert(bases[0])
+    let cursor = 0u64
+    let nearest = std.u64.MAX
+    while cursor < queue.len() {
+        let vn = queue[cursor]
+        cursor += 1
+        let nonadditive = false
+        for op in f.descendants(vn) {
+            let p = f.ops[op.to_u64()]
+            let follow = match p.code {
+                dcore.CPUI_COPY => { nonadditive = true; true }
+                dcore.CPUI_INT_SUB => {
+                    if f.input(op, 1) == vn { nonadditive = true; false } else { true }
+                }
+                dcore.CPUI_INT_ADD | dcore.CPUI_PTRADD | dcore.CPUI_PTRSUB | dcore.CPUI_SEGMENTOP => true,
+                _ => { nonadditive = true; false }
+            }
+            if follow && p.out != dcore.NIL && seen.insert(p.out) { queue.push(p.out) }
+        }
+        if nonadditive {
+            let offset = additive_offset(f, vn) * space.word_size
+            if offset >= boundary && offset < nearest { nearest = offset }
+        }
+    }
+    .Some(nearest)
+}

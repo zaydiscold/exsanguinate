@@ -28,7 +28,8 @@ fn Reader.ids(mut r: Reader) -> Vec<u32> fails { JudgeError } {
     move result
 }
 
-fn Reader.read_graph(mut r: Reader, mut f: dcore.Funcdata) fails { JudgeError } {
+fn Reader.read_graph(mut r: Reader, mut f: dcore.Funcdata, with_types: bool) -> Vec<ParamType> fails { JudgeError } {
+    let types: Vec<ParamType> = []
     let nb = r.number()?
     for i in 0u64..nb {
         let start = r.number()?
@@ -48,6 +49,7 @@ fn Reader.read_graph(mut r: Reader, mut f: dcore.Funcdata) fails { JudgeError } 
         let consume = r.number()?
         let placeholder = r.small()?
         let locked = r.small()?
+        if with_types { types.push(r.datatype()?) }
         let id = f.new_varnode(size, space, offset)
         node_flags.push(flags)
         if (flags & dcore.VN_INPUT) != 0 {
@@ -64,6 +66,9 @@ fn Reader.read_graph(mut r: Reader, mut f: dcore.Funcdata) fails { JudgeError } 
         let pc = r.number()?
         let code = r.small()?
         let flip = r.small()?
+        let halt = r.small()?
+        let incidental = r.small()?
+        let unmapped = r.small()?
         let count = r.small()?
         let output = r.small()?
         while f.ops.len() < time.to_u64() {
@@ -73,6 +78,9 @@ fn Reader.read_graph(mut r: Reader, mut f: dcore.Funcdata) fails { JudgeError } 
         let op = f.new_op(count, pc)
         if op != time || code == 0 || code >= dcore.CPUI_MAX.to_u32() { fail JudgeError.Record }
         f.op_set_opcode(op, code.to_u8())
+        f.ops[op.to_u64()].flags |= halt
+        if incidental != 0 { f.ops[op.to_u64()].addl |= dcore.OA_INCIDENTAL_COPY }
+        if unmapped != 0 { f.ops[op.to_u64()].addl |= dcore.OA_STORE_UNMAPPED }
         if flip != 0 { f.ops[op.to_u64()].flags |= dcore.OP_BOOLEAN_FLIP }
         if output != dcore.NIL { f.op_set_output(op, output) }
         for i in 0u32..count {
@@ -85,11 +93,13 @@ fn Reader.read_graph(mut r: Reader, mut f: dcore.Funcdata) fails { JudgeError } 
         for _ in 0u64..count { f.op_insert_end(r.small()?, i.to_u32()) }
     }
     for i in 0u64..nv { f.vars[i].flags = node_flags[i] }
+    move types
 }
 
 const NODE_FLAGS: u32 = dcore.VN_INPUT | dcore.VN_WRITTEN | dcore.VN_CONSTANT |
     dcore.VN_SPACEBASE | dcore.VN_PERSIST | dcore.VN_ADDRTIED | dcore.VN_TYPELOCK |
-    dcore.VN_ADDRFORCE | dcore.VN_DIRECTWRITE | dcore.VN_UNAFFECTED | dcore.VN_ANNOTATION
+    dcore.VN_ADDRFORCE | dcore.VN_DIRECTWRITE | dcore.VN_UNAFFECTED | dcore.VN_ANNOTATION |
+    dcore.VN_INCIDENTAL_COPY | dcore.VN_RETURN_ADDRESS | dcore.VN_INDIRECT_CREATION
 
 fn print_node(f: dcore.Funcdata, id: u32, mut out: std.bytes.Bytes) {
     if id == dcore.NIL { out.push_str("-"); return }
@@ -108,6 +118,11 @@ fn dump_graph(f: dcore.Funcdata, mut out: std.bytes.Bytes) {
     for b in 0u64..f.blocks.len() {
         out.push_str(" B")
         out.push_u64(b)
+        out.push_str(":")
+        out.push_u64(f.blocks[b].start)
+        out.push_str(":")
+        out.push_u64(f.blocks[b].stop)
+        for p in f.blocks[b].pred { out.push_str("<"); out.push_u64(p.to_u64()) }
         for s in f.blocks[b].succ { out.push_str(">"); out.push_u64(s.to_u64()) }
         let id = f.blocks[b].first
         while id != dcore.NIL {

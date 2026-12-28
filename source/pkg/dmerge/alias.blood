@@ -1,0 +1,279 @@
+/// Ghidra varmap.cc. AliasChecker and stack discovery.
+namespace dmerge
+
+pub struct AliasChecker {
+    pub bases: Vec<(u32,u32)> = []
+    pub offsets: Vec<u64> = []
+    pub boundary: u64 = std.u64.MAX
+    pub space: u32 = NIL
+    pub negative: bool = true
+}
+
+@overflow(wrap)
+pub fn gather_offset(f: dcore.Funcdata, v: u32) -> u64 {
+    let x = f.vars[v.to_u64()]
+    if x.is_constant() { return x.offset }
+    if !x.is_written() { return 0 }
+    let code = f.ops[x.def.to_u64()].code
+    let a = f.input(x.def,0)
+    let b = f.input(x.def,1)
+    let value = if code == dcore.CPUI_COPY { gather_offset(f,a) }
+        else if code == dcore.CPUI_INT_ADD || code == dcore.CPUI_PTRSUB { gather_offset(f,a)+gather_offset(f,b) }
+        else if code == dcore.CPUI_INT_SUB { gather_offset(f,a)-gather_offset(f,b) }
+        else if code == dcore.CPUI_SEGMENTOP { gather_offset(f,f.input(x.def,2)) }
+        else if code == dcore.CPUI_PTRADD {
+            let stride = f.vars[f.input(x.def,2).to_u64()].offset
+            let delta = if f.vars[b.to_u64()].is_constant() { stride*f.vars[b.to_u64()].offset }
+                else if stride == 1 { gather_offset(f,b) } else { 0u64 }
+            gather_offset(f,a)+delta
+        } else { 0u64 }
+    value & dcore.calc_mask(x.size)
+}
+
+@overflow(wrap)
+pub fn AliasChecker.gather(mut ac: AliasChecker, f: dcore.Funcdata, s: ScopeLocal) {
+    ac.bases.clear(); ac.offsets.clear()
+    ac.space = s.stack
+    ac.negative = s.negative
+    let limit = 0x1000000u64
+    if !s.params.is_empty() && !s.locals.is_empty() {
+        limit = if s.negative { s.params[s.params.len()-1].last } else { s.params[0].first }
+    }
+    ac.boundary = if s.negative { std.u64.MAX } else { limit }
+    if s.stack_input == NIL { return }
+    let seen = Vec.filled(f.vars.len(),false)
+    let queue: Vec<(u32,u32)> = [(s.stack_input,NIL)]
+    seen[s.stack_input.to_u64()] = true
+    let i = 0u64
+    while i < queue.len() {
+        let v = queue[i].0
+        let index = queue[i].1
+        i += 1
+        let used = false
+        for op in f.descendants(v) {
+            let p = f.ops[op.to_u64()]
+            if p.code == dcore.CPUI_COPY { used = true }
+            else if p.code == dcore.CPUI_INT_ADD || p.code == dcore.CPUI_PTRADD || p.code == dcore.CPUI_INT_SUB {
+                let other = f.input(op,1)
+                if other == v {
+                    if p.code == dcore.CPUI_INT_SUB { used = true; continue }
+                    other = f.input(op,0)
+                }
+                if !f.vars[other.to_u64()].is_constant() { index = other }
+            } else if p.code != dcore.CPUI_PTRSUB && p.code != dcore.CPUI_SEGMENTOP { used = true; continue }
+            if !seen[p.out.to_u64()] { queue.push((p.out,index)); seen[p.out.to_u64()] = true }
+        }
+        if used {
+            let off = gather_offset(f,v)*s.space_info(s.stack).word
+            ac.bases.push((v,index)); ac.offsets.push(off)
+            if (s.negative && off >= limit) || (!s.negative && off <= limit) { ac.boundary = std.num.min(off,ac.boundary) }
+        }
+    }
+}
+
+pub fn AliasChecker.has_local_alias(ac: AliasChecker, v: dcore.Varnode) -> bool {
+    ac.negative && v.space == ac.space && v.offset >= ac.boundary
+}
+
+fn read_active(f: dcore.Funcdata, v: u32, big: bool) -> bool {
+    let x = f.vars[v.to_u64()]
+    for op in f.descendants(v) {
+        let p = f.ops[op.to_u64()]
+        if (p.flags & dcore.OP_MARKER) != 0 {
+            if !same_addr(x,f.vars[p.out.to_u64()]) { return true }
+        } else if p.code == dcore.CPUI_PIECE {
+            let first = f.input(op,if big { 0 } else { 1 })
+            let y = f.vars[p.out.to_u64()]
+            if first != v { y.offset = y.offset.wrapping_add(f.vars[first.to_u64()].size.to_u64()) }
+            if !same_addr(x,y) { return true }
+        } else if p.code != dcore.CPUI_SUBPIECE { return true }
+    }
+    false
+}
+
+fn MapState.gather_varnodes(mut state: MapState, s: ScopeLocal, f: dcore.Funcdata, m: Merge, high: bool) {
+    for v in f.location_order() {
+        let x = f.vars[v.to_u64()]
+        if x.space != s.stack || x.is_free() { continue }
+        let typ = if high { m.highs[m.high(v).to_u64()].type_id } else { m.nodes[v.to_u64()].type_id }
+        let active = read_active(f,v,m.big)
+        let code = def_code(f,v)
+        let fl = 0u32
+        if !x.is_written() {
+            if !active { continue }
+        } else if code == dcore.CPUI_MULTIEQUAL || code == dcore.CPUI_INDIRECT {
+            let n = if code == dcore.CPUI_INDIRECT { 1u32 } else { f.ops[x.def.to_u64()].n_ins }
+            let moved = for i in 0u32..n { if !same_addr(x,f.vars[f.input(x.def,i).to_u64()]) { break true } } else { false }
+            if !active && !moved { continue }
+        } else if code == dcore.CPUI_PIECE {
+            let off = x.offset
+            for j in 0u32..2 {
+                let w = f.input(x.def,if m.big { j } else { 1-j })
+                let y = f.vars[w.to_u64()]
+                if y.space != x.space || y.offset != off { state.fixed(s,off,m.nodes[w.to_u64()].type_id,0) }
+                off = off.wrapping_add(y.size.to_u64())
+            }
+            if !active { continue }
+        } else if code == dcore.CPUI_SUBPIECE {
+            let y = f.vars[f.input(x.def,0).to_u64()]
+            let off = f.vars[f.input(x.def,1).to_u64()].offset
+            if m.big { off = (y.size-x.size).to_u64()-off }
+            if y.space == x.space && y.offset.wrapping_add(off) == x.offset && !active { continue }
+        } else if code == dcore.CPUI_COPY && f.vars[f.input(x.def,0).to_u64()].is_constant() { fl = COPY_CONSTANT }
+        state.fixed(s,x.offset,typ,fl)
+    }
+}
+
+fn ScopeLocal.deref(s: ScopeLocal, id: u32) -> u32 {
+    if id == NIL || s.types[id.to_u64()].meta != 9 { return NIL }
+    let t = s.types[id.to_u64()].child
+    while s.types[t.to_u64()].meta == 7 { t = s.types[t.to_u64()].child }
+    t
+}
+
+fn MapState.gather_open(mut state: MapState, s: ScopeLocal, f: dcore.Funcdata, m: Merge) {
+    for i in 0u64..s.alias.bases.len() {
+        let pair = s.alias.bases[i]
+        let typ = s.deref(m.nodes[pair.0.to_u64()].type_id)
+        state.add_range(s,s.alias.offsets[i],typ,0,OPEN,if pair.1 == NIL { -1 } else { 3 })
+    }
+    for g in s.guards {
+        if g.step == 0 { continue }
+        let p = f.ops[g.op.to_u64()]
+        let ptr = m.nodes[f.input(g.op,1).to_u64()].type_id
+        let typ = if s.types[ptr.to_u64()].meta == 9 { s.deref(ptr) } else { ptr }
+        let v = if p.code == dcore.CPUI_STORE { f.input(g.op,2) } else { p.out }
+        let size = f.vars[v.to_u64()].size
+        if size > g.step || g.step%size != 0 { continue }
+        if s.types[typ.to_u64()].align != size {
+            if size > 8 { continue }
+            typ = s.unknown[size.to_u64()]
+        }
+        let n = if g.locked { ((g.last-g.first+1)/size.to_u64()).to_i32()-1 } else { 3i32 }
+        state.add_range(s,g.first,typ,0,OPEN,n)
+    }
+}
+
+fn MapState.exclude(mut state: MapState, r: AddressRange) {
+    let kept: Vec<AddressRange> = []
+    for old in state.ranges {
+        if old.space != r.space || old.last < r.first || old.first > r.last { kept.push(old); continue }
+        if old.first < r.first { kept.push(AddressRange { space: r.space, first: old.first, last: r.first-1 }) }
+        if old.last > r.last { kept.push(AddressRange { space: r.space, first: r.last+1, last: old.last }) }
+    }
+    state.ranges = move kept
+}
+
+fn ScopeLocal.clear_unlocked(mut s: ScopeLocal, category: u32) {
+    for i in 0u64..s.symbols.len() {
+        if s.symbols[i].removed || s.symbols[i].global || s.symbols[i].category != category { continue }
+        if (s.symbols[i].flags & dcore.VN_TYPELOCK) == 0 || category == 3 { s.symbols[i].removed = true; continue }
+        if (s.symbols[i].flags & dcore.VN_NAMELOCK) == 0 && !s.symbols[i].undefined {
+            let name = s.undefined_name()
+            s.symbols[i].name = move name
+            s.symbols[i].undefined = true
+        }
+    }
+}
+
+fn ScopeLocal.fake_inputs(mut s: ScopeLocal, f: dcore.Funcdata) fails { MergeError } {
+    let ids = f.definition_order()
+    let i = 0u64
+    while i < ids.len() {
+        let x = f.vars[ids[i].to_u64()]
+        i += 1
+        if !x.is_input() || x.space != s.stack || !in_range(s.params,x.space,x.offset,1) { continue }
+        let flags = x.flags
+        let end = x.offset+(x.size-1).to_u64()
+        while i < ids.len() {
+            let y = f.vars[ids[i].to_u64()]
+            if !y.is_input() || y.space != x.space || y.offset > end { break }
+            end = std.num.max(end,y.offset+(y.size-1).to_u64())
+            flags |= y.flags
+            i += 1
+        }
+        if (flags & dcore.VN_TYPELOCK) != 0 { continue }
+        // fakeInputSymbols queries the first non-overlapping input if the iterator has not reached endDef.
+        let probe = if i < ids.len() && f.vars[ids[i].to_u64()].is_input() { f.vars[ids[i].to_u64()] } else { f.vars[ids[i-1].to_u64()] }
+        let found = s.query(probe.space,probe.offset,NIL,0).0
+        if found != NIL && s.symbols[found.to_u64()].category == 0 { continue }
+        let size = (end-x.offset+1).to_u32()
+        let t = s.unknown_type(size)?
+        let id = s.add_symbol("",t,false,SymbolEntry { space: x.space, offset: x.offset, size: size })
+        s.symbols[id.to_u64()].category = 3
+    }
+}
+
+fn ScopeLocal.mark_unaliased(mut s: ScopeLocal) {
+    let entries: Vec<(u64,u64,u64)> = []
+    for i in 0u64..s.symbols.len() {
+        if s.symbols[i].removed || s.symbols[i].global { continue }
+        for e in s.symbols[i].entries {
+            if e.space == s.stack { entries.push((e.offset,e.offset+(e.size-1).to_u64(),i)) }
+        }
+    }
+    entries.sort_by { a,b => a.0.cmp(b.0) }
+    let index = 0u64
+    let active = false
+    let last = 0u64
+    let range = 0u64
+    for item in entries {
+        while index < s.alias.offsets.len() && s.alias.offsets[index] <= item.1 {
+            active = true
+            last = s.alias.offsets[index]
+            index += 1
+        }
+        while range < s.window.len() {
+            let r = s.window[range]
+            if r.space == s.stack {
+                if r.first > last && item.1 >= r.first { active = false }
+                if r.last >= item.1 { break }
+                if r.last > last { active = false }
+            }
+            range += 1
+        }
+        if active && item.1-last > 65535 { active = false }
+        let i = item.2
+        if !active { s.symbols[i].flags |= dcore.VN_NOLOCALALIAS }
+        let meta = s.types[s.symbols[i].type_id.to_u64()].meta
+        if (s.symbols[i].flags & dcore.VN_TYPELOCK) != 0 && s.alias_level != 0 &&
+            (s.alias_level == 3 || meta == 4 || (meta == 7 && s.alias_level > 1)) { active = false }
+    }
+}
+
+priv fn ScopeLocal.recover_stack(mut s: ScopeLocal, f: dcore.Funcdata, m: Merge, alias_yes: bool, high: bool) fails { MergeError } {
+    if s.stack == NIL { return }
+    s.clear_unlocked(NIL)
+    let state = MapState {}
+    for r in s.window { if r.space == s.stack { state.ranges.push(r) } }
+    for r in s.params { state.exclude(r) }
+    state.gather_varnodes(s,f,m,high)
+    let ac = AliasChecker {}
+    ac.gather(f,s)
+    s.alias = move ac
+    state.gather_open(s,f,m)
+    for sym in s.symbols {
+        if sym.removed || sym.global { continue }
+        for e in sym.entries {
+            if e.space == s.stack {
+                let fl = if (sym.flags & dcore.VN_TYPELOCK) != 0 { LOCK } else { 0u32 }
+                state.add_range(s,e.offset,sym.type_id,fl,FIXED,-1)
+            }
+        }
+    }
+    s.restructure(mut state)?
+    s.clear_unlocked(0)
+    s.clear_unlocked(3)
+    s.fake_inputs(f)?
+    s.alias.offsets.sort_by { a,b => a.cmp(b) }
+    if alias_yes { s.mark_unaliased(); s.check_unaliased_return(f) }
+}
+
+pub fn ScopeLocal.restructure_varnode(mut s: ScopeLocal, f: dcore.Funcdata, m: Merge, alias_yes: bool) fails { MergeError } {
+    s.recover_stack(f,m,alias_yes,false)?
+}
+
+pub fn ScopeLocal.restructure_high(mut s: ScopeLocal, f: dcore.Funcdata, mut m: Merge, alias_yes: bool) fails { MergeError } {
+    for i in 0u64..m.highs.len() { m.update(f,i.to_u32()) }
+    s.recover_stack(f,m,alias_yes,true)?
+}

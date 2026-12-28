@@ -1,0 +1,155 @@
+/// Adapter between dcore storage, dtypes interned types and the function's merge state.
+namespace dmerge
+
+fn name_base(types: dtypes.TypeFactory, id: u32) -> str {
+    let b = std.bytes.Bytes.new()
+    let t = id
+    while t != NIL {
+        let meta = types.get(t).meta
+        if meta != .Ptr && meta != .PtrRel && meta != .Array {
+            if !types.get(t).name.is_empty() { b.push_byte(types.get(t).name.byte(0)) }
+            break
+        }
+        b.push_byte(if meta == .Array { 97 } else { 112 })
+        t = types.get(t).component
+    }
+    b.into_str_lossy()
+}
+
+pub fn ScopeLocal.load_types(mut s: ScopeLocal, mut types: dtypes.TypeFactory) fails { dtypes.TypeError } {
+    s.unknown = [NIL]
+    for i in 1i32..9 { s.unknown.push(types.get_base(i,.Unknown)?) }
+    s.types.clear()
+    s.stripped.clear()
+    let order: Vec<u32> = []
+    for i in 0u64..types.len() {
+        let id = i.to_u32()
+        order.push(id)
+        let t = types.get(id)
+        let child = if t.meta == .PartialStruct || t.meta == .PartialUnion { t.parent } else { t.component }
+        let fields: Vec<(u32,u32)> = []
+        for member in t.fields { fields.push((member.offset.to_u32(),member.type_id)) }
+        s.types.push(TypeInfo { meta: t.meta.order().to_u32(), size: t.size.to_u32(), align: t.align_size.to_u32(),
+            child: child, rank: 0, offset: std.num.max(t.offset,0).to_u32(), prefix: name_base(types,id), fields: move fields })
+        s.stripped.push(types.strip(id))
+    }
+    order.sort_by { a,b => types.compare(a,b,10).cmp(0) }
+    let rank = 0u32
+    for i in 0u64..order.len() {
+        if i > 0 && types.compare(order[i-1],order[i],10) != 0 { rank = i.to_u32() }
+        s.types[order[i].to_u64()].rank = rank
+    }
+}
+
+pub fn ScopeLocal.intern_arrays(s: ScopeLocal, mut types: dtypes.TypeFactory) -> Vec<u32> fails { dtypes.TypeError } {
+    let ids: Vec<u32> = []
+    for i in 0u64..s.types.len() {
+        let t = s.types[i]
+        if i < s.stripped.len() { ids.push(i.to_u32()); continue }
+        let n = t.size/s.types[t.child.to_u64()].align
+        ids.push(types.get_type_array(n.to_i32(),ids[t.child.to_u64()])?)
+    }
+    ids
+}
+
+pub fn Merge.new(f: dcore.Funcdata, types: dtypes.TypeFactory, var_types: Vec<u32>) -> Merge fails { MergeError } {
+    if var_types.len() != f.vars.len() { fail MergeError.InvalidType }
+    let m = Merge { big: f.big }
+    m.set_types(types)
+    for i in 0u64..f.vars.len() {
+        let id = var_types[i]
+        if id.to_u64() >= types.len() && !f.vars[i].gone && (f.vars[i].flags & dcore.VN_ANNOTATION) == 0 { fail MergeError.InvalidType }
+        m.nodes.push(Node { type_id: id })
+    }
+    for site in f.calls {
+        if !f.ops[site.op.to_u64()].gone && (f.ops[site.op.to_u64()].flags & dcore.OP_DEAD) == 0 { m.calls.push(site.op) }
+    }
+    for g in f.store_guards {
+        let p = f.ops[g.op.to_u64()]
+        if p.gone || p.code != dcore.CPUI_STORE || (p.flags & dcore.OP_DEAD) != 0 { continue }
+        m.guards.push(StoreGuard { op: g.op, space: dcore.STACK_SPACE, first: g.minimum, last: g.maximum })
+    }
+    for i in 0u64..f.ops.len() {
+        let op = f.ops[i]
+        if !op.gone && (op.addl & dcore.OA_CONCAT_ROOT) != 0 && op.code == dcore.CPUI_PIECE {
+            m.partial_roots.push(i.to_u32())
+        }
+    }
+    m
+}
+
+pub fn ScopeLocal.load_storage(mut s: ScopeLocal, f: dcore.Funcdata, language: sleigh.Language) {
+    s.stack = dcore.STACK_SPACE
+    s.stack_input = NIL
+    s.stack_info.bytes = if f.stack_pointer.size != 0 { f.stack_pointer.size } else { language.spaces[f.code_space.to_u64()].size }
+    s.spaces.clear()
+    for sp in language.spaces {
+        let cap = std.bytes.Bytes.new()
+        for i in 0u64..sp.name.len {
+            let ch = sp.name.byte(i)
+            cap.push_byte(if i == 0 && ch >= 97 && ch <= 122 { ch-32 } else { ch })
+        }
+        s.spaces.push(SpaceInfo { name: sp.name.clone(), capital: cap.into_str_lossy(), bytes: sp.size, word: sp.unit })
+    }
+    s.joins.clear()
+    s.registers.clear()
+    for i in 0u64..f.vars.len() {
+        let v = f.vars[i]
+        if v.is_input() && v.space == f.stack_pointer.space && v.offset == f.stack_pointer.offset && v.size == f.stack_pointer.size {
+            s.stack_input = i.to_u32()
+        }
+        if v.space == dcore.JOIN_SPACE && v.offset < f.joins.len() {
+            let pieces: Vec<JoinPiece> = []
+            for p in f.joins[v.offset].pieces { pieces.push(JoinPiece { space: p.space, offset: p.offset, size: p.size }) }
+            s.joins.push((i.to_u32(),move pieces))
+        }
+        let name = std.bytes.Bytes.new()
+        if v.space != 0 && v.space != f.unique_space && v.space.to_u64() < language.spaces.len() {
+            for j in 0u64..language.symbols.len() {
+                let sym = language.symbols[j]
+                if sym.kind == .Varnode && sym.a == v.space && sym.offset == v.offset && sym.size == v.size {
+                    for ch in language.name(j) { name.push_byte(ch) }
+                    break
+                }
+            }
+        }
+        s.registers.push(name.into_str_lossy())
+    }
+    s.guards.clear()
+    for g in f.load_guards { s.add_guard(f,g,dcore.CPUI_LOAD) }
+    for g in f.store_guards { s.add_guard(f,g,dcore.CPUI_STORE) }
+}
+
+fn ScopeLocal.add_guard(mut s: ScopeLocal, f: dcore.Funcdata, g: dcore.LoadGuard, code: u8) {
+    let p = f.ops[g.op.to_u64()]
+    if p.gone || p.code != code || (p.flags & dcore.OP_DEAD) != 0 { return }
+    s.guards.push(Guard { op: g.op, step: g.step.to_u32(), first: g.minimum, last: g.maximum, locked: g.bounded })
+}
+
+pub fn SymbolEntry.linked(e: SymbolEntry, f: dcore.Funcdata, mut list: Vec<u32>) {
+    if e.space == NIL {
+        if e.dynamic_vn != NIL { list.push(e.dynamic_vn) }
+        return
+    }
+    for v in f.location_order() {
+        let x = f.vars[v.to_u64()]
+        if x.space != e.space || x.offset != e.offset || x.size != e.size { continue }
+        if e.uses.is_empty() || in_range(e.uses,f.code_space,use_point(f,v),1) { list.push(v) }
+    }
+}
+
+pub fn ScopeLocal.multi_entries(s: ScopeLocal, f: dcore.Funcdata) -> Vec<Vec<u32>> {
+    let entries: Vec<Vec<u32>> = []
+    for sym in s.symbols {
+        if sym.removed || sym.global || sym.entries.len() < 2 { continue }
+        let linked: Vec<u32> = []
+        let full = 0u32
+        for e in sym.entries {
+            if e.size != s.types[sym.type_id.to_u64()].size { continue }
+            e.linked(f,mut linked)
+            full += 1
+        }
+        if full > 1 { entries.push(move linked) }
+    }
+    entries
+}

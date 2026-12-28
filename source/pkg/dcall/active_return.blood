@@ -1,0 +1,115 @@
+/// ActionActiveReturn and FuncCallSpecs result trials from coreaction.cc and fspec.cc.
+namespace dcall
+
+fn var_storage(v: dcore.Varnode) -> sleigh.Var {
+    sleigh.Var { space: v.space, offset: v.offset, size: v.size }
+}
+
+@overflow(wrap)
+fn joined_storage(mut f: dcore.Funcdata, hi: sleigh.Var, lo: sleigh.Var) -> sleigh.Var fails { PrototypeError } {
+    if hi.space == lo.space && hi.space != dcore.JOIN_SPACE &&
+        (if f.big { hi.offset + hi.size.to_u64() == lo.offset } else { lo.offset + lo.size.to_u64() == hi.offset }) {
+        return sleigh.Var { space: hi.space, offset: if f.big { hi.offset } else { lo.offset }, size: hi.size + lo.size }
+    }
+    try { f.register_join([hi, lo], hi.size + lo.size, true)? } catch {
+        _ => fail PrototypeError.InvalidTrial,
+    }
+}
+
+fn attach_subpiece(mut f: dcore.Funcdata, call: u32, part: u32, whole: u32, skip: u64) {
+    let op = f.new_op(2, f.ops[call.to_u64()].seq.pc)
+    let shift = f.new_constant(4, skip)
+    f.op_set_opcode(op, dcore.CPUI_SUBPIECE)
+    f.op_set_all_input(op, [whole, shift])
+    f.op_set_output(op, part)
+    f.op_insert_after(op, call)
+}
+
+priv fn build_call_output(mut f: dcore.Funcdata, call: u32, used: Vec<u32>, reverse: bool,
+    double_precision: bool) fails { PrototypeError } {
+    if used.is_empty() || used.len() > 2 { return }
+    let deleted: Vec<u32> = []
+    if used.len() == 1 {
+        let node = used[0]
+        if node == dcore.NIL { fail PrototypeError.InvalidTrial }
+        deleted.push(f.vars[node.to_u64()].def)
+        f.op_set_output(call, node)
+    } else {
+        let hi = if reverse { used[0] } else { used[1] }
+        let lo = if reverse { used[1] } else { used[0] }
+        if hi == dcore.NIL || lo == dcore.NIL { fail PrototypeError.InvalidTrial }
+        let hv = f.vars[hi.to_u64()]
+        let lv = f.vars[lo.to_u64()]
+        if double_precision {
+            f.vars[hi.to_u64()].flags |= dcore.VN_PRECISHI
+            f.vars[lo.to_u64()].flags |= dcore.VN_PRECISLO
+        }
+        deleted.push(hv.def)
+        deleted.push(lv.def)
+        let whole_op = f.lone_descend(hi)
+        if whole_op != dcore.NIL && whole_op == f.lone_descend(lo) && f.ops[whole_op.to_u64()].code == dcore.CPUI_PIECE {
+            let whole = f.ops[whole_op.to_u64()].out
+            deleted.push(whole_op)
+            f.op_set_output(call, whole)
+        } else {
+            let loc = joined_storage(mut f, var_storage(hv), var_storage(lv))?
+            let whole = f.new_varnode_out(loc.size, loc.space, loc.offset, call)
+            attach_subpiece(mut f, call, lo, whole, 0)
+            attach_subpiece(mut f, call, hi, whole, lv.size.to_u64())
+        }
+    }
+    for op in deleted {
+        let inputs: Vec<u32> = []
+        for i in 0u32..f.ops[op.to_u64()].n_ins { inputs.push(f.input(op, i)) }
+        f.op_destroy(op)
+        for id in inputs {
+            let v = f.vars[id.to_u64()]
+            if v.is_free() && v.has_no_descend() { f.vars[id.to_u64()].gone = true }
+        }
+    }
+}
+
+pub fn action_active_return(mut f: dcore.Funcdata, mut calls: Vec<FuncCallSpecs>, arch: dproto.Architecture,
+    double_precision: bool) -> u32 fails { PrototypeError } {
+    let count = 0u32
+    for i in 0u64..calls.len() {
+        if !calls[i].output_active { continue }
+        let call = calls[i].op
+        if f.ops[call.to_u64()].out != dcore.NIL { fail PrototypeError.InvalidTrial }
+        let nodes = std.Vec.filled(calls[i].output.trials.len(), dcore.NIL)
+        let prev = f.ops[call.to_u64()].prev
+        while prev != dcore.NIL {
+            let p = f.ops[prev.to_u64()]
+            if p.code != dcore.CPUI_INDIRECT { break }
+            if (p.flags & dcore.OP_INDIRECT_CREATION) != 0 {
+                let range = from_var(f.vars[p.out.to_u64()], arch)
+                let index = calls[i].output.which_trial(range)
+                if index != dcore.NIL {
+                    nodes[index.to_u64()] = p.out
+                    calls[i].output.trials[index.to_u64()].range = range
+                }
+            }
+            prev = p.prev
+        }
+        for j in 0u64..nodes.len() {
+            if (calls[i].output.trials[j].flags & dproto.TRIAL_CHECKED) != 0 { fail PrototypeError.InvalidTrial }
+            if nodes[j] == dcore.NIL { calls[i].output.trials[j].mark_inactive() }
+            else { calls[i].output.trials[j].mark_active() }
+        }
+        let model = model_for(calls[i].prototype, arch)?
+        try { arch.models[model.to_u64()].derive_output_map(mut calls[i].output)? } catch {
+            _ => fail PrototypeError.InvalidTrial,
+        }
+        let used: Vec<u32> = []
+        for trial in calls[i].output.trials {
+            if !trial.is_used() { break }
+            if trial.slot <= 0 || trial.slot.to_u64() > nodes.len() { fail PrototypeError.InvalidTrial }
+            used.push(nodes[(trial.slot - 1).to_u64()])
+        }
+        calls[i].output.delete_unused()
+        build_call_output(mut f, call, used, calls[i].output.join_reverse, double_precision)?
+        calls[i].output_active = false
+        count += 1
+    }
+    count
+}

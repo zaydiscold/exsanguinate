@@ -1,0 +1,204 @@
+/// ValueSetSolver::generateConstraints and FlowBlock::restrictedByConditional from rangeutil.cc and block.cc.
+namespace dcore
+
+fn Funcdata.restricted(f: Funcdata, block: u32, split: u32) -> bool {
+    let i = block.to_u64()
+    if f.blocks[i].pred.len() == 1 { return true }
+    if f.blocks[i].idom != split { return false }
+    let seen = false
+    for pred in f.blocks[i].pred {
+        if pred == split {
+            if seen { return false }
+            seen = true
+            continue
+        }
+        let b = pred
+        while b != block {
+            if b == split || b == NIL { return false }
+            b = f.blocks[b.to_u64()].idom
+        }
+    }
+    true
+}
+
+fn ValueSetSolver.equation(mut s: ValueSetSolver, id: u32, eq: Equation) {
+    let i = id.to_u64()
+    let pos = s.equations[i].len()
+    s.equations[i].push(eq)
+    while pos > 0 && s.equations[i][pos - 1].slot > eq.slot {
+        s.equations[i][pos] = s.equations[i][pos - 1]
+        pos -= 1
+    }
+    s.equations[i][pos] = eq
+}
+
+fn ValueSetSolver.apply_constraint(mut s: ValueSetSolver, f: Funcdata, vn: u32, rel: bool, range: drange.CircleRange, branch: u32) {
+    let split = f.ops[branch.to_u64()].parent
+    let flip = (f.ops[branch.to_u64()].flags & OP_BOOLEAN_FLIP) != 0
+    let yes = f.blocks[split.to_u64()].succ[if flip { 0u64 } else { 1u64 }]
+    let no = f.blocks[split.to_u64()].succ[if flip { 1u64 } else { 0u64 }]
+    let yes_only = f.restricted(yes, split)
+    let no_only = f.restricted(no, split)
+    let v = f.vars[vn.to_u64()]
+    if v.def != NIL && f.ops[v.def.to_u64()].code == CPUI_MULTIEQUAL {
+        s.equation(vn, Equation { slot: f.ops[v.def.to_u64()].n_ins, relative: rel, range: range })
+    }
+    let edge = v.first_use
+    while edge != NIL {
+        let u = f.uses[edge.to_u64()]
+        edge = u.next
+        let p = f.ops[u.op.to_u64()]
+        let read = s.reads[u.op.to_u64()]
+        if read == NIL && (p.out == NIL || !s.values[p.out.to_u64()].marked) { continue }
+        let slot = f.get_slot(u.op, vn)
+        let b = p.parent
+        let incoming = false
+        if p.code == CPUI_MULTIEQUAL {
+            let pred = f.blocks[b.to_u64()].pred[slot.to_u64()]
+            if b == yes || b == no { incoming = pred == split } else { b = pred }
+        }
+        while b != yes && b != no && b != split && b != NIL { b = f.blocks[b.to_u64()].idom }
+        let limit = range
+        if b == yes {
+            if !incoming && !yes_only { continue }
+        } else if b == no {
+            if !incoming && !no_only { continue }
+            let _ = limit.invert()
+        } else { continue }
+        let eq = Equation { slot: slot, relative: rel, range: limit }
+        if read == NIL { s.equation(p.out, eq) }
+        else if read == slot { s.limits[u.op.to_u64()] = .Some(eq) }
+    }
+}
+
+fn pull_constraint(f: Funcdata, vn: u32, mut lift: drange.CircleRange) -> u32 {
+    let v = f.vars[vn.to_u64()]
+    if v.def == NIL { return NIL }
+    let p = f.ops[v.def.to_u64()]
+    if p.n_ins == 0 || p.n_ins > 2 || (p.flags & (OP_MARKER | OP_CALL)) != 0 { return NIL }
+    let args: Vec<drange.RangeInput> = []
+    for i in 0u32..p.n_ins {
+        let id = f.input(v.def, i)
+        let x = f.vars[id.to_u64()]
+        args.push(drange.RangeInput { id: id, size: x.size.to_i64(), nz_mask: x.nzmask, has_symbol: false,
+            constant: if x.is_constant() { .Some(x.offset) } else { .None } })
+    }
+    let result = lift.pull_back(p.code.to_u64(), args, v.size.to_i64(), false) ?? return NIL
+    result.input
+}
+
+fn ValueSetSolver.path(mut s: ValueSetSolver, f: Funcdata, start: u32, end: u32, branch: u32,
+                       rel: bool, range: drange.CircleRange) {
+    let lift = range
+    let vn = start
+    let reached = false
+    for _ in 0u64..(f.ops.len() + 1) {
+        if vn == end { reached = true }
+        if reached {
+            if !s.values[vn.to_u64()].marked { break }
+            s.apply_constraint(f, vn, rel, lift, branch)
+        }
+        vn = pull_constraint(f, vn, mut lift)
+        if vn == NIL { break }
+    }
+}
+
+fn ValueSetSolver.relative_constant(s: ValueSetSolver, f: Funcdata, start: u32) -> Option<u64> {
+    let vn = start
+    let value = 0u64
+    for _ in 0u64..(f.ops.len() + 1) {
+        if s.values[vn.to_u64()].relative { return .Some(value) }
+        let op = f.vars[vn.to_u64()].def
+        if op == NIL { break }
+        let code = f.ops[op.to_u64()].code
+        if code == CPUI_INT_ADD || code == CPUI_PTRSUB {
+            let c = f.vars[f.input(op, 1).to_u64()]
+            if !c.is_constant() { break }
+            value = value.wrapping_add(c.offset) & calc_mask(c.size)
+        } else if code != CPUI_COPY && code != CPUI_INDIRECT { break }
+        vn = f.input(op, 0)
+    }
+    .None
+}
+
+fn ValueSetSolver.relative_constraint(mut s: ValueSetSolver, f: Funcdata, cmp: u32, branch: u32) {
+    let code = match f.ops[cmp.to_u64()].code {
+        15 => CPUI_INT_SLESS,
+        16 => CPUI_INT_SLESSEQUAL,
+        11 | 12 | 13 | 14 => f.ops[cmp.to_u64()].code,
+        _ => return,
+    }
+    for slot in 0u32..2 {
+        let .Some(value) = s.relative_constant(f, f.input(cmp, slot)) else { continue }
+        let vn = f.input(cmp, 1 - slot)
+        let lift = drange.CircleRange.boolean(true)
+        if !lift.pull_back_binary(code.to_u64(), value, 1 - slot.to_u64(), f.vars[vn.to_u64()].size.to_i64(), 1) { return }
+        let end = vn
+        for _ in 0u64..(f.ops.len() + 1) {
+            if s.values[end.to_u64()].marked { s.path(f, vn, end, branch, true, lift); return }
+            let op = f.vars[end.to_u64()].def
+            if op == NIL { return }
+            let kind = f.ops[op.to_u64()].code
+            if kind == CPUI_INT_ADD {
+                if !f.vars[f.input(op, 1).to_u64()].is_constant() { return }
+            } else if kind != CPUI_COPY && kind != CPUI_PTRSUB { return }
+            end = f.input(op, 0)
+        }
+        return
+    }
+}
+
+fn ValueSetSolver.branch_constraint(mut s: ValueSetSolver, f: Funcdata, branch: u32) {
+    let start = f.input(branch, 1)
+    let id = start
+    for _ in 0u64..(f.ops.len() + 1) {
+        if s.values[id.to_u64()].marked {
+            s.path(f, start, id, branch, false, drange.CircleRange.boolean(true))
+            return
+        }
+        let op = f.vars[id.to_u64()].def
+        if op == NIL { break }
+        let p = f.ops[op.to_u64()]
+        if (p.flags & (OP_MARKER | OP_CALL)) != 0 || p.n_ins == 0 || p.n_ins > 2 { break }
+        id = f.input(op, 0)
+        if p.n_ins == 2 {
+            if f.vars[id.to_u64()].is_constant() { id = f.input(op, 1) }
+            else if !f.vars[f.input(op, 1).to_u64()].is_constant() { s.relative_constraint(f, op, branch); return }
+        }
+    }
+}
+
+fn collect_doms(f: Funcdata, start: u32, mut seen: Vec<bool>, mut blocks: Vec<u32>) {
+    let b = start
+    while b != NIL && !seen[b.to_u64()] {
+        seen[b.to_u64()] = true
+        blocks.push(b)
+        b = f.blocks[b.to_u64()].idom
+    }
+}
+
+fn ValueSetSolver.constraints(mut s: ValueSetSolver, f: Funcdata, reads: Vec<u32>) {
+    let seen = std.Vec.filled(f.blocks.len(), false)
+    let blocks: Vec<u32> = []
+    for id in s.work {
+        let op = f.vars[id.to_u64()].def
+        if op == NIL { continue }
+        let p = f.ops[op.to_u64()]
+        if p.code == CPUI_MULTIEQUAL {
+            for pred in f.blocks[p.parent.to_u64()].pred { collect_doms(f, pred, mut seen, mut blocks) }
+        } else { collect_doms(f, p.parent, mut seen, mut blocks) }
+    }
+    for id in reads { collect_doms(f, f.ops[id.to_u64()].parent, mut seen, mut blocks) }
+    for id in blocks { seen[id.to_u64()] = false }
+    for b in blocks {
+        for pred in f.blocks[b.to_u64()].pred {
+            let i = pred.to_u64()
+            if seen[i] || f.blocks[i].succ.len() != 2 { continue }
+            let last = f.blocks[i].last
+            if last != NIL && f.ops[last.to_u64()].code == CPUI_CBRANCH {
+                seen[i] = true
+                s.branch_constraint(f, last)
+            }
+        }
+    }
+}

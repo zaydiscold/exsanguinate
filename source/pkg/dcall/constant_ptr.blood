@@ -1,0 +1,243 @@
+/// ActionConstantPtr from coreaction.cc and Funcdata::spacebaseConstant from funcdata.cc.
+namespace dcall
+
+@derive(Copy)
+pub struct PointerType {
+    pub meta: dproto.Metatype = dproto.Metatype.Unknown
+    pub space: u32 = dcore.NIL
+}
+
+@derive(Copy)
+pub struct PointerSpace {
+    pub space: u32
+    pub min_size: u32 = 0
+    pub lower: u64 = 0
+    pub upper: u64 = std.u64.MAX
+}
+
+@derive(Copy)
+pub struct GlobalPointerSymbol {
+    pub space: u32
+    pub first: u64
+    pub last: u64
+    pub character_array: bool = false
+    pub type_locked: bool = false
+    pub pointee: ParamType = ParamType {}
+}
+
+@derive(Copy)
+pub struct ResolvedPointer { pub offset: u64, pub encoding: u64 }
+
+@derive(Copy)
+pub struct PointerBinding {
+    pub node: u32
+    pub space: u32
+    pub pointee: ParamType
+    pub symbol: u32 = dcore.NIL
+}
+
+pub struct ConstantPtrContext {
+    pub spaces: Vec<PointerSpace> = []
+    pub types: Vec<PointerType> = []
+    pub globals: Vec<GlobalPointerSymbol> = []
+    pub infer: bool = true
+    pub types_started: bool = false
+    pub passes: u32 = 0
+}
+
+fn pointer_type(ctx: ConstantPtrContext, node: u32) -> PointerType {
+    if node.to_u64() >= ctx.types.len() { PointerType {} } else { ctx.types[node.to_u64()] }
+}
+
+fn pointer_space(f: dcore.Funcdata, ctx: ConstantPtrContext, arch: dproto.Architecture, vn: u32) -> u32 {
+    let type = pointer_type(ctx, vn)
+    if type.meta != dproto.Metatype.Pointer || type.space.to_u64() >= arch.spaces.len() { return dcore.NIL }
+    if arch.spaces[type.space.to_u64()].address_size.to_u32() == f.vars[vn.to_u64()].size { type.space }
+    else { dcore.NIL }
+}
+
+fn search_pointer_space(f: dcore.Funcdata, ctx: ConstantPtrContext, arch: dproto.Architecture,
+    vn: u32, op: u32) -> u32 {
+    let node = vn
+    let ref = op
+    for _ in 0u32..3 {
+        let sp = pointer_space(f, ctx, arch, node)
+        if sp != dcore.NIL { return sp }
+        let p = f.ops[ref.to_u64()]
+        match p.code {
+            dcore.CPUI_INT_ADD | dcore.CPUI_COPY | dcore.CPUI_INDIRECT | dcore.CPUI_MULTIEQUAL => {
+                node = p.out
+                ref = f.lone_descend(node)
+                if ref == dcore.NIL { break }
+            }
+            dcore.CPUI_LOAD => { return f.vars[f.input(ref, 0).to_u64()].offset.to_u32() }
+            dcore.CPUI_STORE => {
+                if f.input(ref, 1) == node { return f.vars[f.input(ref, 0).to_u64()].offset.to_u32() }
+                return dcore.NIL
+            }
+            _ => { return dcore.NIL }
+        }
+    }
+    for use in f.descendants(node) {
+        let code = f.ops[use.to_u64()].code
+        if code == dcore.CPUI_LOAD || (code == dcore.CPUI_STORE && f.input(use, 1) == node) {
+            return f.vars[f.input(use, 0).to_u64()].offset.to_u32()
+        }
+    }
+    dcore.NIL
+}
+
+fn choose_space(f: dcore.Funcdata, ctx: ConstantPtrContext, arch: dproto.Architecture, vn: u32, op: u32) -> u32 {
+    let typed = pointer_space(f, ctx, arch, vn)
+    if typed != dcore.NIL { return typed }
+    let size = f.vars[vn.to_u64()].size
+    let match_space = dcore.NIL
+    for s in ctx.spaces {
+        let width = arch.spaces[s.space.to_u64()].address_size.to_u32()
+        if (s.min_size == 0 && size != width) || size < s.min_size { continue }
+        if match_space != dcore.NIL {
+            let resolved = search_pointer_space(f, ctx, arch, vn, op)
+            return if resolved == dcore.NIL { match_space } else { resolved }
+        }
+        match_space = s.space
+    }
+    match_space
+}
+
+fn transitions(value: u64, size: u32) -> u32 {
+    let val = value
+    let last = val & 1
+    let count = 0u32
+    for _ in 1u32..(size * 8) {
+        val >>= 1
+        let next = val & 1
+        if next != last { count += 1; last = next }
+        if val == 0 { break }
+    }
+    count
+}
+
+fn infer_pointer(f: dcore.Funcdata, ctx: ConstantPtrContext, proto: FuncProto, calls: Vec<FuncCallSpecs>,
+    vn: u32, op: u32, slot: u32, space: u32) -> Option<bool> {
+    if pointer_type(ctx, vn).meta == dproto.Metatype.Pointer { return .Some(false) }
+    let v = f.vars[vn.to_u64()]
+    if (v.flags & dcore.VN_TYPELOCK) != 0 { return .None }
+    let p = f.ops[op.to_u64()]
+    let exact = true
+    match p.code {
+        dcore.CPUI_CALL | dcore.CPUI_CALLIND => {
+            if slot == 0 { return .None }
+            let checked = false
+            for call in calls {
+                if call.op != op { continue }
+                if call.prototype.is_input_locked() && call.prototype.inputs.len() >= slot.to_u64() {
+                    let meta = call.prototype.inputs[(slot - 1).to_u64()].datatype.meta
+                    if meta != dproto.Metatype.Pointer && meta != dproto.Metatype.Unknown { return .None }
+                    checked = true
+                }
+                break
+            }
+            if !checked && !ctx.infer { return .None }
+        }
+        dcore.CPUI_COPY => {
+            let use = f.lone_descend(p.out)
+            if use != dcore.NIL && f.ops[use.to_u64()].code == dcore.CPUI_RETURN && proto.output.locked {
+                let meta = proto.output.datatype.meta
+                if meta != dproto.Metatype.Pointer && meta != dproto.Metatype.Unknown { return .None }
+            } else if !ctx.infer { return .None }
+        }
+        dcore.CPUI_PIECE | dcore.CPUI_INT_EQUAL | dcore.CPUI_INT_NOTEQUAL |
+        dcore.CPUI_INT_LESS | dcore.CPUI_INT_LESSEQUAL => { if !ctx.infer { return .None } }
+        dcore.CPUI_INT_ADD => {
+            if pointer_type(ctx, p.out).meta == dproto.Metatype.Pointer {
+                if pointer_type(ctx, f.input(op, 1 - slot)).meta == dproto.Metatype.Pointer { return .None }
+                exact = false
+            } else if !ctx.infer { return .None }
+        }
+        dcore.CPUI_STORE => { if slot != 2 { return .None } }
+        _ => { return .None }
+    }
+    for candidate in ctx.spaces {
+        if candidate.space == space && (v.offset < candidate.lower || v.offset > candidate.upper) { return .None }
+    }
+    if transitions(v.offset, v.size) < 3 { return .None }
+    .Some(exact)
+}
+
+fn emit_pointer_op(mut f: dcore.Funcdata, before: u32, reuse: bool, code: u8, size: u32, args: Vec<u32>) -> u32 {
+    let op = if reuse { before } else { f.new_op(args.len().to_u32(), f.ops[before.to_u64()].seq.pc) }
+    f.op_set_opcode(op, code)
+    f.op_set_all_input(op, args)
+    if !reuse {
+        let _ = f.new_unique_out(size, op)
+        f.op_insert_before(op, before)
+    }
+    op
+}
+
+@overflow(wrap)
+pub fn action_constant_ptr(mut f: dcore.Funcdata, mut ctx: ConstantPtrContext, proto: FuncProto,
+    arch: dproto.Architecture, calls: Vec<FuncCallSpecs>, mut bindings: Vec<PointerBinding>,
+    resolve: fn(u32, u64, u32, u64) -> Option<ResolvedPointer>) -> u32 {
+    if !ctx.types_started || ctx.passes >= 4 { return 0 }
+    ctx.passes += 1
+    let count = 0u32
+    for vn in f.location_order() {
+        let v = f.vars[vn.to_u64()]
+        if !v.is_constant() || v.offset == 0 || (v.addl & dcore.VA_PTRCHECK) != 0 || (v.flags & dcore.VN_SPACEBASE) != 0 {
+            continue
+        }
+        let op = f.lone_descend(vn)
+        if op == dcore.NIL { continue }
+        let space = choose_space(f, ctx, arch, vn, op)
+        if space.to_u64() >= arch.spaces.len() { continue }
+        let sp = arch.spaces[space.to_u64()]
+        let slot = f.get_slot(op, vn)
+        let p = f.ops[op.to_u64()]
+        let add = p.code == dcore.CPUI_INT_ADD
+        if add && (f.vars[f.input(op, 1 - slot).to_u64()].flags & dcore.VN_SPACEBASE) != 0 { continue }
+        if p.code == dcore.CPUI_PTRADD || p.code == dcore.CPUI_PTRSUB { continue }
+        let exact = infer_pointer(f, ctx, proto, calls, vn, op, slot, space)
+        f.vars[vn.to_u64()].addl |= dcore.VA_PTRCHECK
+        let .Some(exact) = exact else { continue }
+        let .Some(r) = resolve(space, v.offset, v.size, p.seq.pc) else { continue }
+        let index = for i in 0u64..ctx.globals.len() {
+            let sym = ctx.globals[i]
+            if sym.space == space && sym.first <= r.offset && r.offset <= sym.last { break i }
+        } else { continue }
+        let symbol = ctx.globals[index]
+        if exact && !symbol.character_array && symbol.first != r.offset { continue }
+        let size = sp.address_size.to_u32()
+        let extra = (r.offset - symbol.first) / sp.word_size
+        let copy = p.code == dcore.CPUI_COPY
+        let base = f.new_constant(size, 0)
+        f.vars[base.to_u64()].flags |= dcore.VN_SPACEBASE | dcore.VN_TYPELOCK
+        bindings.push(PointerBinding { node: base, space: space, pointee: ParamType { meta: dproto.Metatype.Spacebase } })
+        let offset = f.new_constant(size, r.encoding - extra)
+        f.vars[offset.to_u64()].addl |= dcore.VA_PTRCHECK
+        let ptr = emit_pointer_op(mut f, op, copy && extra == 0 && size == v.size, dcore.CPUI_PTRSUB, size, [base, offset])
+        if sp.truncated { f.ops[ptr.to_u64()].flags |= dcore.OP_PTRFLOW }
+        let out = f.ops[ptr.to_u64()].out
+        if symbol.type_locked && symbol.pointee.meta != dproto.Metatype.Unknown {
+            f.vars[out.to_u64()].flags |= dcore.VN_TYPELOCK
+        }
+        bindings.push(PointerBinding { node: out, space: space, pointee: symbol.pointee, symbol: index.to_u32() })
+        if extra != 0 {
+            let delta = f.new_constant(size, extra)
+            f.vars[delta.to_u64()].addl |= dcore.VA_PTRCHECK
+            let plus = emit_pointer_op(mut f, op, copy && size == v.size, dcore.CPUI_INT_ADD, size, [out, delta])
+            out = f.ops[plus.to_u64()].out
+        }
+        if size != v.size {
+            let extend = if size < v.size { dcore.CPUI_INT_ZEXT } else { dcore.CPUI_SUBPIECE }
+            let args: Vec<u32> = [out]
+            if size > v.size { args.push(f.new_constant(4, 0)) }
+            let adjusted = emit_pointer_op(mut f, op, copy, extend, v.size, args)
+            out = f.ops[adjusted.to_u64()].out
+        }
+        if !copy { f.op_set_input(op, out, slot) }
+        if add && slot == 1 { f.op_swap_input(op, 0, 1) }
+        count += 1
+    }
+    count
+}

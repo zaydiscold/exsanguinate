@@ -1,0 +1,56 @@
+/// Basic JumpBasic address tracing and normalization from jumptable.cc.
+namespace dcall
+
+fn no_switch_memory(space: u32, offset: u64, width: u32) -> Option<u64> {
+    if space == 1 && offset >= 0x200 && width == 4 { .Some(offset + 0x100) } else { .None }
+}
+
+fn fixture_jump() -> dcore.Funcdata {
+    let f = dcore.Funcdata.new(0x100, 1, 2)
+    let entry = f.new_block(0x100, 0x104)
+    let target_a = f.new_block(0x302, 0x302)
+    let target_b = f.new_block(0x303, 0x303)
+    f.add_edge(entry, target_a)
+    f.add_edge(entry, target_b)
+    let node = f.new_varnode(4, 3, 0)
+    let root = f.set_input_varnode(node)
+    let add = f.new_op(2, 0x100)
+    f.op_set_opcode(add, dcore.CPUI_INT_ADD)
+    let normal = f.new_unique_out(4, add)
+    let bias = f.new_constant(4, 8)
+    f.op_set_all_input(add, [root, bias])
+    f.op_insert_end(add, entry)
+    let addptr = f.new_op(2, 0x101)
+    f.op_set_opcode(addptr, dcore.CPUI_INT_ADD)
+    let table = f.new_constant(4, 0x200)
+    let address = f.new_unique_out(4, addptr)
+    f.op_set_all_input(addptr, [normal, table])
+    f.op_insert_end(addptr, entry)
+    let load = f.new_op(2, 0x102)
+    f.op_set_opcode(load, dcore.CPUI_LOAD)
+    let dest = f.new_unique_out(4, load)
+    let space = f.new_constant(8, 1)
+    f.op_set_all_input(load, [space, address])
+    f.op_insert_end(load, entry)
+    let jump = f.new_op(1, 0x104)
+    f.op_set_opcode(jump, dcore.CPUI_BRANCHIND)
+    f.op_set_input(jump, dest, 0)
+    f.op_insert_end(jump, entry)
+    move f
+}
+
+test "basic jump address emulation and biased labels" {
+    let f = fixture_jump()
+    let normal = f.ops[0].out
+    let model = JumpModel { normal: normal, path: [1, 2], values: [JumpValue { value: 2 }, JumpValue { value: 3 }] }
+    let addresses = recover_jump_addresses(f, 3, model, 1, 0, 3, no_switch_memory)?
+    assert addresses == [0x302, 0x303]
+    let state = SwitchState { op: 3, addresses: move addresses }
+    let reset = false
+    let warnings: Vec<PrototypeWarning> = []
+    assert action_switch_norm(mut f, mut state, model, mut reset, mut warnings)? == 1
+    assert state.labels == [0xffff_fffa, 0xffff_fffb]
+    assert f.input(3, 0) == f.input(0, 0)
+    assert state.blocks_by_address == [(0u32, 0u32), (1u32, 1u32)]
+    assert !reset && warnings.is_empty()
+}

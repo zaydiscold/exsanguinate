@@ -1,0 +1,131 @@
+/// ActionShadowVar and ActionMultiCse from coreaction.cc and equality from expression.cc.
+namespace dcall
+
+pub fn action_shadow_var(mut f: dcore.Funcdata) -> u32 {
+    let candidates: Vec<u32> = []
+    for block in f.blocks {
+        let seen = std.Set.new<u32>()
+        let op = block.first
+        while op != dcore.NIL {
+            let p = f.ops[op.to_u64()]
+            if p.seq.pc != block.start { break }
+            if p.code == dcore.CPUI_MULTIEQUAL && !seen.insert(f.input(op, 0)) { candidates.push(op) }
+            op = p.next
+        }
+    }
+    let count = 0u32
+    for op in candidates {
+        let prev = f.ops[op.to_u64()].prev
+        while prev != dcore.NIL {
+            let p = f.ops[prev.to_u64()]
+            if p.code == dcore.CPUI_MULTIEQUAL {
+                let same = for i in 0u32..f.ops[op.to_u64()].n_ins {
+                    if f.input(op, i) != f.input(prev, i) { break false }
+                } else { true }
+                if same {
+                    f.op_set_opcode(op, dcore.CPUI_COPY)
+                    f.op_set_all_input(op, [p.out])
+                    count += 1
+                }
+            }
+            prev = p.prev
+        }
+    }
+    count
+}
+
+fn strip_copy(f: dcore.Funcdata, id: u32) -> u32 {
+    let v = f.vars[id.to_u64()]
+    if v.is_written() && f.ops[v.def.to_u64()].code == dcore.CPUI_COPY { f.input(v.def, 0) } else { id }
+}
+
+fn leaf_equal(f: dcore.Funcdata, a: u32, b: u32) -> bool {
+    if a == b { return true }
+    let x = f.vars[a.to_u64()]
+    let y = f.vars[b.to_u64()]
+    x.is_constant() && y.is_constant() && x.size == y.size && x.offset == y.offset
+}
+
+fn multi_equal(f: dcore.Funcdata, a: u32, b: u32) -> bool {
+    if leaf_equal(f, a, b) { return true }
+    let va = f.vars[a.to_u64()]
+    let vb = f.vars[b.to_u64()]
+    if va.size != vb.size || !va.is_written() || !vb.is_written() { return false }
+    let p = f.ops[va.def.to_u64()]
+    let q = f.ops[vb.def.to_u64()]
+    if p.code != q.code || p.n_ins != q.n_ins || p.n_ins == 0 ||
+        (p.flags & (dcore.OP_MARKER | dcore.OP_CALL)) != 0 { return false }
+    if p.code == dcore.CPUI_LOAD && p.seq.pc != q.seq.pc { return false }
+    if p.n_ins >= 3 && (p.code != dcore.CPUI_PTRADD ||
+        f.vars[f.input(va.def, 2).to_u64()].offset != f.vars[f.input(vb.def, 2).to_u64()].offset) { return false }
+    let a0 = f.input(va.def, 0)
+    let b0 = f.input(vb.def, 0)
+    if p.n_ins == 1 { return leaf_equal(f, a0, b0) }
+    let a1 = f.input(va.def, 1)
+    let b1 = f.input(vb.def, 1)
+    let same0 = leaf_equal(f, a0, b0)
+    let same1 = leaf_equal(f, a1, b1)
+    if same0 || same1 { return same0 && same1 }
+    (p.flags & dcore.OP_COMMUTATIVE) != 0 && leaf_equal(f, a0, b1) && leaf_equal(f, a1, b0)
+}
+
+fn matching_phi(f: dcore.Funcdata, first: u32, target: u32, shared: u32) -> u32 {
+    let op = first
+    while op != target {
+        let p = f.ops[op.to_u64()]
+        let matches = for i in 0u32..p.n_ins {
+            if strip_copy(f, f.input(op, i)) == shared { break true }
+        } else { false }
+        if matches {
+            let same = for i in 0u32..p.n_ins {
+                let target_value = f.input(target, i)
+                if target_value == dcore.NIL || !multi_equal(f, strip_copy(f, f.input(op, i)),
+                    strip_copy(f, target_value)) { break false }
+            } else { true }
+            if same { return op }
+        }
+        op = p.next
+    }
+    dcore.NIL
+}
+
+fn prefer_second(f: dcore.Funcdata, first: u32, second: u32) -> bool {
+    for op in f.descendants(first) { if f.ops[op.to_u64()].code == dcore.CPUI_RETURN { return false } }
+    for op in f.descendants(second) { if f.ops[op.to_u64()].code == dcore.CPUI_RETURN { return true } }
+    let a = f.vars[first.to_u64()]
+    let b = f.vars[second.to_u64()]
+    (a.flags & dcore.VN_ADDRTIED) == 0 &&
+        ((b.flags & dcore.VN_ADDRTIED) != 0 || (a.space == f.unique_space && b.space != f.unique_space))
+}
+
+fn process_phi_block(mut f: dcore.Funcdata, first: u32) -> bool {
+    let seen = std.Set.new<u32>()
+    let op = first
+    while op != dcore.NIL {
+        let p = f.ops[op.to_u64()]
+        if p.code == dcore.CPUI_COPY { op = p.next; continue }
+        if p.code != dcore.CPUI_MULTIEQUAL { break }
+        for slot in 0u32..p.n_ins {
+            let vn = strip_copy(f, f.input(op, slot))
+            if !seen.contains(vn) { continue }
+            let other = matching_phi(f, first, op, vn)
+            if other == dcore.NIL { continue }
+            let old = f.ops[other.to_u64()].out
+            let replace_old = prefer_second(f, old, p.out)
+            f.total_replace(if replace_old { old } else { p.out }, if replace_old { p.out } else { old })
+            f.op_destroy(if replace_old { other } else { op })
+            return true
+        }
+        for slot in 0u32..p.n_ins { let _ = seen.insert(strip_copy(f, f.input(op, slot))) }
+        op = p.next
+    }
+    false
+}
+
+pub fn action_multi_cse(mut f: dcore.Funcdata) -> u32 {
+    let changes = 0u32
+    for i in 0u64..f.blocks.len() {
+        while process_phi_block(mut f, f.blocks[i].first) { changes += 1 }
+    }
+    changes
+}

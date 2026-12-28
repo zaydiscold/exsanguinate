@@ -1,0 +1,171 @@
+/// Ghidra coreaction.cc, funcdata_varnode.cc, varmap.cc. Symbol synchronization.
+namespace dmerge
+
+fn ScopeLocal.stack_overlap(s: ScopeLocal, off: u64, size: u32) -> u32 {
+    let id = NIL
+    let first = std.u64.MAX
+    for i in 0u64..s.symbols.len() {
+        if s.symbols[i].global || s.symbols[i].removed { continue }
+        for e in s.symbols[i].entries {
+            if e.space != s.stack || e.offset > first { continue }
+            if (if e.offset <= off { off-e.offset < e.size.to_u64() } else { e.offset-off < size.to_u64() }) {
+                first = e.offset
+                id = i.to_u32()
+            }
+        }
+    }
+    id
+}
+
+fn ScopeLocal.check_unaliased_return(mut s: ScopeLocal, f: dcore.Funcdata) {
+    let op = f.by_code[dcore.CPUI_RETURN.to_u64()].first
+    let mask = dcore.OP_DEAD | dcore.OP_HALT | dcore.OP_BADINSTRUCTION | dcore.OP_UNIMPLEMENTED | dcore.OP_NORETURN | dcore.OP_MISSING
+    while op != NIL && (f.ops[op.to_u64()].flags & mask) != 0 { op = f.ops[op.to_u64()].code_next }
+    if op == NIL || f.ops[op.to_u64()].n_ins < 2 { return }
+    let v = f.vars[f.input(op,1).to_u64()]
+    if v.space != s.stack { return }
+    for off in s.alias.offsets { if off >= v.offset && off-v.offset < v.size.to_u64() { return } }
+    loop {
+        let id = s.stack_overlap(v.offset,v.size)
+        if id == NIL { break }
+        let i = id.to_u64()
+        if (s.symbols[i].flags & dcore.VN_TYPELOCK) != 0 || s.symbols[i].category == 3 { return }
+        s.symbols[i].removed = true
+    }
+    let last = v.offset.wrapping_add((v.size-1).to_u64())
+    let top = dcore.calc_mask(s.space_info(s.stack).bytes)
+    let state = MapState { ranges: s.window.clone() }
+    state.exclude(AddressRange { space: s.stack, first: v.offset, last: if last < v.offset || last > top { top } else { last } })
+    s.window = state.ranges.clone()
+}
+
+pub fn ScopeLocal.sync_varnodes(s: ScopeLocal, mut f: dcore.Funcdata, mut m: Merge, alias_yes: bool) -> bool {
+    let changed = false
+    for i in 0u64..f.vars.len() {
+        let v = f.vars[i]
+        if v.gone || v.is_free() || v.space != s.stack { continue }
+        let id = s.stack_overlap(v.offset,v.size)
+        let flags = if id != NIL { s.symbols[id.to_u64()].flags | dcore.VN_MAPPED }
+            else if in_range(s.window,v.space,v.offset,v.size) { dcore.VN_MAPPED | dcore.VN_ADDRTIED }
+            else if alias_yes && (v.offset < s.min_param || v.offset > s.max_param) { dcore.VN_NOLOCALALIAS }
+            else { 0u32 }
+        let mask = if m.nodes[i].entry == NIL { dcore.VN_MAPPED } else { 0u32 }
+        if (flags & dcore.VN_ADDRTIED) == 0 { mask |= dcore.VN_ADDRTIED | dcore.VN_ADDRFORCE }
+        if (flags & dcore.VN_NOLOCALALIAS) != 0 { mask |= dcore.VN_NOLOCALALIAS | dcore.VN_ADDRFORCE }
+        if ((v.flags ^ flags) & mask) != 0 {
+            f.vars[i].flags = (v.flags & ~mask) | (flags & mask)
+            m.invalidate(m.high(i.to_u32()))
+            changed = true
+        }
+    }
+    changed
+}
+
+fn copy_constant(f: dcore.Funcdata, v: u32) -> bool {
+    f.vars[v.to_u64()].is_constant() ||
+        (def_code(f,v) == dcore.CPUI_COPY && f.vars[f.input(f.vars[v.to_u64()].def,0).to_u64()].is_constant())
+}
+
+fn delayed_constant(f: dcore.Funcdata, v: u32) -> bool {
+    if copy_constant(f,v) { return true }
+    let op = f.vars[v.to_u64()].def
+    def_code(f,v) == dcore.CPUI_INT_ADD && copy_constant(f,f.input(op,1)) && copy_constant(f,f.input(op,0))
+}
+
+fn protect_switch(mut f: dcore.Funcdata, branch: u32) {
+    let v = f.input(branch,0)
+    let last = NIL
+    while f.vars[v.to_u64()].is_written() {
+        let op = f.vars[v.to_u64()].def
+        let p = f.ops[op.to_u64()]
+        if (p.flags & (dcore.OP_BINARY | dcore.OP_TERNARY)) != 0 {
+            if p.n_ins < 2 || delayed_constant(f,f.input(op,1)) { v = f.input(op,0) }
+            else if delayed_constant(f,f.input(op,0)) { v = f.input(op,1) }
+            else { return }
+        } else if (p.flags & dcore.OP_UNARY) != 0 { v = f.input(op,0) }
+        else if p.code == dcore.CPUI_INDIRECT { last = op; v = f.input(op,0) }
+        else if p.code == dcore.CPUI_LOAD { v = f.input(op,1) }
+        else {
+            if p.code == dcore.CPUI_MULTIEQUAL {
+                for i in 0u32..p.n_ins {
+                    let w = f.input(op,i)
+                    if def_code(f,w) == dcore.CPUI_INDIRECT {
+                        let def = f.vars[w.to_u64()].def
+                        f.ops[def.to_u64()].addl |= dcore.OA_NO_INDIRECT_COLLAPSE
+                        break
+                    }
+                }
+            }
+            return
+        }
+    }
+    if last != NIL && f.vars[v.to_u64()].is_constant() { f.ops[last.to_u64()].addl |= dcore.OA_NO_INDIRECT_COLLAPSE }
+}
+
+fn ScopeLocal.annotate_stack(s: ScopeLocal, mut f: dcore.Funcdata, mut m: Merge) {
+    if s.stack_input == NIL || s.alias.offsets.is_empty() || s.alias.offsets[0] != 0 { return }
+    let sp = s.stack_input
+    let size = f.vars[sp.to_u64()].size
+    let uses = f.descendants(sp)
+    for op in uses {
+        let p = f.ops[op.to_u64()]
+        if (p.flags & (dcore.OP_SPECIAL | dcore.OP_CALL)) == dcore.OP_SPECIAL ||
+            p.code == dcore.CPUI_INT_ADD || p.code == dcore.CPUI_PTRSUB || p.code == dcore.CPUI_PTRADD { continue }
+        let slot = f.get_slot(op,sp)
+        let zero = f.new_constant(size,0)
+        let ptr = f.new_op(2,p.seq.pc)
+        f.op_set_opcode(ptr,dcore.CPUI_PTRSUB)
+        let out = f.new_unique_out(size,ptr)
+        f.op_set_input(ptr,sp,0)
+        f.op_set_input(ptr,zero,1)
+        f.op_insert_before(ptr,op)
+        f.op_set_input(op,out,slot)
+        let typ = if size.to_u64() < s.unknown.len() { s.unknown[size.to_u64()] } else { NIL }
+        m.nodes.push(Node { type_id: typ })
+        m.nodes.push(Node { type_id: typ })
+    }
+}
+
+@derive(Copy)
+pub struct RestructurePass { pub aliases: bool, pub types: bool, pub jumps: bool }
+
+pub fn ScopeLocal.action_restructure_varnode(mut s: ScopeLocal, mut f: dcore.Funcdata, mut m: Merge,
+    pass: RestructurePass) -> bool fails { MergeError } {
+    s.restructure_varnode(f,m,pass.aliases)?
+    if pass.types { s.annotate_stack(mut f,mut m) }
+    s.finish_restructure(mut f,mut m,pass)
+}
+
+pub fn ScopeLocal.action_restructure_high(mut s: ScopeLocal, mut f: dcore.Funcdata, mut m: Merge,
+    pass: RestructurePass) -> bool fails { MergeError } {
+    s.restructure_high(f,mut m,pass.aliases)?
+    let changed = s.finish_restructure(mut f,mut m,pass)
+    for i in 0u64..f.vars.len() {
+        let x = f.vars[i]
+        if x.gone || x.is_free() || x.space != s.stack || (x.flags & dcore.VN_TYPELOCK) != 0 { continue }
+        let v = i.to_u32()
+        let found = s.query(x.space,x.offset,f.code_space,use_point(f,v))
+        if found.0 == NIL { continue }
+        let sym = s.symbols[found.0.to_u64()]
+        let e = sym.entries[found.1.to_u64()]
+        let offset = (x.offset-e.offset).to_u32()+e.part
+        let typ = s.exact_piece(sym.type_id,offset,x.size)
+        if typ == NIL || s.types[typ.to_u64()].meta == 15 || typ == m.nodes[i].type_id { continue }
+        m.nodes[i].type_id = typ
+        let h = m.high(v)
+        m.invalidate(h)
+        changed = true
+    }
+    changed
+}
+
+fn ScopeLocal.finish_restructure(s: ScopeLocal, mut f: dcore.Funcdata, mut m: Merge, pass: RestructurePass) -> bool {
+    let changed = s.sync_varnodes(mut f,mut m,pass.aliases)
+    if pass.jumps {
+        for i in 0u64..f.blocks.len() {
+            let op = f.blocks[i].last
+            if op != NIL && f.ops[op.to_u64()].code == dcore.CPUI_BRANCHIND { protect_switch(mut f,op) }
+        }
+    }
+    changed
+}

@@ -1,0 +1,247 @@
+/// Ghidra varmap.cc. RangeHint reconciliation and MapState.
+namespace dmerge
+
+const FIXED: u32 = 0
+const OPEN: u32 = 1
+const ENDPOINT: u32 = 2
+const LOCK: u32 = 1
+const COPY_CONSTANT: u32 = 2
+
+@derive(Copy)
+pub struct Guard { pub op: u32, pub step: u32, pub first: u64, pub last: u64, pub locked: bool }
+
+@derive(Copy)
+pub struct RangeHint {
+    pub start: u64
+    pub signed: i64
+    pub size: u32
+    pub typ: u32
+    pub flags: u32 = 0
+    pub kind: u32 = FIXED
+    pub high: i32 = -1
+}
+
+pub struct MapState { pub hints: Vec<RangeHint> = [], pub ranges: Vec<AddressRange> = [] }
+
+pub fn ScopeLocal.array_type(mut s: ScopeLocal, base: u32, count: u32) -> u32 {
+    if count < 2 { return base }
+    let size = s.types[base.to_u64()].align*count
+    for i in 0u64..s.types.len() {
+        if s.types[i].meta == 7 && s.types[i].child == base && s.types[i].size == size { return i.to_u32() }
+    }
+    let id = s.types.len().to_u32()
+    let prefix = "a${s.types[base.to_u64()].prefix}"
+    s.types.push(TypeInfo { meta: 7, size: size, align: size, child: base, rank: 0, prefix: prefix })
+    id
+}
+
+fn ScopeLocal.unknown_type(mut s: ScopeLocal, size: u32) -> u32 fails { MergeError } {
+    if size == 0 || s.unknown.len() < 2 { fail MergeError.InvalidType }
+    if size.to_u64() < s.unknown.len() { return s.unknown[size.to_u64()] }
+    let base = s.unknown[1]
+    s.array_type(base,size)
+}
+
+fn ScopeLocal.component(s: ScopeLocal, typ: u32, off: u32) -> (u32,u32) {
+    let t = s.types[typ.to_u64()]
+    if t.meta == 7 {
+        let stride = s.types[t.child.to_u64()].align
+        if stride > 0 && off < t.size { return (t.child,off%stride) }
+    } else if t.meta == 4 {
+        for field in t.fields {
+            if off >= field.0 && off-field.0 < s.types[field.1.to_u64()].size { return (field.1,off-field.0) }
+        }
+    } else if t.meta == 1 { return s.component(t.child,t.offset+off) }
+    (NIL,off)
+}
+
+pub fn ScopeLocal.exact_piece(s: ScopeLocal, typ: u32, offset: u32, size: u32) -> u32 {
+    let item = (typ,offset)
+    while item.0 != NIL && s.types[item.0.to_u64()].size > size { item = s.component(item.0,item.1) }
+    if item.0 != NIL && item.1 == 0 && s.types[item.0.to_u64()].size == size { item.0 } else { NIL }
+}
+
+fn RangeHint.compare(a: RangeHint, b: RangeHint) -> Ordering {
+    a.signed.cmp(b.signed).then(a.size.cmp(b.size)).then(a.kind.cmp(b.kind)).then(a.flags.cmp(b.flags)).then(a.high.cmp(b.high))
+}
+
+fn RangeHint.absorbable(a: RangeHint, s: ScopeLocal, b: RangeHint) -> bool {
+    if (b.flags & (LOCK | COPY_CONSTANT)) != COPY_CONSTANT || b.size < a.size { return false }
+    let t = s.types[a.typ.to_u64()]
+    let meta = s.types[b.typ.to_u64()].meta
+    if (t.meta != 10 && (t.meta < 12 || t.meta > 14)) || meta < 13 || meta > 15 { return false }
+    b.signed <= a.signed+(if a.high > 0 { a.high.to_i64()*t.align.to_i64() } else { a.size.to_i64() })
+}
+
+pub fn RangeHint.reconcile(a: RangeHint, s: ScopeLocal, b: RangeHint) -> bool {
+    let t = s.types[a.typ.to_u64()]
+    let u = s.types[b.typ.to_u64()]
+    if t.align < u.align { return b.reconcile(s,a) }
+    if t.align == 0 { return false }
+    let diff = (b.signed-a.signed)%t.align.to_i64()
+    if diff < 0 { diff += t.align.to_i64() }
+    let item = (a.typ,diff.to_u32())
+    while item.0 != NIL && s.types[item.0.to_u64()].align > u.align { item = s.component(item.0,item.1) }
+    if item.0 != NIL && s.types[item.0.to_u64()].align == u.align { return true }
+    if b.kind == OPEN && b.absorbable(s,a) { return true }
+    (b.flags & LOCK) == 0 && (t.meta == 3 || t.meta == 4 || (t.meta == 7 && s.types[t.child.to_u64()].meta == 15)) &&
+        u.meta >= 13 && u.meta <= 15
+}
+
+fn RangeHint.preferred(a: RangeHint, s: ScopeLocal, b: RangeHint, ok: bool) -> bool {
+    if a.start != b.start { return true }
+    if ((a.flags ^ b.flags) & LOCK) != 0 { return (a.flags & LOCK) != 0 }
+    if a.kind == OPEN && b.kind != OPEN {
+        if !ok { return false }
+        if a.absorbable(s,b) { return true }
+    } else if b.kind == OPEN && a.kind != OPEN {
+        if !ok { return true }
+        if b.absorbable(s,a) { return false }
+    } else if a.kind == FIXED && b.kind == FIXED && !ok && a.size != b.size { return a.size > b.size }
+    s.types[a.typ.to_u64()].rank < s.types[b.typ.to_u64()].rank
+}
+
+fn RangeHint.absorb(mut a: RangeHint, s: ScopeLocal, b: RangeHint) {
+    let t = s.types[a.typ.to_u64()]
+    let diff = b.signed-a.signed
+    if b.kind == OPEN {
+        if t.align == s.types[b.typ.to_u64()].align {
+            a.kind = OPEN
+            if b.high >= 0 { a.high = std.num.max(a.high,b.high+(diff/t.align.to_i64()).to_i32()) }
+        } else if a.start == b.start && t.meta != 3 && t.meta != 4 { a.kind = OPEN }
+    } else if (b.flags & COPY_CONSTANT) != 0 && a.kind == OPEN && diff+b.size.to_i64() > a.size.to_i64() {
+        a.high = std.num.max(a.high,((diff+b.size.to_i64())/t.align.to_i64()).to_i32())
+    }
+    if (b.flags & COPY_CONSTANT) == 0 { a.flags &= ~COPY_CONSTANT }
+}
+
+pub fn RangeHint.attempt_join(mut a: RangeHint, s: ScopeLocal, b: RangeHint) -> bool {
+    if a.kind != OPEN || b.kind == ENDPOINT { return false }
+    if a.absorbable(s,b) { a.absorb(s,b); return true }
+    let align = s.types[a.typ.to_u64()].align
+    if a.high < 0 || align != s.types[b.typ.to_u64()].align || ((a.flags | b.flags) & LOCK) != 0 { return false }
+    let x = a.typ
+    let y = b.typ
+    while s.types[x.to_u64()].meta == 9 && s.types[y.to_u64()].meta == 9 {
+        x = s.types[x.to_u64()].child
+        y = s.types[y.to_u64()].child
+    }
+    let mx = s.types[x.to_u64()].meta
+    let my = s.types[y.to_u64()].meta
+    if x != y && mx != 15 && my != 15 && !((mx == 13 && my == 14) || (mx == 14 && my == 13)) { return false }
+    let diff = b.signed-a.signed
+    if diff%align.to_i64() != 0 || diff/align.to_i64() > a.high.to_i64() { return false }
+    if mx == 15 { a.typ = b.typ }
+    a.absorb(s,b)
+    true
+}
+
+pub fn RangeHint.merge(mut a: RangeHint, mut s: ScopeLocal, b: RangeHint) fails { MergeError } {
+    let contained = a.start == b.start || b.signed+b.size.to_i64() <= a.signed+a.size.to_i64()
+    let ok = contained && a.reconcile(s,b)
+    if !ok && (a.flags & LOCK) != 0 {
+        if (b.flags & LOCK) != 0 { fail MergeError.InvalidType }
+        if a.start != b.start { return }
+    }
+    if !ok && a.start != b.start {
+        a.size = std.num.max(a.size,(b.signed-a.signed).to_u32()+b.size)
+        a.kind = FIXED
+        if a.size != 1 && a.size != 2 && a.size != 4 && a.size != 8 { a.size = 1; a.kind = OPEN }
+        a.flags = 0; a.high = -1
+        a.typ = s.unknown_type(a.size)?
+    } else if a.preferred(s,b,ok) { a.absorb(s,b) }
+    else {
+        let old = a
+        a = b
+        a.absorb(s,old)
+    }
+}
+
+@overflow(wrap)
+fn ScopeLocal.signed(s: ScopeLocal, off: u64) -> i64 {
+    let space = s.space_info(s.stack)
+    signed_offset(off/space.word,space.bytes)*space.word.to_i64()
+}
+
+pub fn MapState.add_range(mut state: MapState, s: ScopeLocal, off: u64, typ: u32, flags: u32, kind: u32, high: i32) {
+    let t = if typ == NIL || s.types[typ.to_u64()].size == 0 { s.unknown[1] } else { typ }
+    let size = s.types[t.to_u64()].size
+    if !in_range(state.ranges,s.stack,off,size) { return }
+    state.hints.push(RangeHint { start: off, signed: s.signed(off), size: size, typ: t, flags: flags, kind: kind, high: high })
+}
+
+fn MapState.fixed(mut state: MapState, s: ScopeLocal, off: u64, typ: u32, flags: u32) {
+    let t = s.types[typ.to_u64()]
+    if t.meta == 1 || t.meta == 0 {
+        let parent = s.types[t.child.to_u64()]
+        if t.offset == 0 && (parent.meta == 4 || t.meta == 0) { state.add_range(s,off,t.child,0,OPEN,-1) }
+        else if parent.meta == 7 && s.types[parent.child.to_u64()].meta != 15 { state.add_range(s,off,parent.child,0,OPEN,-1) }
+        if t.meta == 1 && flags != 0 && t.size.to_u64() < s.unknown.len() { state.add_range(s,off,s.unknown[t.size.to_u64()],flags,FIXED,-1) }
+    } else { state.add_range(s,off,typ,flags,FIXED,-1) }
+}
+
+@overflow(wrap)
+fn MapState.initialize(mut state: MapState, s: ScopeLocal) {
+    if state.hints.is_empty() { return }
+    let last = std.i64.MIN
+    for r in state.ranges { last = std.num.max(last,s.signed(r.last)) }
+    let mask = dcore.calc_mask(s.space_info(s.stack).bytes)
+    let high = (last+1).to_u64() & mask
+    state.hints.push(RangeHint { start: high, signed: last+1, size: 1, typ: s.unknown[1], kind: ENDPOINT, high: -2 })
+    state.hints.sort_by { a,b => a.compare(b) }
+    let compact: Vec<RangeHint> = []
+    let i = 0u64
+    while i < state.hints.len() {
+        let a = state.hints[i]
+        let typ = a.typ
+        let j = compact.len()
+        while i < state.hints.len() {
+            let b = state.hints[i]
+            if a.start != b.start || a.size != b.size || a.flags != b.flags { break }
+            if s.types[b.typ.to_u64()].rank < s.types[typ.to_u64()].rank { typ = b.typ }
+            if compact.len() == j || compact[compact.len()-1].compare(b) != .Equal { compact.push(b) }
+            i += 1
+        }
+        for k in j..compact.len() { compact[k].typ = typ }
+    }
+    state.hints = move compact
+}
+
+fn ScopeLocal.create_entry(mut s: ScopeLocal, hint: RangeHint) {
+    if hint.size == 0 || (hint.flags & LOCK) != 0 { return }
+    let size = 0u64
+    for r in s.window {
+        if r.space == s.stack && hint.start >= r.first && hint.start <= r.last {
+            size = std.num.min(hint.size.to_u64()-1,r.last-hint.start)+1
+            break
+        }
+    }
+    for sym in s.symbols {
+        if sym.removed || sym.global { continue }
+        for e in sym.entries {
+            if e.space != s.stack { continue }
+            if e.offset > hint.start { size = std.num.min(size,e.offset-hint.start) }
+            else if hint.start-e.offset < e.size.to_u64() { return }
+        }
+    }
+    if size < s.types[hint.typ.to_u64()].size.to_u64() || s.types[hint.typ.to_u64()].align == 0 { return }
+    let count = size.to_u32()/s.types[hint.typ.to_u64()].align
+    let typ = s.array_type(hint.typ,count)
+    let entry = SymbolEntry { space: s.stack, offset: hint.start, size: s.types[typ.to_u64()].size }
+    let _ = s.add_symbol("",typ,false,move entry)
+}
+
+pub fn ScopeLocal.restructure(mut s: ScopeLocal, mut state: MapState) fails { MergeError } {
+    state.initialize(s)
+    if state.hints.is_empty() { return }
+    let cur = state.hints[0]
+    for i in 1u64..state.hints.len() {
+        let b = state.hints[i]
+        if b.signed < cur.signed+cur.size.to_i64() { cur.merge(mut s,b)? }
+        else if !cur.attempt_join(s,b) {
+            if cur.kind == OPEN { cur.size = (b.signed-cur.signed).to_u32() }
+            s.create_entry(cur)
+            cur = b
+        }
+    }
+}

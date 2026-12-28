@@ -126,13 +126,14 @@ fn Reader.graph(mut r: Reader, mut f: dcore.Funcdata, mut m: Merge, stage: u32) 
 }
 
 @overflow(wrap)
-fn Reader.variables(mut r: Reader, f: dcore.Funcdata, mut m: Merge) -> Vec<Vec<u32>> fails { MergeError } {
+fn Reader.variables(mut r: Reader, mut f: dcore.Funcdata, mut m: Merge) -> Vec<Vec<u32>> fails { MergeError } {
     let count = r.small()?
     let ids: Vec<u32> = []
     if count > 0 { m.assign_high(f) }
     for _ in 0u32..count {
         let num = r.small()?
         let classes = r.small()?
+        let unmerged = r.small()? != 0
         let sym = r.small()?
         let off = r.small()?.to_i32()
         let isolated = r.small()? != 0
@@ -152,6 +153,7 @@ fn Reader.variables(mut r: Reader, f: dcore.Funcdata, mut m: Merge) -> Vec<Vec<u
         }
         ids.push(h)
         m.highs[h.to_u64()].classes = classes
+        m.highs[h.to_u64()].unmerged = unmerged
         m.highs[h.to_u64()].symbol = sym
         m.highs[h.to_u64()].symbol_offset = off
         m.highs[h.to_u64()].isolated = isolated
@@ -171,9 +173,25 @@ fn Reader.variables(mut r: Reader, f: dcore.Funcdata, mut m: Merge) -> Vec<Vec<u
         }
         m.highs[id.to_u64()].dirty &= ~COVER
     }
+    f.entry = r.number()?
     let multi: Vec<Vec<u32>> = []
     let n = r.small()?
-    for _ in 0u32..n { multi.push(r.list()?) }
+    for _ in 0u32..n {
+        let linked: Vec<u32> = []
+        let ne = r.small()?
+        for _ in 0u32..ne {
+            let space = r.small()?
+            let e = SymbolEntry { space: space, offset: 0, size: 0 }
+            if space == NIL { e.dynamic_vn = r.small()? }
+            else { e.offset = r.number()?; e.size = r.small()?; e.uses = r.ranges()? }
+            e.linked(f,mut linked)
+        }
+        multi.push(move linked)
+    }
+    multi
+}
+
+fn Reader.datatypes(mut r: Reader, mut m: Merge) fails { MergeError } {
     let types = r.small()?
     m.type_order = Vec.filled(types.to_u64(),0u32)
     m.stripped = Vec.filled(types.to_u64(),0u32)
@@ -186,7 +204,6 @@ fn Reader.variables(mut r: Reader, f: dcore.Funcdata, mut m: Merge) -> Vec<Vec<u
         m.enum_type[id] = r.small()? != 0
         m.partial_type[id] = r.small()? != 0
     }
-    multi
 }
 
 pub fn Merge.apply(mut m: Merge, mut f: dcore.Funcdata, stage: u32, entries: Vec<Vec<u32>>) fails { MergeError } {
@@ -227,6 +244,9 @@ fn dump(mut m: Merge, f: dcore.Funcdata, mut out: std.bytes.Bytes) {
         out.push_str(" H"); out.push_u64(m.highs[k].name_rep.to_u64())
         field(mut out,m.highs[k].type_rep)
         field(mut out,m.highs[k].type_id)
+        field(mut out,m.highs[k].classes)
+        field(mut out,if m.highs[k].unmerged { 1 } else { 0 })
+        field(mut out,if (m.highs[k].flags & dcore.VN_TYPELOCK) != 0 { 1 } else { 0 })
         for w in m.highs[k].inst {
             out.push_str(","); out.push_u64(w.to_u64())
             field(mut out,m.nodes[w.to_u64()].merge_group)
@@ -246,7 +266,7 @@ fn dump(mut m: Merge, f: dcore.Funcdata, mut out: std.bytes.Bytes) {
         let op = f.blocks[b].first
         while op != NIL {
             let p = f.ops[op.to_u64()]
-            out.push_str(" O"); out.push_u64(op.to_u64())
+            out.push_str(" O"); out.push_u64(op.to_u64()); field(mut out,p.seq.time)
             out.push_str("."); out.push_u64(p.seq.pc)
             field(mut out,p.code.to_u32())
             field(mut out,if (p.flags & dcore.OP_NONPRINTING) != 0 { 1 } else { 0 })
@@ -274,10 +294,35 @@ fn replay(line: str, mut out: std.bytes.Bytes, mut counts: Vec<u64>) fails { Mer
     let f = dcore.Funcdata.new(0,code,unique)
     let m = Merge {}
     r.graph(mut f,mut m,stage)?
-    let entries = r.variables(f,mut m)?
+    let entries = r.variables(mut f,mut m)?
+    let s = ScopeLocal {}
+    if stage >= 13 { r.scope(mut f,m,mut s)? }
+    r.datatypes(mut m)?
+    let alias_yes = stage == 15 && r.small()? != 0
+    let type_recovery = stage == 15 && r.small()? != 0
+    let jump_recovery = stage == 15 && r.small()? != 0
     if r.at != line.len+1 { fail MergeError.InvalidRecord }
-    m.apply(mut f,stage,entries)?
-    dump(mut m,f,mut out)
+    if stage >= 13 {
+        s.stripped = m.stripped.clone()
+        if stage == 13 { s.map_globals(f,mut m)? }
+        else if stage == 14 { s.name_vars(f,mut m)? }
+        else {
+            let pass = RestructurePass { aliases: alias_yes, types: type_recovery, jumps: jump_recovery }
+            let _ = s.action_restructure_varnode(mut f,mut m,pass)?
+            for i in 0u64..f.vars.len() {
+                if f.vars[i].space != s.stack { continue }
+                out.push_str(" F"); out.push_u64(i)
+                field(mut out,f.vars[i].flags & (dcore.VN_MAPPED | dcore.VN_ADDRTIED | dcore.VN_ADDRFORCE | dcore.VN_NOLOCALALIAS))
+            }
+            for i in 0u64..f.ops.len() {
+                if (f.ops[i].addl & dcore.OA_NO_INDIRECT_COLLAPSE) != 0 { out.push_str(" P"); out.push_u64(i) }
+            }
+        }
+        s.dump_symbols(mut out)
+    } else {
+        m.apply(mut f,stage,entries)?
+        dump(mut m,f,mut out)
+    }
     for i in 0u64..counts.len() { counts[i] += m.counts[i] }
 }
 
@@ -286,7 +331,7 @@ pub fn main() -> u8 {
         try {
             let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
             let out = std.bytes.Bytes.new()
-            let counts = Vec.filled(48,0u64)
+            let counts = Vec.filled(EVENT_COUNT,0u64)
             for line in input.lines() {
                 if line.is_empty() { continue }
                 try { replay(line,mut out,mut counts)? } catch { err => out.push_str("ERROR ${err}\n") }
@@ -297,6 +342,9 @@ pub fn main() -> u8 {
             out.push_str("\n")
             std.sys.Stdio.write_out(out)?
             0
-        } catch { _ => 2 }
+        } catch {
+            std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln(kind.message()); 2 },
+            std.Malformed { .. } => { std.sys.Stdio.eprintln("Malformed input"); 2 },
+        }
     }
 }

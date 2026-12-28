@@ -36,11 +36,49 @@ pub struct FuncProto {
     pub output_error: bool = false
     pub custom_storage: bool = false
     pub inline_body: bool = false
+    pub noreturn: bool = false
+    pub override_site: bool = false
+    pub inject_id: u32 = dcore.NIL
+    pub effects: Vec<dproto.EffectRecord> = []
+    pub likely_trash: Vec<dproto.StorageRange> = []
     pub return_bytes_consumed: i32 = 0
 }
 
+pub const STACK_OFFSET_UNKNOWN: u64 = 0xBADBEEF
+
+@derive(Copy)
+pub struct StackStorage {
+    pub space: u32
+    pub base: sleigh.Var
+    pub backing: u32
+    pub word_size: u64 = 1
+    pub address_size: u32
+    pub segment_base_size: u32 = 0
+    pub segment_address_size: u32 = 0
+}
+
+@derive(Copy)
+pub struct LocalRestriction { pub range: dproto.StorageRange, pub parameter: bool }
+
+pub struct FuncCallSpecs {
+    pub op: u32
+    pub entry: Option<u64> = .None
+    pub name: str = ""
+    pub callee: u32 = dcore.NIL
+    pub prototype: FuncProto = FuncProto {}
+    pub extra_pop: i32 = dproto.EXTRAPOP_UNKNOWN
+    pub effective_extra_pop: i32 = dproto.EXTRAPOP_UNKNOWN
+    pub stack_offset: u64 = STACK_OFFSET_UNKNOWN
+    pub placeholder_slot: i32 = -1
+    pub input_active: bool = false
+    pub output_active: bool = false
+    pub stack_output_lock: bool = false
+    pub input: dproto.ParamActive = dproto.ParamActive { recover_subcall: true }
+    pub output: dproto.ParamActive = dproto.ParamActive { recover_subcall: true }
+}
+
 @derive(Copy, Eq)
-pub enum PrototypeError { MissingModel, InvalidTrial, MissingType, OutputInUnique, StackSpace }
+pub enum PrototypeError { MissingModel, InvalidTrial, MissingType, OutputInUnique, StackSpace, IncompatibleOutput }
 
 pub fn FuncProto.is_input_locked(p: FuncProto) -> bool {
     p.void_input_locked || (!p.inputs.is_empty() && p.inputs[0].locked)
@@ -67,6 +105,8 @@ fn FuncProto.duplicate(p: FuncProto) -> FuncProto {
         has_this: p.has_this, constructor: p.constructor, auto_killed_by_call: p.auto_killed_by_call,
         varargs: p.varargs, input_error: p.input_error, output_error: p.output_error,
         custom_storage: p.custom_storage, inline_body: p.inline_body, return_bytes_consumed: p.return_bytes_consumed,
+        noreturn: p.noreturn, override_site: p.override_site, inject_id: p.inject_id,
+        effects: p.effects.slice(0, p.effects.len()), likely_trash: p.likely_trash.slice(0, p.likely_trash.len()),
     }
 }
 

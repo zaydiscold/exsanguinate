@@ -1,0 +1,132 @@
+/// ActionParamDouble and FuncCallSpecs::checkInputJoin from coreaction.cc and fspec.cc.
+namespace dcall
+
+fn register_halves(mut f: dcore.Funcdata, whole: u32) -> u32 {
+    let node = f.vars[whole.to_u64()]
+    let half = node.size / 2
+    let low: Vec<u32> = []
+    let high: Vec<u32> = []
+    for use in f.descendants(whole) {
+        let p = f.ops[use.to_u64()]
+        if p.code != dcore.CPUI_SUBPIECE || f.vars[p.out.to_u64()].size != half { continue }
+        let byte = f.vars[f.input(use, 1).to_u64()].offset
+        if byte == 0 { low.push(p.out) }
+        else if byte == half.to_u64() { high.push(p.out) }
+        else { return 0 }
+    }
+    if low.is_empty() || high.is_empty() { return 0 }
+    let count = 0u32
+    for id in low {
+        if (f.vars[id.to_u64()].flags & dcore.VN_PRECISLO) == 0 {
+            f.vars[id.to_u64()].flags |= dcore.VN_PRECISLO
+            count += 1
+        }
+    }
+    for id in high {
+        if (f.vars[id.to_u64()].flags & dcore.VN_PRECISHI) == 0 {
+            f.vars[id.to_u64()].flags |= dcore.VN_PRECISHI
+            count += 1
+        }
+    }
+    count
+}
+
+fn precision_pair(f: dcore.Funcdata, a: u32, b: u32, a_high: bool) -> Option<u32> {
+    let x = f.vars[a.to_u64()]
+    let y = f.vars[b.to_u64()]
+    let a_mark = if a_high { dcore.VN_PRECISHI } else { dcore.VN_PRECISLO }
+    let b_mark = if a_high { dcore.VN_PRECISLO } else { dcore.VN_PRECISHI }
+    if (x.flags & a_mark) == 0 || !x.is_written() || f.ops[x.def.to_u64()].code != dcore.CPUI_SUBPIECE {
+        return .None
+    }
+    let whole = f.input(x.def, 0)
+    let total = f.vars[whole.to_u64()].size
+    let a_shift = if a_high { total - x.size } else { 0u32 }
+    if f.vars[f.input(x.def, 1).to_u64()].offset != a_shift.to_u64() { return .None }
+    for op in f.descendants(whole) {
+        let p = f.ops[op.to_u64()]
+        if p.code != dcore.CPUI_SUBPIECE { continue }
+        let companion = f.vars[p.out.to_u64()]
+        if (companion.flags & b_mark) == 0 || companion.size + x.size != total { continue }
+        let shift = if a_high { 0u32 } else { x.size }
+        if f.vars[f.input(op, 1).to_u64()].offset != shift.to_u64() { continue }
+        if p.out == b && companion.size == y.size { return .Some(whole) }
+        return .None
+    }
+    .None
+}
+
+pub fn action_param_double(mut f: dcore.Funcdata, mut calls: Vec<FuncCallSpecs>, current: FuncProto,
+    arch: dproto.Architecture, double_precision: bool, min_size: u32, primitive_inputs: Vec<bool>)
+    -> u32 fails { PrototypeError } {
+    let count = 0u32
+    for i in 0u64..calls.len() {
+        let call = calls[i].op
+        let model = calls[i].prototype.model
+        if model == dcore.NIL { continue }
+        if calls[i].input_active {
+            let j = 0u64
+            while j < calls[i].input.trials.len() {
+                let trial = calls[i].input.trials[j]
+                j += 1
+                if (trial.flags & (dproto.TRIAL_CHECKED | dproto.TRIAL_UNREFERENCED)) != 0 ||
+                    !is_spacebase(arch, trial.range.space) { continue }
+                let slot = trial.slot.to_u32()
+                let v = f.vars[f.input(call, slot).to_u64()]
+                if !v.is_written() || f.ops[v.def.to_u64()].code != dcore.CPUI_PIECE { continue }
+                let hi = f.input(v.def, 0)
+                let lo = f.input(v.def, 1)
+                let big = arch.spaces[trial.range.space.to_u64()].big_endian
+                let first = if big { hi } else { lo }
+                let second = if big { lo } else { hi }
+                let size = f.vars[first.to_u64()].size.to_i32()
+                if !arch.models[model.to_u64()].check_input_split(trial.range, size) { continue }
+                try { calls[i].input.split_trial(j - 1, size)? } catch { _ => fail PrototypeError.InvalidTrial }
+                f.op_insert_input(call, first, slot)
+                f.op_set_input(call, second, slot + 1)
+                j -= 1
+                count += 1
+            }
+        } else if double_precision && !calls[i].prototype.is_input_locked() {
+            let slot = 1u32
+            while slot + 1 < f.ops[call.to_u64()].n_ins {
+                let j = slot
+                slot += 1
+                if j.to_u64() >= calls[i].input.trials.len() { continue }
+                let a = f.input(call, j)
+                let b = f.input(call, j + 1)
+                let whole = precision_pair(f, a, b, true)
+                let high_first = whole.is_some()
+                if !high_first { whole = precision_pair(f, a, b, false) }
+                let .Some(whole) = whole else { continue }
+                let ta = for t in calls[i].input.trials { if t.slot == j.to_i32() { break t } }
+                    else { fail PrototypeError.InvalidTrial }
+                let tb = for t in calls[i].input.trials { if t.slot == j.to_i32() + 1 { break t } }
+                    else { fail PrototypeError.InvalidTrial }
+                if ta.range.size != f.vars[a.to_u64()].size.to_i32() ||
+                    tb.range.size != f.vars[b.to_u64()].size.to_i32() { continue }
+                let hi = if high_first { ta.range } else { tb.range }
+                let lo = if high_first { tb.range } else { ta.range }
+                if !arch.models[model.to_u64()].check_input_join(hi, lo) { continue }
+                let joined = joined_storage(mut f, to_var(hi, arch), to_var(lo, arch))?
+                let range = dproto.StorageRange { size: joined.size.to_i32(), offset: joined.offset,
+                    space: if joined.space == dcore.JOIN_SPACE { dproto.JOIN_SPACE }
+                        else if joined.space == dcore.STACK_SPACE { arch.stack_space } else { joined.space } }
+                try { calls[i].input.join_trial(j.to_i32(), range)? } catch { _ => fail PrototypeError.InvalidTrial }
+                f.op_set_input(call, whole, j)
+                f.op_remove_input(call, j + 1)
+                count += 1
+            }
+        }
+    }
+    if current.is_input_locked() && double_precision {
+        for i in 0u64..current.inputs.len() {
+            let range = current.inputs[i].range
+            if range.size < min_size.to_i32() || i >= primitive_inputs.len() || !primitive_inputs[i] { continue }
+            for id in stack_nodes(f, to_var(range, arch)) {
+                if f.vars[id.to_u64()].is_input() { count += register_halves(mut f, id); break }
+            }
+        }
+    }
+    count
+}

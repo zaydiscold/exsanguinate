@@ -1,0 +1,305 @@
+/// ActionDeindirect and FuncCallSpecs late restrictions from coreaction.cc and fspec.cc.
+namespace dcall
+
+pub struct CallTarget {
+    pub address: u64
+    pub external_ref: Option<u64> = .None
+    pub name: str
+    pub prototype: FuncProto
+}
+
+pub struct FunctionPointer {
+    pub call: u32
+    pub prototype: FuncProto
+}
+
+pub struct CallOverride {
+    pub pc: u64
+    pub callee: Option<u64> = .None
+    pub prototype: Option<FuncProto> = .None
+}
+
+fn compatible_proto(p: FuncProto, q: FuncProto, arch: dproto.Architecture) -> bool {
+    if !arch.compatible_models(p.model, q.model) { return false }
+    if p.output.locked && q.output.locked &&
+        (p.output.range != q.output.range || p.output.datatype != q.output.datatype) { return false }
+    if p.extra_pop != dproto.EXTRAPOP_UNKNOWN && p.extra_pop != q.extra_pop { return false }
+    if p.varargs != q.varargs && (!q.varargs || p.is_input_locked()) { return false }
+    if p.inject_id != q.inject_id || p.inline_body != q.inline_body || p.noreturn != q.noreturn ||
+        p.effects.len() != q.effects.len() || p.likely_trash.len() != q.likely_trash.len() { return false }
+    for i in 0u64..p.effects.len() { if p.effects[i] != q.effects[i] { return false } }
+    for i in 0u64..p.likely_trash.len() { if p.likely_trash[i] != q.likely_trash[i] { return false } }
+    true
+}
+
+fn stack_reference(f: dcore.Funcdata, call: FuncCallSpecs) -> u32 {
+    if call.placeholder_slot < 0 { return dcore.NIL }
+    let node = f.input(call.op, call.placeholder_slot.to_u32())
+    let v = f.vars[node.to_u64()]
+    if (v.addl & dcore.VA_SPACEBASE_PLACEHOLDER) == 0 || !v.is_written() ||
+        f.ops[v.def.to_u64()].code != dcore.CPUI_LOAD { return dcore.NIL }
+    f.input(v.def, 1)
+}
+
+fn transfer_locked_inputs(f: dcore.Funcdata, fc: FuncCallSpecs, proto: FuncProto, arch: dproto.Architecture)
+    -> Option<Vec<u32>> {
+    let result: Vec<u32> = [f.input(fc.op, 0)]
+    for param in proto.inputs {
+        let reuse = for trial in fc.input.trials {
+            if trial.range.contains(param.range) { break if trial.is_no_use() { 0i32 } else { trial.slot } }
+        } else { if is_spacebase(arch, param.range.space) { -1i32 } else { 0i32 } }
+        if reuse == 0 { return .None }
+        if reuse > 0 {
+            let node = f.input(fc.op, reuse.to_u32())
+            if node == dcore.NIL { return .None }
+            result.push(node)
+        } else {
+            if stack_reference(f, fc) == dcore.NIL { return .None }
+            result.push(dcore.NIL)
+        }
+    }
+    .Some(move result)
+}
+
+fn commit_locked_inputs(mut f: dcore.Funcdata, mut call: FuncCallSpecs,
+    mut vars: Vec<u32>, arch: dproto.Architecture) fails { PrototypeError } {
+    let op = call.op
+    let stackref = stack_reference(f, call)
+    let placeholder = if call.placeholder_slot >= 0 { f.input(op, call.placeholder_slot.to_u32()) } else { dcore.NIL }
+    let passes = call.input.passes
+    let stack_found = false
+    call.placeholder_slot = -1
+    call.input.clear()
+    for i in 0u64..call.prototype.inputs.len() {
+        let param = call.prototype.inputs[i]
+        let loc = to_var(param.range, arch)
+        let id = vars[i + 1]
+        let is_stack = is_spacebase(arch, param.range.space)
+        let node = if id == dcore.NIL {
+            let stack = stack_storage(arch, param.range.space)?
+            stack_load(mut f, stack, loc.offset, loc.size, op, stackref)
+        } else {
+            let v = f.vars[id.to_u64()]
+            if v.size == loc.size { id }
+            else {
+                let cut = f.new_op(2, f.ops[op.to_u64()].seq.pc)
+                let dst = f.new_unique_out(loc.size, cut)
+                let src = if v.is_free() && !v.is_constant() && !v.has_no_descend() {
+                    f.new_storage(var_storage(v))
+                } else { id }
+                let zero = f.new_constant(4, 0)
+                f.op_set_opcode(cut, dcore.CPUI_SUBPIECE)
+                f.op_set_all_input(cut, [src, zero])
+                f.op_insert_before(cut, op)
+                dst
+            }
+        }
+        vars[i + 1] = node
+        let trial = call.input.register_trial(param.range, is_stack)
+        call.input.trials[trial].mark_active()
+        if is_stack && !stack_found {
+            stack_found = true
+            f.vars[node.to_u64()].addl |= dcore.VA_SPACEBASE_PLACEHOLDER
+            placeholder = dcore.NIL
+        }
+    }
+    if placeholder != dcore.NIL {
+        call.placeholder_slot = vars.len().to_i32()
+        vars.push(placeholder)
+        if call.input_active { call.input.set_placeholder() }
+    }
+    f.op_set_all_input(op, vars)
+    if !call.prototype.varargs { call.input_active = false }
+    else if passes > 0 { call.input.passes += 1 }
+}
+
+fn overlapping_outputs(f: dcore.Funcdata, call: u32, p: ProtoParameter, arch: dproto.Architecture) -> Vec<u32> {
+    let outs: Vec<u32> = []
+    if p.datatype.meta == dproto.Metatype.Void { return move outs }
+    let first = f.ops[call.to_u64()].out
+    if first != dcore.NIL {
+        let range = from_var(f.vars[first.to_u64()], arch)
+        if p.range.contains(range) || range.contains(p.range) { outs.push(first) }
+    }
+    let op = f.ops[call.to_u64()].prev
+    while op != dcore.NIL {
+        let spec = f.ops[op.to_u64()]
+        if spec.code != dcore.CPUI_INDIRECT { break }
+        op = spec.prev
+        if (spec.flags & dcore.OP_INDIRECT_CREATION) == 0 { continue }
+        let range = from_var(f.vars[spec.out.to_u64()], arch)
+        if p.range.contains(range) || range.contains(p.range) { outs.push(spec.out) }
+    }
+    move outs
+}
+
+fn possible_output(mut f: dcore.Funcdata, call: u32, loc: sleigh.Var) -> u32 {
+    let op = f.new_indirect(call, loc, dcore.OP_INDIRECT_CREATION)
+    let zero = f.input(op, 0)
+    f.vars[zero.to_u64()].flags &= ~dcore.VN_INDIRECT_CREATION
+    f.ops[op.to_u64()].out
+}
+
+fn output_piece(mut f: dcore.Funcdata, call: u32, after: u32, hi: u32, lo: u32) -> u32 {
+    let op = f.new_op(2, f.ops[call.to_u64()].seq.pc)
+    f.op_set_opcode(op, dcore.CPUI_PIECE)
+    f.op_set_all_input(op, [hi, lo])
+    f.op_insert_after(op, after)
+    op
+}
+
+@overflow(wrap)
+fn rebuild_wide_output(mut f: dcore.Funcdata, call: u32, id: u32, real: u32, skip: u32) {
+    let orig = f.vars[id.to_u64()]
+    let narrow = f.vars[real.to_u64()]
+    let rest = orig.size - skip - narrow.size
+    let last = call
+    let lower_whole = real
+    if skip != 0 {
+        let lower_offset = if f.big { orig.offset + (orig.size - skip).to_u64() } else { orig.offset }
+        let low = possible_output(mut f, call, sleigh.Var { size: skip, offset: lower_offset, space: orig.space })
+        last = output_piece(mut f, call, call, real, low)
+        if rest != 0 {
+            let offset = if f.big { narrow.offset } else { lower_offset }
+            lower_whole = f.new_varnode_out(skip + narrow.size, orig.space, offset, last)
+        }
+    }
+    if rest != 0 {
+        let offset = if f.big { orig.offset } else { orig.offset + (skip + narrow.size).to_u64() }
+        let high = possible_output(mut f, call, sleigh.Var { size: rest, offset: offset, space: orig.space })
+        last = output_piece(mut f, call, last, high, lower_whole)
+    }
+    f.op_set_output(last, id)
+}
+
+fn commit_locked_outputs(mut f: dcore.Funcdata, mut fc: FuncCallSpecs, outs: Vec<u32>, arch: dproto.Architecture,
+    types_on: bool) fails { PrototypeError } {
+    fc.output.clear()
+    fc.output_active = false
+    if outs.is_empty() { return }
+    let param = fc.prototype.output
+    let call = fc.op
+    let loc = to_var(param.range, arch)
+    let _ = fc.output.register_trial(param.range, is_spacebase(arch, param.range.space))
+    if loc.size == 1 && param.datatype.meta == dproto.Metatype.Bool && types_on {
+        f.ops[call.to_u64()].flags |= dcore.OP_CALCULATED_BOOL
+    }
+    let exact = for id in outs { if f.vars[id.to_u64()].size == loc.size { break id } } else { dcore.NIL }
+    let real = if exact == dcore.NIL { f.new_varnode_out(loc.size, loc.space, loc.offset, call) } else {
+        let def = f.vars[exact.to_u64()].def
+        if def != call {
+            f.op_set_output(call, exact)
+            f.op_destroy(def)
+        }
+        exact
+    }
+    for id in outs {
+        if id == exact { continue }
+        let v = f.vars[id.to_u64()]
+        let old = v.def
+        let reuse = old != dcore.NIL && old != call
+        let opcode = dcore.CPUI_SUBPIECE
+        let inputs: Vec<u32> = [real]
+        if v.size < loc.size {
+            let skip = lsb_overlap(v, f.vars[real.to_u64()], f.big)
+            let delta = f.new_constant(4, skip)
+            inputs.push(delta)
+        } else if v.size > loc.size {
+            let model = model_for(fc.prototype, arch)?
+            let (kind, _) = arch.models[model.to_u64()].output.assumed_extension(param.range)
+            opcode = extension_opcode(kind, param.datatype.meta)
+            let overlap = lsb_overlap(f.vars[real.to_u64()], v, f.big)
+            if opcode == dcore.CPUI_COPY || overlap != 0 {
+                if overlap > (v.size - loc.size).to_u64() { fail PrototypeError.IncompatibleOutput }
+                if reuse { f.op_unset_output(old); f.op_destroy(old) }
+                rebuild_wide_output(mut f, call, id, real, overlap.to_u32())
+                continue
+            }
+        } else { continue }
+        let new = if reuse { f.op_uninsert(old); old }
+            else { f.new_op(inputs.len().to_u32(), f.ops[call.to_u64()].seq.pc) }
+        f.op_set_opcode(new, opcode)
+        f.op_set_all_input(new, inputs)
+        f.op_set_output(new, id)
+        f.op_insert_after(new, call)
+    }
+}
+
+fn late_restrict(mut f: dcore.Funcdata, mut call: FuncCallSpecs, proto: FuncProto, arch: dproto.Architecture,
+    types_on: bool) fails { PrototypeError } {
+    if call.prototype.model != dcore.NIL && (!compatible_proto(call.prototype, proto, arch) ||
+        (proto.varargs && !call.input_active)) {
+        f.restart_pending = true
+        return
+    }
+    let inputs: Vec<u32> = []
+    if proto.is_input_locked() {
+        let .Some(new) = transfer_locked_inputs(f, call, proto, arch) else { f.restart_pending = true; return }
+        inputs = move new
+    }
+    let outs = if proto.output.locked { overlapping_outputs(f, call.op, proto.output, arch) } else { [] }
+    call.prototype = proto.duplicate()
+    call.extra_pop = proto.extra_pop
+    if proto.is_input_locked() { commit_locked_inputs(mut f, mut call, mut inputs, arch)? }
+    if proto.output.locked { commit_locked_outputs(mut f, mut call, outs, arch, types_on)? }
+}
+
+@overflow(wrap)
+pub fn action_deindirect(mut f: dcore.Funcdata, mut calls: Vec<FuncCallSpecs>, arch: dproto.Architecture,
+    targets: Vec<CallTarget>, pointers: Vec<FunctionPointer>, align_bits: u32, types_started: bool,
+    mut overrides: Vec<CallOverride>) -> u32 fails { PrototypeError } {
+    let count = 0u32
+    for i in 0u64..calls.len() {
+        let op = calls[i].op
+        let p = f.ops[op.to_u64()]
+        if p.code != dcore.CPUI_CALLIND { continue }
+        let src = f.input(op, 0)
+        for _ in 0u64..f.ops.len() {
+            let next = strip_copy(f, src)
+            if next == src { break }
+            src = next
+        }
+        let node = f.vars[src.to_u64()]
+        let external = (node.flags & (dcore.VN_PERSIST | dcore.VN_EXTERNREF)) ==
+            (dcore.VN_PERSIST | dcore.VN_EXTERNREF)
+        let known = dcore.NIL
+        if external || node.is_constant() {
+            let word = arch.spaces[arch.code_space.to_u64()].word_size
+            let address = if external { node.offset } else { ((node.offset * word) >> align_bits.to_u64()) << align_bits.to_u64() }
+            for j in 0u64..targets.len() {
+                let matches = if external { targets[j].external_ref == Option.Some(address) } else { targets[j].address == address }
+                if matches { known = j.to_u32(); break }
+            }
+        }
+        if known != dcore.NIL {
+            let target = targets[known.to_u64()]
+            calls[i].entry = .Some(target.address)
+            calls[i].name = target.name.clone()
+            calls[i].callee = known
+            let spec = f.new_varnode(8, dcore.FSPEC_SPACE, i)
+            f.op_set_input(op, spec, 0)
+            f.op_set_opcode(op, dcore.CPUI_CALL)
+            overrides.push(CallOverride { pc: p.seq.pc, callee: .Some(target.address) })
+            if target.prototype.noreturn || target.prototype.inline_body { f.restart_pending = true }
+            else if !calls[i].prototype.override_site {
+                late_restrict(mut f, mut calls[i], target.prototype, arch, types_started)?
+            }
+            count += 1
+            continue
+        }
+        if !types_started || calls[i].prototype.is_input_locked() { continue }
+        for pointer in pointers {
+            if pointer.call != op { continue }
+            overrides.push(CallOverride { pc: p.seq.pc, prototype: .Some(pointer.prototype.duplicate()) })
+            late_restrict(mut f, mut calls[i], pointer.prototype, arch, types_started)?
+            calls[i].prototype.model_locked = true
+            calls[i].prototype.void_input_locked = calls[i].prototype.inputs.is_empty()
+            for j in 0u64..calls[i].prototype.inputs.len() { calls[i].prototype.inputs[j].locked = true }
+            calls[i].prototype.input_error = pointer.prototype.input_error
+            calls[i].prototype.output_error = pointer.prototype.output_error
+            count += 1
+            break
+        }
+    }
+    count
+}

@@ -1,0 +1,184 @@
+/// Parameter-use traversal from funcdata_varnode.cc and expression.cc.
+namespace dcall
+
+const ACTION_ALT: u32 = 1
+const INDIRECT_MAIN: u32 = 2
+const INDIRECT_ALT: u32 = 4
+const LSB_TRUNCATED: u32 = 8
+const CONCAT_HIGH: u32 = 16
+
+fn incidental(f: dcore.Funcdata, op: dcore.PcodeOp, source: u32) -> bool {
+    (op.addl & dcore.OA_INCIDENTAL_COPY) != 0 ||
+        (f.vars[source.to_u64()].flags & dcore.VN_INCIDENTAL_COPY) != 0
+}
+
+fn alternate_path(f: dcore.Funcdata, id: u32, flags: u32) -> bool {
+    let path = flags & (INDIRECT_MAIN | INDIRECT_ALT)
+    if path == INDIRECT_MAIN { return true }
+    if path == INDIRECT_ALT { return false }
+    if (flags & ACTION_ALT) != 0 { return true }
+    let at = id
+    loop {
+        if f.lone_descend(at) == dcore.NIL { return false }
+        let def = f.vars[at.to_u64()].def
+        if def == dcore.NIL { return true }
+        let p = f.ops[def.to_u64()]
+        if p.code != dcore.CPUI_COPY || (p.addl & dcore.OA_INCIDENTAL_COPY) == 0 {
+            return (p.flags & dcore.OP_MARKER) == 0
+        }
+        at = f.input(def, 0)
+    }
+}
+
+fn call_double_use(f: dcore.Funcdata, calls: Vec<FuncCallSpecs>, current: FuncCallSpecs,
+    op: u32, node: u32, flags: u32, trial: dproto.ParamTrial) -> bool {
+    let slot = f.get_slot(op, node)
+    if slot == 0 || slot == dcore.NIL { return false }
+    let other = for i in 0u64..calls.len() { if calls[i].op == op { break i } } else { return false }
+    let fc = calls[other]
+    let entry: Option<dproto.ParamTrial> = for t in fc.input.trials {
+        if t.slot == slot.to_i32() { break .Some(t) }
+    } else { .None }
+    let p = f.ops[op.to_u64()]
+    let q = f.ops[current.op.to_u64()]
+    let same = if q.code == dcore.CPUI_CALL { fc.entry == current.entry }
+        else { f.input(op, 0) == f.input(current.op, 0) }
+    if entry is .Some(t) {
+        if p.code == q.code && same && t.range.space == trial.range.space && t.range.offset == trial.range.offset &&
+            (p.parent != q.parent || q.seq.order < p.seq.order) { return true }
+        if fc.input_active {
+            return if (t.flags & dproto.TRIAL_CHECKED) != 0 { !t.is_active() }
+                else { !alternate_path(f, node, flags) }
+        }
+    }
+    false
+}
+
+fn only_call_use(f: dcore.Funcdata, calls: Vec<FuncCallSpecs>, call: FuncCallSpecs,
+    start: u32, trial: dproto.ParamTrial, main_flags: u32, output_recovery: bool) -> bool {
+    let stack: Vec<(u32, u32)> = [(start, main_flags)]
+    let seen = std.Set.new<u32>()
+    let _ = seen.insert(start)
+    let head = 0u64
+    while head < stack.len() {
+        let (vn, path) = stack[head]
+        head += 1
+        for op in f.descendants(vn) {
+            let p = f.ops[op.to_u64()]
+            if op == call.op && f.input(op, trial.slot.to_u32()) == vn { continue }
+            let flags = path
+            match p.code {
+                dcore.CPUI_BRANCH | dcore.CPUI_CBRANCH | dcore.CPUI_BRANCHIND |
+                dcore.CPUI_LOAD | dcore.CPUI_STORE => { return false }
+                dcore.CPUI_CALL | dcore.CPUI_CALLIND => {
+                    if call_double_use(f, calls, call, op, vn, flags, trial) { continue }
+                    return false
+                }
+                dcore.CPUI_INDIRECT => { flags |= INDIRECT_ALT }
+                dcore.CPUI_COPY => {
+                    let out = f.vars[p.out.to_u64()]
+                    if out.space != f.unique_space && !incidental(f, p, vn) { flags |= ACTION_ALT }
+                }
+                dcore.CPUI_RETURN => {
+                    if output_recovery && f.input(op, 0) != vn && !alternate_path(f, vn, flags) { continue }
+                    return false
+                }
+                dcore.CPUI_MULTIEQUAL | dcore.CPUI_INT_SEXT | dcore.CPUI_INT_ZEXT | dcore.CPUI_CAST => {}
+                dcore.CPUI_PIECE => {
+                    if f.input(op, 0) == vn {
+                        if (flags & LSB_TRUNCATED) != 0 { continue }
+                        flags |= CONCAT_HIGH
+                    }
+                }
+                dcore.CPUI_SUBPIECE => {
+                    if f.vars[f.input(op, 1).to_u64()].offset != 0 && (flags & CONCAT_HIGH) == 0 {
+                        flags |= LSB_TRUNCATED
+                    }
+                }
+                _ => { flags |= ACTION_ALT }
+            }
+            if p.out == dcore.NIL { continue }
+            if (f.vars[p.out.to_u64()].flags & dcore.VN_PERSIST) != 0 { return false }
+            if seen.insert(p.out) { stack.push((p.out, flags)) }
+        }
+    }
+    true
+}
+
+@overflow(wrap)
+fn lsb_overlap(a: dcore.Varnode, b: dcore.Varnode, big: bool) -> u64 {
+    if a.space != b.space { return std.u64.MAX }
+    let offset = if big { a.offset + a.size.to_u64() - 1 } else { a.offset }
+    let distance = offset - b.offset
+    if distance >= b.size.to_u64() { return std.u64.MAX }
+    if big { b.size.to_u64() - distance - 1 } else { distance }
+}
+
+@derive(Copy)
+struct CallUse {
+    id: u32
+    remaining: u32
+    offset: u64 = 0
+    main_flags: u32 = 0
+    output_recovery: bool = false
+}
+
+fn ancestor_op_use(f: dcore.Funcdata, calls: Vec<FuncCallSpecs>, current: FuncCallSpecs,
+    cursor: CallUse, mut trial: dproto.ParamTrial, mut visited: Set<u32>) -> bool {
+    if cursor.remaining == 0 { return false }
+    let v = f.vars[cursor.id.to_u64()]
+    if !v.is_written() {
+        return v.is_input() && (v.flags & dcore.VN_TYPELOCK) != 0 &&
+            only_call_use(f, calls, current, cursor.id, trial, cursor.main_flags, cursor.output_recovery)
+    }
+    let p = f.ops[v.def.to_u64()]
+    let next = cursor
+    next.remaining -= 1
+    let first = f.input(v.def, 0)
+    next.id = first
+    match p.code {
+        dcore.CPUI_CALL | dcore.CPUI_CALLIND => { return false }
+        dcore.CPUI_INDIRECT => {
+            if (p.flags & dcore.OP_INDIRECT_CREATION) != 0 { return false }
+            next.main_flags |= INDIRECT_MAIN
+            return ancestor_op_use(f, calls, current, next, mut trial, mut visited)
+        }
+        dcore.CPUI_MULTIEQUAL => {
+            if !visited.insert(v.def) { return false }
+            let use = for slot in 0u32..p.n_ins {
+                next.id = f.input(v.def, slot)
+                if ancestor_op_use(f, calls, current, next, mut trial, mut visited) { break true }
+            } else { false }
+            let _ = visited.remove(v.def)
+            return use
+        }
+        dcore.CPUI_COPY => {
+            if v.space == f.unique_space || incidental(f, p, first) {
+                return ancestor_op_use(f, calls, current, next, mut trial, mut visited)
+            }
+        }
+        dcore.CPUI_PIECE => {
+            let lo = f.input(v.def, 1)
+            if cursor.offset == 0 { next.id = lo }
+            else if cursor.offset != f.vars[lo.to_u64()].size.to_u64() { return false }
+            next.offset = 0
+            return ancestor_op_use(f, calls, current, next, mut trial, mut visited)
+        }
+        dcore.CPUI_SUBPIECE => {
+            let skip = f.vars[f.input(v.def, 1).to_u64()].offset
+            let source = f.vars[first.to_u64()]
+            if skip == 0 && source.is_written() {
+                let code = f.ops[source.def.to_u64()].code
+                if code == dcore.CPUI_INT_REM || code == dcore.CPUI_INT_SREM {
+                    trial.flags |= dproto.TRIAL_REMAINDER
+                }
+            }
+            if v.space == f.unique_space || incidental(f, p, first) || lsb_overlap(v, source, f.big) == skip {
+                next.offset += skip
+                return ancestor_op_use(f, calls, current, next, mut trial, mut visited)
+            }
+        }
+        _ => {}
+    }
+    only_call_use(f, calls, current, cursor.id, trial, cursor.main_flags, cursor.output_recovery)
+}

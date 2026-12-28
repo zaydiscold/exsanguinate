@@ -30,7 +30,7 @@ fn holes(mut f: dcore.Funcdata, until: u64) fails { drules.Unsupported } {
     }
 }
 
-fn Reader.graph(mut r: Reader, mut state: State) -> dcore.Funcdata fails { drules.Unsupported } {
+fn Reader.graph(mut r: Reader, mut state: State, through: u32) -> dcore.Funcdata fails { drules.Unsupported } {
     let entry = r.number()?
     let space = r.small()?
     let unique = r.small()?
@@ -164,13 +164,40 @@ fn Reader.graph(mut r: Reader, mut state: State) -> dcore.Funcdata fails { drule
     f.stack_pointer = sleigh.Var { space: reg, offset: off, size: size }
     state.flow.pointer = f.stack_pointer
     state.flow.called_extra_pop = r.small()?.to_i32()
-    r.call_context(f, mut state)?
+    r.call_context(mut f, mut state)?
+    if through >= 6 {
+        state.max_implied_ref = r.small()?
+        state.types_started = r.small()? != 0
+        let switches = r.small()?
+        for _ in 0u32..switches {
+            let op = r.op(f)?
+            let def = r.small()?
+            state.defaults.push((op, def))
+        }
+    }
     if r.at != r.fields.len() { fail drules.Unsupported.Record }
     move f
 }
 
 fn verified(f: dcore.Funcdata) fails { drules.Unsupported } {
     try { f.verify()? } catch { _ => fail drules.Unsupported.Record }
+}
+
+fn sweep(mut action: drules.Action, mut f: dcore.Funcdata, mut ctl: drules.Control,
+        mut out: std.bytes.Bytes) -> i64 fails { drules.Unsupported } {
+    action.pool.trace = true
+    action.pool.detailed = true
+    action.pool.events.clear()
+    let count = try { action.perform(mut f, mut ctl)? } catch {
+        err => { out.push_bytes(action.pool.events.view_of()); fail err },
+    }
+    verified(f)?
+    out.push_bytes(action.pool.events.view_of())
+    out.push_str("Z$count:${action.stats.tests}:${action.stats.applied}")
+    drules.dump_state(f, true, mut out)
+    out.push_str("|N")
+    for rule in action.pool.rules { out.push_str(" ${rule.stats.tests}:${rule.stats.applied}") }
+    count
 }
 
 fn replay(names: str, graph: str, mut out: std.bytes.Bytes) fails { drules.Unsupported } {
@@ -182,24 +209,54 @@ fn replay(names: str, graph: str, mut out: std.bytes.Bytes) fails { drules.Unsup
     let r = Reader { fields: graph.split(" ") }
     let through = r.small()?
     let state = State.new()
-    let f = r.graph(mut state)?
+    let f = r.graph(mut state, through)?
     verified(f)?
     let ctl = drules.Control {}
-    action.pool.trace = true
-    action.pool.detailed = true
     out.push_str("I")
     drules.dump_state(f, true, mut out)
-    out.push_str("|")
-    let count = try { action.perform(mut f, mut ctl)? } catch {
-        err => { out.push_bytes(action.pool.events.view_of()); out.push_str(" $err\n"); return },
+    let total = 0i64
+    let round = 0u32
+    loop {
+        if round > 128 { fail drules.Unsupported.NonConvergent }
+        round += 1
+        out.push_str("|")
+        let count = try { sweep(mut action, mut f, mut ctl, mut out)? } catch {
+            err => { out.push_str(" $err\n"); return },
+        }
+        for index in 0u32..std.num.min(through, 5u32) {
+            let name = after_pool(index)
+            let result = try { state.apply(mut f, name)? } catch {
+                err => { out.push_str("|U$name $err\n"); return },
+            }
+            count += result.to_i64()
+            verified(f)?
+            out.push_str("|L$name:$result")
+            drules.dump_state(f, true, mut out)
+            if index >= 3 {
+                out.push_str(if f.restart_pending { " R1" } else { " R0" })
+                for i in 0u64..f.calls.len() {
+                    let call = f.calls[i]
+                    let effective = state.calls[i].effective_extra_pop.to_u32()
+                    out.push_str(" ${call.op}:${call.entry}:$effective")
+                }
+            }
+        }
+        total += count
+        if through < 6 || count == 0 { break }
     }
-    verified(f)?
-    out.push_bytes(action.pool.events.view_of())
-    out.push_str("Z$count:${action.stats.tests}:${action.stats.applied}")
-    drules.dump_state(f, true, mut out)
-    out.push_str("|N")
-    for rule in action.pool.rules { out.push_str(" ${rule.stats.tests}:${rule.stats.applied}") }
-    for index in 0u32..through {
+    if through >= 6 { out.push_str("|Gstackstall:$total") }
+    for index in 6u32..through {
+        if index == 9 {
+            out.push_str("|Poppool2|")
+            let second = match oppool2(lookup) {
+                .Ok(a) => move a,
+                .Err(name) => { out.push_str("U$name UnknownRule\n"); return },
+            }
+            try { let _ = sweep(mut second, mut f, mut ctl, mut out)? } catch {
+                err => { out.push_str(" $err\n"); return },
+            }
+            continue
+        }
         let name = after_pool(index)
         let result = try { state.apply(mut f, name)? } catch {
             err => { out.push_str("|U$name $err\n"); return },
@@ -207,14 +264,6 @@ fn replay(names: str, graph: str, mut out: std.bytes.Bytes) fails { drules.Unsup
         verified(f)?
         out.push_str("|L$name:$result")
         drules.dump_state(f, true, mut out)
-        if index >= 3 {
-            out.push_str(if f.restart_pending { " R1" } else { " R0" })
-            for i in 0u64..f.calls.len() {
-                let call = f.calls[i]
-                let effective = state.calls[i].effective_extra_pop.to_u32()
-                out.push_str(" ${call.op}:${call.entry}:$effective")
-            }
-        }
     }
     out.push_str("\n")
 }

@@ -1,0 +1,236 @@
+/// ActionSegmentize, ActionLikelyTrash and ActionPrototypeWarnings from coreaction.cc.
+namespace dcall
+
+@derive(Copy)
+pub struct SegmentDefinition {
+    pub userop: u64
+    pub space: u32
+    pub base_size: u32
+    pub inner_size: u32
+}
+
+@derive(Copy, Eq)
+pub enum ActionError { InvalidSegment, InvalidVolatile, UnsupportedInjection }
+
+fn resized_constant(mut f: dcore.Funcdata, id: u32, size: u32) -> u32 {
+    let v = f.vars[id.to_u64()]
+    if v.is_constant() { f.new_constant(size, v.offset & dcore.calc_mask(size)) } else { id }
+}
+
+pub fn action_segmentize(mut f: dcore.Funcdata, definitions: Vec<SegmentDefinition>,
+    mut finished: bool) -> u32 fails { ActionError } {
+    if definitions.is_empty() || finished { return 0 }
+    finished = true
+    let count = 0u32
+    for segment in definitions {
+        let op = f.by_code[dcore.CPUI_CALLOTHER.to_u64()].first
+        while op != dcore.NIL {
+            let p = f.ops[op.to_u64()]
+            let next = p.code_next
+            if (p.flags & dcore.OP_DEAD) == 0 && f.vars[f.input(op, 0).to_u64()].offset == segment.userop {
+                if p.n_ins != 3 { fail ActionError.InvalidSegment }
+                let base = if segment.base_size == 0 { f.new_constant(4, 0) }
+                    else { resized_constant(mut f, f.input(op, 1), segment.base_size) }
+                let slot = if segment.base_size == 0 { 1u32 } else { 2u32 }
+                let inner = resized_constant(mut f, f.input(op, slot), segment.inner_size)
+                let space = f.new_constant(8, segment.space.to_u64())
+                f.op_set_opcode(op, dcore.CPUI_SEGMENTOP)
+                f.op_set_all_input(op, [space, base, inner])
+                count += 1
+            }
+            op = next
+        }
+    }
+    count
+}
+
+fn all_trash_inputs(f: dcore.Funcdata, op: u32, seen: Set<u32>) -> bool {
+    for slot in 0u32..f.ops[op.to_u64()].n_ins {
+        let id = f.input(op, slot)
+        let marked = for _ in 0u64..(f.ops.len() + 1) {
+            if seen.contains(id) { break true }
+            let v = f.vars[id.to_u64()]
+            if !v.is_written() { break false }
+            if v.def == op { break true }
+            if f.ops[v.def.to_u64()].code != dcore.CPUI_INDIRECT { break false }
+            id = f.input(v.def, 0)
+        } else { false }
+        if !marked { return false }
+    }
+    true
+}
+
+fn trace_trash(f: dcore.Funcdata, id: u32) -> Option<Vec<u32>> {
+    let seen = std.Set.new<u32>()
+    let queue: Vec<u32> = [id]
+    let merges = std.Set.new<u32>()
+    let stop_ops: Vec<u32> = []
+    let _ = seen.insert(id)
+    let head = 0u64
+    while head < queue.len() {
+        let vn = queue[head]
+        head += 1
+        for op in f.descendants(vn) {
+            let p = f.ops[op.to_u64()]
+            let follow = match p.code {
+                dcore.CPUI_INDIRECT => {
+                    if (p.flags & dcore.OP_INDIRECT_STORE) == 0 {
+                        if (f.vars[p.out.to_u64()].flags & dcore.VN_PERSIST) != 0 { return .None }
+                        stop_ops.push(op)
+                        false
+                    } else { true }
+                }
+                dcore.CPUI_SUBPIECE => true,
+                dcore.CPUI_MULTIEQUAL | dcore.CPUI_PIECE => {
+                    let _ = merges.insert(op)
+                    if (f.vars[p.out.to_u64()].flags & dcore.VN_PERSIST) != 0 { return .None }
+                    all_trash_inputs(f, op, seen)
+                }
+                dcore.CPUI_INT_AND => {
+                    let constant = f.vars[f.input(op, 1).to_u64()]
+                    if !constant.is_constant() { return .None }
+                    let mask = dcore.calc_mask(constant.size)
+                    let value = constant.offset
+                    if value != ((mask << 8) & mask) && value != ((mask << 16) & mask) &&
+                        value != ((mask << 32) & mask) { return .None }
+                    stop_ops.push(op)
+                    false
+                }
+                _ => { return .None }
+            }
+            if follow {
+                if (f.vars[p.out.to_u64()].flags & dcore.VN_PERSIST) != 0 { return .None }
+                if seen.insert(p.out) { queue.push(p.out) }
+            }
+        }
+    }
+    for op in merges.items_view() {
+        if !seen.contains(f.ops[op.to_u64()].out) { return .None }
+    }
+    .Some(move stop_ops)
+}
+
+pub fn action_likely_trash(mut f: dcore.Funcdata, proto: FuncProto, arch: dproto.Architecture)
+    -> u32 fails { PrototypeError } {
+    let model = model_for(proto, arch)?
+    let count = 0u32
+    for range in arch.models[model.to_u64()].likely_trash {
+        let id = for vn in f.definition_order() {
+            let v = f.vars[vn.to_u64()]
+            if v.is_input() && range.contains(from_var(v, arch)) { break vn }
+        } else { dcore.NIL }
+        if id == dcore.NIL || (f.vars[id.to_u64()].flags & (dcore.VN_TYPELOCK | dcore.VN_NAMELOCK)) != 0 { continue }
+        let .Some(ops) = trace_trash(f, id) else { continue }
+        for op in ops {
+            let p = f.ops[op.to_u64()]
+            if p.code == dcore.CPUI_INDIRECT {
+                let zero = f.new_constant(f.vars[p.out.to_u64()].size, 0)
+                f.vars[zero.to_u64()].flags |= dcore.VN_INDIRECT_CREATION
+                f.op_set_input(op, zero, 0)
+                f.ops[op.to_u64()].flags |= dcore.OP_INDIRECT_CREATION
+                f.vars[p.out.to_u64()].flags |= dcore.VN_INDIRECT_CREATION
+            } else {
+                let zero = f.new_constant(f.vars[f.input(op, 1).to_u64()].size, 0)
+                f.op_set_input(op, zero, 1)
+            }
+            count += 1
+        }
+    }
+    count
+}
+
+pub struct PrototypeWarning { pub address: Option<u64> = .None, pub message: str }
+
+pub fn action_prototype_warnings(proto: FuncProto, calls: Vec<FuncCallSpecs>, arch: dproto.Architecture,
+    override_messages: Vec<str>, mut warnings: Vec<PrototypeWarning>) {
+    for message in override_messages { warnings.push(PrototypeWarning { message: message.clone() }) }
+    if proto.input_error {
+        warnings.push(PrototypeWarning { message: "Cannot assign parameter locations for this function: Prototype may be inaccurate" })
+    }
+    if proto.output_error {
+        warnings.push(PrototypeWarning { message: "Cannot assign location of return value for this function: Return value may be inaccurate" })
+    }
+    if proto.model.to_u64() < arch.models.len() && arch.models[proto.model.to_u64()].unknown {
+        let model = arch.models[proto.model.to_u64()]
+        let name = if model.printed { ": ${model.name}" } else { "" }
+        let locked = if !proto.custom_storage && (proto.is_input_locked() || proto.output.locked) {
+            " -- yet parameter storage is locked"
+        } else { "" }
+        warnings.push(PrototypeWarning { message: "Unknown calling convention$name$locked" })
+    }
+    for call in calls {
+        let name = if call.callee != dcore.NIL { call.name } else { "<indirect>" }
+        if call.prototype.input_error {
+            warnings.push(PrototypeWarning { address: call.entry,
+                message: "Cannot assign parameter location for function $name: Prototype may be inaccurate" })
+        }
+        if call.prototype.output_error {
+            warnings.push(PrototypeWarning { address: call.entry,
+                message: "Cannot assign location of return value for function $name: Return value may be inaccurate" })
+        }
+    }
+}
+
+@derive(Copy)
+pub struct GotoOverride { pub address: u64, pub destination: u64 }
+
+pub fn action_force_goto(f: dcore.Funcdata, overrides: Vec<GotoOverride>, mut gotos: Vec<Vec<u32>>) {
+    while gotos.len() < f.blocks.len() { gotos.push([]) }
+    let ordered = overrides.slice(0, overrides.len())
+    ordered.sort_by(|a: GotoOverride, b: GotoOverride| -> Ordering { a.address.cmp(b.address) })
+    for edge in ordered {
+        let found = false
+        for b in 0u64..f.blocks.len() {
+            let block = f.blocks[b]
+            if block.last == dcore.NIL || f.ops[block.last.to_u64()].seq.pc != edge.address { continue }
+            for target in block.succ {
+                let last = f.blocks[target.to_u64()].last
+                if last != dcore.NIL && f.ops[last.to_u64()].seq.pc == edge.destination {
+                    if !gotos[b].contains(target) { gotos[b].push(target) }
+                    found = true
+                    break
+                }
+            }
+            if found { break }
+        }
+    }
+}
+
+pub fn action_start(mut f: dcore.Funcdata, l: sleigh.Language, mut e: sleigh.Engine,
+    mut state: ProcessingState) fails { dcore.Unsupported } {
+    if state.started { fail dcore.Unsupported.InvalidSpec }
+    state.started = true
+    dcore.action_start(mut f, l, mut e)?
+}
+
+pub fn action_constbase(mut f: dcore.Funcdata, has_entry_injection: bool) fails { ActionError } {
+    if f.blocks.is_empty() { return }
+    if has_entry_injection { fail ActionError.UnsupportedInjection }
+    dcore.action_constbase(mut f)
+}
+
+pub fn action_unreachable(mut f: dcore.Funcdata) -> u32 {
+    let before = f.blocks.len()
+    dcore.action_unreachable(mut f)
+    if f.blocks.len() < before { 1 } else { 0 }
+}
+
+@derive(Copy)
+pub struct ProcessingState {
+    pub started: bool = false
+    pub types_enabled: bool = false
+    pub types_started: bool = false
+    pub cleanup_varnode: u64 = 0
+}
+
+pub fn reset_start_types(mut state: ProcessingState) { state.types_enabled = true }
+
+pub fn action_start_types(mut state: ProcessingState) -> u32 {
+    if state.types_started { return 0 }
+    state.types_started = true
+    1
+}
+
+pub fn action_start_cleanup(f: dcore.Funcdata, mut state: ProcessingState) {
+    state.cleanup_varnode = f.vars.len()
+}

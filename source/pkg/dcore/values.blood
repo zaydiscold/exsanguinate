@@ -1,0 +1,298 @@
+/// ValueSet, ValueSetRead, WidenerNone, WidenerFull and ValueSetSolver from rangeutil.cc.
+namespace dcore
+
+@derive(Copy)
+pub struct ValueSet {
+    pub range: drange.CircleRange
+    pub relative: bool = false
+    pub left_stable: bool = false
+    pub right_stable: bool = false
+    count: u32 = 0
+    marked: bool = false
+    stop: u32 = NIL
+}
+
+@derive(Copy)
+struct Equation {
+    slot: u32
+    relative: bool
+    range: drange.CircleRange
+}
+
+@derive(Copy)
+pub enum Widener { None, Full }
+
+pub struct ValueSetSolver {
+    pub values: Vec<ValueSet>
+    pub iterations: u32 = 0
+    work: Vec<u32>
+    order: Vec<u32>
+    equations: Vec<Vec<Equation>>
+    reads: Vec<u32>
+    limits: Vec<Option<Equation>>
+}
+
+fn ValueSetSolver.add(mut s: ValueSetSolver, f: Funcdata, id: u32, relative: bool) {
+    if id == NIL || s.values[id.to_u64()].marked { return }
+    let v = f.vars[id.to_u64()]
+    let size = v.size.to_i64()
+    let stable = relative || v.is_constant()
+    let range = if relative { drange.CircleRange.single(0, size) }
+        else if v.is_written() { drange.CircleRange.empty_range() }
+        else if stable { drange.CircleRange.single(v.offset, size) }
+        else { drange.CircleRange.full(size) }
+    s.values[id.to_u64()] = ValueSet { range: range, relative: relative, marked: true,
+        left_stable: stable, right_stable: stable }
+    s.work.push(id)
+}
+
+struct PartitionOrder {
+    depth: u32 = 0
+    stack: Vec<u32>
+    index: Vec<u32>
+}
+
+// Components are prepended in the C++ linked list. Store them backwards here.
+fn PartitionOrder.visit(mut p: PartitionOrder, mut s: ValueSetSolver, f: Funcdata, id: u32) -> u32 {
+    let i = id.to_u64()
+    p.stack.push(id)
+    p.depth += 1
+    p.index[i] = p.depth
+    let head = p.depth
+    let cyclic = false
+    let edge = f.vars[i].first_use
+    while edge != NIL {
+        let u = f.uses[edge.to_u64()]
+        edge = u.next
+        let dst = f.ops[u.op.to_u64()].out
+        if dst == NIL || !s.values[dst.to_u64()].marked { continue }
+        let n = p.index[dst.to_u64()]
+        if n == 0 { n = p.visit(mut s, f, dst) }
+        if n <= head { head = n; cyclic = true }
+    }
+    if head != p.index[i] { return head }
+    p.index[i] = NIL
+    loop {
+        let last = p.stack.len() - 1
+        let v = p.stack[last]
+        p.stack.truncate(last)
+        if v == id { break }
+        p.index[v.to_u64()] = 0
+    }
+    let start = s.order.len()
+    if cyclic {
+        edge = f.vars[i].first_use
+        while edge != NIL {
+            let u = f.uses[edge.to_u64()]
+            edge = u.next
+            let dst = f.ops[u.op.to_u64()].out
+            if dst != NIL && s.values[dst.to_u64()].marked && p.index[dst.to_u64()] == 0 {
+                let _ = p.visit(mut s, f, dst)
+            }
+        }
+    }
+    s.order.push(id)
+    if cyclic { s.values[i].stop = s.order[start] }
+    head
+}
+
+pub fn ValueSetSolver.establish(f: Funcdata, sinks: Vec<u32>, reads: Vec<u32>, stack: u32, indirect_copy: bool) -> ValueSetSolver {
+    let empty = ValueSet { range: drange.CircleRange.empty_range() }
+    let s = ValueSetSolver { values: std.Vec.filled(f.vars.len(), empty), work: [], order: [],
+        equations: [], reads: std.Vec.filled(f.ops.len(), NIL), limits: [] }
+    for _ in 0u64..f.vars.len() { s.equations.push([]) }
+    for _ in 0u64..f.ops.len() { s.limits.push(.None) }
+    let roots: Vec<u32> = []
+    if stack != NIL { s.add(f, stack, true); roots.push(stack) }
+    let at = s.work.len()
+    for id in sinks { s.add(f, id, false) }
+    while at < s.work.len() {
+        let id = s.work[at]
+        at += 1
+        let v = f.vars[id.to_u64()]
+        if !v.is_written() {
+            let op = f.lone_descend(id)
+            if !v.is_constant() || (v.flags & VN_SPACEBASE) != 0 || (op != NIL && f.ops[op.to_u64()].n_ins == 1) {
+                roots.push(id)
+            }
+            continue
+        }
+        let p = f.ops[v.def.to_u64()]
+        if p.code == CPUI_INDIRECT && (indirect_copy || (p.flags & OP_INDIRECT_STORE) != 0) {
+            s.add(f, f.input(v.def, 0), false)
+        } else if (p.flags & OP_CALL) != 0 || p.code == CPUI_INDIRECT || p.code == CPUI_LOAD ||
+            p.code == CPUI_SEGMENTOP || p.code == CPUI_CPOOLREF || (p.code >= CPUI_FLOAT_ADD && p.code <= CPUI_FLOAT_ROUND) {
+            s.values[id.to_u64()].range.set_full(v.size.to_i64())
+            roots.push(id)
+        } else {
+            for j in 0u32..p.n_ins {
+                let arg = f.input(v.def, j)
+                if (f.vars[arg.to_u64()].flags & VN_ANNOTATION) == 0 { s.add(f, arg, false) }
+            }
+        }
+    }
+    for op in reads {
+        for j in 0u32..f.ops[op.to_u64()].n_ins {
+            if s.values[f.input(op, j).to_u64()].marked { s.reads[op.to_u64()] = j; break }
+        }
+    }
+    s.constraints(f, reads)
+    let part = PartitionOrder { stack: [], index: std.Vec.filled(f.vars.len(), 0u32) }
+    for root in roots { if part.index[root.to_u64()] == 0 { let _ = part.visit(mut s, f, root) } }
+    s
+}
+
+fn restrict_range(range: drange.CircleRange, eq: drange.CircleRange) -> drange.CircleRange {
+    let result = range
+    if result.intersect(eq) == 0 { result } else { eq }
+}
+
+fn ValueSetSolver.operand(s: ValueSetSolver, f: Funcdata, id: u64, slot: u32, mut pos: u64) -> ValueSet {
+    let v = s.values[f.input(f.vars[id].def, slot).to_u64()]
+    if pos < s.equations[id].len() {
+        let eq = s.equations[id][pos]
+        if eq.slot == slot && eq.relative == s.values[id].relative {
+            v.range = restrict_range(v.range, eq.range)
+            pos += 1
+        }
+    }
+    v
+}
+
+fn ValueSetSolver.merge_phi(s: ValueSetSolver, f: Funcdata, i: u64, mut v: ValueSet) -> drange.CircleRange {
+    let op = f.vars[i].def
+    let res = drange.CircleRange.empty_range()
+    let pos = 0u64
+    for j in 0u32..f.ops[op.to_u64()].n_ins {
+        let arg = s.operand(f, i, j, mut pos)
+        if res.circle_union(arg.range) == 2 && res.minimal_container(s.values[f.input(op, j).to_u64()].range, 32) { break }
+    }
+    if res.circle_union(v.range) != 0 { let _ = res.minimal_container(v.range, 32) }
+    if !v.range.empty && !res.empty {
+        v.left_stable = v.range.left == res.left
+        v.right_stable = v.range.right == res.right
+    }
+    res
+}
+
+fn ValueSetSolver.transfer(s: ValueSetSolver, f: Funcdata, i: u64, code: u8, n: u32, mut v: ValueSet) -> Option<drange.CircleRange> {
+    if code == CPUI_MULTIEQUAL { return .Some(s.merge_phi(f, i, mut v)) }
+    let op = f.vars[i].def
+    let first_size = f.vars[f.input(op, 0).to_u64()].size.to_i64()
+    let out_size = f.vars[i].size.to_i64()
+    let res = drange.CircleRange.empty_range()
+    let pos = 0u64
+    let a = s.operand(f, i, 0, mut pos)
+    let b = if n == 1 { a } else { s.operand(f, i, 1, mut pos) }
+    let ok = if n == 1 { res.push_forward_unary(code.to_u64(), a.range, first_size, out_size) }
+        else if n == 2 { res.push_forward_binary(code.to_u64(), a.range, b.range, first_size, out_size, 32) }
+        else {
+            let c = s.values[f.input(op, 2).to_u64()]
+            res.push_forward_trinary(code.to_u64(), a.range, b.range, c.range, first_size, out_size, 32)
+        }
+    if !ok { return .None }
+    v.left_stable = a.left_stable && b.left_stable
+    v.right_stable = a.right_stable && b.right_stable
+    .Some(res)
+}
+
+fn ValueSetSolver.widen(s: ValueSetSolver, i: u64, v: ValueSet, next: drange.CircleRange) -> Option<drange.CircleRange> {
+    if v.count >= 5 { return .None }
+    if v.count != 2 { return .Some(next) }
+    for eq in s.equations[i] {
+        if eq.relative != v.relative { continue }
+        let bound = eq.range
+        if !bound.contains(next) {
+            let _ = bound.invert()
+            if !bound.contains(next) { return .None }
+        }
+        let result = next
+        result.widen(bound, v.range.left == next.left)
+        return .Some(result)
+    }
+    .None
+}
+
+fn ValueSetSolver.iterate(mut s: ValueSetSolver, f: Funcdata, i: u64, full: bool) -> bool {
+    let v = s.values[i]
+    let node = f.vars[i]
+    if node.def == NIL || v.range.is_full() || (!full && v.count >= 3) { return false }
+    let p = f.ops[node.def.to_u64()]
+    let code = if p.code == CPUI_INDIRECT { CPUI_COPY } else { p.code }
+    let n = if p.code == CPUI_INDIRECT { 1u32 } else { p.n_ins }
+    if n == 0 || (n > 3 && code != CPUI_MULTIEQUAL) { return false }
+    if v.count == 0 {
+        let rel = 0u32
+        for slot in 0u32..n {
+            if s.values[f.input(node.def, slot).to_u64()].relative { rel += 1 }
+        }
+        let ok = match code {
+            19 | 20 | 65 | 66 => rel <= 1,
+            1 | 60 | 61 | 64 => true,
+            _ => rel == 0,
+        }
+        if !ok {
+            s.values[i].relative = false
+            s.values[i].range.set_full(node.size.to_i64())
+            return true
+        }
+        v.relative = rel != 0
+        s.values[i].relative = v.relative
+    }
+    v.count += 1
+    let next = s.transfer(f, i, code, n, mut v)
+    if next is .Some(range) {
+        if range.same(v.range) { s.values[i] = v; return false }
+        if full && v.stop != NIL { next = s.widen(i, v, range) }
+    }
+    if next is .Some(result) { v.range = result }
+    else { v.relative = false; v.range.set_full(node.size.to_i64()) }
+    s.values[i] = v
+    true
+}
+
+pub fn ValueSetSolver.solve(mut s: ValueSetSolver, f: Funcdata, max: u32, widener: Widener) {
+    let full = widener is .Full
+    s.iterations = 0
+    for id in s.work { s.values[id.to_u64()].count = 0 }
+    let active: Vec<(u64, bool)> = []
+    let at = s.order.len()
+    while at != 0 {
+        s.iterations += 1
+        if s.iterations > max { break }
+        let id = s.order[at - 1]
+        let i = id.to_u64()
+        if s.values[i].stop != NIL && (active.len() == 0 || active[active.len() - 1].0 != at) {
+            active.push((at, false))
+            let count = s.values[i].count
+            s.values[i].count = if full { if count >= 2 { 2u32 } else { 0u32 } }
+                else if count >= 3 { 3u32 } else { count }
+        }
+        let dirty = s.iterate(f, i, full)
+        at -= 1
+        if active.len() == 0 { continue }
+        if dirty { let last = active.len() - 1; active[last] = (active[last].0, true) }
+        while active.len() != 0 {
+            let top = active.len() - 1
+            let (start, changed) = active[top]
+            if s.values[s.order[start - 1].to_u64()].stop != id { break }
+            if changed {
+                active[top] = (start, false)
+                if top > 0 { active[top - 1] = (active[top - 1].0, true) }
+                at = start
+                break
+            }
+            active.truncate(top)
+        }
+    }
+}
+
+pub fn ValueSetSolver.read(s: ValueSetSolver, f: Funcdata, op: u32) -> Option<ValueSet> {
+    let slot = s.reads[op.to_u64()]
+    if slot == NIL { return .None }
+    let v = s.values[f.input(op, slot).to_u64()]
+    if s.limits[op.to_u64()] is .Some(eq) {
+        if v.relative == eq.relative { v.range = restrict_range(v.range, eq.range) }
+    }
+    .Some(v)
+}

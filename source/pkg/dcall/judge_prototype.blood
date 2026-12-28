@@ -1,0 +1,187 @@
+/// FuncProto and Varnode datatype records from the coreaction.cc judge.
+namespace dcall
+
+fn Reader.word(mut r: Reader) -> str fails { JudgeError } {
+    if r.at >= r.fields.len() { fail JudgeError.Record }
+    let field = r.fields[r.at].clone()
+    r.at += 1
+    field
+}
+
+fn Reader.datatype(mut r: Reader) -> ParamType fails { JudgeError } {
+    let meta = match r.small()? {
+        17 => dproto.Metatype.Void,
+        16 => dproto.Metatype.Spacebase,
+        15 => dproto.Metatype.Unknown,
+        14 => dproto.Metatype.Int,
+        13 => dproto.Metatype.UInt,
+        12 => dproto.Metatype.Bool,
+        11 => dproto.Metatype.Code,
+        10 => dproto.Metatype.Float,
+        9 => dproto.Metatype.Pointer,
+        8 => dproto.Metatype.PointerRel,
+        7 => dproto.Metatype.Array,
+        6 => dproto.Metatype.EnumUInt,
+        5 => dproto.Metatype.EnumInt,
+        4 => dproto.Metatype.Struct,
+        3 => dproto.Metatype.Union,
+        2 => dproto.Metatype.UInt,
+        1 => dproto.Metatype.PartialStruct,
+        0 => dproto.Metatype.PartialUnion,
+        _ => fail JudgeError.Record,
+    }
+    ParamType { meta: meta, identity: r.number()? }
+}
+
+fn Reader.parameter(mut r: Reader, arch: dproto.Architecture) -> ProtoParameter fails { JudgeError } {
+    let space = r.small()?
+    let model_space = if space == dcore.STACK_SPACE { arch.stack_space }
+        else if space == dcore.JOIN_SPACE { dproto.JOIN_SPACE } else { space }
+    let offset = r.number()?
+    let size = r.signed()?
+    let datatype = r.datatype()?
+    let locked = r.small()? != 0
+    let size_locked = r.small()? != 0
+    let hidden = r.small()? != 0
+    let this = r.small()? != 0
+    ProtoParameter { range: dproto.StorageRange { space: model_space, size: size, offset: offset },
+        datatype: datatype, locked: locked, size_locked: size_locked, hidden_return: hidden, this_pointer: this }
+}
+
+fn Reader.prototype(mut r: Reader, mut arch: dproto.Architecture) -> FuncProto fails { JudgeError } {
+    let name = r.word()?
+    let model = arch.model_index(name)
+    if model == dcore.NIL && name != "-" { model = arch.unknown_model(name) }
+    let extra = r.signed()?
+    let model_locked = r.small()? != 0
+    let input_locked = r.small()? != 0
+    let has_this = r.small()? != 0
+    let varargs = r.small()? != 0
+    let output = r.parameter(arch)?
+    let count = r.number()?
+    let inputs: Vec<ProtoParameter> = []
+    for _ in 0u64..count { inputs.push(r.parameter(arch)?) }
+    FuncProto { model: model, extra_pop: extra, model_locked: model_locked, has_this: has_this,
+        void_input_locked: input_locked && count == 0, varargs: varargs, output: output, inputs: move inputs }
+}
+
+fn dump_parameter(param: ProtoParameter, arch: dproto.Architecture, mut out: std.bytes.Bytes) {
+    let range = to_var(param.range, arch)
+    out.push_str(" ")
+    out.push_u64(range.space.to_u64())
+    out.push_str(" ")
+    out.push_u64(range.offset)
+    out.push_str(" ")
+    out.push_u64(range.size.to_u64())
+    out.push_str(" ")
+    let meta = match param.datatype.meta {
+        dproto.Metatype.Void => 17u64,
+        dproto.Metatype.Spacebase => 16u64,
+        dproto.Metatype.Unknown => 15u64,
+        dproto.Metatype.Int => 14u64,
+        dproto.Metatype.UInt => 13u64,
+        dproto.Metatype.Bool => 12u64,
+        dproto.Metatype.Code => 11u64,
+        dproto.Metatype.Float => 10u64,
+        dproto.Metatype.Pointer => 9u64,
+        dproto.Metatype.PointerRel => 8u64,
+        dproto.Metatype.Array => 7u64,
+        dproto.Metatype.EnumUInt => 6u64,
+        dproto.Metatype.EnumInt => 5u64,
+        dproto.Metatype.Struct => 4u64,
+        dproto.Metatype.Union => 3u64,
+        dproto.Metatype.PartialStruct => 1u64,
+        dproto.Metatype.PartialUnion => 0u64,
+        dproto.Metatype.Any => 15u64,
+    }
+    out.push_u64(meta)
+    out.push_str(" ")
+    out.push_u64(param.datatype.identity)
+    out.push_str(if param.locked { " 1" } else { " 0" })
+    out.push_str(if param.size_locked { " 1" } else { " 0" })
+    out.push_str(if param.hidden_return { " 1" } else { " 0" })
+    out.push_str(if param.this_pointer { " 1" } else { " 0" })
+}
+
+fn dump_prototype(p: FuncProto, arch: dproto.Architecture, mut out: std.bytes.Bytes) {
+    out.push_str(" ")
+    out.push_str(if p.model == dcore.NIL { "-" } else { arch.models[p.model.to_u64()].name })
+    out.push_str(" ")
+    out.push_u64(p.extra_pop.to_u32().to_u64())
+    out.push_str(if p.model_locked { " 1" } else { " 0" })
+    out.push_str(if p.is_input_locked() { " 1" } else { " 0" })
+    out.push_str(if p.has_this { " 1" } else { " 0" })
+    out.push_str(if p.varargs { " 1" } else { " 0" })
+    dump_parameter(p.output, arch, mut out)
+    out.push_str(" ")
+    out.push_u64(p.inputs.len())
+    for param in p.inputs { dump_parameter(param, arch, mut out) }
+}
+
+fn Reader.call_trials(mut r: Reader, op: u32, extra: i32, effective: i32, placeholder: u32,
+    mut arch: dproto.Architecture, output: bool) -> FuncCallSpecs fails { JudgeError } {
+    let valid = r.small()? != 0
+    let offset = r.number()?
+    let stack = r.number()?
+    let active = r.small()? != 0
+    let passes = r.signed()?
+    let max_pass = r.signed()?
+    let fully_checked = r.small()? != 0
+    let needs_final_check = r.small()? != 0
+    let count = r.number()?
+    let trials: Vec<dproto.ParamTrial> = []
+    for _ in 0u64..count {
+        let space = r.small()?
+        let model_space = if space == dcore.STACK_SPACE { arch.stack_space }
+            else if space == dcore.JOIN_SPACE { dproto.JOIN_SPACE } else { space }
+        let range = dproto.StorageRange { space: model_space, offset: r.number()?, size: r.signed()? }
+        let slot = r.signed()?
+        let flags = r.small()?
+        trials.push(dproto.ParamTrial { range: range, slot: slot, flags: flags })
+    }
+    let proto = r.prototype(mut arch)?
+    if proto.varargs && proto.is_input_locked() {
+        for i in 0u64..trials.len() {
+            if trials[i].slot > 0 && trials[i].slot.to_u64() <= proto.inputs.len() {
+                trials[i].fixed_position = trials[i].slot - 1
+            }
+        }
+    }
+    let call = FuncCallSpecs {
+        op: op, entry: if valid { .Some(offset) } else { .None },
+        prototype: move proto, stack_offset: stack, extra_pop: extra, effective_extra_pop: effective,
+        placeholder_slot: placeholder.to_i32(),
+    }
+    let state = dproto.ParamActive { trials: move trials, recover_subcall: true, passes: passes,
+        max_pass: max_pass, fully_checked: fully_checked, needs_final_check: needs_final_check,
+        placeholder: placeholder.to_i32(), next_slot: count.to_i32() + 1 }
+    if output { call.output = move state; call.output_active = active }
+    else { call.input = move state; call.input_active = active }
+    move call
+}
+
+fn dump_trials(call: FuncCallSpecs, arch: dproto.Architecture, output: bool, mut out: std.bytes.Bytes) {
+    let state = if output { call.output } else { call.input }
+    let active = if output { call.output_active } else { call.input_active }
+    out.push_str(if active { " T 1 " } else { " T 0 " })
+    out.push_u64(state.passes.to_u32().to_u64())
+    out.push_str(" ")
+    out.push_u64(state.max_pass.to_u32().to_u64())
+    out.push_str(if state.fully_checked { " 1" } else { " 0" })
+    out.push_str(if state.needs_final_check { " 1 " } else { " 0 " })
+    out.push_u64(state.trials.len())
+    for trial in state.trials {
+        let loc = to_var(trial.range, arch)
+        out.push_str(" ")
+        out.push_u64(loc.space.to_u64())
+        out.push_str(" ")
+        out.push_u64(loc.offset)
+        out.push_str(" ")
+        out.push_u64(loc.size.to_u64())
+        out.push_str(" ")
+        out.push_u64(trial.slot.to_u32().to_u64())
+        out.push_str(" ")
+        out.push_u64(trial.flags.to_u64())
+    }
+    dump_prototype(call.prototype, arch, mut out)
+}

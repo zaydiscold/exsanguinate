@@ -538,24 +538,29 @@ void fixture(const string &path, int through) {
     throw runtime_error("unaccounted rule in oppool1: " + listed.str());
   cout << '\n';
   exportGraph(fd, graph, nextTime, nextUnique);
+  if (through >= 6) {
+    cout << "S " << arch->max_implied_ref << ' ' << fd.hasTypeRecoveryStarted() << ' ' << fd.numJumpTables();
+    for (int i = 0; i < fd.numJumpTables(); ++i) {
+      auto table = fd.getJumpTable(i);
+      cout << ' ' << table->getIndirectOp()->getTime() << ' ' << uint4(table->getDefaultBlock());
+    }
+    cout << '\n';
+  }
   cout << "I";
   graph.dump(cout);
-  cout << '|';
   pool.reset(fd);
-  int result = pool.perform(fd);
-  cout << "Z" << result << ':' << pool.getNumTests() << ':' << pool.getNumApply();
-  graph.dump(cout);
-  cout << "|N";
-  for (auto r : rules) cout << ' ' << r->getNumTests() << ':' << r->getNumApply();
-  const char *namesAfter[] = {"lanedivide", "multicse", "shadowvar", "deindirect", "stackptrflow"};
-  if (through > 5) throw runtime_error("bad stopping action");
-  for (int i = 0; i < through; ++i) {
-    auto action = arch->allacts.getCurrent()->getSubAction(namesAfter[i]);
-    if (!action) throw runtime_error(string("absent action ") + namesAfter[i]);
+  auto leaf = [&](const char *name) {
+    // Two different mainloop children have the name "unreachable".
+    ActionUnreachable unreachable("unreachable");
+    auto action = string(name) == "unreachable" ? &unreachable : arch->allacts.getCurrent()->getSubAction(name);
+    if (!action) throw runtime_error(string("absent action ") + name);
     int change = action->perform(fd);
-    cout << "|L" << namesAfter[i] << ':' << change;
+    cout << "|L" << name << ':' << change;
+    graph.blocks.clear();
+    auto &cfg = fd.getBasicBlocks();
+    for (int i = 0; i < cfg.getSize(); ++i) graph.blocks.push_back(static_cast<BlockBasic *>(cfg.getBlock(i)));
     graph.dump(cout);
-    if (i >= 3) {
+    if (string(name) == "deindirect" || string(name) == "stackptrflow") {
       cout << " R" << fd.hasRestartPending();
       for (int j = 0; j < fd.numCalls(); ++j) {
         auto spec = fd.getCallSpecs(j);
@@ -564,7 +569,48 @@ void fixture(const string &path, int through) {
              << uint4(spec->getEffectiveExtraPop());
       }
     }
+    return change;
+  };
+  const char *stack[] = {"lanedivide", "multicse", "shadowvar", "deindirect", "stackptrflow"};
+  int total = 0;
+  for (int round = 0; ; ++round) {
+    if (round > 128) throw runtime_error("stackstall did not converge");
+    cout << '|';
+    int result = pool.perform(fd);
+    cout << "Z" << result << ':' << pool.getNumTests() << ':' << pool.getNumApply();
+    graph.dump(cout);
+    cout << "|N";
+    for (auto r : rules) cout << ' ' << r->getNumTests() << ':' << r->getNumApply();
+    for (int i = 0; i < min(through, 5); ++i) result += leaf(stack[i]);
+    total += result;
+    if (!result || through < 6) break;
   }
+  if (through >= 6) cout << "|Gstackstall:" << total;
+  if (through >= 7) leaf("redundbranch");
+  if (through >= 8) leaf("blockstructure");
+  if (through >= 9) leaf("constantptr");
+  if (through >= 10) {
+    auto active = arch->allacts.getCurrent()->getSubAction("oppool2");
+    ActionPool pointers(Action::rule_repeatapply, "oppool2");
+    vector<Rule *> second;
+    for (string name : {"RulePushPtr", "RuleStructOffset0", "RulePtrArith", "RuleLoadVarnode", "RuleStoreVarnode"}) {
+      unique_ptr<Rule> target(makeRule(name, *arch));
+      auto member = active ? active->getSubRule(target->getName()) : nullptr;
+      if (!member || member->isDisabled()) throw runtime_error("inactive oppool2 rule " + name);
+      auto r = new Observed(target.release(), graph, name);
+      pointers.addRule(r);
+      second.push_back(r);
+    }
+    pointers.reset(fd);
+    cout << "|Poppool2|";
+    int changes = pointers.perform(fd);
+    cout << "Z" << changes << ':' << pointers.getNumTests() << ':' << pointers.getNumApply();
+    graph.dump(cout);
+    cout << "|N";
+    for (auto r : second) cout << ' ' << r->getNumTests() << ':' << r->getNumApply();
+  }
+  const char *remaining[] = {"determinedbranch", "unreachable", "nodejoin", "conditionalexe", "condconst"};
+  for (int i = 10; i < through && i < 15; ++i) leaf(remaining[i-10]);
   cout << '\n';
 }
 

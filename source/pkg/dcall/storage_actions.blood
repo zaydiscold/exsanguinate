@@ -1,0 +1,143 @@
+/// ActionInternalStorage, ActionSpacebase, ActionLaneDivide and ActionRestrictLocal from coreaction.cc.
+namespace dcall
+
+fn eventual_constant(f: dcore.Funcdata, id: u32, binary: u32) -> bool {
+    let at = id
+    for _ in 0u64..(f.ops.len() + 1) {
+        let v = f.vars[at.to_u64()]
+        if v.is_constant() { return true }
+        if !v.is_written() { return false }
+        let p = f.ops[v.def.to_u64()]
+        let a = f.input(v.def, 0)
+        match p.code {
+            dcore.CPUI_COPY | dcore.CPUI_INT_ZEXT | dcore.CPUI_INT_SEXT => { at = a }
+            dcore.CPUI_INT_ADD | dcore.CPUI_INT_SUB | dcore.CPUI_INT_XOR | dcore.CPUI_INT_OR | dcore.CPUI_INT_AND => {
+                return binary > 0 && eventual_constant(f, a, binary - 1) &&
+                    eventual_constant(f, f.input(v.def, 1), binary - 1)
+            }
+            dcore.CPUI_INT_LEFT | dcore.CPUI_INT_RIGHT | dcore.CPUI_INT_SRIGHT | dcore.CPUI_INT_MULT => {
+                if !f.vars[f.input(v.def, 1).to_u64()].is_constant() { return false }
+                at = a
+            }
+            _ => { return false }
+        }
+    }
+    false
+}
+
+pub fn action_internal_storage(mut f: dcore.Funcdata, proto: FuncProto, arch: dproto.Architecture)
+    fails { PrototypeError } {
+    let model = model_for(proto, arch)?
+    for storage in arch.models[model.to_u64()].internal_storage {
+        for id in stack_nodes(f, to_var(storage, arch)) {
+            for op in f.descendants(id) {
+                if f.ops[op.to_u64()].code == dcore.CPUI_STORE && eventual_constant(f, id, 3) {
+                    f.ops[op.to_u64()].addl |= dcore.OA_STORE_UNMAPPED
+                }
+            }
+        }
+    }
+}
+
+@derive(Copy)
+pub struct SpacebaseBinding { pub node: u32, pub space: u32, pub word_size: u64 }
+
+pub fn action_spacebase(mut f: dcore.Funcdata, arch: dproto.Architecture, mut bindings: Vec<SpacebaseBinding>) {
+    for i in 0u64..arch.spaces.len() {
+        let space = arch.spaces[i]
+        if space.base_register.space == dcore.NIL { continue }
+        let nodes = stack_nodes(f, to_var(space.base_register, arch))
+        for id in nodes {
+            let v = f.vars[id.to_u64()]
+            if v.is_free() { continue }
+            if (v.flags & dcore.VN_SPACEBASE) == 0 {
+                f.vars[id.to_u64()].flags |= dcore.VN_SPACEBASE
+                if v.is_input() {
+                    f.vars[id.to_u64()].flags |= dcore.VN_TYPELOCK
+                    bindings.push(SpacebaseBinding { node: id, space: i.to_u32(), word_size: space.word_size })
+                }
+                continue
+            }
+            if !v.is_written() { continue }
+            let p = f.ops[v.def.to_u64()]
+            if p.code != dcore.CPUI_INT_ADD { continue }
+            let users = f.descendants(id)
+            if users.len() < 2 { continue }
+            for use in users {
+                let slot = f.get_slot(use, id)
+                if slot == dcore.NIL { continue }
+                let split = f.new_op(p.n_ins, p.seq.pc)
+                let out = f.new_varnode_out(v.size, v.space, v.offset, split)
+                f.op_set_opcode(split, p.code)
+                for j in 0u32..p.n_ins { f.op_set_input(split, f.input(v.def, j), j) }
+                f.op_set_input(use, out, slot)
+                f.op_insert_before(split, v.def)
+            }
+        }
+    }
+}
+
+pub struct LaneRecord { pub storage: dproto.StorageRange, pub node: u32, pub sizes: Vec<u32> }
+
+pub fn collect_lane_records(f: dcore.Funcdata, arch: dproto.Architecture) -> Vec<LaneRecord> {
+    let result: Vec<LaneRecord> = []
+    let order = f.location_order()
+    for id in order {
+        let v = f.vars[id.to_u64()]
+        if v.has_no_descend() { continue }
+        let storage = from_var(v, arch)
+        for record in arch.register_data {
+            if record.range != storage || record.lane_sizes.is_empty() { continue }
+            let sizes: Vec<u32> = []
+            for op in f.descendants(id) {
+                let p = f.ops[op.to_u64()]
+                if p.code != dcore.CPUI_SUBPIECE { continue }
+                let width = f.vars[p.out.to_u64()].size
+                if record.lane_sizes.contains(width.to_i32()) && !sizes.contains(width) { sizes.push(width) }
+            }
+            if v.is_written() && f.ops[v.def.to_u64()].code == dcore.CPUI_PIECE {
+                let hi = f.vars[f.input(v.def, 0).to_u64()].size
+                let lo = f.vars[f.input(v.def, 1).to_u64()].size
+                let width = std.num.min(hi, lo)
+                if record.lane_sizes.contains(width.to_i32()) && !sizes.contains(width) { sizes.push(width) }
+            }
+            sizes.sort()
+            result.push(LaneRecord { storage: storage, node: id, sizes: move sizes })
+            break
+        }
+    }
+    result
+}
+
+pub fn action_restrict_local(f: dcore.Funcdata, calls: Vec<FuncCallSpecs>, proto: FuncProto,
+    arch: dproto.Architecture, unaffected_storage: Vec<dproto.ScopeRange>, mut restrictions: Vec<LocalRestriction>)
+    fails { PrototypeError } {
+    for call in calls {
+        if !call.prototype.is_input_locked() || call.stack_offset == STACK_OFFSET_UNKNOWN { continue }
+        for param in call.prototype.inputs {
+            let range = param.range
+            if !is_spacebase(arch, range.space) { continue }
+            range.offset = wrap_storage(arch, range.space, call.stack_offset.wrapping_add(range.offset))
+            restrictions.push(LocalRestriction { range: range, parameter: true })
+        }
+    }
+    let model = model_for(proto, arch)?
+    for effect in arch.models[model.to_u64()].effects {
+        if effect.effect == dproto.Effect.KilledByCall { continue }
+        for id in stack_nodes(f, to_var(effect.range, arch)) {
+            let v = f.vars[id.to_u64()]
+            if !v.is_input() || (v.flags & dcore.VN_UNAFFECTED) == 0 { continue }
+            for op in f.descendants(id) {
+                let p = f.ops[op.to_u64()]
+                if p.code != dcore.CPUI_COPY || p.out == dcore.NIL { continue }
+                let range = from_var(f.vars[p.out.to_u64()], arch)
+                for scope in unaffected_storage {
+                    if scope.space == range.space && scope.first <= range.offset && range.offset <= scope.last {
+                        restrictions.push(LocalRestriction { range: range, parameter: false })
+                        break
+                    }
+                }
+            }
+        }
+    }
+}

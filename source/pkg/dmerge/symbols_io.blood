@@ -1,0 +1,165 @@
+/// Ghidra database.cc. Snapshot format for symbol and stack action checks.
+namespace dmerge
+
+fn Reader.string(mut r: Reader) -> str fails { MergeError } {
+    let b = std.bytes.Bytes.new()
+    let n = r.small()?
+    for _ in 0u32..n { b.push_byte(r.small()?.to_u8()) }
+    b.into_str_lossy()
+}
+
+fn Reader.ranges(mut r: Reader) -> Vec<AddressRange> fails { MergeError } {
+    let list: Vec<AddressRange> = []
+    let n = r.small()?
+    for _ in 0u32..n {
+        let sp = r.small()?
+        let a = r.number()?
+        let b = r.number()?
+        list.push(AddressRange { space: sp, first: a, last: b })
+    }
+    list
+}
+
+fn Reader.scope(mut r: Reader, mut f: dcore.Funcdata, m: Merge, mut s: ScopeLocal) fails { MergeError } {
+    f.entry = r.number()?
+    s.stack = r.small()?
+    s.negative = r.small()? != 0
+    s.min_param = r.number()?
+    s.max_param = r.number()?
+    s.alias_level = r.small()?
+    s.stack_input = r.small()?
+    s.window = r.ranges()?
+    s.locals = r.ranges()?
+    s.params = r.ranges()?
+    let spaces = r.small()?
+    for _ in 0u32..spaces {
+        let name = r.string()?
+        let cap = r.string()?
+        let bytes = r.small()?
+        let word = r.number()?
+        s.spaces.push(SpaceInfo { name: name, capital: cap, bytes: bytes, word: word })
+    }
+    for _ in 0u64..f.vars.len() { s.registers.push(r.string()?) }
+    let joins = r.small()?
+    for _ in 0u32..joins {
+        let vn = r.small()?
+        let count = r.small()?
+        let list: Vec<JoinPiece> = []
+        for _ in 0u32..count {
+            let space = r.small()?
+            let off = r.number()?
+            let size = r.small()?
+            list.push(JoinPiece { space: space, offset: off, size: size })
+        }
+        s.joins.push((vn,move list))
+    }
+    let symbols = r.small()?
+    for _ in 0u32..symbols {
+        let id = r.small()?
+        let sym = Symbol {}
+        sym.global = r.small()? != 0
+        sym.type_id = r.small()?
+        sym.flags = r.small()?
+        sym.category = r.small()?
+        sym.index = r.small()?
+        sym.size_locked = r.small()? != 0
+        sym.undefined = r.small()? != 0
+        sym.name = r.string()?
+        let entries = r.small()?
+        for _ in 0u32..entries {
+            let space = r.small()?
+            let offset = r.number()?
+            let size = r.small()?
+            let part = r.small()?
+            let uses = r.ranges()?
+            sym.entries.push(SymbolEntry { space: space, offset: offset, size: size, part: part, uses: uses })
+        }
+        while s.symbols.len() <= id.to_u64() { s.symbols.push(Symbol { removed: true }) }
+        s.symbols[id.to_u64()] = move sym
+    }
+    let names = r.small()?
+    for _ in 0u32..names {
+        let sp = r.small()?
+        let off = r.number()?
+        let size = r.small()?
+        let tied = r.small()? == 0
+        let pc = r.number()?
+        let sid = r.number()?
+        let vn = r.small()?
+        let text = r.string()?
+        s.recommendations.push(Recommendation { vn: vn, symbol_id: sid, space: sp, offset: off, size: size, tied: tied, pc: pc, name: text })
+    }
+    for op in m.calls {
+        if r.small()? != 0 { s.bad_jumps.push(f.input(op,0)) }
+        let n = r.small()?
+        for j in 0u32..n {
+            let typ = r.small()?
+            let name = r.string()?
+            s.call_names.push(Recommendation { name: name, typ: typ, vn: f.input(op,j+1) })
+        }
+    }
+    let guards = r.small()?
+    for _ in 0u32..guards {
+        let op = r.small()?
+        let step = r.small()?
+        let first = r.number()?
+        let last = r.number()?
+        let locked = r.small()? != 0
+        s.guards.push(Guard { op: op, step: step, first: first, last: last, locked: locked })
+    }
+    for _ in 0u32..8 { s.unknown.push(r.small()?) }
+    let types = r.small()?
+    for _ in 0u32..types {
+        let meta = r.small()?
+        let size = r.small()?
+        let align = r.small()?
+        let rank = r.small()?
+        let child = r.small()?
+        let off = r.small()?
+        let prefix = r.string()?
+        let fields: Vec<(u32,u32)> = []
+        let n = r.small()?
+        for _ in 0u32..n {
+            let offset = r.small()?
+            let t = r.small()?
+            fields.push((offset,t))
+        }
+        s.types.push(TypeInfo { meta: meta, size: size, align: align, rank: rank, child: child, offset: off, prefix: prefix, fields: fields })
+    }
+}
+
+fn ScopeLocal.type_key(s: ScopeLocal, id: u32, mut out: std.bytes.Bytes) {
+    let t = s.types[id.to_u64()]
+    if t.meta == 7 {
+        out.push_str("a"); out.push_u64((t.size/s.types[t.child.to_u64()].align).to_u64()); out.push_str("_")
+        s.type_key(t.child,mut out)
+    } else { out.push_str("t"); out.push_u64(id.to_u64()) }
+}
+
+fn ScopeLocal.dump_symbols(s: ScopeLocal, mut out: std.bytes.Bytes) {
+    let ids: Vec<u32> = []
+    for i in 0u64..s.symbols.len() { if !s.symbols[i].removed { ids.push(i.to_u32()) } }
+    ids.sort_by { a,b =>
+        let x = s.symbols[a.to_u64()]
+        let y = s.symbols[b.to_u64()]
+        if x.global != y.global { if x.global { .Greater } else { .Less } }
+        else { x.name.cmp(y.name) }
+    }
+    for i in ids {
+        let sym = s.symbols[i.to_u64()]
+        out.push_str(if sym.global { " S1." } else { " S0." })
+        for j in 0u64..sym.name.len { out.push_hex(sym.name.byte(j).to_u64(),2,.Lower) }
+        out.push_str(".")
+        s.type_key(sym.type_id,mut out)
+        for e in sym.entries {
+            out.push_str(","); out.push_u64(e.space.to_u64()); out.push_str("."); out.push_u64(e.offset)
+            field(mut out,e.size); field(mut out,e.part)
+            for r in e.uses {
+                out.push_str("/"); out.push_u64(r.space.to_u64())
+                out.push_str("."); out.push_u64(r.first)
+                out.push_str("."); out.push_u64(r.last)
+            }
+        }
+    }
+    out.push_str("\n")
+}

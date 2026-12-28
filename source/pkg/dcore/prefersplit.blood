@@ -1,0 +1,230 @@
+/// PreferSplitRecord and PreferSplitManager from prefersplit.cc.
+namespace dcore
+
+@derive(Copy)
+pub struct PreferSplitRecord {
+    pub loc: sleigh.Var
+    pub split_offset: u32
+}
+
+@derive(Copy)
+struct SplitPair { hi: u32 = NIL, lo: u32 = NIL }
+
+fn Funcdata.split_record(f: Funcdata, v: Varnode, offset: u32) -> bool {
+    for rec in f.preferred_splits {
+        if rec.loc.space == v.space && rec.loc.size == v.size && rec.loc.offset == v.offset {
+            return rec.split_offset == offset
+        }
+    }
+    false
+}
+
+fn Funcdata.split_parts(mut f: Funcdata, id: u32, offset: u32, size: u32, big: bool, high: bool, low: bool) -> SplitPair {
+    let v = f.vars[id.to_u64()]
+    let lo = if big { size - offset } else { offset }
+    let hi = size - lo
+    let result = SplitPair {}
+    if v.is_constant() {
+        if low { result.lo = f.new_constant(lo, v.offset & calc_mask(lo)) }
+        if high { result.hi = f.new_constant(hi, shift_right(v.offset, lo.to_u64() * 8) & calc_mask(hi)) }
+    } else {
+        let next = v.offset.wrapping_add(offset.to_u64())
+        if low { result.lo = f.new_varnode(lo, v.space, if big { next } else { v.offset }) }
+        if high { result.hi = f.new_varnode(hi, v.space, if big { v.offset } else { next }) }
+    }
+    result
+}
+
+fn Funcdata.split_copies(mut f: Funcdata, op: u32, src: SplitPair, dst: SplitPair, mut temps: Vec<u32>) {
+    let p = f.ops[op.to_u64()]
+    let hi = f.new_op(1, p.seq.pc)
+    let lo = f.new_op(1, p.seq.pc)
+    f.op_set_opcode(hi, CPUI_COPY)
+    f.op_set_opcode(lo, CPUI_COPY)
+    f.op_insert_after(lo, op)
+    f.op_insert_after(hi, op)
+    f.op_unset_input(op, 0)
+    if p.code == CPUI_PIECE { f.op_unset_input(op, 1) }
+    f.op_set_output(hi, dst.hi)
+    f.op_set_output(lo, dst.lo)
+    f.op_set_input(hi, src.hi, 0)
+    f.op_set_input(lo, src.lo, 0)
+    if p.code != CPUI_PIECE { temps.push(hi); temps.push(lo) }
+}
+
+fn Funcdata.split_memory(mut f: Funcdata, l: sleigh.Language, op: u32, pair: SplitPair, offset: u32) {
+    let p = f.ops[op.to_u64()]
+    let hi = f.new_op(p.n_ins, p.seq.pc)
+    let lo = f.new_op(p.n_ins, p.seq.pc)
+    let add = f.new_op(2, p.seq.pc)
+    let ptr = f.input(op, 1)
+    let v = f.vars[ptr.to_u64()]
+    f.op_set_opcode(hi, p.code)
+    f.op_set_opcode(lo, p.code)
+    f.op_set_opcode(add, CPUI_INT_ADD)
+    f.op_insert_after(lo, op)
+    f.op_insert_after(hi, op)
+    f.op_insert_after(add, op)
+    f.op_unset_input(op, 1)
+    let next = f.new_unique_out(v.size, add)
+    let delta = f.new_constant(v.size, offset.to_u64())
+    f.op_set_all_input(add, [ptr, delta])
+    if p.code == CPUI_STORE {
+        f.op_unset_input(op, 2)
+        f.op_set_input(hi, pair.hi, 2)
+        f.op_set_input(lo, pair.lo, 2)
+    } else {
+        f.op_set_output(hi, pair.hi)
+        f.op_set_output(lo, pair.lo)
+    }
+    let space = f.vars[f.input(op, 0).to_u64()]
+    let high_space = f.new_constant(space.size, space.offset)
+    let low_space = f.new_constant(space.size, space.offset)
+    f.op_set_input(hi, high_space, 0)
+    f.op_set_input(lo, low_space, 0)
+    if v.is_free() { ptr = f.new_storage(v.storage()) }
+    let big = if space.offset < l.spaces.len() { l.spaces[space.offset].big } else { l.big }
+    f.op_set_input(hi, if big { ptr } else { next }, 1)
+    f.op_set_input(lo, if big { next } else { ptr }, 1)
+}
+
+fn Funcdata.can_split_def(f: Funcdata, op: u32, offset: u32, big: bool, temp: bool) -> bool {
+    let p = f.ops[op.to_u64()]
+    let input = f.vars[f.input(op, 0).to_u64()]
+    match p.code {
+        1 => !temp && (input.is_constant() || input.space == f.unique_space ||
+            (f.split_record(input, offset) && input.is_free())),
+        2 => true,
+        17 => input.is_constant() || input.size == (if big { f.vars[p.out.to_u64()].size - offset } else { offset }),
+        62 => f.vars[f.input(op, if big { 0u32 } else { 1u32 }).to_u64()].size == offset,
+        _ => false,
+    }
+}
+
+fn Funcdata.can_split_read(f: Funcdata, op: u32, vn: u32, offset: u32, temp: bool) -> bool {
+    let p = f.ops[op.to_u64()]
+    if p.code == CPUI_STORE { return f.input(op, 2) == vn }
+    if p.out == NIL { return false }
+    let out = f.vars[p.out.to_u64()]
+    if p.code == CPUI_COPY {
+        return !temp && (out.space == f.unique_space || f.split_record(out, offset))
+    }
+    if p.code != CPUI_SUBPIECE { return false }
+    let skip = f.vars[f.input(op, 1).to_u64()].offset
+    let size = f.vars[vn.to_u64()].size
+    if skip == 0 { size - offset == out.size }
+    else { skip == (size - offset).to_u64() && out.size == offset }
+}
+
+fn Funcdata.split_def(mut f: Funcdata, l: sleigh.Language, vn: u32, offset: u32, big: bool, mut temps: Vec<u32>) -> SplitPair {
+    let v = f.vars[vn.to_u64()]
+    let op = v.def
+    let p = f.ops[op.to_u64()]
+    let arg = f.input(op, 0)
+    let dst = f.split_parts(vn, offset, v.size, big, true, true)
+    if p.code == CPUI_LOAD { f.split_memory(l, op, dst, offset); return dst }
+    let src = if p.code == CPUI_PIECE {
+        SplitPair { hi: arg, lo: f.input(op, 1) }
+    } else if p.code == CPUI_INT_ZEXT && !f.vars[arg.to_u64()].is_constant() {
+        let n = if big { offset } else { v.size - offset }
+        let zero = f.new_constant(n, 0)
+        SplitPair { hi: zero, lo: arg }
+    } else { f.split_parts(arg, offset, v.size, big, true, true) }
+    f.split_copies(op, src, dst, mut temps)
+    dst
+}
+
+fn Funcdata.split_read(mut f: Funcdata, l: sleigh.Language, op: u32, src: SplitPair, offset: u32, big: bool, mut temps: Vec<u32>) {
+    let p = f.ops[op.to_u64()]
+    if p.code == CPUI_SUBPIECE {
+        let low = f.vars[f.input(op, 1).to_u64()].offset == 0
+        f.op_set_opcode(op, CPUI_COPY)
+        f.op_remove_input(op, 1)
+        f.op_set_input(op, if low { src.lo } else { src.hi }, 0)
+        return
+    }
+    if p.code == CPUI_STORE { f.split_memory(l, op, src, offset) }
+    else {
+        let dst = f.split_parts(p.out, offset, f.vars[p.out.to_u64()].size, big, true, true)
+        f.split_copies(op, src, dst, mut temps)
+    }
+    f.op_destroy(op)
+}
+
+fn Funcdata.split_register(mut f: Funcdata, l: sleigh.Language, id: u32, offset: u32, mut temps: Vec<u32>) -> bool {
+    let v = f.vars[id.to_u64()]
+    let big = if v.space.to_u64() < l.spaces.len() { l.spaces[v.space.to_u64()].big } else { l.big }
+    if v.is_written() {
+        if !v.has_no_descend() || !f.can_split_def(v.def, offset, big, false) { return false }
+        let _ = f.split_def(l, id, offset, big, mut temps)
+        f.op_destroy(v.def)
+    } else {
+        if !v.is_free() { return false }
+        let op = f.lone_descend(id)
+        if op == NIL || !f.can_split_read(op, id, offset, false) { return false }
+        let sub = f.ops[op.to_u64()].code == CPUI_SUBPIECE
+        let low = sub && f.vars[f.input(op, 1).to_u64()].offset == 0
+        let src = f.split_parts(id, offset, v.size, big, !low, !sub || low)
+        f.split_read(l, op, src, offset, big, mut temps)
+    }
+    true
+}
+
+pub fn Funcdata.prefer_split(mut f: Funcdata, l: sleigh.Language) -> Vec<u32> fails { Unsupported } {
+    let temps: Vec<u32> = []
+    f.preferred_splits.sort_by(|a: PreferSplitRecord, b: PreferSplitRecord| -> Ordering {
+        a.loc.space.cmp(b.loc.space).then(b.loc.size.cmp(a.loc.size)).then(a.loc.offset.cmp(b.loc.offset))
+    })
+    for k in 0u64..f.preferred_splits.len() {
+        let rec = f.preferred_splits[k]
+        if rec.split_offset == 0 || rec.split_offset >= rec.loc.size { fail Unsupported.InvalidSpec }
+        loop {
+            let changed = false
+            for id in f.location_order() {
+                let v = f.vars[id.to_u64()]
+                if v.space != rec.loc.space || v.size != rec.loc.size || v.offset != rec.loc.offset { continue }
+                if f.split_register(l, id, rec.split_offset, mut temps) { changed = true; break }
+            }
+            if !changed { break }
+        }
+    }
+    temps
+}
+
+pub fn Funcdata.split_additional(mut f: Funcdata, l: sleigh.Language, temps: Vec<u32>) {
+    let candidates: Vec<u32> = []
+    for id in temps {
+        let p = f.ops[id.to_u64()]
+        if p.parent == NIL { continue }
+        let def = f.vars[f.input(id, 0).to_u64()].def
+        if def != NIL && f.ops[def.to_u64()].code == CPUI_SUBPIECE &&
+            f.vars[f.input(def, 0).to_u64()].space == f.unique_space { candidates.push(def) }
+        for op in f.descendants(p.out) {
+            let q = f.ops[op.to_u64()]
+            if q.code == CPUI_PIECE && f.vars[q.out.to_u64()].space == f.unique_space { candidates.push(op) }
+        }
+    }
+    let extra: Vec<u32> = []
+    let big = l.spaces[f.unique_space.to_u64()].big
+    for id in candidates {
+        let p = f.ops[id.to_u64()]
+        if p.parent == NIL { continue }
+        let vn = if p.code == CPUI_PIECE { p.out } else if p.code == CPUI_SUBPIECE { f.input(id, 0) } else { continue }
+        let v = f.vars[vn.to_u64()]
+        if v.def == NIL { continue }
+        let cut = if p.code == CPUI_PIECE { f.vars[f.input(id, 1).to_u64()].size }
+            else {
+                let skip = f.vars[f.input(id, 1).to_u64()].offset.to_u32()
+                if skip == 0 { f.vars[p.out.to_u64()].size } else { skip }
+            }
+        if cut == 0 || cut >= v.size { continue }
+        let off = if big { v.size - cut } else { cut }
+        if !f.can_split_def(v.def, off, big, true) { continue }
+        let uses = f.descendants(vn)
+        let ok = for op in uses { if !f.can_split_read(op, vn, off, true) { break false } } else { true }
+        if !ok { continue }
+        let pair = f.split_def(l, vn, off, big, mut extra)
+        for op in uses { f.split_read(l, op, pair, off, big, mut extra) }
+        f.op_destroy(v.def)
+    }
+}

@@ -1,0 +1,522 @@
+/// Ghidra database.cc, funcdata_varnode.cc and coreaction.cc. Function and global scopes.
+namespace dmerge
+
+@derive(Copy)
+pub struct AddressRange { pub space: u32, pub first: u64, pub last: u64 }
+
+pub struct SymbolEntry {
+    pub dynamic_vn: u32 = NIL
+    pub space: u32
+    pub offset: u64
+    pub size: u32
+    pub part: u32 = 0
+    pub uses: Vec<AddressRange> = []
+}
+
+pub struct Symbol {
+    pub symbol_id: u64 = 0
+    pub name: str = ""
+    pub type_id: u32 = NIL
+    pub flags: u32 = 0
+    pub category: u32 = NIL
+    pub index: u32 = 0
+    pub size_locked: bool = false
+    pub undefined: bool = true
+    pub global: bool = false
+    pub removed: bool = false
+    pub entries: Vec<SymbolEntry> = []
+}
+
+pub struct SpaceInfo {
+    pub name: str
+    pub capital: str
+    pub bytes: u32
+    pub word: u64
+}
+
+pub struct TypeInfo {
+    pub meta: u32
+    pub size: u32
+    pub align: u32
+    pub rank: u32
+    pub child: u32 = NIL
+    pub offset: u32 = 0
+    pub prefix: str
+    pub fields: Vec<(u32,u32)> = []
+}
+
+pub struct Recommendation {
+    pub symbol_id: u64 = 0
+    pub name: str
+    pub space: u32 = NIL
+    pub offset: u64 = 0
+    pub size: u32 = 0
+    pub pc: u64 = 0
+    pub tied: bool = false
+    pub vn: u32 = NIL
+    pub typ: u32 = NIL
+}
+
+@derive(Copy)
+pub struct JoinPiece { pub space: u32, pub offset: u64, pub size: u32 }
+
+pub struct ScopeLocal {
+    pub stack_info: SpaceInfo = SpaceInfo { name: "stack", capital: "Stack", bytes: 8, word: 1 }
+    pub joins: Vec<(u32,Vec<JoinPiece>)> = []
+    pub stripped: Vec<u32> = []
+    pub symbols: Vec<Symbol> = []
+    pub spaces: Vec<SpaceInfo> = []
+    pub registers: Vec<str> = []
+    pub types: Vec<TypeInfo> = []
+    pub unknown: Vec<u32> = [NIL]
+    pub stack: u32 = NIL
+    pub stack_input: u32 = NIL
+    pub negative: bool = true
+    pub min_param: u64 = 0
+    pub max_param: u64 = 0
+    pub alias_level: u32 = 0
+    pub window: Vec<AddressRange> = []
+    pub locals: Vec<AddressRange> = []
+    pub params: Vec<AddressRange> = []
+    pub recommendations: Vec<Recommendation> = []
+    pub call_names: Vec<Recommendation> = []
+    pub bad_jumps: Vec<u32> = []
+    pub guards: Vec<Guard> = []
+    pub alias: AliasChecker = AliasChecker {}
+    pub base: u32 = 1
+}
+
+fn ScopeLocal.space_info(s: ScopeLocal, space: u32) -> SpaceInfo {
+    if space == dcore.STACK_SPACE { s.stack_info.clone() }
+    else if space == dcore.JOIN_SPACE { SpaceInfo { name: "join", capital: "Join", bytes: 8, word: 1 } }
+    else { s.spaces[space.to_u64()].clone() }
+}
+
+fn in_range(ranges: Vec<AddressRange>, space: u32, off: u64, size: u32) -> bool {
+    for r in ranges {
+        if r.space == space && off >= r.first && off <= r.last && size != 0 && (size-1).to_u64() <= r.last-off { return true }
+    }
+    false
+}
+
+fn hex_text(n: u64, width: u64) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_hex(n,width,.Lower)
+    b.into_str_lossy()
+}
+
+fn ScopeLocal.taken(s: ScopeLocal, name: str, global: bool) -> bool {
+    for sym in s.symbols { if !sym.removed && sym.global == global && sym.name == name { return true } }
+    false
+}
+
+fn suffix(name: str, start: u64, radix: u32) -> u32 {
+    let n = 0u32
+    for i in start..name.len {
+        let c = name.byte(i)
+        let digit = if c >= 48 && c <= 57 { c-48 } else if c >= 97 && c <= 102 { c-87 } else { return NIL }
+        if digit.to_u32() >= radix { return NIL }
+        n = n*radix+digit.to_u32()
+    }
+    n
+}
+
+pub fn ScopeLocal.make_name_unique(s: ScopeLocal, name: str, global: bool) -> str {
+    if !s.taken(name,global) { return name.clone() }
+    let prefix = "${name}_"
+    let next = 0u32
+    for sym in s.symbols {
+        if sym.removed || sym.global != global || !sym.name.starts_with(prefix) { continue }
+        let n = if sym.name.len == prefix.len+2 { suffix(sym.name,prefix.len,10) }
+            else if sym.name.len == prefix.len+6 && sym.name.byte(prefix.len) == 120 { suffix(sym.name,prefix.len+1,10) }
+            else { NIL }
+        if n != NIL && n >= next { next = n+1 }
+    }
+    if next < 10 { return "${prefix}0$next" }
+    if next < 100 { return "$prefix$next" }
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("${prefix}x")
+    let digits = "$next"
+    for _ in digits.len..5 { bytes.push_byte(48) }
+    bytes.push_str(digits)
+    bytes.into_str_lossy()
+}
+
+fn ScopeLocal.undefined_name(s: ScopeLocal) -> str {
+    let next = 0u32
+    for sym in s.symbols {
+        if !sym.removed && !sym.global && sym.undefined && sym.name.len == 15 {
+            let n = suffix(sym.name,7,16)
+            if n != NIL && n >= next { next = n+1 }
+        }
+    }
+    let b = std.bytes.Bytes.new()
+    b.push_byte(36); b.push_byte(36); b.push_str("undef"); b.push_hex(next.to_u64(),8,.Lower)
+    b.into_str_lossy()
+}
+
+@overflow(wrap)
+fn signed_offset(off: u64, bytes: u32) -> i64 {
+    let shift = (8-bytes).to_u64()*8
+    (off << shift).to_i64() >> shift.to_i64()
+}
+
+@overflow(wrap)
+pub fn ScopeLocal.build_variable_name(mut s: ScopeLocal, space: u32, off: u64, typ: u32, flags: u32,
+    parameter: u32, reg: str, global: bool) -> str {
+    let prefix = if typ == NIL { "" } else { s.types[typ.to_u64()].prefix.clone() }
+    let local = (flags & (dcore.VN_ADDRTIED | dcore.VN_PERSIST)) == dcore.VN_ADDRTIED &&
+        space == s.stack && in_range(s.locals,space,off,1)
+    let text = if local {
+        let addr = signed_offset(off/s.space_info(space).word,s.space_info(space).bytes)
+        if s.negative { addr = -addr }
+        let letter = if addr <= 0 { addr = -addr; "X" } else if s.min_param < s.max_param &&
+            (if s.negative { off < s.min_param } else { off > s.max_param }) { "Y" } else { "" }
+        "$prefix${s.space_info(space).capital}${letter}_${hex_text(addr.to_u64(),0)}"
+    } else if (flags & dcore.VN_UNAFFECTED) != 0 {
+        if (flags & dcore.VN_RETURN_ADDRESS) != 0 { "unaff_retaddr" }
+        else if !reg.is_empty() { "unaff_$reg" } else { "unaff_${hex_text(off,8)}" }
+    } else if (flags & dcore.VN_PERSIST) != 0 && !reg.is_empty() { reg.clone() }
+    else if (flags & dcore.VN_INPUT) != 0 && (flags & dcore.VN_PERSIST) == 0 {
+        if parameter != NIL { "param_$parameter" } else if !reg.is_empty() { "in_$reg" }
+        else { "in_${s.space_info(space).name}_${hex_text(off,8)}" }
+    } else if (flags & (dcore.VN_ADDRTIED | dcore.VN_PERSIST)) != 0 {
+        "$prefix${s.space_info(space).capital}${hex_text(off/s.space_info(space).word,s.space_info(space).bytes.to_u64()*2)}"
+    } else if (flags & dcore.VN_INDIRECT_CREATION) != 0 {
+        if reg.is_empty() { "extraout_var" } else { "extraout_$reg" }
+    } else {
+        let first = "${prefix}Var${s.base}"
+        for _ in 0u32..11 {
+            let candidate = "${prefix}Var${s.base}"
+            s.base += 1
+            if !s.taken(candidate,global) { return candidate }
+        }
+        first
+    }
+    s.make_name_unique(text,global)
+}
+
+fn ScopeLocal.reg(s: ScopeLocal, v: u32) -> str {
+    if v.to_u64() < s.registers.len() { s.registers[v.to_u64()].clone() } else { "" }
+}
+
+pub fn ScopeLocal.build_default_name(mut s: ScopeLocal, f: dcore.Funcdata, m: Merge, id: u32, v: u32) -> str {
+    let i = id.to_u64()
+    let typ = s.symbols[i].type_id
+    let param = if s.symbols[i].category == 0 { s.symbols[i].index+1 } else { NIL }
+    let global = s.symbols[i].global
+    let off = 0u64
+    let space = NIL
+    let flags = 0u32
+    let reg = ""
+    if v != NIL && !f.vars[v.to_u64()].is_constant() {
+        let x = f.vars[v.to_u64()]
+        space = x.space; off = x.offset; flags = x.flags
+        if m.first_with(f,m.high(v),dcore.VN_INPUT) != NIL { flags |= dcore.VN_INPUT }
+        reg = s.reg(v)
+    } else if !s.symbols[i].entries.is_empty() {
+        space = s.symbols[i].entries[0].space
+        off = s.symbols[i].entries[0].offset
+        if s.symbols[i].entries[0].uses.is_empty() { flags |= dcore.VN_ADDRTIED }
+    }
+    if param != NIL { flags |= dcore.VN_INPUT }
+    s.build_variable_name(space,off,typ,flags,param,reg,global)
+}
+
+pub fn ScopeLocal.query(s: ScopeLocal, space: u32, offset: u64, code: u32, pc: u64) -> (u32,u32) {
+    let best = (NIL,NIL)
+    let size = NIL
+    for i in 0u64..s.symbols.len() {
+        if s.symbols[i].removed { continue }
+        for j in 0u64..s.symbols[i].entries.len() {
+            let e = s.symbols[i].entries[j]
+            if e.space != space || e.offset > offset || offset-e.offset >= e.size.to_u64() { continue }
+            if !e.uses.is_empty() && !in_range(e.uses,code,pc,1) { continue }
+            if e.size >= size { continue }
+            size = e.size
+            best = (i.to_u32(),j.to_u32())
+        }
+    }
+    best
+}
+
+pub fn ScopeLocal.add_symbol(mut s: ScopeLocal, name: str, typ: u32, global: bool, move entry: SymbolEntry) -> u32 {
+    let id = s.symbols.len().to_u32()
+    let undef = name.is_empty()
+    let text = if undef { s.undefined_name() } else { name.clone() }
+    let fl = if entry.uses.is_empty() { dcore.VN_ADDRTIED } else { 0u32 }
+    let base = if typ.to_u64() < s.stripped.len() { s.stripped[typ.to_u64()] } else { typ }
+    let symbol = Symbol { name: text, type_id: base, global: global, undefined: undef, flags: fl }
+    symbol.entries.push(move entry)
+    s.symbols.push(move symbol)
+    id
+}
+
+fn use_point(f: dcore.Funcdata, v: u32) -> u64 {
+    let x = f.vars[v.to_u64()]
+    if x.is_written() { f.ops[x.def.to_u64()].seq.pc } else { f.entry.wrapping_sub(1) }
+}
+
+fn ScopeLocal.link_symbol(mut s: ScopeLocal, f: dcore.Funcdata, mut m: Merge, v: u32) -> u32 fails { MergeError } {
+    let x = f.vars[v.to_u64()]
+    let h = m.high(v).to_u64()
+    if m.highs[h].symbol != NIL { return m.highs[h].symbol }
+    if (x.flags & dcore.VN_PROTO_PARTIAL) != 0 {
+        let root = piece_root(f,v,m.big)
+        let r = m.high(root)
+        if root == v {
+            for op in f.descendants(v) {
+                let p = f.ops[op.to_u64()]
+                if p.code != dcore.CPUI_PIECE { continue }
+                for pair in s.joins {
+                    if pair.0 != p.out { continue }
+                    for piece in pair.1 {
+                        if piece.space == x.space && piece.offset == x.offset && piece.size == x.size { root = p.out; r = m.high(root) }
+                    }
+                }
+            }
+        }
+        if root != v && m.highs[h].piece.group != NIL && m.highs[r.to_u64()].piece.group == m.highs[h].piece.group {
+            m.update(f,r)
+            let rep = m.highs[r.to_u64()].name_rep
+            let sym = s.link_symbol(f,mut m,rep)?
+            if sym != NIL {
+                let delta = std.num.max(m.highs[r.to_u64()].symbol_offset,0)-m.highs[r.to_u64()].piece.offset
+                if delta < 0 { fail MergeError.InvalidGroup }
+                m.groups[m.highs[h].piece.group.to_u64()].symbol_offset = delta
+                m.highs[h].symbol = sym
+                m.highs[h].symbol_offset = delta+m.highs[h].piece.offset
+                return sym
+            }
+        }
+    }
+    let pc = use_point(f,v)
+    let found = s.query(x.space,x.offset,f.code_space,pc)
+    let sym = found.0
+    if sym == NIL {
+        if (x.flags & dcore.VN_PERSIST) != 0 { return NIL }
+        let e = SymbolEntry { space: x.space, offset: x.offset, size: x.size }
+        if (x.flags & dcore.VN_ADDRTIED) == 0 { e.uses.push(AddressRange { space: f.code_space, first: pc, last: pc }) }
+        let t = m.highs[h].type_id
+        let typ = if t.to_u64() < m.stripped.len() { m.stripped[t.to_u64()] } else { t }
+        sym = s.add_symbol("",typ,false,move e)
+        for pair in s.joins {
+            if pair.0 != v { continue }
+            let part = 0u32
+            for i in 0u64..pair.1.len() {
+                let piece = pair.1[if m.big { i } else { pair.1.len()-1-i }]
+                let sub = SymbolEntry { space: piece.space, offset: piece.offset, size: piece.size, part: part }
+                if (x.flags & dcore.VN_ADDRTIED) == 0 { sub.uses.push(AddressRange { space: f.code_space, first: pc, last: pc }) }
+                s.symbols[sym.to_u64()].entries.push(move sub)
+                part += piece.size
+            }
+        }
+    } else {
+        let e = s.symbols[sym.to_u64()].entries[found.1.to_u64()]
+        if x.size != e.size || x.offset != e.offset { m.highs[h].symbol_offset = (x.offset-e.offset).to_i32()+e.part.to_i32() }
+    }
+    let piece = m.highs[h].piece
+    if (x.flags & dcore.VN_PROTO_PARTIAL) != 0 && piece.group != NIL {
+        m.highs[h].symbol_offset = piece.offset+m.groups[piece.group.to_u64()].symbol_offset
+    }
+    m.highs[h].symbol = sym
+    m.nodes[v.to_u64()].symbol = sym
+    sym
+}
+
+pub fn ScopeLocal.map_globals(mut s: ScopeLocal, f: dcore.Funcdata, mut m: Merge) fails { MergeError } {
+    let loc = f.location_order()
+    let i = 0u64
+    while i < loc.len() {
+        let v = loc[i]
+        let x = f.vars[v.to_u64()]
+        i += 1
+        if x.is_free() || (x.flags & dcore.VN_PERSIST) == 0 || m.nodes[v.to_u64()].entry != NIL { continue }
+        let inner: Vec<u32> = []
+        let largest = v
+        let end = x.offset.wrapping_add(x.size.to_u64())
+        while i < loc.len() {
+            let y = f.vars[loc[i].to_u64()]
+            if y.space != x.space || (y.flags & dcore.VN_PERSIST) == 0 || y.offset >= end { break }
+            if y.offset != x.offset && m.nodes[loc[i].to_u64()].entry == NIL { inner.push(loc[i]) }
+            end = y.offset.wrapping_add(y.size.to_u64())
+            if y.size > f.vars[largest.to_u64()].size { largest = loc[i] }
+            i += 1
+        }
+        let match_id = s.query(x.space,x.offset,NIL,0)
+        if match_id.0 != NIL {
+            let entry = s.symbols[match_id.0.to_u64()].entries[match_id.1.to_u64()]
+            if end > entry.offset.wrapping_add(entry.size.to_u64()) { s.cover_varnodes(f,mut m,match_id,inner) }
+            continue
+        }
+        let h = m.high(largest)
+        m.update(f,h)
+        let size = end.wrapping_sub(x.offset).to_u32()
+        let typ = m.highs[h.to_u64()].type_id
+        if f.vars[largest.to_u64()].offset != x.offset || f.vars[largest.to_u64()].size != size { typ = s.unknown_type(size)? }
+        let reg = s.reg(largest)
+        let name = s.build_variable_name(x.space,x.offset,typ,dcore.VN_ADDRTIED | dcore.VN_PERSIST,NIL,reg,true)
+        let _ = s.add_symbol(name,typ,true,SymbolEntry { space: x.space, offset: x.offset, size: size })
+    }
+}
+
+fn ScopeLocal.rename(mut s: ScopeLocal, id: u32, name: str) {
+    let text = s.make_name_unique(name,s.symbols[id.to_u64()].global)
+    s.symbols[id.to_u64()].name = move text
+    s.symbols[id.to_u64()].undefined = false
+}
+
+pub fn ScopeLocal.recover_name_recommendations(mut s: ScopeLocal, f: dcore.Funcdata, mut m: Merge) {
+    for i in 0u64..s.recommendations.len() {
+        let sym = NIL
+        let r = s.recommendations[i]
+        let target = r.vn
+        let dynamic = r.space == NIL
+        if dynamic {
+            if target == NIL || (f.vars[target.to_u64()].flags & dcore.VN_ANNOTATION) != 0 { continue }
+            sym = m.highs[m.high(target).to_u64()].symbol
+            if sym == NIL || s.symbols[sym.to_u64()].global { continue }
+        } else if r.tied {
+            let match_id = s.query(r.space,r.offset,NIL,0)
+            if match_id.0 != NIL && s.symbols[match_id.0.to_u64()].entries[match_id.1.to_u64()].offset == r.offset { sym = match_id.0 }
+        } else {
+            for j in 0u64..f.vars.len() {
+                let v = f.vars[j]
+                if v.gone || v.is_free() || v.size != r.size || v.space != r.space || v.offset != r.offset || use_point(f,j.to_u32()) != r.pc { continue }
+                if v.is_input() != (r.pc == f.entry.wrapping_sub(1)) { continue }
+                target = j.to_u32()
+                sym = m.highs[m.high(target).to_u64()].symbol
+                break
+            }
+        }
+        if sym == NIL || !s.symbols[sym.to_u64()].undefined { continue }
+        let k = sym.to_u64()
+        if !dynamic && ((s.symbols[k].flags & dcore.VN_ADDRTIED) != 0) != r.tied { continue }
+        let size = s.types[s.symbols[k].type_id.to_u64()].size
+        if !dynamic && !r.tied && size != r.size { continue }
+        let sid = r.symbol_id
+        let space = r.space
+        let off = r.offset
+        let pc = r.pc
+        let name = r.name.clone()
+        s.rename(sym,name)
+        s.symbols[k].flags |= dcore.VN_NAMELOCK
+        s.symbols[k].symbol_id = sid
+        if target == NIL { continue }
+        let unchanged = for e in s.symbols[k].entries {
+            if e.size == size { break e.space == space && e.offset == off && !e.uses.is_empty() && e.uses[0].first == pc }
+        } else { false }
+        if !unchanged {
+            let e = SymbolEntry { space: space, offset: off, size: size, dynamic_vn: if dynamic { target } else { NIL },
+                uses: [AddressRange { space: f.code_space, first: pc, last: pc }] }
+            s.symbols[k].entries.clear()
+            s.symbols[k].entries.push(move e)
+        }
+        m.nodes[target.to_u64()].symbol = sym
+        let h = m.high(target)
+        m.highs[h.to_u64()].symbol_offset = -1
+    }
+}
+
+pub fn ScopeLocal.name_vars(mut s: ScopeLocal, f: dcore.Funcdata, mut m: Merge) fails { MergeError } {
+    let todo: Vec<(u32,u32)> = []
+    for v in f.location_order() {
+        let x = f.vars[v.to_u64()]
+        if (x.flags & dcore.VN_SPACEBASE) != 0 && (x.is_input() || x.is_constant()) {
+            for op in f.descendants(v) {
+                if f.ops[op.to_u64()].code != dcore.CPUI_PTRSUB { continue }
+                let val = f.input(op,1)
+                let off = f.vars[val.to_u64()].offset
+                let space = if x.is_constant() { f.code_space } else { s.stack }
+                let found = s.query(space,off,NIL,0).0
+                if found != NIL {
+                    let h = m.high(val)
+                    m.highs[h.to_u64()].symbol = found
+                    if s.symbols[found.to_u64()].undefined { todo.push((found,val)) }
+                }
+            }
+        }
+        if x.is_free() { continue }
+        let h = m.high(v)
+        m.update(f,h)
+        if m.highs[h.to_u64()].name_rep != v || !m.has_name(f,h) { continue }
+        let id = s.link_symbol(f,mut m,v)?
+        if id == NIL { continue }
+        let k = id.to_u64()
+        if s.symbols[k].undefined && m.highs[h.to_u64()].symbol_offset < 0 { todo.push((id,v)) }
+        if s.symbols[k].size_locked && s.types[s.symbols[k].type_id.to_u64()].size == x.size { s.symbols[k].type_id = m.highs[h.to_u64()].type_id }
+        if (x.flags & dcore.VN_ADDRTIED) != 0 && !s.symbols[k].global {
+            let ty = s.exact_piece(s.symbols[k].type_id,std.num.max(0,m.highs[h.to_u64()].symbol_offset).to_u32(),x.size)
+            if ty != NIL && s.types[ty.to_u64()].meta != 15 {
+                m.highs[h.to_u64()].type_id = ty
+                m.highs[h.to_u64()].finalized = true
+            }
+        }
+    }
+    s.recover_name_recommendations(f,mut m)
+    let jumps = s.bad_jumps.clone()
+    for v in jumps {
+        if f.vars[v.to_u64()].is_free() { continue }
+        let id = m.highs[m.high(v).to_u64()].symbol
+        if id != NIL && !s.symbols[id.to_u64()].global && (s.symbols[id.to_u64()].flags & dcore.VN_NAMELOCK) == 0 { s.rename(id,"UNRECOVERED_JUMPTABLE") }
+    }
+    for item in todo {
+        let v = item.1
+        if f.vars[v.to_u64()].is_free() || f.vars[v.to_u64()].is_input() || !s.symbols[item.0.to_u64()].undefined { continue }
+        let h = m.high(v)
+        if m.highs[h.to_u64()].classes > 1 || m.first_with(f,h,dcore.VN_ADDRTIED) != NIL { continue }
+        let best = NIL
+        let text = ""
+        for rec in s.call_names {
+            if rec.name.is_empty() || rec.name.starts_with("param_") || s.types[rec.typ.to_u64()].size != f.vars[rec.vn.to_u64()].size { continue }
+            let cast = def_code(f,rec.vn) == dcore.CPUI_CAST && (f.vars[rec.vn.to_u64()].flags & dcore.VN_IMPLIED) != 0
+            let source = if cast { f.input(f.vars[rec.vn.to_u64()].def,0) } else { rec.vn }
+            if m.high(source) != h { continue }
+            if !text.is_empty() && (cast || (best != NIL && s.types[best.to_u64()].rank <= s.types[rec.typ.to_u64()].rank)) { continue }
+            text = rec.name.clone()
+            best = if cast { NIL } else { rec.typ }
+        }
+        if !text.is_empty() { s.rename(item.0,text) }
+    }
+    s.base = 1
+    for item in todo {
+        if !s.symbols[item.0.to_u64()].undefined { continue }
+        let text = s.build_default_name(f,m,item.0,item.1)
+        s.rename(item.0,text)
+    }
+    let ids: Vec<u32> = []
+    for i in 0u64..s.symbols.len() {
+        if !s.symbols[i].removed && s.symbols[i].undefined && !s.symbols[i].global { ids.push(i.to_u32()) }
+    }
+    ids.sort_by { a,b => s.symbols[a.to_u64()].name.cmp(s.symbols[b.to_u64()].name) }
+    for id in ids {
+        let text = s.build_default_name(f,m,id,NIL)
+        s.rename(id,text)
+    }
+}
+
+fn ScopeLocal.cover_varnodes(mut s: ScopeLocal, f: dcore.Funcdata, mut m: Merge, found: (u32,u32), list: Vec<u32>) {
+    let base = s.symbols[found.0.to_u64()].entries[found.1.to_u64()].offset
+    let prefix = s.symbols[found.0.to_u64()].name.clone()
+    let global = s.symbols[found.0.to_u64()].global
+    for i in 0u64..list.len() {
+        let v = list[i]
+        let x = f.vars[v.to_u64()]
+        if i+1 < list.len() && same_addr(x,f.vars[list[i+1].to_u64()]) { continue }
+        let pc = use_point(f,v)
+        let covered = for sym in s.symbols {
+            if sym.global != global || sym.removed { continue }
+            let hit = for e in sym.entries {
+                if e.space == x.space && e.offset <= x.offset && e.size >= x.size && x.offset-e.offset <= (e.size-x.size).to_u64() &&
+                    (e.uses.is_empty() || in_range(e.uses,f.code_space,pc,1)) { break true }
+            } else { false }
+            if hit { break true }
+        } else { false }
+        if covered { continue }
+        let entry = SymbolEntry { space: x.space, offset: x.offset, size: x.size }
+        if (x.flags & dcore.VN_ADDRTIED) == 0 { entry.uses.push(AddressRange { space: f.code_space, first: pc, last: pc }) }
+        let h = m.high(v)
+        m.update(f,h)
+        let _ = s.add_symbol("${prefix}_${x.offset-base}",m.highs[h.to_u64()].type_id,global,move entry)
+    }
+}

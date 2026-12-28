@@ -1,0 +1,258 @@
+/// JumpBasic address and label recovery and JumpTable normalization from jumptable.cc.
+namespace dcall
+
+pub const NO_SWITCH_LABEL: u64 = 0xBAD1ABE1BAD1ABE1
+
+@derive(Copy)
+pub struct JumpValue { pub value: u64, pub reversible: bool = true }
+
+@derive(Copy)
+pub struct JumpGuard { pub branch: u32, pub indirect_path: u32 }
+
+pub struct JumpModel {
+    pub normal: u32
+    pub path: Vec<u32>
+    pub values: Vec<JumpValue>
+    pub guards: Vec<JumpGuard> = []
+    pub max_add_sub: u32 = 1
+    pub max_extend: u32 = 1
+}
+
+pub struct SwitchState {
+    pub op: u32
+    pub addresses: Vec<u64> = []
+    pub labels: Vec<u64> = []
+    pub blocks_by_address: Vec<(u32, u32)> = []
+    pub default_block: u32 = dcore.NIL
+    pub folded_default: bool = false
+    pub consume: u64 = std.u64.MAX
+    pub guards: Vec<JumpGuard> = []
+}
+
+@derive(Copy, Eq)
+pub enum JumpError { EmptyTable, TooManyBranches, InvalidPath, MissingTarget, UnsupportedModel }
+
+@overflow(wrap)
+pub fn recover_jump_addresses(f: dcore.Funcdata, branch: u32, model: JumpModel, code_word_size: u64,
+    align_bits: u32, max_table: u64, read: fn(u32, u64, u32) -> Option<u64>) -> Vec<u64> fails { JumpError } {
+    if model.values.is_empty() { fail JumpError.EmptyTable }
+    if model.values.len() > max_table { fail JumpError.TooManyBranches }
+    let target = f.input(branch, 0)
+    let table: Vec<u64> = []
+    let values: Vec<Option<u64>> = std.Vec.filled(f.vars.len(), .None)
+    for candidate in model.values {
+        for i in 0u64..values.len() { values[i] = .None }
+        values[model.normal.to_u64()] = .Some(candidate.value)
+        for op in model.path {
+            let p = f.ops[op.to_u64()]
+            if p.out == dcore.NIL || p.n_ins == 0 || p.n_ins > 3 { fail JumpError.InvalidPath }
+            if p.out == model.normal { continue }
+            let arg: Vec<u64> = []
+            for slot in 0u32..p.n_ins {
+                let id = f.input(op, slot)
+                let v = f.vars[id.to_u64()]
+                if v.is_constant() { arg.push(v.offset) }
+                else if values[id.to_u64()] is .Some(n) { arg.push(n) }
+                else { fail JumpError.InvalidPath }
+            }
+            let out_size = f.vars[p.out.to_u64()].size
+            let in_size = f.vars[f.input(op, 0).to_u64()].size
+            let n = if p.code == dcore.CPUI_LOAD {
+                read(arg[0].to_u32(), arg[1], out_size)
+            } else {
+                sleigh.evaluate(p.code.to_u64(), out_size.to_u64(), in_size.to_u64(), arg[0],
+                    if arg.len() > 1 { arg[1] } else { 0 }, if arg.len() > 2 { arg[2] } else { 0 })
+            }
+            let .Some(result) = n else { fail JumpError.InvalidPath }
+            values[p.out.to_u64()] = .Some(result)
+        }
+        let raw = if target == model.normal { candidate.value }
+            else { values[target.to_u64()] ?? fail JumpError.InvalidPath }
+        let offset = raw * code_word_size
+        table.push((offset >> align_bits.to_u64()) << align_bits.to_u64())
+    }
+    move table
+}
+
+fn masked_switch_consume(f: dcore.Funcdata, node: u32) -> u64 {
+    let v = f.vars[node.to_u64()]
+    let mask = if v.nzmask > 0xffffffff { std.u64.MAX } else if v.nzmask > 0xffff { 0xffffffffu64 }
+        else if v.nzmask > 0xff { 0xffffu64 } else { 0xffu64 }
+    if mask >= dcore.calc_mask(v.size) && v.is_written() && f.ops[v.def.to_u64()].code == dcore.CPUI_INT_SEXT {
+        return dcore.calc_mask(f.vars[f.input(v.def, 0).to_u64()].size)
+    }
+    mask
+}
+
+fn find_switch_variable(f: dcore.Funcdata, branch: u32, model: JumpModel) -> (u32, Vec<(u32, u32)>) {
+    let in_model = std.Set.new<u32>()
+    for op in model.path { let _ = in_model.insert(op) }
+    let _ = in_model.insert(branch)
+    let node = model.normal
+    let edits: Vec<(u32, u32)> = []
+    let adds = 0u32
+    let extends = 0u32
+    for _ in 0u64..f.ops.len() {
+        let v = f.vars[node.to_u64()]
+        if !v.is_written() { break }
+        let flows = for op in f.descendants(node) {
+            if !in_model.contains(op) { break false }
+        } else { true }
+        if !flows { break }
+        let op = v.def
+        let p = f.ops[op.to_u64()]
+        let slot = 0u32
+        match p.code {
+            dcore.CPUI_INT_ADD | dcore.CPUI_INT_SUB => {
+                if adds == model.max_add_sub { break }
+                adds += 1
+                if f.vars[f.input(op, 0).to_u64()].is_constant() { slot = 1 }
+                if !f.vars[f.input(op, 1 - slot).to_u64()].is_constant() ||
+                    f.vars[f.input(op, slot).to_u64()].is_constant() { break }
+            }
+            dcore.CPUI_INT_ZEXT | dcore.CPUI_INT_SEXT => {
+                if extends == model.max_extend { break }
+                extends += 1
+            }
+            _ => { break }
+        }
+        edits.push((op, slot))
+        let _ = in_model.insert(op)
+        node = f.input(op, slot)
+    }
+    (node, move edits)
+}
+
+@overflow(wrap)
+fn invert_normalization(f: dcore.Funcdata, n: u64, edits: Vec<(u32, u32)>) -> Option<u64> {
+    let val = n
+    for (op, slot) in edits {
+        let size = f.vars[f.input(op, slot).to_u64()].size
+        let out = f.vars[f.ops[op.to_u64()].out.to_u64()].size
+        let mask = dcore.calc_mask(size)
+        let other = f.input(op, 1 - slot)
+        match f.ops[op.to_u64()].code {
+            dcore.CPUI_INT_ADD => { val = (val - f.vars[other.to_u64()].offset) & mask }
+            dcore.CPUI_INT_SUB => {
+                let constant = f.vars[other.to_u64()].offset
+                val = (if slot == 0 { val + constant } else { constant - val }) & mask
+            }
+            dcore.CPUI_INT_ZEXT | dcore.CPUI_INT_SEXT => {
+                let trunc = val & mask
+                let extended = sleigh.evaluate(f.ops[op.to_u64()].code.to_u64(), out.to_u64(), size.to_u64(), trunc, 0, 0)
+                if extended != .Some(val) { return .None }
+                val = trunc
+            }
+            _ => { return .None }
+        }
+    }
+    .Some(val)
+}
+
+fn index_switch_blocks(f: dcore.Funcdata, mut table: SwitchState) fails { JumpError } {
+    let block = f.ops[table.op.to_u64()].parent
+    let succ = f.blocks[block.to_u64()].succ
+    let counts = std.Vec.filled(succ.len(), 0u32)
+    for i in 0u64..table.addresses.len() {
+        let address = table.addresses[i]
+        let slot = for j in 0u64..succ.len() {
+            let target = f.blocks[succ[j].to_u64()]
+            if target.start <= address && address <= target.stop { break j }
+        } else { fail JumpError.MissingTarget }
+        table.blocks_by_address.push((slot.to_u32(), i.to_u32()))
+        counts[slot] += 1
+    }
+    table.blocks_by_address.sort()
+    let best = 1u32
+    for i in 0u64..counts.len() {
+        if counts[i] > best { best = counts[i]; table.default_block = i.to_u32() }
+    }
+}
+
+fn can_fold_guard(f: dcore.Funcdata, block: u32) -> bool {
+    let id = f.blocks[block.to_u64()].first
+    while id != dcore.NIL {
+        let p = f.ops[id.to_u64()]
+        id = p.next
+        if (p.flags & (dcore.OP_MARKER | dcore.OP_BRANCH)) != 0 { continue }
+        if p.code == dcore.CPUI_COPY || p.code == dcore.CPUI_SUBPIECE { continue }
+        if (p.flags & dcore.OP_CALL) != 0 || p.code == dcore.CPUI_STORE || p.code == dcore.CPUI_NEW ||
+            p.out == dcore.NIL || (f.vars[p.out.to_u64()].flags & dcore.VN_ADDRTIED) != 0 { return false }
+        for use in f.descendants(p.out) { if f.ops[use.to_u64()].parent != block { return false } }
+    }
+    true
+}
+
+pub fn action_switch_norm(mut f: dcore.Funcdata, mut table: SwitchState, model: JumpModel,
+    mut invalidate_structure: bool, mut warnings: Vec<PrototypeWarning>) -> u32 fails { JumpError } {
+    if table.addresses.is_empty() { fail JumpError.EmptyTable }
+    let count = 0u32
+    if table.labels.is_empty() {
+        if table.blocks_by_address.is_empty() { index_switch_blocks(f, mut table)? }
+        let (switch, edits) = find_switch_variable(f, table.op, model)
+        for i in 0u64..table.addresses.len() {
+            if i >= model.values.len() {
+                warnings.push(PrototypeWarning { address: .Some(table.addresses[i]), message: "Bad switch case" })
+                table.labels.push(NO_SWITCH_LABEL)
+                continue
+            }
+            let value = model.values[i]
+            if value.reversible {
+                if invert_normalization(f, value.value, edits) is .Some(label) { table.labels.push(label) }
+                else {
+                    warnings.push(PrototypeWarning { address: .Some(table.addresses[i]), message: "Calculation of case label failed" })
+                    table.labels.push(NO_SWITCH_LABEL)
+                }
+            } else { table.labels.push(NO_SWITCH_LABEL) }
+        }
+        f.op_set_input(table.op, switch, 0)
+        table.consume = masked_switch_consume(f, switch)
+        table.guards = model.guards.slice(0, model.guards.len())
+        count += 1
+    }
+    let switch_block = f.ops[table.op.to_u64()].parent
+    for i in 0u64..table.guards.len() {
+        let guard = table.guards[i]
+        if guard.branch == dcore.NIL { continue }
+        let branch = f.ops[guard.branch.to_u64()]
+        if branch.parent == dcore.NIL { table.guards[i].branch = dcore.NIL; continue }
+        let parent = branch.parent.to_u64()
+        let slot = guard.indirect_path.to_u64()
+        if f.blocks[parent].succ.len() != 2 || f.blocks[parent].succ[slot] != switch_block { continue }
+        let target = f.blocks[parent].succ[1 - slot]
+        let position = for j in 0u64..f.blocks[switch_block.to_u64()].succ.len() {
+            if f.blocks[switch_block.to_u64()].succ[j] == target { break j.to_u32() }
+        } else { dcore.NIL }
+        if table.folded_default && table.default_block != position { continue }
+        if !can_fold_guard(f, switch_block) { continue }
+        if position == dcore.NIL {
+            let block = f.blocks[target.to_u64()]
+            let edge = for j in 0u64..block.pred.len() {
+                if block.pred[j].to_u64() == parent { break j }
+            } else { fail JumpError.InvalidPath }
+            let keep = f.blocks[parent].succ[slot]
+            f.blocks[parent].succ = [keep]
+            f.blocks[target.to_u64()].pred[edge] = switch_block
+            table.default_block = f.blocks[switch_block.to_u64()].succ.len().to_u32()
+            f.blocks[switch_block.to_u64()].succ.push(target)
+            table.blocks_by_address.push((table.default_block, table.addresses.len().to_u32()))
+            table.addresses.push(f.blocks[target.to_u64()].start)
+            table.labels.push(NO_SWITCH_LABEL)
+            f.op_remove_input(guard.branch, 1)
+            f.op_set_opcode(guard.branch, dcore.CPUI_BRANCH)
+            f.dominators()
+        } else {
+            let flip = (branch.flags & dcore.OP_BOOLEAN_FLIP) != 0
+            let forced = if (slot == 0) != flip { 0u64 } else { 1u64 }
+            let size = f.vars[f.input(guard.branch, 0).to_u64()].size
+            let constant = f.new_constant(size, forced)
+            f.op_set_input(guard.branch, constant, 1)
+            table.default_block = position
+        }
+        table.folded_default = true
+        table.guards[i].branch = dcore.NIL
+        invalidate_structure = true
+        count += 1
+    }
+    count
+}

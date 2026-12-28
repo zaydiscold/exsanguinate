@@ -75,3 +75,15 @@ pub fn oppool1(names: [str], find: fn(str) -> Option<drules.Rule>) -> Result<dru
     }
     .Ok(move pool)
 }
+
+/// The second pool in coreaction.cc, before type recovery starts.
+pub fn oppool2(find: fn(str) -> Option<drules.Rule>) -> Result<drules.Action, str> {
+    let action = drules.Action.new(.Pool, drules.REPEAT)
+    for name in ["RulePushPtr", "RuleStructOffset0", "RulePtrArith", "RuleLoadVarnode", "RuleStoreVarnode"] {
+        match find(name) {
+            .Some(rule) => action.pool.add_rule(move rule),
+            .None => return .Err(name.clone()),
+        }
+    }
+    .Ok(move action)
+}

@@ -1,0 +1,71 @@
+/// Branch inversion and expression counting from block.cc and funcdata_op.cc.
+namespace dpool
+
+fn conditional(mut f: dcore.Funcdata, comparison: u8) {
+    for i in 0u64..3 { let _ = f.new_block(i, i) }
+    f.add_edge(0, 1)
+    f.add_edge(0, 2)
+    let cmp = f.new_op(2, 0)
+    f.op_set_opcode(cmp, comparison)
+    let x = f.new_varnode(4, f.unique_space, 12)
+    let y = f.new_constant(4, 11)
+    let input = f.set_input_varnode(x)
+    f.op_set_input(cmp, y, 0)
+    f.op_set_input(cmp, input, 1)
+    let test_vn = f.new_unique_out(1, cmp)
+    f.op_insert_end(cmp, 0)
+    let branch = f.new_op(2, 0)
+    let destination = f.new_varnode(8, 1, 2)
+    f.op_set_opcode(branch, 5)
+    f.op_set_input(branch, destination, 0)
+    f.op_set_input(branch, test_vn, 1)
+    f.op_insert_end(branch, 0)
+    f.dominators()
+}
+
+test "normalization prefers equality and leaves a comparison with two uses alone" {
+    let state = State.new()
+    let f = dcore.Funcdata.new(0, 1, 2)
+    conditional(mut f, 12)
+    let changes = try { state.normalize_branches(mut f)? } catch { err => { assert err == dblocks.Error.BadCondition; 99u32 } }
+    assert changes == 1 && f.ops[0].code == 11
+    assert (f.ops[1].flags & dcore.OP_FALLTHRU_TRUE) != 0
+    assert (f.ops[1].flags & dcore.OP_BOOLEAN_FLIP) == 0
+    assert f.blocks[0].succ[0] == 2 && f.blocks[0].succ[1] == 1
+    f.op_set_opcode(0, 12)
+    let use = f.new_op(1, 1)
+    f.op_set_opcode(use, 1)
+    let src = f.ops[0].out
+    f.op_set_input(use, src, 0)
+    let _ = f.new_unique_out(1, use)
+    f.op_insert_end(use, 1)
+    let hooks = Branches.new(f, 2, true)
+    assert hooks.preference[0] == 2
+}
+
+test "less-than inversion exchanges inputs and simplifies the resulting less-or-equal" {
+    let f = dcore.Funcdata.new(0, 1, 2)
+    conditional(mut f, 15)
+    let ops: Vec<u32> = []
+    assert flip_test(f, 1, mut ops) == 0
+    assert ops.len() == 1 && ops[0] == 0
+    flip_op(mut f, 0)
+    assert f.ops[0].code == 15
+    assert f.vars[f.input(0, 0).to_u64()].is_input()
+    assert f.vars[f.input(0, 1).to_u64()].offset == 12
+}
+
+test "the complexity limit counts explicit statements and skips marker operations" {
+    let f = dcore.Funcdata.new(0, 1, 2)
+    conditional(mut f, 11)
+    assert !complex(f, 0, 1)
+    for i in 0u32..2 {
+        let id = f.new_op(1, 0)
+        f.op_set_opcode(id, 1)
+        let _ = f.new_unique_out(1, id)
+        let src = f.new_constant(1, 0)
+        f.op_set_input(id, src, 0)
+        f.op_insert_before(id, 1)
+        assert complex(f, 0, 1) == (i == 1)
+    }
+}

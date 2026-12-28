@@ -1,0 +1,147 @@
+/// ActionVarnodeProps and property rewrites from coreaction.cc and funcdata_varnode.cc.
+namespace dcall
+
+@derive(Copy)
+pub struct VolatileOps {
+    pub read: u64
+    pub write: u64
+    pub preserve_reads: bool = false
+}
+
+fn constant_or_readonly(f: dcore.Funcdata, id: u32) -> bool {
+    (f.vars[id.to_u64()].flags & (dcore.VN_CONSTANT | dcore.VN_READONLY)) != 0
+}
+
+fn hold_load(f: dcore.Funcdata, v: dcore.Varnode) -> bool {
+    if !v.is_written() || f.ops[v.def.to_u64()].code != dcore.CPUI_LOAD { return false }
+    let ptr = f.input(v.def, 1)
+    if constant_or_readonly(f, ptr) { return true }
+    let node = f.vars[ptr.to_u64()]
+    node.is_written() && f.ops[node.def.to_u64()].code == dcore.CPUI_COPY &&
+        constant_or_readonly(f, f.input(node.def, 0))
+}
+
+fn fill_readonly(mut f: dcore.Funcdata, id: u32, types: Vec<ParamType>,
+    mut updates: Vec<NodeTypeUpdate>, mut warnings: Vec<PrototypeWarning>,
+    read: fn(sleigh.Var) -> Option<u64>) -> bool {
+    let v = f.vars[id.to_u64()]
+    if v.is_written() {
+        let p = f.ops[v.def.to_u64()]
+        f.ops[v.def.to_u64()].addl |= dcore.OA_WARNING
+        if (p.flags & dcore.OP_MARKER) == 0 && (p.addl & dcore.OA_WARNING) == 0 &&
+            ((v.flags & dcore.VN_ADDRFORCE) == 0 || !v.has_no_descend()) {
+            warnings.push(PrototypeWarning { address: .Some(p.seq.pc),
+                message: "Read-only address (${v.space},${v.offset}) is written" })
+        }
+        return false
+    }
+    if v.size > 8 { return false }
+    let .Some(value) = read(var_storage(v)) else {
+        f.vars[id.to_u64()].flags &= ~dcore.VN_READONLY
+        return true
+    }
+    let changed = false
+    for op in f.descendants(id) {
+        let p = f.ops[op.to_u64()]
+        let slot = f.get_slot(op, id)
+        if slot == dcore.NIL { continue }
+        if (p.flags & dcore.OP_MARKER) != 0 {
+            if p.code != dcore.CPUI_INDIRECT || slot != 0 { continue }
+            let out = f.vars[p.out.to_u64()]
+            if out.space == v.space && out.offset == v.offset { continue }
+            f.op_remove_input(op, 1)
+            f.op_set_opcode(op, dcore.CPUI_COPY)
+        }
+        let constant = f.new_constant(v.size, value)
+        if (v.flags & dcore.VN_TYPELOCK) != 0 {
+            f.vars[constant.to_u64()].flags |= dcore.VN_TYPELOCK
+            if id.to_u64() < types.len() { updates.push(NodeTypeUpdate { node: constant, datatype: types[id.to_u64()] }) }
+        }
+        f.op_set_input(op, constant, slot)
+        changed = true
+    }
+    changed
+}
+
+fn replace_volatile(mut f: dcore.Funcdata, id: u32, userops: VolatileOps) -> bool fails { ActionError } {
+    let v = f.vars[id.to_u64()]
+    let op = dcore.NIL
+    if v.is_written() {
+        if !v.has_no_descend() { fail ActionError.InvalidVolatile }
+        op = f.new_op(3, f.ops[v.def.to_u64()].seq.pc)
+        f.op_set_opcode(op, dcore.CPUI_CALLOTHER)
+        let user = f.new_constant(4, userops.write)
+        let loc = f.new_storage(var_storage(v))
+        f.vars[loc.to_u64()].flags |= dcore.VN_ANNOTATION | dcore.VN_VOLATIL
+        let temp = f.new_unique(v.size)
+        f.op_set_output(v.def, temp)
+        f.op_set_all_input(op, [user, loc, temp])
+        f.op_insert_after(op, v.def)
+    } else {
+        if v.has_no_descend() { return false }
+        let read = f.lone_descend(id)
+        if read == dcore.NIL { fail ActionError.InvalidVolatile }
+        op = f.new_op(2, f.ops[read.to_u64()].seq.pc)
+        f.op_set_opcode(op, dcore.CPUI_CALLOTHER)
+        let temp = f.new_unique_out(v.size, op)
+        let user = f.new_constant(4, userops.read)
+        let loc = f.new_storage(var_storage(v))
+        f.vars[loc.to_u64()].flags |= dcore.VN_ANNOTATION | dcore.VN_VOLATIL
+        f.op_set_all_input(op, [user, loc])
+        f.op_set_input(read, temp, f.get_slot(read, id))
+        f.op_insert_before(op, read)
+        if userops.preserve_reads { f.ops[op.to_u64()].addl |= dcore.OA_HOLD_OUTPUT }
+    }
+    if (v.flags & dcore.VN_TYPELOCK) != 0 { f.ops[op.to_u64()].addl |= dcore.OA_SPECIAL_PROP }
+    true
+}
+
+fn replace_zero(mut f: dcore.Funcdata, id: u32) {
+    let v = f.vars[id.to_u64()]
+    let copy = dcore.NIL
+    for op in f.descendants(id) {
+        let slot = f.get_slot(op, id)
+        if slot == dcore.NIL { continue }
+        let constant = if (f.ops[op.to_u64()].flags & dcore.OP_MARKER) == 0 { f.new_constant(v.size, 0) } else {
+            if copy == dcore.NIL {
+                let pc = if v.is_written() { f.ops[v.def.to_u64()].seq.pc } else { f.blocks[0].start }
+                copy = f.new_op(1, pc)
+                f.op_set_opcode(copy, dcore.CPUI_COPY)
+                let _ = f.new_unique_out(v.size, copy)
+                let zero = f.new_constant(v.size, 0)
+                f.op_set_input(copy, zero, 0)
+                if v.is_written() { f.op_insert_after(copy, v.def) } else { f.op_insert_begin(copy, 0) }
+            }
+            f.ops[copy.to_u64()].out
+        }
+        f.op_set_input(op, constant, slot)
+    }
+}
+
+pub fn action_varnode_props(mut f: dcore.Funcdata, readonly_propagate: bool, userops: VolatileOps,
+    types: Vec<ParamType>, mut updates: Vec<NodeTypeUpdate>, mut warnings: Vec<PrototypeWarning>,
+    read: fn(sleigh.Var) -> Option<u64>) -> u32 fails { ActionError } {
+    let count = 0u32
+    for id in f.location_order() {
+        let v = f.vars[id.to_u64()]
+        if (v.flags & dcore.VN_ANNOTATION) != 0 { continue }
+        if (v.flags & dcore.VN_AUTOLIVE_HOLD) != 0 {
+            if f.heritage_pass > 0 && !hold_load(f, v) {
+                f.vars[id.to_u64()].flags &= ~dcore.VN_AUTOLIVE_HOLD
+                count += 1
+            }
+        } else if (v.flags & (dcore.VN_READONLY | dcore.VN_VOLATIL)) != 0 {
+            if readonly_propagate && (v.flags & dcore.VN_READONLY) != 0 {
+                if fill_readonly(mut f, id, types, mut updates, mut warnings, read) { count += 1 }
+            } else if (v.flags & dcore.VN_VOLATIL) != 0 && replace_volatile(mut f, id, userops)? { count += 1 }
+        } else if (v.nzmask & v.consume) == 0 && v.size <= 8 && !v.is_constant() && !v.has_no_descend() {
+            if v.is_written() && f.ops[v.def.to_u64()].code == dcore.CPUI_COPY {
+                let src = f.vars[f.input(v.def, 0).to_u64()]
+                if src.is_constant() && src.offset == 0 { continue }
+            }
+            replace_zero(mut f, id)
+            count += 1
+        }
+    }
+    count
+}

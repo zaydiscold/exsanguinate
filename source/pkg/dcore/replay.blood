@@ -281,14 +281,59 @@ fn replay_state(f: Funcdata, mut out: std.bytes.Bytes) {
     }
 }
 
+fn replay_values(mut r: ReplayReader, f: Funcdata, full: bool, mut out: std.bytes.Bytes) fails { Unsupported } {
+    let ids = r.ids()?
+    let sinks: Vec<u32> = []
+    for id in ids { sinks.push(f.input(id, 1)) }
+    let sp = for i in 0u64..f.vars.len() {
+        let v = f.vars[i]
+        if v.is_input() && v.space == f.stack_pointer.space && v.size == f.stack_pointer.size &&
+            v.offset == f.stack_pointer.offset { break i.to_u32() }
+    } else { NIL }
+    let solver = ValueSetSolver.establish(f, sinks, ids, sp, false)
+    solver.solve(f, 10000, Widener.None)
+    if full { solver.solve(f, 10000, Widener.Full) }
+    out.push_str("V")
+    small_field(mut out, solver.iterations)
+    for op in ids {
+        let v = solver.read(f, op) ?? fail Unsupported.MalformedOp
+        out.push_str(" R")
+        small_field(mut out, op)
+        field(mut out, f.ops[op.to_u64()].code.to_u64())
+        field(mut out, if v.relative { 1u64 } else { 0u64 })
+        field(mut out, if v.left_stable { 1u64 } else { 0u64 })
+        field(mut out, if v.right_stable { 1u64 } else { 0u64 })
+        field(mut out, if v.range.empty { 1u64 } else { 0u64 })
+        if !v.range.empty {
+            field(mut out, v.range.left)
+            field(mut out, v.range.right)
+            field(mut out, v.range.step)
+            field(mut out, v.range.mask)
+        }
+    }
+}
+
 fn replay_line(line: str, l: sleigh.Language, mut out: std.bytes.Bytes) fails { Unsupported } {
     let r = ReplayReader { fields: line.split(" ") }
     let f = Funcdata.new(r.word()?, r.id()?, r.id()?)
     f.big = l.big
     let next = r.metadata(mut f)?
     r.graph(mut f, next)?
+    let action = r.fields[0].clone()
+    if action == "partial" || action == "full" {
+        replay_values(mut r, f, action == "full", mut out)?
+        if r.at != r.fields.len() { fail Unsupported.InvalidSpec }
+        return
+    }
+    if action == "split" || action == "additional" {
+        let n = r.word()?
+        for _ in 0u64..n { f.preferred_splits.push(PreferSplitRecord { loc: r.loc()?, split_offset: r.id()? }) }
+        let temps = r.ids()?
+        if action == "split" { let _ = f.prefer_split(l)? } else { f.split_additional(l, temps) }
+    }
     if r.at != r.fields.len() { fail Unsupported.InvalidSpec }
-    match r.fields[0] {
+    match action {
+        "split" | "additional" => {},
         "heritage" => action_heritage(mut f, l)?,
         "deadcode" => action_dead_code(mut f, l),
         _ => fail Unsupported.InvalidSpec,

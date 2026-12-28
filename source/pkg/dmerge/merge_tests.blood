@@ -1,0 +1,105 @@
+/// Local invariants independent of the differential judge.
+namespace dmerge
+
+test "unique names track gaps and switch to five digits" {
+    let s = ScopeLocal {}
+    s.symbols.push(Symbol { name: "value", global: true })
+    assert s.make_name_unique("value",false) == "value"
+    s.symbols.push(Symbol { name: "value" })
+    assert s.make_name_unique("value",false) == "value_00"
+    s.symbols.push(Symbol { name: "value_99" })
+    assert s.make_name_unique("value",false) == "value_x00100"
+    s.symbols.push(Symbol { name: "value_x00125" })
+    assert s.make_name_unique("value",false) == "value_x00126"
+}
+
+test "load interned types, create a stack array and export the new type" {
+    let types = dtypes.TypeFactory.new(dtypes.DataOrganization {})
+    let word = types.get_base_named(4,.Int,"int")?
+    let ptr = types.get_type_pointer(8,word,1)?
+    let s = ScopeLocal {}
+    s.load_types(mut types)?
+    assert s.types[ptr.to_u64()].prefix == "pi"
+    let array = s.array_type(word,4)
+    assert s.exact_piece(array,8,4) == word
+    let ids = s.intern_arrays(mut types)?
+    assert types.get(ids[array.to_u64()]).size == 16
+}
+
+test "stack flags can lose address ties and gain alias protection" {
+    let f = dcore.Funcdata.new(0,1,2)
+    let a = f.new_varnode(4,dcore.STACK_SPACE,48)
+    let v = f.set_input_varnode(a)
+    f.vars[v.to_u64()].flags |= dcore.VN_ADDRFORCE | dcore.VN_ADDRTIED | dcore.VN_MAPPED
+    let s = ScopeLocal { stack: dcore.STACK_SPACE, min_param: 0, max_param: 12 }
+    let m = Merge {}
+    m.assign_high(f)
+    assert s.sync_varnodes(mut f,mut m,true)
+    assert (f.vars[v.to_u64()].flags & (dcore.VN_ADDRTIED | dcore.VN_ADDRFORCE | dcore.VN_MAPPED)) == 0
+    assert (f.vars[v.to_u64()].flags & dcore.VN_NOLOCALALIAS) != 0
+    assert !s.sync_varnodes(mut f,mut m,true)
+}
+
+test "high stack discovery uses the resolved type and handles native stack space" {
+    let types = dtypes.TypeFactory.new(dtypes.DataOrganization {})
+    let word = types.get_base_named(4,.Int,"int")?
+    let s = ScopeLocal { stack: dcore.STACK_SPACE }
+    s.load_types(mut types)?
+    let frame = AddressRange { space: dcore.STACK_SPACE, first: std.u64.MAX-127, last: std.u64.MAX }
+    s.window.push(frame); s.locals.push(frame)
+    let f = dcore.Funcdata.new(0,1,2)
+    let b = f.new_block(0,4)
+    let op = f.new_op(1,0)
+    f.op_set_opcode(op,dcore.CPUI_COPY)
+    let c = f.new_constant(4,1)
+    f.op_set_input(op,c,0)
+    let v = f.new_varnode_out(4,dcore.STACK_SPACE,std.u64.MAX-15,op)
+    f.op_insert_end(op,b)
+    f.vars[v.to_u64()].flags &= ~dcore.VN_MAPPED
+    let m = Merge.new(f,types,[word,word])?
+    m.assign_high(f)
+    let pass = RestructurePass { aliases: false, types: false, jumps: false }
+    assert s.action_restructure_high(mut f,mut m,pass)?
+    assert (f.vars[v.to_u64()].flags & dcore.VN_MAPPED) != 0
+    assert !s.action_restructure_high(mut f,mut m,pass)?
+    let sym = s.query(s.stack,std.u64.MAX-15,NIL,0)
+    assert sym.0 != NIL
+    assert s.symbols[sym.0.to_u64()].type_id == word
+    assert s.build_variable_name(s.stack,f.vars[v.to_u64()].offset,word,dcore.VN_ADDRTIED,NIL,"",false) == "iStack_10"
+}
+
+test "piece groups expand, dirty and reject merging siblings" {
+    let f = dcore.Funcdata.new(0,1,2)
+    let lo = f.new_unique(4)
+    let hi = f.new_unique(4)
+    let root = f.new_unique(8)
+    let m = Merge {}
+    m.assign_high(f)
+    m.group_with(lo,0,root)?
+    m.group_with(hi,4,root)?
+    assert m.groups[0].size == 8
+    assert m.groups[0].pieces.len() == 3
+    m.update_cover(f,root)
+    assert (m.highs[root.to_u64()].dirty & EXTENDED) == 0
+    m.invalidate(lo)
+    assert (m.highs[root.to_u64()].dirty & EXTENDED) != 0
+    assert !m.merge_test_required(f,hi,lo)
+}
+
+test "static symbol maps honor their use points" {
+    let f = dcore.Funcdata.new(12,1,2)
+    let b = f.new_block(12,24)
+    let ids: Vec<u32> = []
+    for pc in [12u64,20u64] {
+        let op = f.new_op(1,pc)
+        f.op_set_opcode(op,dcore.CPUI_COPY)
+        let c = f.new_constant(4,3)
+        f.op_set_input(op,c,0)
+        ids.push(f.new_varnode_out(4,3,0,op))
+        f.op_insert_end(op,b)
+    }
+    let e = SymbolEntry { space: 3, offset: 0, size: 4, uses: [AddressRange { space: 1, first: 20, last: 20 }] }
+    let linked: Vec<u32> = []
+    e.linked(f,mut linked)
+    assert linked == [ids[1]]
+}

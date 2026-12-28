@@ -1,6 +1,7 @@
 // Ghidra action.cc, variable.cc and merge.cc. Snapshot the live objects around apply().
 #include "coreaction.hh"
 #include "funcdata.hh"
+#include "dynamic.hh"
 #include "libdecomp.hh"
 #include <memory>
 #include <sstream>
@@ -28,9 +29,16 @@ struct Snapshot {
   map<Symbol*,unsigned> syms;
   map<SymbolEntry*,unsigned> entries;
   map<VariableGroup*,unsigned> groups;
-  unsigned var(Varnode *v) { return indexOf(vs,v); }
+  uintm nextTime=0;
+  unsigned nextVar=0, varBase=0, opBase=0;
+  bool captured=false;
+  unsigned var(Varnode *v) {
+    if(captured && v && v->getCreateIndex()>=nextVar) return varBase+v->getCreateIndex()-nextVar;
+    return indexOf(vs,v);
+  }
   unsigned op(const PcodeOp *p) {
     if ((uintptr_t)p <= 2) return nil-(uintptr_t)p;
+    if(captured && p->getTime()>=nextTime) return opBase+p->getTime()-nextTime;
     return indexOf(os,p);
   }
   unsigned type(Datatype *t) { return indexOf(ts,t); }
@@ -40,12 +48,179 @@ struct Snapshot {
     for(auto v:all) var(v);
     return all;
   }
+  static void stringIn(ostream &s,const string &str) {
+    s<<' '<<str.size();
+    for(unsigned char c:str) s<<' '<<unsigned(c);
+  }
+  static void stringOut(ostream &s,const string &str) {
+    for(unsigned char c:str) s<<hex<<setw(2)<<setfill('0')<<int(c);
+    s<<dec;
+  }
+  static void ranges(ostream &s,const RangeList &list) {
+    s<<' '<<distance(list.begin(),list.end());
+    for(auto &r:list) s<<' '<<r.getSpace()->getIndex()<<' '<<r.getFirst()<<' '<<r.getLast();
+  }
+  static vector<Symbol*> symbols(Funcdata &fd) {
+    vector<Symbol*> all;
+    vector<Scope*> scopes{fd.getScopeLocal(),fd.getArch()->symboltab->getGlobalScope()};
+    for(size_t i=0;i<scopes.size();++i) {
+      auto scope=static_cast<ScopeInternal*>(scopes[i]);
+      for(auto sym:scope->nametree) all.push_back(sym);
+      for(auto it=scope->childrenBegin();it!=scope->childrenEnd();++it)
+        if(it->second->isGlobal()) scopes.push_back(it->second);
+    }
+    stable_sort(all.begin(),all.end(),[](Symbol *a,Symbol *b) {
+      if(a->getScope()->isGlobal()!=b->getScope()->isGlobal()) return !a->getScope()->isGlobal();
+      return a->getName()<b->getName();
+    });
+    return all;
+  }
+  void typeKey(ostream &s,Datatype *t) {
+    if(t->getMetatype()==TYPE_ARRAY) {
+      auto child=static_cast<TypeArray*>(t)->getBase();
+      s<<'a'<<t->getSize()/child->getAlignSize()<<'_';
+      typeKey(s,child);
+    } else s<<'t'<<type(t);
+  }
+  void dumpSymbols(Funcdata &fd,ostream &s) {
+    for(auto sym:symbols(fd)) {
+      s<<" S"<<sym->getScope()->isGlobal()<<'.';
+      stringOut(s,sym->getName());
+      s<<'.'; typeKey(s,sym->getType());
+      for(int i=0;i<sym->numEntries();++i) {
+        auto e=sym->getMapEntry(i);
+        s<<','<<(e->isDynamic()?nil:e->getAddr().getSpace()->getIndex())<<'.'
+         <<(e->isDynamic()?e->getHash():e->getAddr().getOffset())<<'.'<<e->getSize()<<'.'<<e->getOffset();
+        for(auto &r:e->getUseLimit()) s<<'/'<<r.getSpace()->getIndex()<<'.'<<r.getFirst()<<'.'<<r.getLast();
+      }
+    }
+  }
+  void readSymbols(Funcdata &fd,ostream &s,const vector<Varnode*> &all) {
+    auto arch=fd.getArch();
+    auto loc=fd.getScopeLocal();
+    auto stack=loc->getSpaceId();
+    s<<' '<<fd.getAddress().getOffset()<<' '<<(stack?stack->getIndex():nil)<<' '<<loc->stackGrowsNegative
+     <<' '<<loc->minParamOffset<<' '<<loc->maxParamOffset<<' '<<arch->alias_block_level
+     <<' '<<var(stack?fd.findSpacebaseInput(stack):nullptr);
+    ranges(s,loc->getRangeTree());
+    ranges(s,fd.getFuncProto().getLocalRange());
+    ranges(s,fd.getFuncProto().getParamRange());
+    s<<' '<<arch->numSpaces();
+    for(int i=0;i<arch->numSpaces();++i) {
+      auto sp=arch->getSpace(i);
+      string name=sp?sp->getName():"";
+      stringIn(s,name);
+      if(!name.empty()) name[0]=toupper(name[0]);
+      stringIn(s,name);
+      s<<' '<<(sp?sp->getAddrSize():0)<<' '<<(sp?sp->getWordSize():1);
+    }
+    for(auto v:all) {
+      auto sp=v->getSpace();
+      stringIn(s,sp->getType()==IPTR_PROCESSOR?arch->translate->getRegisterName(sp,v->getOffset(),v->getSize()):"");
+    }
+    vector<Varnode*> joins;
+    for(auto v:all) if(v->getAddr().isJoin()) joins.push_back(v);
+    s<<' '<<joins.size();
+    for(auto v:joins) {
+      auto rec=arch->findJoin(v->getOffset());
+      s<<' '<<var(v)<<' '<<rec->numPieces();
+      for(int i=0;i<rec->numPieces();++i) {
+        const auto &p=rec->getPiece(i);
+        s<<' '<<p.space->getIndex()<<' '<<p.offset<<' '<<p.size;
+      }
+    }
+    auto list=symbols(fd);
+    s<<' '<<list.size();
+    for(auto sym:list) {
+      s<<' '<<indexOf(syms,sym)<<' '<<sym->getScope()->isGlobal()<<' '<<type(sym->getType())
+       <<' '<<sym->getFlags()<<' '<<unsigned(sym->getCategory())<<' '<<sym->getCategoryIndex()
+       <<' '<<sym->isSizeTypeLocked()<<' '<<sym->isNameUndefined();
+      stringIn(s,sym->getName());
+      s<<' '<<sym->numEntries();
+      for(int i=0;i<sym->numEntries();++i) {
+        auto e=sym->getMapEntry(i);
+        s<<' '<<(e->isDynamic()?nil:e->getAddr().getSpace()->getIndex())<<' '
+         <<(e->isDynamic()?e->getHash():e->getAddr().getOffset())<<' '<<e->getSize()<<' '<<e->getOffset();
+        ranges(s,e->getUseLimit());
+      }
+    }
+    s<<' '<<loc->nameRecommend.size()+loc->dynRecommend.size();
+    for(auto &r:loc->nameRecommend) {
+      s<<' '<<r.getAddr().getSpace()->getIndex()<<' '<<r.getAddr().getOffset()<<' '<<r.getSize()
+       <<' '<<!r.getUseAddr().isInvalid()<<' '<<(r.getUseAddr().isInvalid()?0:r.getUseAddr().getOffset());
+      s<<' '<<r.getSymbolId()<<' '<<nil;
+      stringIn(s,r.getName());
+    }
+    for(auto &r:loc->dynRecommend) {
+      DynamicHash hash;
+      auto v=hash.findVarnode(&fd,r.getAddress(),r.getHash());
+      s<<' '<<nil<<' '<<r.getHash()<<" 0 1 "<<r.getAddress().getOffset()<<' '<<r.getSymbolId()<<' '<<var(v);
+      stringIn(s,r.getName());
+    }
+    for(int i=0;i<fd.numCalls();++i) {
+      auto call=fd.getCallSpecs(i);
+      auto p=call->getOp();
+      int n=call->isInputLocked()?min(call->numParams(),p->numInput()-1):0;
+      s<<' '<<call->isBadJumpTable()<<' '<<n;
+      for(int j=0;j<n;++j) {
+        auto param=call->getParam(j);
+        s<<' '<<type(param->getType());
+        stringIn(s,param->isNameLocked() && !param->isNameUndefined() ? param->getName() : "");
+      }
+    }
+    vector<const LoadGuard*> guards;
+    for(auto &g:fd.getLoadGuards()) if(g.isValid(CPUI_LOAD)) guards.push_back(&g);
+    for(auto &g:fd.getStoreGuards()) if(g.isValid(CPUI_STORE)) guards.push_back(&g);
+    s<<' '<<guards.size();
+    for(auto g:guards) s<<' '<<op(g->getOp())<<' '<<g->getStep()<<' '<<g->getMinimum()<<' '<<g->getMaximum()<<' '<<g->isRangeLocked();
+    for(int i=1;i<=8;++i) s<<' '<<type(arch->types->getBase(i,TYPE_UNKNOWN));
+    vector<Datatype*> types(ts.size());
+    for(auto &it:ts) types[it.second]=it.first;
+    for(int i=0;i<types.size();++i) {
+      auto t=types[i];
+      auto add=[&](Datatype *child) {
+        if(child && !ts.count(child)) { type(child); types.push_back(child); }
+      };
+      if(t->getMetatype()==TYPE_PTR) add(static_cast<TypePointer*>(t)->getPtrTo());
+      if(t->getMetatype()==TYPE_ARRAY) add(static_cast<TypeArray*>(t)->getBase());
+      if(t->getMetatype()==TYPE_PARTIALSTRUCT) add(static_cast<TypePartialStruct*>(t)->getParent());
+      if(t->getMetatype()==TYPE_PARTIALUNION) add(static_cast<TypePartialUnion*>(t)->getParentUnion());
+      if(t->getMetatype()==TYPE_STRUCT) for(int j=0;j<t->numDepend();++j) add(t->getDepend(j));
+      if(t->hasStripped()) add(t->getStripped());
+    }
+    s<<' '<<types.size();
+    for(auto t:types) {
+      auto meta=t->getMetatype();
+      Datatype *child=nullptr;
+      int offset=0;
+      if(meta==TYPE_PTR) child=static_cast<TypePointer*>(t)->getPtrTo();
+      if(meta==TYPE_ARRAY) child=static_cast<TypeArray*>(t)->getBase();
+      if(meta==TYPE_PARTIALSTRUCT) { auto x=static_cast<TypePartialStruct*>(t);child=x->getParent();offset=x->getOffset(); }
+      if(meta==TYPE_PARTIALUNION) { auto x=static_cast<TypePartialUnion*>(t);child=x->getParentUnion();offset=x->getOffset(); }
+      int rank=0;
+      for(auto u:types) if(u->typeOrder(*t)<0) ++rank;
+      s<<' '<<int(meta)<<' '<<t->getSize()<<' '<<t->getAlignSize()<<' '<<rank<<' '<<type(child)<<' '<<offset;
+      ostringstream prefix;
+      t->printNameBase(prefix);
+      stringIn(s,prefix.str());
+      if(meta==TYPE_STRUCT) {
+        auto str=static_cast<TypeStruct*>(t);
+        s<<' '<<str->numDepend();
+        for(auto it=str->beginField();it!=str->endField();++it) s<<' '<<it->offset<<' '<<type(it->type);
+      } else s<<" 0";
+    }
+  }
   void read(Funcdata &fd,unsigned stage,ostream &s) {
     auto arch=fd.getArch();
     const auto &cfg=fd.getBasicBlocks();
     auto all=vars(fd);
     vector<PcodeOp*> ops(fd.beginOpAlive(),fd.endOpAlive());
     for(auto p:ops) op(p);
+    varBase=all.size();
+    opBase=ops.size();
+    nextVar=fd.vbank.getCreateIndex();
+    nextTime=fd.obank.getUniqId();
+    captured=true;
     s<<stage<<' '<<arch->getDefaultCodeSpace()->getIndex()<<' '<<arch->getUniqueSpace()->getIndex()
      <<' '<<fd.vbank.uniqid<<' '<<fd.obank.getUniqId()<<' '<<arch->translate->isBigEndian()
      <<' '<<arch->max_implied_ref<<' '<<arch->max_term_duplication<<' '<<cfg.getSize();
@@ -102,7 +277,7 @@ struct Snapshot {
     if(fd.isHighOn()) for(auto v:all) if(!v->isAnnotation() && v->getHigh()->getInstance(0)==v) highs.push_back(v->getHigh());
     s<<' '<<highs.size();
     for(auto h:highs) {
-      s<<' '<<h->numInstances()<<' '<<h->getNumMergeClasses()<<' '<<indexOf(syms,h->getSymbol())
+      s<<' '<<h->numInstances()<<' '<<h->getNumMergeClasses()<<' '<<h->isUnmerged()<<' '<<indexOf(syms,h->getSymbol())
        <<' '<<unsigned(h->getSymbolOffset())<<' '<<(h->getSymbol() && h->getSymbol()->isIsolated())
        <<' '<<indexOf(groups,h->piece?h->piece->group:nullptr)<<' '<<(h->piece?h->piece->getOffset():0);
       for(int i=0;i<h->numInstances();++i) s<<' '<<var(h->getInstance(i))<<' '<<h->getInstance(i)->getMergeGroup();
@@ -114,19 +289,31 @@ struct Snapshot {
       if(!dirty) for(auto i=cover.begin();i!=cover.end();++i)
         s<<' '<<i->first<<' '<<op(i->second.getStart())<<' '<<op(i->second.getStop());
     }
-    vector<vector<Varnode*>> multi;
-    if(stage==5) {
+    vector<vector<SymbolEntry*>> multi;
+    if(stage==5 || stage==0) {
       auto scope=fd.getScopeLocal();
       for(auto it=scope->beginMultiEntry();it!=scope->endMultiEntry();++it) {
         multi.emplace_back();
         for(int j=0;j<(*it)->numEntries();++j) {
           auto e=(*it)->getMapEntry(j);
-          if(e->getSize()==(*it)->getType()->getSize()) fd.findLinkedVarnodes(e,multi.back());
+          if(e->getSize()==(*it)->getType()->getSize()) multi.back().push_back(e);
         }
       }
     }
-    s<<' '<<multi.size();
-    for(auto &list:multi) { s<<' '<<list.size(); for(auto v:list) s<<' '<<var(v); }
+    s<<' '<<fd.getAddress().getOffset()<<' '<<multi.size();
+    for(auto &list:multi) {
+      s<<' '<<list.size();
+      for(auto e:list) {
+        if(e->isDynamic()) {
+          DynamicHash hash;
+          s<<' '<<nil<<' '<<var(hash.findVarnode(&fd,e->getFirstUseAddress(),e->getHash()));
+        } else {
+          s<<' '<<e->getAddr().getSpace()->getIndex()<<' '<<e->getAddr().getOffset()<<' '<<e->getSize();
+          ranges(s,e->getUseLimit());
+        }
+      }
+    }
+    if(stage>=13) readSymbols(fd,s,all);
     vector<Datatype*> types;
     for(auto &t:ts) if(t.first) types.push_back(t.first);
     stable_sort(types.begin(),types.end(),[](Datatype *a,Datatype *b){return a->typeOrderBool(*b)<0;});
@@ -141,17 +328,14 @@ struct Snapshot {
   }
   void dump(Funcdata &fd,ostream &s) {
     auto all=vars(fd);
-    vector<PcodeOp*> added;
-    for(auto it=fd.beginOpAlive();it!=fd.endOpAlive();++it) if(!os.count(*it)) added.push_back(*it);
-    sort(added.begin(),added.end(),[](PcodeOp *a,PcodeOp *b){return a->getTime()<b->getTime();});
-    for(auto p:added) op(p);
     for(auto v:all) {
       if(v->isAnnotation()) continue;
       auto h=v->getHigh();
       s<<" V"<<var(v)<<'.'<<(v->getFlags()&(Varnode::explict|Varnode::implied|Varnode::indirectonly|Varnode::proto_partial));
       if(h->getInstance(0)!=v) continue;
       h->updateCover();
-      s<<" H"<<var(h->getNameRepresentative())<<'.'<<var(h->getTypeRepresentative())<<'.'<<type(h->getType());
+      s<<" H"<<var(h->getNameRepresentative())<<'.'<<var(h->getTypeRepresentative())<<'.'<<type(h->getType())
+       <<'.'<<h->getNumMergeClasses()<<'.'<<h->isUnmerged()<<'.'<<h->isTypeLock();
       for(int i=0;i<h->numInstances();++i) s<<','<<var(h->getInstance(i))<<'.'<<h->getInstance(i)->getMergeGroup();
       const auto &c=h->getCover();
       for(auto it=c.begin();it!=c.end();++it) s<<'/'<<it->first<<'.'<<op(it->second.getStart())<<'.'<<op(it->second.getStop());
@@ -163,7 +347,7 @@ struct Snapshot {
       s<<" B"<<i;
       for(auto it=b->beginOp();it!=b->endOp();++it) {
         auto p=*it;
-        s<<" O"<<op(p)<<'.'<<p->getAddr().getOffset()<<'.'<<int(p->code())<<'.'<<bool(p->flags & PcodeOp::nonprinting)<<'.'<<var(p->getOut());
+        s<<" O"<<op(p)<<'.'<<p->getTime()<<'.'<<p->getAddr().getOffset()<<'.'<<int(p->code())<<'.'<<bool(p->flags & PcodeOp::nonprinting)<<'.'<<var(p->getOut());
         if(p->getOut()) s<<'.'<<p->getOut()->getSpace()->getIndex()<<'.'<<p->getOut()->getOffset()<<'.'<<p->getOut()->getSize();
         for(int j=0;j<p->numInput();++j) s<<','<<var(p->getIn(j));
       }
@@ -177,21 +361,28 @@ int stage(const string &name) {
   auto it=find(stages.begin(),stages.end(),name);
   return it==stages.end() ? -1 : it-stages.begin();
 }
-void before(Funcdata &fd,int n) {
+void before(Funcdata &fd,int n,bool alias=false) {
   snap=Snapshot();
   record.str("");
   snap.read(fd,n,record);
+  if(n==15) record<<' '<<alias<<' '<<fd.hasTypeRecoveryStarted()<<' '<<fd.isJumptableRecoveryOn();
 }
-void after(Funcdata &fd) {
+void after(Funcdata &fd,int n=0) {
   record<<"|";
-  snap.dump(fd,record);
+  if(n==15) {
+    for(auto v:snap.vars(fd)) if(v->getSpace()==fd.getScopeLocal()->getSpaceId())
+      record<<" F"<<snap.var(v)<<'.'<<(v->getFlags()&(Varnode::mapped|Varnode::addrtied|Varnode::addrforce|Varnode::nolocalalias));
+    for(auto it=fd.beginOpAlive();it!=fd.endOpAlive();++it)
+      if((*it)->noIndirectCollapse()) record<<" P"<<snap.op(*it);
+  }
+  if(n>=13) snap.dumpSymbols(fd,record); else snap.dump(fd,record);
   cout<<"\nDM "<<record.str()<<"\n";
 }
-void hook(Funcdata &fd,const string &name,bool begin) {
+void hook(Funcdata &fd,Action *action,bool begin) {
   if(!tracing) return;
-  int n=stage(name);
-  if(n<=0 || n>12) return;
-  if(begin) before(fd,n); else after(fd);
+  int n=stage(action->getName());
+  if(n<=0) return;
+  if(begin) before(fd,n,n==15 && static_cast<ActionRestructureVarnode*>(action)->numpass!=0); else after(fd,n);
 }
 void generated(Funcdata &fd,unsigned seed,int only) {
   mt19937 rng(seed);
@@ -199,8 +390,9 @@ void generated(Funcdata &fd,unsigned seed,int only) {
   auto ram=arch->getDefaultCodeSpace();
   auto stack=arch->getStackSpace();
   auto &cfg=const_cast<BlockGraph&>(fd.getBasicBlocks());
-  unsigned mode=seed%10;
-  bool diamond=mode==3 || mode==4 || mode==8;
+  const unsigned families=34;
+  unsigned mode=seed%families;
+  bool diamond=mode==3 || mode==4 || mode==8 || mode==29;
   vector<BlockBasic*> blocks;
   for(int i=0;i<(diamond?4:1);++i) {
     auto b=cfg.newBlockBasic(&fd);
@@ -246,16 +438,121 @@ void generated(Funcdata &fd,unsigned seed,int only) {
     auto r=make(2,CPUI_INT_ADD,{y,c()},size,mode==4?size:-1);
     auto p=blocks[3]->getIn(0)==blocks[1]?vector<Varnode*>{l,r}:vector<Varnode*>{r,l};
     if(mode==3) p[0]=a;
+    if(mode==29) p={a,a};
     z=make(3,CPUI_MULTIEQUAL,p,size,-1);
     z=make(3,CPUI_INT_ADD,{z,a},size,-1);
-  } else if(mode==2 || mode==6) {
+  } else if(mode>=25 && mode<=27) {
+    auto side=make(0,CPUI_INT_ADD,{y,c()},size,-1);
+    auto effect=side->getDef();
+    auto ind=fd.newOp(2,effect->getAddr());
+    fd.opSetOpcode(ind,CPUI_INDIRECT);
+    fd.opSetInput(ind,a,0);
+    fd.opSetInput(ind,fd.newVarnodeIop(effect),1);
+    auto result=fd.newUniqueOut(size,ind);
+    if(mode!=27) result->setFlags(Varnode::addrforce);
+    fd.opInsertBefore(ind,effect);
+    z=make(0,CPUI_INT_XOR,{result,mode==25?side:a},size,-1);
+  } else if(mode==28) {
+    a->setFlags(Varnode::explict);
+    auto b=make(0,CPUI_COPY,{a},size,-1);
+    b->setFlags(Varnode::explict);
+    z=make(0,CPUI_INT_ADD,{b,y},size,-1);
+  } else if(mode==2 || mode==6 || mode==14) {
     auto pair=make(0,CPUI_PIECE,{a,y},size*2,mode==2?0:-1);
-    if(mode==6) {
-      a->setProtoPartial();y->setProtoPartial();
+    if(mode==6 || mode==14) {
+      a->setProtoPartial();if(mode==6) y->setProtoPartial();
       pair->getDef()->addlflags |= PcodeOp::concat_root;
       fd.getMerge().registerProtoPartialRoot(pair);
     }
     z=make(0,CPUI_SUBPIECE,{pair,fd.newConstant(4,size)},size,mode==2?size:-1);
+  } else if(mode>=10 && mode<=13) {
+    auto loc=fd.getScopeLocal();
+    auto q=mode>=12?make(0,CPUI_COPY,{x},size,-1):make(0,CPUI_INT_ADD,{x,c()},size,-1);
+    auto left=mode==10 || mode==13?make(0,CPUI_INT_ADD,{q,a},size,-1):q;
+    auto b=mode>=12?make(0,CPUI_COPY,{x},size,-1):make(0,CPUI_INT_ADD,{y,c()},size,-1);
+    auto e=loc->addSymbol("linked",q->getType(),q->getAddr(),q->getDef()->getAddr());
+    q->setSymbolEntry(e);
+    b->setSymbolEntry(loc->addMapPoint(e->getSymbol(),b->getAddr(),b->getDef()->getAddr()));
+    if(mode>=12) x->setSymbolEntry(loc->addSymbol("source",x->getType(),x->getAddr(),Address()));
+    z=make(0,CPUI_INT_ADD,{left,b},size,-1);
+  } else if(mode==15) {
+    auto w=make(0,CPUI_PIECE,{a,y},size*2,0);
+    auto lo=make(0,CPUI_SUBPIECE,{w,fd.newConstant(4,0)},size,0);
+    auto hi=make(0,CPUI_SUBPIECE,{w,fd.newConstant(4,size)},size,size);
+    z=make(0,CPUI_INT_XOR,{lo,hi},size,-1);
+  } else if(mode==31) {
+    auto prev=make(0,CPUI_COPY,{a},size,0);
+    auto side=make(0,CPUI_INT_ADD,{prev,c()},size,-1);
+    auto effect=side->getDef();
+    auto ind=fd.newOp(2,effect->getAddr());
+    fd.opSetOpcode(ind,CPUI_INDIRECT);
+    fd.opSetInput(ind,a,0);
+    fd.opSetInput(ind,fd.newVarnodeIop(effect),1);
+    auto result=fd.newVarnodeOut(size,prev->getAddr(),ind);
+    result->setFlags(Varnode::addrforce|Varnode::addrtied);
+    fd.opInsertBefore(ind,effect);
+    z=make(0,CPUI_INT_XOR,{result,a},size,-1);
+  } else if(mode==33) {
+    auto whole=make(0,CPUI_PIECE,{a,y},size*2,0);
+    auto lo=make(0,CPUI_SUBPIECE,{whole,fd.newConstant(4,0)},size,0);
+    auto hi=make(0,CPUI_SUBPIECE,{whole,fd.newConstant(4,size)},size,size);
+    hi->clearFlags(Varnode::addrtied);
+    auto loc=fd.getScopeLocal();
+    auto e=loc->addSymbol("split",lo->getType(),lo->getAddr(),lo->getDef()->getAddr());
+    lo->setSymbolEntry(e);
+    hi->setSymbolEntry(loc->addMapPoint(e->getSymbol(),hi->getAddr(),hi->getDef()->getAddr()));
+    z=make(0,CPUI_INT_XOR,{lo,hi},size,-1);
+  } else if(mode==16 || mode==30 || mode==32) {
+    auto q=make(0,CPUI_COPY,{x},size,0);
+    auto r=make(0,CPUI_INT_XOR,{q,a},size,-1);
+    auto b=make(0,CPUI_COPY,{x},size,0);
+    if(mode==30) r->setFlags(Varnode::explict);
+    z=make(0,CPUI_INT_ADD,{r,mode==32?y:b},size,-1);
+  } else if(mode==18 || mode==19) {
+    const auto &base=stack->getSpacebase(0);
+    auto sp=fd.setInputVarnode(fd.newVarnode(base.size,base.getAddr()));
+    sp->setFlags(Varnode::spacebase|Varnode::directwrite);
+    auto ptr=make(0,CPUI_INT_ADD,{sp,fd.newConstant(base.size,off)},base.size,-1);
+    ptr->updateType(arch->types->getTypePointer(base.size,arch->types->getBase(size,TYPE_INT),1));
+    auto slot=make(0,CPUI_COPY,{c()},size,0);
+    auto other=make(0,CPUI_COPY,{c()},size,size);
+    if(mode==19) {
+      auto index=make(0,CPUI_INT_ZEXT,{y},base.size,-1);
+      ptr=make(0,CPUI_PTRADD,{ptr,index,fd.newConstant(base.size,size)},base.size,-1);
+      ptr->updateType(arch->types->getTypePointer(base.size,arch->types->getBase(size,TYPE_INT),1));
+    }
+    auto read=make(0,CPUI_LOAD,{fd.newVarnodeSpace(ram),ptr},size,-1);
+    auto sum=make(0,CPUI_INT_ADD,{slot,other},size,-1);
+    z=make(0,CPUI_INT_XOR,{read,sum},size,-1);
+  } else if(mode==20 || mode==21 || mode==22) {
+    auto b=make(0,CPUI_INT_ADD,{a,c()},size,-1);
+    a->setFlags(Varnode::explict);
+    b->setFlags(Varnode::explict);
+    if(mode==20) {
+      a->setFlags(Varnode::namelock);
+      b->setFlags(Varnode::namelock);
+    } else if(mode==21) {
+      a->updateType(arch->types->getBase(size,TYPE_INT),true,true);
+      b->updateType(arch->types->getBase(size,TYPE_UINT),true,true);
+    } else {
+      auto e=fd.getScopeLocal()->addSymbol("isolated",a->getType(),a->getAddr(),a->getDef()->getAddr());
+      e->getSymbol()->setIsolated(true);
+      a->setSymbolEntry(e);
+    }
+    z=make(0,CPUI_INT_XOR,{b,y},size,-1);
+  } else if(mode==23) {
+    auto v=fd.setInputVarnode(fd.newVarnode(size,Address(ram,0x1000+size*16)));
+    v->setFlags(Varnode::persist|Varnode::addrtied);
+    z=make(0,CPUI_INT_ADD,{v,a},size,-1);
+  } else if(mode==24) {
+    a->setFlags(Varnode::explict);
+    fd.getScopeLocal()->nameRecommend.emplace_back(a->getAddr(),a->getDef()->getAddr(),size,"counter",0);
+    z=make(0,CPUI_INT_ADD,{a,y},size,-1);
+  } else if(mode==17) {
+    a->updateType(arch->types->getBase(size,TYPE_INT),true,true);
+    auto b=make(0,CPUI_COPY,{a},size,-1);
+    b->updateType(arch->types->getBase(size,TYPE_UINT),true,true);
+    z=make(0,CPUI_INT_ADD,{y,b},size,-1);
   } else if(mode==5 || mode==7) {
     auto ptr=fd.newConstant(8,rng()%256);
     auto space=fd.newVarnodeSpace(ram);
@@ -265,7 +562,9 @@ void generated(Funcdata &fd,unsigned seed,int only) {
       fd.opSetOpcode(call,CPUI_CALL);
       fd.opSetInput(call,fd.newCodeRef(Address(ram,1024)),0);
       fd.opInsertEnd(call,blocks[0]);
-      fd.qlst.push_back(new FuncCallSpecs(call));
+      auto specs=new FuncCallSpecs(call);
+      specs->setInternal(arch->defaultfp,arch->types->getTypeVoid());
+      fd.qlst.push_back(specs);
     } else make(0,CPUI_STORE,{fd.newVarnodeSpace(ram),fd.newConstant(8,ptr->getOffset()),y},0,-1);
     auto b=make(0,CPUI_COPY,{read},size,mode==5?0:-1);
     z=make(0,CPUI_INT_ADD,{a,b},size,-1);
@@ -279,13 +578,23 @@ void generated(Funcdata &fd,unsigned seed,int only) {
   ACT(AssignHigh); ACT(MergeRequired); ACT(MarkExplicit); ACT(MarkImplied); ACT(MergeMultiEntry);
   ACT(MergeCopy); ACT(DominantCopy); ACT(MarkIndirectOnly); ACT(MergeAdjacent); ACT(MergeType); ACT(HideShadow); ACT(CopyMarker);
 #undef ACT
+  if(only>=13) { acts.emplace_back(new ActionMapGlobals("fixateglobals")); acts.emplace_back(new ActionNameVars("merge")); }
+  if(only==15) {
+    ActionRestructureVarnode action("localrecovery");
+    action.reset(fd);
+    action.numpass=(seed/families)%2;
+    before(fd,15,action.numpass!=0);
+    action.apply(fd);
+    after(fd,15);
+    return;
+  }
   if(!only) before(fd,0);
   for(int i=1;i<=acts.size();++i) {
     if(only==i) before(fd,i);
     acts[i-1]->apply(fd);
     if(only==i) break;
   }
-  after(fd);
+  after(fd,only);
 }
 }
 int main(int argc,char **argv) {
@@ -301,7 +610,11 @@ int main(int argc,char **argv) {
     Funcdata fd("merge","merge",owner->symboltab->getGlobalScope(),Address(owner->getDefaultCodeSpace(),0),nullptr);
     fd.startProcessing(); fd.clear();
     int start=stoi(argv[2]),count=stoi(argv[3]),only=stoi(argv[4]);
-    for(seed=start;seed<start+count;++seed) { dm::generated(fd,seed,only);fd.clear(); }
+    for(seed=start;seed<start+count;++seed) { dm::generated(fd,seed,only);
+      fd.getScopeLocal()->nameRecommend.clear();
+      fd.clear();
+      for(auto sym:dm::Snapshot::symbols(fd))
+        if(sym->getCategory()<0) sym->getScope()->removeSymbol(sym); }
     return 0;
   } catch(const LowlevelError &e) { cerr<<seed<<" "<<e.explain<<'\n'; }
     catch(const exception &e) { cerr<<seed<<" "<<e.what()<<'\n'; }

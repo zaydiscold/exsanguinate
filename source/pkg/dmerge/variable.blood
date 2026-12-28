@@ -9,8 +9,9 @@ const COVER: u32 = 8
 const EXTENDED: u32 = 16
 const INTERSECTIONS: u32 = 32
 const ALL: u32 = 63
+const EVENT_COUNT: u64 = 47
 
-@derive(Show)
+@derive(Copy, Show)
 pub enum MergeError { InvalidGroup, InvalidMerge, Intersection, InvalidMarker, InvalidRecord, InvalidType, Unmapped }
 
 @derive(Copy)
@@ -75,7 +76,7 @@ pub struct Merge {
     pub enum_type: Vec<bool> = []
     pub stripped: Vec<u32> = []
     pub cache: Map<u64, bool> = Map.new()
-    pub counts: Vec<u64> = Vec.filled(48, 0u64)
+    pub counts: Vec<u64> = Vec.filled(EVENT_COUNT, 0u64)
     pub max_ref: u32 = 2
     pub max_dup: u32 = 2
 }

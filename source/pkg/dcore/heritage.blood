@@ -251,6 +251,7 @@ pub fn action_heritage(mut f: Funcdata, l: sleigh.Language) fails { Unsupported 
     if f.blocks.len() == 0 { fail Unsupported.NoCode }
     if f.heritage_pass == 0 { f.init_delays(l) }
     f.process_joins(l)?
+    let temps = if f.heritage_pass == 0 { f.prefer_split(l)? } else { [] }
     let free: Vec<u32> = []
     if f.stack_pointer.space != NIL && f.heritage_pass == f.space_delay(l, STACK_SPACE) {
         f.clear_placeholders()
@@ -261,5 +262,6 @@ pub fn action_heritage(mut f: Funcdata, l: sleigh.Language) fails { Unsupported 
     f.rename(tree, count)
     if free.len() != 0 { f.recheck_free_stores(free) }
     f.finish_load_guards()
+    if temps.len() != 0 { f.split_additional(l, temps) }
     f.heritage_pass += 1
 }

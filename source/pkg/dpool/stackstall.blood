@@ -5,11 +5,13 @@ pub struct State {
     pub control_flow: dact.State
     pub flow: dcall.StackFlow
     pub calls: Vec<dcall.StackCall>
+    pub types_started: bool = false
     pub lanes_done: bool = false
     pub arch: dproto.Architecture = dproto.Architecture {}
     pub specs: Vec<dcall.FuncCallSpecs> = []
     pub targets: Vec<dcall.CallTarget> = []
     pub overrides: Vec<dcall.CallOverride> = []
+    pub tree: dblocks.BlockGraph = dblocks.BlockGraph.new()
     pub max_implied_ref: u32 = 0
     pub defaults: Vec<(u32, u32)> = []
 }
@@ -27,6 +29,14 @@ fn after_pool(index: u32) -> str {
         2 => "shadowvar",
         3 => "deindirect",
         4 => "stackptrflow",
+        6 => "redundbranch",
+        7 => "blockstructure",
+        8 => "constantptr",
+        10 => "determinedbranch",
+        11 => "unreachable",
+        12 => "nodejoin",
+        13 => "conditionalexe",
+        14 => "condconst",
         _ => "unknown",
     }
 }
@@ -41,6 +51,7 @@ pub fn State.apply(mut state: State, mut f: dcore.Funcdata, name: str) -> u32 fa
         "multicse" => dcall.action_multi_cse(mut f),
         "shadowvar" => dcall.action_shadow_var(mut f),
         "deindirect" => {
+            if state.types_started { fail drules.Unsupported.Types }
             let align = f.funcptr_align
             let changes = try {
                 dcall.action_deindirect(mut f, mut state.specs, state.arch, state.targets, [], align, false,
@@ -57,6 +68,37 @@ pub fn State.apply(mut state: State, mut f: dcore.Funcdata, name: str) -> u32 fa
             changes
         },
         "stackptrflow" => dcall.action_stack_ptr_flow(mut f, mut state.flow, mut state.calls),
+        "redundbranch" => try { dact.action_redund_branch(mut f, mut state.control_flow)? }
+            catch { _ => fail drules.Unsupported.Record },
+        "blockstructure" => try { state.structure(mut f)? } catch { _ => fail drules.Unsupported.Record },
+        "constantptr" => {
+            if state.types_started { fail drules.Unsupported.Types }
+            0
+        },
+        "determinedbranch" => try { dact.action_determined_branch(mut f, mut state.control_flow)? }
+            catch { _ => fail drules.Unsupported.Record },
+        "unreachable" => {
+            if !state.control_flow.unreachable { return 0 }
+            let before = f.blocks.len()
+            dcore.action_unreachable(mut f)
+            state.control_flow.unreachable = false
+            state.control_flow.invalidate_structure = true
+            state.control_flow.flags.clear()
+            if f.blocks.len() != before { 1u32 } else { 0u32 }
+        },
+        "nodejoin" => try { dact.action_node_join(mut f, mut state.control_flow)? }
+            catch { _ => fail drules.Unsupported.Record },
+        "conditionalexe" => {
+            let ctl = drules.Control {}
+            let n = match dflow.conditional_exe(mut f, mut ctl) { .Ok(n) => n, .Err(e) => fail e }
+            if n != 0 {
+                state.control_flow.flags.clear()
+                state.control_flow.invalidate_structure = true
+            }
+            n
+        },
+        "condconst" => try { dact.action_conditional_const(mut f, state.control_flow)? }
+            catch { _ => fail drules.Unsupported.Record },
         _ => fail drules.Unsupported.UnknownRule,
     }
 }

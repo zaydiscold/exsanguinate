@@ -1,0 +1,170 @@
+/// ActionActiveParam and FuncCallSpecs trial trimming from coreaction.cc and fspec.cc.
+namespace dcall
+
+@derive(Copy)
+pub struct ActiveParamContext {
+    pub stack_alias_boundary: Option<u64> = .None
+    pub current_model: u32
+    pub max_ancestor: u32
+    pub output_recovery: bool = false
+}
+
+fn trial_realistic(mut f: dcore.Funcdata, op: u32, slot: u32, allow: bool, mut trial: dproto.ParamTrial) -> bool {
+    let id = f.input(op, slot)
+    let v = f.vars[id.to_u64()]
+    if v.is_input() {
+        return (trial.flags & dproto.TRIAL_CONDITIONAL) != 0 && (v.flags & dcore.VN_UNAFFECTED) == 0 &&
+            (v.flags & (dcore.VN_PERSIST | dcore.VN_DIRECTWRITE)) != 0
+    }
+    let trace = f.trial_movement(op, slot, allow)
+    if trace.movement == dcore.Movement.Solid { trial.flags |= dproto.TRIAL_SOLID }
+    if trace.indirect_creation { trial.flags |= dproto.TRIAL_INDIRECT }
+    if trace.conditional { trial.flags |= dproto.TRIAL_CONDITIONAL }
+    trace.realistic()
+}
+
+fn use_for_call(mut f: dcore.Funcdata, calls: Vec<FuncCallSpecs>, current: FuncCallSpecs,
+    mut trial: dproto.ParamTrial, context: ActiveParamContext, arch: dproto.Architecture) fails { PrototypeError } {
+    let slot = trial.slot.to_u32()
+    let vn = f.input(current.op, slot)
+    if vn == dcore.NIL { fail PrototypeError.InvalidTrial }
+    let v = f.vars[vn.to_u64()]
+    let loc = from_var(v, arch)
+    let relative = is_spacebase(arch, loc.space)
+    if relative {
+        let aliased = if context.stack_alias_boundary is .Some(boundary) {
+            loc.space == arch.stack_space && loc.offset >= boundary
+        } else { false }
+        let local = if context.current_model < arch.models.len().to_u32() {
+            for range in arch.models[context.current_model.to_u64()].local_ranges {
+                if range.space == loc.space && range.first <= loc.offset && loc.offset <= range.last { break true }
+            } else { false }
+        } else { false }
+        let model = model_for(current.prototype, arch)?
+        let pop = current.extra_pop
+        let callee_pop = arch.models[model.to_u64()].extrapop == dproto.EXTRAPOP_UNKNOWN &&
+            pop != dproto.EXTRAPOP_UNKNOWN && pop > 4
+        if aliased || !local { trial.mark_no_use(); return }
+        if callee_pop {
+            let last = trial.range.offset.wrapping_add((trial.range.size - 1).to_u64())
+            if last.to_u32().to_i32() < pop { trial.mark_active() } else { trial.mark_no_use() }
+            return
+        }
+    }
+    let realistic = trial_realistic(mut f, current.op, slot, !relative, mut trial)
+    if realistic {
+        trial.flags |= dproto.TRIAL_REALISTIC
+        let cursor = CallUse { id: vn, remaining: context.max_ancestor,
+            output_recovery: context.output_recovery }
+        let seen = std.Set.new<u32>()
+        if ancestor_op_use(f, calls, current, cursor, mut trial, mut seen) { trial.mark_active() }
+        else { trial.mark_inactive() }
+    } else if !relative && v.is_input() { trial.mark_inactive() }
+    else { trial.mark_no_use() }
+}
+
+fn build_inputs(mut f: dcore.Funcdata, mut call: FuncCallSpecs, arch: dproto.Architecture,
+    mut restrictions: Vec<LocalRestriction>) fails { PrototypeError } {
+    let op = call.op
+    let new_inputs: Vec<u32> = [f.input(op, 0)]
+    if call.prototype.varargs && call.prototype.is_input_locked() {
+        arch.models[call.prototype.model.to_u64()].input.sort_trials(mut call.input, true)
+    }
+    for trial in call.input.trials {
+        if !trial.is_used() { continue }
+        let range = trial.range
+        let is_stack = is_spacebase(arch, range.space)
+        if is_stack { range.offset = wrap_storage(arch, range.space, call.stack_offset.wrapping_add(range.offset)) }
+        let loc = to_var(range, arch)
+        let vn = dcore.NIL
+        if (trial.flags & dproto.TRIAL_UNREFERENCED) != 0 {
+            vn = f.new_storage(loc)
+        } else {
+            vn = f.input(op, trial.slot.to_u32())
+            if vn == dcore.NIL { fail PrototypeError.InvalidTrial }
+            let v = f.vars[vn.to_u64()]
+            if v.size > loc.size {
+                let cut = f.new_op(2, f.ops[op.to_u64()].seq.pc)
+                let off = if f.big { v.offset.wrapping_add((v.size - loc.size).to_u64()) } else { v.offset }
+                let out = f.new_varnode_out(loc.size, v.space, off, cut)
+                let zero = f.new_constant(1, 0)
+                f.op_set_opcode(cut, dcore.CPUI_SUBPIECE)
+                f.op_set_all_input(cut, [vn, zero])
+                f.op_insert_before(cut, op)
+                vn = out
+            }
+        }
+        new_inputs.push(vn)
+        if is_stack { restrictions.push(LocalRestriction { range: range, parameter: true }) }
+    }
+    f.op_set_all_input(op, new_inputs)
+    call.input.delete_unused()
+}
+
+pub fn action_active_param(mut f: dcore.Funcdata, mut calls: Vec<FuncCallSpecs>, context: ActiveParamContext,
+    arch: dproto.Architecture, mut restrictions: Vec<LocalRestriction>) -> u32 fails { PrototypeError } {
+    let count = 0u32
+    for i in 0u64..calls.len() {
+        if !calls[i].input_active { continue }
+        let op = calls[i].op
+        let trimmable = calls[i].input.passes > 0 || f.ops[op.to_u64()].code != dcore.CPUI_CALLIND
+        if !calls[i].input.fully_checked {
+            if f.ops[op.to_u64()].parent == dcore.NIL { fail PrototypeError.InvalidTrial }
+            for j in 0u64..calls[i].input.trials.len() {
+                let trial = calls[i].input.trials[j]
+                if (trial.flags & dproto.TRIAL_CHECKED) != 0 { continue }
+                use_for_call(mut f, calls, calls[i], mut trial, context, arch)?
+                calls[i].input.trials[j] = trial
+                if trial.is_active() && (trial.flags & dproto.TRIAL_CONDITIONAL) != 0 {
+                    calls[i].input.needs_final_check = true
+                }
+                if trial.is_no_use() {
+                    let slot = trial.slot.to_u32()
+                    let size = f.vars[f.input(op, slot).to_u64()].size
+                    let zero = f.new_constant(size, 0)
+                    f.op_set_input(op, zero, slot)
+                }
+            }
+        }
+        calls[i].input.passes += 1
+        if calls[i].input.passes > calls[i].input.max_pass { calls[i].input.fully_checked = true }
+        else { count += 1 }
+        if !trimmable || !calls[i].input.fully_checked { continue }
+        if calls[i].input.needs_final_check {
+            for j in 0u64..calls[i].input.trials.len() {
+                let t = calls[i].input.trials[j]
+                if !t.is_active() || (t.flags & dproto.TRIAL_CONDITIONAL) == 0 { continue }
+                if trial_realistic(mut f, op, t.slot.to_u32(), false, mut t) { t.flags |= dproto.TRIAL_REALISTIC }
+                else { t.mark_no_use() }
+                calls[i].input.trials[j] = t
+            }
+        }
+        let model = calls[i].prototype.model
+        let probe = FuncProto { model: model, extra_pop: calls[i].prototype.extra_pop }
+        probe.resolve_model(calls[i].input, arch)?
+        if model != probe.model { calls[i].prototype.set_model(probe.model, arch) }
+        try { arch.models[probe.model.to_u64()].derive_input_map(mut calls[i].input)? } catch {
+            _ => fail PrototypeError.InvalidTrial,
+        }
+        build_inputs(mut f, mut calls[i], arch, mut restrictions)?
+        calls[i].input_active = false
+        count += 1
+    }
+    count
+}
+
+/// The core's initial SSA profile already supplies direct-write, input and return processing.
+pub fn action_direct_write(mut f: dcore.Funcdata, through_indirect: bool) {
+    let big = f.big
+    dcore.action_direct_write(mut f, big, through_indirect)
+}
+
+pub fn action_active_param_first_round(mut f: dcore.Funcdata) {
+    let big = f.big
+    dcore.action_active_param(mut f, big)
+}
+
+pub fn action_return_recovery(mut f: dcore.Funcdata) {
+    let big = f.big
+    dcore.action_return_recovery(mut f, big)
+}

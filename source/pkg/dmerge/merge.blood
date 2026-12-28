@@ -134,10 +134,9 @@ pub fn Merge.merge_linear(mut m: Merge, f: dcore.Funcdata, move ids: Vec<u32>) f
     ids.sort_by { a,b => m.compare_block(f,a,b) }
     let stack: Vec<u32> = []
     for id in ids {
-        let done = false
-        for other in stack {
-            if m.merge_test_speculative(f,other,id) && m.merge(f,other,id,true)? { m.counts[19] += 1; done = true; break }
-        }
+        let done = for other in stack {
+            if m.merge_test_speculative(f,other,id) && m.merge(f,other,id,true)? { m.counts[19] += 1; break true }
+        } else { false }
         if !done { stack.push(id) }
     }
 }

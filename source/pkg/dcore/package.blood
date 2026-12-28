@@ -2,6 +2,6 @@
 Package {
     name: "dcore"
     src: "."
-    deps: [Dep { name: "sleigh", caps: [] }]
+    deps: [Dep { name: "sleigh", caps: [] }, Dep { name: "drange", caps: [.Env, .Stdio] }]
     caps: [.Fs, .Env, .Stdio]
 }

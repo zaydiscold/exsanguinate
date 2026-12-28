@@ -70,7 +70,8 @@ fn Funcdata.discover_indexed_stack(mut f: Funcdata) -> bool {
     let unknown = false
     for i in 0u64..f.vars.len() {
         let v = f.vars[i]
-        if v.gone || !v.is_input() || (v.flags & VN_SPACEBASE) == 0 { continue }
+        if v.gone || !v.is_input() || v.space != f.stack_pointer.space ||
+            v.size != f.stack_pointer.size || v.offset != f.stack_pointer.offset { continue }
         seen[i] = true
         path.push(StackNode { vn: i.to_u32(), edge: v.first_use })
     }
@@ -141,31 +142,61 @@ fn Funcdata.recheck_free_stores(mut f: Funcdata, free: Vec<u32>) {
     }
 }
 
-fn Funcdata.analyze_guard(f: Funcdata, guard: LoadGuard) -> LoadGuard {
-    let g = guard
-    if g.analyzed { return g }
-    let limit = calc_mask(f.stack_pointer.size)
-    let value = GuardRange { mask: limit }
-    if g.index != NIL {
-        let v = f.vars[g.index.to_u64()]
-        let mask = if v.def == NIL { calc_mask(v.size) } else { f.nz_mask_local(v.def, false) }
-        if mask != 0 && mask < 0xffffff {
-            let step = 1u64 << mask.trailing_zeros()
-            value.minimum = g.base
-            value.step = step
-            value.end = g.base.wrapping_add(mask + step) & limit
-            value.count = 1 + mask / step
-            value.left_stable = true
-        } else { value.full = mask != 0 }
+fn ValueSet.guard_range(v: ValueSet) -> GuardRange {
+    GuardRange { minimum: v.range.left, end: v.range.right, mask: v.range.mask, count: v.range.get_size(),
+        step: v.range.step, full: v.range.is_full(), left_stable: v.left_stable, right_stable: v.right_stable }
+}
+
+fn new_reads(f: Funcdata, guards: Vec<LoadGuard>, mut sinks: Vec<u32>, mut reads: Vec<u32>) -> u64 {
+    let start = guards.len()
+    while start > 0 {
+        let g = guards[start - 1]
+        if g.analyzed || g.op == NIL { break }
+        start -= 1
+        reads.push(g.op)
+        sinks.push(f.input(g.op, 1))
     }
-    g.establish_range(value, limit)
-    if !g.analyzed { g.finalize_range(value, limit) }
-    g
+    start
+}
+
+fn Funcdata.analyze_new_load_guards(mut f: Funcdata) {
+    let sinks: Vec<u32> = []
+    let reads: Vec<u32> = []
+    let loads = new_reads(f, f.load_guards, mut sinks, mut reads)
+    let stores = new_reads(f, f.store_guards, mut sinks, mut reads)
+    if reads.len() == 0 { return }
+    let stack = for i in 0u64..f.vars.len() {
+        let v = f.vars[i]
+        if !v.gone && v.is_input() && v.space == f.stack_pointer.space && v.offset == f.stack_pointer.offset &&
+            v.size == f.stack_pointer.size { break i.to_u32() }
+    } else { NIL }
+    let solver = ValueSetSolver.establish(f, sinks, reads, stack, false)
+    let limit = calc_mask(f.stack_pointer.size)
+    for pass in 0u32..2 {
+        solver.solve(f, 10000, if pass == 0 { Widener.None } else { Widener.Full })
+        let more = false
+        for i in loads..f.load_guards.len() {
+            let guard = f.load_guards[i]
+            let .Some(value) = solver.read(f, guard.op) else { continue }
+            if pass == 0 { guard.establish_range(value.guard_range(), limit) }
+            else { guard.finalize_range(value.guard_range(), limit) }
+            if !guard.analyzed { more = true }
+            f.load_guards[i] = guard
+        }
+        for i in stores..f.store_guards.len() {
+            let guard = f.store_guards[i]
+            let .Some(value) = solver.read(f, guard.op) else { continue }
+            if pass == 0 { guard.establish_range(value.guard_range(), limit) }
+            else { guard.finalize_range(value.guard_range(), limit) }
+            if !guard.analyzed { more = true }
+            f.store_guards[i] = guard
+        }
+        if !more { break }
+    }
 }
 
 fn Funcdata.finish_load_guards(mut f: Funcdata) {
-    for i in 0u64..f.load_guards.len() { f.load_guards[i] = f.analyze_guard(f.load_guards[i]) }
-    for i in 0u64..f.store_guards.len() { f.store_guards[i] = f.analyze_guard(f.store_guards[i]) }
+    f.analyze_new_load_guards()
     let original = f.load_copies.len()
     if original == 0 { return }
     let seen = std.Vec.filled(f.ops.len(), false)

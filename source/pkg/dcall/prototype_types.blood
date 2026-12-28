@@ -1,0 +1,176 @@
+/// ActionPrototypeTypes, ActionUnjustifiedParams, and input adjustments from coreaction.cc and funcdata_varnode.cc.
+namespace dcall
+
+@derive(Copy)
+pub struct TruncatedPointer { pub truncated: sleigh.Var, pub full: sleigh.Var }
+
+@derive(Copy)
+pub struct NodeTypeUpdate { pub node: u32, pub datatype: ParamType }
+
+pub fn action_prototype_types(mut f: dcore.Funcdata, mut proto: FuncProto, arch: dproto.Architecture,
+    pointers: Vec<TruncatedPointer>, mut active_return: Option<dproto.ParamActive>,
+    mut type_updates: Vec<NodeTypeUpdate>) fails { PrototypeError } {
+    let eval = if arch.eval_current_model == dcore.NIL { arch.default_model } else { arch.eval_current_model }
+    if !proto.model_locked && proto.model != eval { proto.set_model(eval, arch) }
+    let pos = f.by_code[dcore.CPUI_RETURN.to_u64()].first
+    while pos != dcore.NIL {
+        let op = f.ops[pos.to_u64()]
+        if (op.flags & dcore.OP_DEAD) == 0 {
+            let first = f.vars[f.input(pos, 0).to_u64()]
+            if !first.is_constant() {
+                let zero = f.new_constant(first.size, 0)
+                f.op_set_input(pos, zero, 0)
+            }
+        }
+        pos = op.code_next
+    }
+    if proto.output.locked {
+        if proto.output.datatype.meta != dproto.Metatype.Void {
+            let ret = f.by_code[dcore.CPUI_RETURN.to_u64()].first
+            while ret != dcore.NIL {
+                let op = f.ops[ret.to_u64()]
+                if (op.flags & (dcore.OP_DEAD | HALT_TYPES)) == 0 {
+                    let vn = f.new_storage(to_var(proto.output.range, arch))
+                    f.vars[vn.to_u64()].flags |= dcore.VN_TYPELOCK
+                    f.op_insert_input(ret, vn, op.n_ins)
+                    type_updates.push(NodeTypeUpdate { node: vn, datatype: proto.output.datatype })
+                }
+                ret = op.code_next
+            }
+        }
+    } else {
+        let model = model_for(proto, arch)?
+        let delay = arch.models[model.to_u64()].output.max_delay
+        active_return = .Some(dproto.ParamActive { max_pass: if delay > 0 { 3 } else { 0 } })
+    }
+    let has_blocks = !f.blocks.is_empty()
+    for pair in pointers {
+        if !has_blocks { break }
+        let raw = f.new_storage(pair.truncated)
+        let input = f.set_input_varnode(raw)
+        insert_extension(mut f, input, pair.full, dcore.CPUI_INT_ZEXT)
+    }
+    if !proto.is_input_locked() { return }
+    let truncated = arch.code_space.to_u64() < arch.spaces.len() && arch.spaces[arch.code_space.to_u64()].truncated
+    let pointer_size = if truncated { arch.spaces[arch.code_space.to_u64()].address_size } else { 0i32 }
+    let model = model_for(proto, arch)?
+    for param in proto.inputs {
+        let storage = f.new_storage(to_var(param.range, arch))
+        let v = f.set_input_varnode(storage)
+        f.vars[v.to_u64()].addl |= dcore.VA_LOCKED_INPUT
+        if has_blocks {
+            let (kind, container) = arch.models[model.to_u64()].input.assumed_extension(param.range)
+            let code = extension_opcode(kind, param.datatype.meta)
+            if code != dcore.CPUI_COPY { insert_extension(mut f, v, to_var(container, arch), code) }
+        }
+        if pointer_size > 0 && param.datatype.meta == dproto.Metatype.Pointer && param.range.size == pointer_size {
+            f.vars[v.to_u64()].addl |= dcore.VA_PTRFLOW
+        }
+    }
+}
+
+fn insert_extension(mut f: dcore.Funcdata, v: u32, full: sleigh.Var, code: u8) {
+    let op = f.new_op(1, f.blocks[0].start)
+    let _ = f.new_varnode_out(full.size, full.space, full.offset, op)
+    f.op_set_opcode(op, code)
+    f.op_set_input(op, v, 0)
+    f.op_insert_begin(op, 0)
+}
+
+fn unjustified_param(p: FuncProto, r: dproto.StorageRange, arch: dproto.Architecture)
+    -> Option<dproto.StorageRange> fails { PrototypeError } {
+    if !p.varargs {
+        if p.void_input_locked { return .None }
+        let locked = false
+        for param in p.inputs {
+            if !param.locked { continue }
+            locked = true
+            if !param.range.contains(r) { continue }
+            let is_big = arch.spaces[r.space.to_u64()].big_endian
+            let distance = r.offset - param.range.offset
+            let aligned = if is_big { distance == (param.range.size - r.size).to_u64() } else { distance == 0 }
+            if aligned { return .None }
+            return .Some(param.range)
+        }
+        if locked { return .None }
+    }
+    arch.models[model_for(p, arch)?.to_u64()].unjustified_input_param(r)
+}
+
+@overflow(wrap)
+fn adjust_inputs(mut f: dcore.Funcdata, storage: sleigh.Var, big: bool) fails { PrototypeError } {
+    let end = storage.offset + storage.size.to_u64() - 1
+    let inputs: Vec<u32> = []
+    let pieces: Vec<u32> = []
+    for id in f.definition_order() {
+        let v = f.vars[id.to_u64()]
+        if !v.is_input() || v.space != storage.space || v.offset < storage.offset || v.offset > end { continue }
+        if v.offset + v.size.to_u64() - 1 > end || v.size >= storage.size { fail PrototypeError.InvalidTrial }
+        inputs.push(id)
+    }
+    if f.blocks.is_empty() { fail PrototypeError.InvalidTrial }
+    for id in inputs {
+        let v = f.vars[id.to_u64()]
+        let byte = if big { end - (v.offset + v.size.to_u64() - 1) } else { v.offset - storage.offset }
+        let op = f.new_op(2, f.entry)
+        f.op_set_opcode(op, dcore.CPUI_SUBPIECE)
+        let skip = f.new_constant(4, byte)
+        f.op_set_input(op, skip, 1)
+        let out = f.new_varnode_out(v.size, v.space, v.offset, op)
+        f.op_insert_begin(op, 0)
+        f.total_replace(id, out)
+        f.vars[id.to_u64()].gone = true
+        pieces.push(op)
+    }
+    let raw = f.new_storage(storage)
+    let v = f.set_input_varnode(raw)
+    f.vars[v.to_u64()].addl |= dcore.VA_WRITEMASK
+    for op in pieces { f.op_set_input(op, v, 0) }
+}
+
+@overflow(wrap)
+pub fn action_unjustified_params(mut f: dcore.Funcdata, proto: FuncProto, arch: dproto.Architecture)
+    -> u32 fails { PrototypeError } {
+    let order = f.definition_order()
+    let i = 0u64
+    let changes = 0u32
+    while i < order.len() {
+        let v = f.vars[order[i].to_u64()]
+        i += 1
+        if !v.is_input() { continue }
+        let .Some(container) = unjustified_param(proto, from_var(v, arch), arch)? else { continue }
+        loop {
+            let expanded = false
+            let j = i
+            while j > 0 {
+                j -= 1
+                let prev = f.vars[order[j].to_u64()]
+                if !prev.is_input() { continue }
+                let range = from_var(prev, arch)
+                if range.space == container.space && range.offset < container.offset &&
+                    range.offset + (range.size - 1).to_u64() >= container.offset {
+                    let end = container.offset + container.size.to_u64()
+                    container.offset = range.offset
+                    container.size = (end - range.offset).to_i32()
+                    expanded = true
+                }
+            }
+            if !expanded { break }
+            let .Some(next) = unjustified_param(proto, container, arch)? else { break }
+            container = next
+        }
+        let store = to_var(container, arch)
+        adjust_inputs(mut f, store, arch.spaces[container.space.to_u64()].big_endian)?
+        order = f.definition_order()
+        i = 0
+        while i < order.len() {
+            let node = f.vars[order[i].to_u64()]
+            if node.is_input() && (node.space > store.space || (node.space == store.space && node.offset >= store.offset)) {
+                break
+            }
+            i += 1
+        }
+        changes += 1
+    }
+    changes
+}

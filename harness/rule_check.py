@@ -493,7 +493,9 @@ def generate(name, i, rng):
 
 
 POOL = ROOT / 'build/lanes/dpool/run'
-STOPS = ('oppool1', 'lanedivide', 'multicse', 'shadowvar', 'deindirect', 'stackptrflow')
+STOPS = ('oppool1', 'lanedivide', 'multicse', 'shadowvar', 'deindirect', 'stackptrflow',
+         'stackstall', 'redundbranch', 'blockstructure', 'constantptr', 'oppool2',
+         'determinedbranch', 'unreachable', 'nodejoin', 'conditionalexe', 'condconst')
 
 
 def first_pool():
@@ -507,6 +509,8 @@ def differing_step(classes, expected, actual):
     if expected == actual:
         return None
     for step, (a, b) in enumerate(zip_longest(expected.split('|'), actual.split('|'))):
+        if a == 'Poppool2':
+            classes = ('RulePushPtr', 'RuleStructOffset0', 'RulePtrArith', 'RuleLoadVarnode', 'RuleStoreVarnode')
         if a == b:
             continue
         a, b = a or '<missing>', b or '<missing>'
@@ -546,6 +550,8 @@ def fixture_rows(item, classes, through=0):
     with slot('ghidra'):
         rows = execute([JUDGE, HOME, '--fixture', path, str(through)],
                        [' '.join(classes), *fixture_commands(path, function)])
+    if through >= 6 and len(rows) == 4 and rows[2].startswith('S '):
+        rows[1] += ' ' + rows.pop(2)[2:]
     if len(rows) != 3 or not rows[0].startswith('R ') or not rows[1].startswith('G '):
         raise RuntimeError(f'unexpected oracle output: {[s[:100] for s in rows[:4]]}')
     rows[1] = f"G {through} {rows[1][2:]}"

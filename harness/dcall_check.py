@@ -1,7 +1,7 @@
 """Compare call, stack and prototype actions against their original Ghidra implementation."""
 
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
@@ -13,7 +13,7 @@ import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import oracle
-from dcore_check import functions
+from dcore_check import functions, languages
 from rule_check import CPP
 from slot import slot
 
@@ -24,6 +24,41 @@ BLOOD = WORK / 'run'
 DRIVER = ROOT / 'harness/dcall_judge.cc'
 CONSOLE = CPP / 'consolemain.cc'
 ACTION = CPP / 'action.cc'
+GENERATED_ARCH = 'x86:LE:32:default:gcc'
+MODES = {
+    'stackptrflow': range(24),
+    'shadowvar': range(500, 512),
+    'multicse': range(550, 562),
+    'extrapopsetup': range(600, 608),
+    'constbase': range(900, 912),
+    'prototypetypes': range(950, 962),
+    'activeparam': range(400, 412),
+    'activereturn': range(800, 812),
+    'inputprototype': range(100, 112),
+    'outputprototype': range(200, 212),
+    'normalizesetup': range(300, 312),
+    'likelytrash': range(700, 712),
+    'unjustparams': range(750, 762),
+}
+
+
+def spec_args(arch):
+    processor, compiler = arch.rsplit(':', 1)
+    directory, language = languages()[processor]
+    choices = list(language.iter('compiler'))
+    candidates = [c for c in choices if c.get('id') == compiler]
+    if not candidates:
+        candidates = [c for c in choices if c.get('id').startswith(compiler)]
+    if not candidates and compiler == 'default':
+        candidates = choices[:1]
+    if len(candidates) != 1:
+        raise RuntimeError(f'Could not choose compiler spec for {arch}')
+    files = [directory / language.get('slafile'), directory / language.get('processorspec'),
+             directory / candidates[0].get('spec')]
+    truncations = [str(part) for t in language.iter('truncate_space')
+                   for part in (t.get('space'), t.get('size'))]
+    return [*files, *truncations]
+
 
 
 def build_judge():
@@ -48,7 +83,7 @@ void dcall_after(const string &, const Funcdata &, int);''', 1).replace(marker, 
       dcall_after(getName(), data, count - lcount);'''))
         output = Path(tmp) / 'judge'
         with slot('ghidra'):
-            subprocess.run(['clang++', '-std=c++11', '-O2', '-w', '-arch', 'arm64',
+            subprocess.run(['clang++', '-std=c++11', '-fno-access-control', '-O2', '-w', '-arch', 'arm64',
                             '-D__TERMINAL__', '-DOPACTION_DEBUG', '-I', CPP, src,
                             DRIVER, *objects, '-lz', '-o', output], check=True)
         output.replace(JUDGE)
@@ -71,8 +106,9 @@ def captures(output):
             yield tuple(line[len(prefix):].split(b'\t'))
 
 
-def fixture(path, name):
-    command = '\n'.join([f'load test file {path}', *oracle.setup(path, name), 'decompile', 'quit', ''])
+def fixture(path, name, normalize=False):
+    option = ['option setaction normalize'] if normalize else []
+    command = '\n'.join([f'load test file {path}', *oracle.setup(path, name), *option, 'decompile', 'quit', ''])
     raw = invoke([JUDGE], command.encode())
     cases = list(captures(raw))
     if not cases and b'Decompilation complete' not in raw:
@@ -80,21 +116,26 @@ def fixture(path, name):
     return cases
 
 
-def generate(count):
-    modes = list(range(24))
+def generate(action, count):
+    modes = list(MODES[action])
     data = ''.join(f'{modes[i % len(modes)]} {i * 33461 + 421}\n' for i in range(count))
-    return list(captures(invoke([JUDGE, 'generated', oracle.HOME], data.encode())))
+    prefix = action.encode() + b' '
+    rows = list(captures(invoke([JUDGE, 'generated', oracle.HOME], data.encode())))
+    if len(rows) < count or any(not row[0].startswith(prefix) for row in rows):
+        raise RuntimeError(f'{action} did not emit the requested generated rows')
+    return rows
 
 
 def differences(expected, actual):
     return [i for i, (want, got) in enumerate(zip(expected, actual)) if want != got]
 
 
-def check(rows, tally, details):
+def check(action, rows, tally, details, arch=None):
     if not rows:
         return [], []
     data = b'\n'.join(row[0] for row in rows) + b'\n'
-    actual = invoke([BLOOD], data).splitlines()
+    spec = [] if action in ('stackptrflow', 'shadowvar', 'multicse', 'extrapopsetup', 'constbase') else spec_args(arch)
+    actual = invoke([BLOOD, *spec], data).splitlines()
     expected = [row[2] for row in rows]
     if len(expected) != len(actual):
         raise RuntimeError(f'Expected {len(expected)} output rows, got {len(actual)}')
@@ -105,7 +146,11 @@ def check(rows, tally, details):
         if after != actual[i]:
             tally['different'] += 1
             if tally['different'] <= details:
-                print(f'row {i}\nexpected {after[:300]!r}\nactual   {actual[i][:300]!r}', flush=True)
+                pos = next((j for j, (a, b) in enumerate(zip(after, actual[i])) if a != b),
+                           min(len(after), len(actual[i])))
+                start = max(pos - 45, 0)
+                print(f'{action} {arch} row {i} byte {pos}\n'
+                      f'expected {after[start:pos+160]!r}\nactual   {actual[i][start:pos+160]!r}', flush=True)
     return expected, actual
 
 
@@ -117,7 +162,7 @@ def planted(expected, actual):
     first, middle, last = indices
     counter, sep, rest = corrupt[first].partition(b':')
     corrupt[first] = str(int(counter) + 1).encode() + sep + rest
-    corrupt[middle] = corrupt[middle].replace(b' B0', b' B99', 1)
+    corrupt[middle] = corrupt[middle].replace(b' B0:', b' B99:', 1)
     corrupt[last] = corrupt[last].rsplit(b' ', 1)[0]
     control = set(differences(expected, actual))
     if control.intersection(indices):
@@ -137,6 +182,7 @@ def main():
     parser.add_argument('--min-changing', type=int, default=2000)
     parser.add_argument('--jobs', type=int, default=2)
     parser.add_argument('--details', type=int, default=4)
+    parser.add_argument('--action', choices=MODES, action='append')
     parser.add_argument('fixtures', nargs='*')
     args = parser.parse_args()
     start = time.monotonic()
@@ -147,29 +193,54 @@ def main():
     if not BLOOD.exists():
         parser.error('Run python3 -I harness/lane.py dcall run dcall.main build/lanes/dcall/run first')
 
-    generated = generate(args.cases)
-    gen_stats = Counter()
-    expected, actual = check(generated, gen_stats, args.details)
-    print(f'stackptrflow generated {dict(gen_stats)}')
-    if gen_stats['invocations'] >= 3:
-        planted(expected, actual)
-    fixture_stats = Counter()
+    actions = args.action or list(MODES)
+    gen_stats = {a: Counter() for a in actions}
+    fixture_stats = {a: Counter() for a in actions}
+    for action in actions:
+        generated = generate(action, args.cases)
+        expected, actual = check(action, generated, gen_stats[action], args.details, GENERATED_ARCH)
+        print(f'{action} generated {dict(gen_stats[action])}', flush=True)
+        if action == 'stackptrflow' and gen_stats[action]['invocations'] >= 3:
+            planted(expected, actual)
+
     jobs = []
     if not args.no_fixtures:
         paths = ([oracle.FIXTURES / name for name in args.fixtures]
                  if args.fixtures else sorted(oracle.FIXTURES.glob('*.xml')))
-        jobs = [(path, name) for path in paths for name in functions(ET.parse(path))]
+        for path in paths:
+            tree = ET.parse(path)
+            arch = tree.find('.//binaryimage').get('arch')
+            jobs.extend((path, name, arch) for name in functions(tree))
+
         def batch(group):
             with slot('ghidra'):
-                return [fixture(path, name) for path, name in group]
+                checked = []
+                for path, name, arch in group:
+                    rows = fixture(path, name)
+                    if 'normalizesetup' in actions and not any(row[0].startswith(b'normalizesetup ') for row in rows):
+                        rows.extend(row for row in fixture(path, name, normalize=True)
+                                    if row[0].startswith(b'normalizesetup '))
+                    checked.append((arch, rows))
+                return checked
 
+        captures_by_arch = defaultdict(list)
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-            for cases_by_fixture in pool.map(batch, (jobs[i::args.jobs] for i in range(args.jobs))):
-                fixture_stats['no_invocation'] += sum(not cases for cases in cases_by_fixture)
-                check([row for cases in cases_by_fixture for row in cases], fixture_stats, args.details)
-    print(f'stackptrflow fixtures {len(jobs)} functions {dict(fixture_stats)}')
+            for group in pool.map(batch, (jobs[i::args.jobs] for i in range(args.jobs))):
+                for arch, cases in group:
+                    for action in actions:
+                        prefix = action.encode() + b' '
+                        rows = [row for row in cases if row[0].startswith(prefix)]
+                        if not rows:
+                            fixture_stats[action]['no_invocation'] += 1
+                        captures_by_arch[(action, arch)].extend(rows)
+        for (action, arch), rows in captures_by_arch.items():
+            check(action, rows, fixture_stats[action], args.details, arch)
+
+    for action, stats in fixture_stats.items():
+        print(f'{action} fixtures {len(jobs)} functions {dict(stats)}')
     print(f'{time.monotonic() - start:.2f}s')
-    return int(gen_stats['changed'] < args.min_changing or gen_stats['different'] or fixture_stats['different'])
+    return int(any(gen_stats[a]['changed'] < args.min_changing or gen_stats[a]['different']
+                   or fixture_stats[a]['different'] for a in actions))
 
 
 if __name__ == '__main__':

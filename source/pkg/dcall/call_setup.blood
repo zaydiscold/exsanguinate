@@ -1,0 +1,231 @@
+/// FuncCallSpecs from fspec.cc and the call linking actions from coreaction.cc.
+namespace dcall
+
+fn stack_storage(arch: dproto.Architecture, space: u32) -> StackStorage fails { PrototypeError } {
+    if !is_spacebase(arch, space) { fail PrototypeError.StackSpace }
+    let sp = arch.spaces[space.to_u64()]
+    StackStorage {
+        space: space, base: to_var(sp.base_register, arch), backing: sp.backing_space,
+        word_size: sp.word_size, address_size: sp.address_size.to_u32(),
+    }
+}
+
+@overflow(wrap)
+fn wrap_storage(arch: dproto.Architecture, space: u32, offset: u64) -> u64 {
+    let highest = arch.spaces[space.to_u64()].highest
+    if highest == std.u64.MAX { offset } else { offset % (highest + 1) }
+}
+
+pub fn action_default_params(mut calls: Vec<FuncCallSpecs>, callees: Vec<FuncProto>,
+    arch: dproto.Architecture) fails { ActionError } {
+    let eval = if arch.eval_called_model == dcore.NIL { arch.default_model } else { arch.eval_called_model }
+    for i in 0u64..calls.len() {
+        if calls[i].prototype.model == dcore.NIL {
+            let callee = calls[i].callee
+            if callee != dcore.NIL { calls[i].prototype = callees[callee.to_u64()].duplicate() }
+            if !calls[i].prototype.model_locked && calls[i].prototype.model != eval {
+                calls[i].prototype.set_model(eval, arch)
+            }
+            calls[i].extra_pop = calls[i].prototype.extra_pop
+        }
+        let model = calls[i].prototype.model
+        if model != dcore.NIL && arch.models[model.to_u64()].inject_return != dcore.NIL {
+            fail ActionError.UnsupportedInjection
+        }
+    }
+}
+
+pub fn action_extra_pop_setup(mut f: dcore.Funcdata, mut calls: Vec<FuncCallSpecs>, stack: Option<StackStorage>) {
+    let .Some(s) = stack else { return }
+    for i in 0u64..calls.len() {
+        let pop = calls[i].extra_pop
+        if pop == 0 { continue }
+        let site = calls[i].op
+        let op = f.new_op(2, f.ops[site.to_u64()].seq.pc)
+        let _ = f.new_varnode_out(s.base.size, s.base.space, s.base.offset, op)
+        let input = f.new_storage(s.base)
+        f.op_set_input(op, input, 0)
+        if pop != dproto.EXTRAPOP_UNKNOWN {
+            calls[i].effective_extra_pop = pop
+            f.op_set_opcode(op, dcore.CPUI_INT_ADD)
+            let delta = f.new_constant(s.base.size, pop.to_i64().to_u64())
+            f.op_set_input(op, delta, 1)
+            f.op_insert_after(op, site)
+        } else {
+            f.op_set_opcode(op, dcore.CPUI_INDIRECT)
+            let target = f.new_varnode(8, dcore.IOP_SPACE, site.to_u64())
+            f.op_set_input(op, target, 1)
+            f.op_insert_before(op, site)
+        }
+    }
+}
+
+fn stack_load(mut f: dcore.Funcdata, stack: StackStorage, offset: u64, size: u32, site: u32, stackref: u32) -> u32 {
+    let pc = f.ops[site.to_u64()].seq.pc
+    let add = f.new_op(2, pc)
+    let base = if stackref == dcore.NIL { f.new_storage(stack.base) } else { stackref }
+    let offset_node = f.new_constant(stack.base.size, offset / stack.word_size)
+    let addr = f.new_unique_out(stack.base.size, add)
+    f.op_set_opcode(add, dcore.CPUI_INT_ADD)
+    f.op_set_input(add, base, 0)
+    f.op_set_input(add, offset_node, 1)
+    f.op_insert_before(add, site)
+
+    let address_op = add
+    let address = addr
+    if stack.segment_base_size != 0 {
+        address_op = f.new_op(3, pc)
+        address = f.new_unique_out(stack.segment_address_size, address_op)
+        let space = f.new_constant(8, stack.backing.to_u64())
+        let segment = f.new_constant(stack.segment_base_size, 0)
+        f.op_set_opcode(address_op, dcore.CPUI_SEGMENTOP)
+        f.op_set_all_input(address_op, [space, segment, addr])
+        f.op_insert_after(address_op, add)
+    }
+    let load = f.new_op(2, pc)
+    let space = f.new_constant(8, stack.backing.to_u64())
+    f.op_set_opcode(load, dcore.CPUI_LOAD)
+    f.op_set_input(load, space, 0)
+    f.op_set_input(load, address, 1)
+    let vn = f.new_unique_out(size, load)
+    f.op_insert_after(load, address_op)
+    vn
+}
+
+fn link_input(mut f: dcore.Funcdata, mut fc: FuncCallSpecs, arch: dproto.Architecture,
+    stack: Option<StackStorage>) fails { PrototypeError } {
+    let input_locked = fc.prototype.is_input_locked()
+    let varargs = fc.prototype.varargs
+    let model = model_for(fc.prototype, arch)?
+    if !input_locked || varargs {
+        fc.input_active = true
+        fc.input.max_pass = if arch.models[model.to_u64()].input.max_delay > 0 { 3 } else { 0 }
+    }
+    let placeholder = stack
+    if input_locked {
+        let placeholder_set = varargs
+        for i in 0u64..fc.prototype.inputs.len() {
+            let param = fc.prototype.inputs[i]
+            let relative = is_spacebase(arch, param.range.space)
+            let trial = fc.input.register_trial(param.range, relative)
+            fc.input.trials[trial].mark_active()
+            if varargs { fc.input.trials[trial].fixed_position = i.to_i32() }
+            let loc = to_var(param.range, arch)
+            let value = if relative {
+                let space = if stack is .Some(s) && s.space == param.range.space { s }
+                    else { stack_storage(arch, param.range.space)? }
+                let v = stack_load(mut f, space, loc.offset, loc.size, fc.op, dcore.NIL)
+                if !placeholder_set {
+                    f.vars[v.to_u64()].addl |= dcore.VA_SPACEBASE_PLACEHOLDER
+                    placeholder = .None
+                    placeholder_set = true
+                }
+                v
+            } else { f.new_storage(loc) }
+            f.op_insert_input(fc.op, value, f.ops[fc.op.to_u64()].n_ins)
+        }
+    }
+    if placeholder is .Some(s) {
+        let value = stack_load(mut f, s, 0, 1, fc.op, dcore.NIL)
+        f.vars[value.to_u64()].addl |= dcore.VA_SPACEBASE_PLACEHOLDER
+        let slot = f.ops[fc.op.to_u64()].n_ins
+        fc.placeholder_slot = slot.to_i32()
+        if fc.input_active { fc.input.set_placeholder() }
+        f.op_insert_input(fc.op, value, slot)
+    }
+}
+
+fn extension_opcode(kind: dproto.Extension, meta: dproto.Metatype) -> u8 {
+    match kind {
+        dproto.Extension.None => dcore.CPUI_COPY,
+        dproto.Extension.Sign => dcore.CPUI_INT_SEXT,
+        dproto.Extension.Zero => dcore.CPUI_INT_ZEXT,
+        dproto.Extension.Float => dcore.CPUI_FLOAT_FLOAT2FLOAT,
+        dproto.Extension.IntType => if meta == dproto.Metatype.Int { dcore.CPUI_INT_SEXT } else { dcore.CPUI_INT_ZEXT },
+    }
+}
+
+fn link_output(mut f: dcore.Funcdata, mut fc: FuncCallSpecs, arch: dproto.Architecture, types_on: bool) fails { PrototypeError } {
+    let call = fc.op
+    let dst = f.ops[call.to_u64()].out
+    if dst != dcore.NIL {
+        if f.vars[dst.to_u64()].space == f.unique_space { fail PrototypeError.OutputInUnique }
+        f.op_unset_output(call)
+    }
+    let param = fc.prototype.output
+    if !param.locked {
+        fc.output_active = true
+        return
+    }
+    if param.datatype.meta == dproto.Metatype.Void { return }
+    if param.range.size == 1 && param.datatype.meta == dproto.Metatype.Bool && types_on {
+        f.ops[call.to_u64()].flags |= dcore.OP_CALCULATED_BOOL
+    }
+    if is_spacebase(arch, param.range.space) {
+        fc.stack_output_lock = true
+        return
+    }
+    let loc = to_var(param.range, arch)
+    let _ = f.new_varnode_out(loc.size, loc.space, loc.offset, call)
+    let model = model_for(fc.prototype, arch)?
+    let (kind, range) = arch.models[model.to_u64()].output.assumed_extension(param.range)
+    let code = extension_opcode(kind, param.datatype.meta)
+    if code == dcore.CPUI_COPY { return }
+    let ext = f.new_op(1, f.ops[call.to_u64()].seq.pc)
+    let full = to_var(range, arch)
+    let _ = f.new_varnode_out(full.size, full.space, full.offset, ext)
+    let value = f.new_storage(loc)
+    f.op_set_input(ext, value, 0)
+    f.op_set_opcode(ext, code)
+    f.op_insert_after(ext, call)
+}
+
+pub fn action_func_link(mut f: dcore.Funcdata, mut calls: Vec<FuncCallSpecs>, arch: dproto.Architecture,
+    stack: Option<StackStorage>, types_on: bool) fails { PrototypeError } {
+    for i in 0u64..calls.len() {
+        link_input(mut f, mut calls[i], arch, stack)?
+        link_output(mut f, mut calls[i], arch, types_on)?
+    }
+}
+
+pub fn action_func_link_out_only(mut f: dcore.Funcdata, mut calls: Vec<FuncCallSpecs>, arch: dproto.Architecture,
+    types_on: bool) fails { PrototypeError } {
+    for i in 0u64..calls.len() { link_output(mut f, mut calls[i], arch, types_on)? }
+}
+
+pub fn abort_spacebase_relative(mut f: dcore.Funcdata, mut call: FuncCallSpecs) {
+    if call.placeholder_slot < 0 { return }
+    let slot = call.placeholder_slot.to_u32()
+    let id = f.input(call.op, slot)
+    f.op_remove_input(call.op, slot)
+    call.placeholder_slot = -1
+    if call.input_active { call.input.free_placeholder() }
+    let v = f.vars[id.to_u64()]
+    if v.has_no_descend() && v.space == f.unique_space && v.is_written() { f.op_destroy(v.def) }
+}
+
+pub fn resolve_spacebase_relative(mut f: dcore.Funcdata, mut call: FuncCallSpecs, placeholder: u32,
+    arch: dproto.Architecture, mut warnings: Vec<PrototypeWarning>) fails { PrototypeError } {
+    let holder = f.vars[placeholder.to_u64()]
+    if !holder.is_written() { fail PrototypeError.InvalidTrial }
+    let reference = f.input(holder.def, 0)
+    let v = f.vars[reference.to_u64()]
+    let range = from_var(v, arch)
+    let relative = is_spacebase(arch, range.space)
+    if !relative {
+        warnings.push(PrototypeWarning { message: "This function may have set the stack pointer" })
+    }
+    call.stack_offset = v.offset
+    if call.placeholder_slot >= 0 && f.input(call.op, call.placeholder_slot.to_u32()) == placeholder {
+        abort_spacebase_relative(mut f, mut call)
+        return
+    }
+    if !call.prototype.is_input_locked() { fail PrototypeError.InvalidTrial }
+    let slot = f.get_slot(call.op, placeholder)
+    if slot == 0 || slot == dcore.NIL || slot.to_u64() > call.prototype.inputs.len() {
+        fail PrototypeError.InvalidTrial
+    }
+    let address = call.prototype.inputs[(slot - 1).to_u64()].range
+    if address.space != range.space && relative { fail PrototypeError.StackSpace }
+    call.stack_offset = wrap_storage(arch, range.space, v.offset.wrapping_sub(address.offset))
+}

@@ -113,10 +113,9 @@ pub fn Merge.intersection(mut m: Merge, f: dcore.Funcdata, a: u32, b: u32) -> bo
     if m.cache.lookup(key) is .Some(value) { m.counts[0] += 1; return value }
     m.update(f,a); m.update(f,b)
     m.update_cover(f,a); m.update_cover(f,b)
-    let hit = false
-    for block in m.highs[a.to_u64()].cover.intersect_list(f,m.highs[b.to_u64()].cover,2) {
-        if m.block_intersection(f,a,b,block) { m.counts[1] += 1; hit = true; break }
-    }
+    let hit = for block in m.highs[a.to_u64()].cover.intersect_list(f,m.highs[b.to_u64()].cover,2) {
+        if m.block_intersection(f,a,b,block) { m.counts[1] += 1; break true }
+    } else { false }
     let at = (m.highs[a.to_u64()].flags & dcore.VN_ADDRTIED) != 0
     let bt = (m.highs[b.to_u64()].flags & dcore.VN_ADDRTIED) != 0
     if !hit && at != bt {

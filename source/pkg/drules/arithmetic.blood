@@ -83,22 +83,27 @@ fn signed_overflow(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
     .Ok(0)
 }
 
-@overflow(wrap)
 fn int_less_equal(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
+    .Ok(replace_less_equal(mut f, op))
+}
+
+/// Funcdata::replaceLessequal is also used by opFlipInPlaceExecute.
+@overflow(wrap)
+pub fn replace_less_equal(mut f: dcore.Funcdata, op: u32) -> u32 {
     let side = if arg(f, op, 0).is_constant() { 0u32 } else { 1u32 }
     let v = arg(f, op, side)
-    if !v.is_constant() { return .Ok(0) }
+    if !v.is_constant() { return 0 }
     let x = drange.sign_extend_bit(v.offset, v.size.to_u64() * 8 - 1)
     let y = if side == 0 { x - 1 } else { x + 1 }
     if code(f, op) == 14 {
-        if (x < 0 && y > 0) || (x > 0 && y < 0) { return .Ok(0) }
+        if (x < 0 && y > 0) || (x > 0 && y < 0) { return 0 }
         f.op_set_opcode(op, 13)
     } else {
-        if (side == 0 && x == 0) || (side == 1 && x == -1) { return .Ok(0) }
+        if (side == 0 && x == 0) || (side == 1 && x == -1) { return 0 }
         f.op_set_opcode(op, 15)
     }
     put(mut f, op, side, v.size, y.to_u64() & dcore.calc_mask(v.size))
-    .Ok(1)
+    1
 }
 
 fn trivial_arith(mut f: dcore.Funcdata, op: u32) -> Result<u32, Unsupported> {
